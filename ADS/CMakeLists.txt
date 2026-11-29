@@ -1,16 +1,47 @@
 cmake_minimum_required(VERSION 3.20)
 project(ADS VERSION 1.0 LANGUAGES C CXX)
 
+option(BUILD_TESTING "Build the characterization tests" OFF)
+include(CTest)
+option(KOHMAR_COVERAGE "Instrument userspace targets for coverage" OFF)
+if(KOHMAR_COVERAGE)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        add_compile_options(--coverage -O0 -g)
+        add_link_options(--coverage)
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        get_filename_component(coverage_root "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+        set(coverage_sources "${CMAKE_CURRENT_BINARY_DIR}/llvm-profile-sources.txt")
+        file(GENERATE OUTPUT "${coverage_sources}" CONTENT "[clang]
+src:${coverage_root}/ADS/*
+src:${coverage_root}/Common/*
+src:${coverage_root}/PST/*
+src:${coverage_root}/SOM/*
+src:${coverage_root}/drvctl/*
+default:skip
+")
+        add_compile_options(-fprofile-instr-generate -fcoverage-mapping
+            "-fprofile-list=${coverage_sources}" -O0 -g)
+        add_link_options(-fprofile-instr-generate)
+    else()
+        message(FATAL_ERROR "KOHMAR_COVERAGE requires GCC or Clang")
+    endif()
+endif()
+
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
 set(CMAKE_AUTOMOC ON)
 include(GNUInstallDirs)
 set(CMAKE_AUTOUIC ON)
 
-find_package(Qt5 5.15 REQUIRED COMPONENTS Core Gui Widgets Network Sql)
+find_package(QT NAMES Qt5 Qt6 REQUIRED COMPONENTS Core)
+if(QT_VERSION_MAJOR EQUAL 5)
+    find_package(Qt5 5.15 REQUIRED COMPONENTS Gui Network Sql Widgets)
+else()
+    find_package(Qt6 REQUIRED COMPONENTS Gui Network Sql Widgets)
+endif()
 find_package(Threads REQUIRED)
 
-add_executable(ADS
+add_library(ads_common STATIC
     ../Common/ConnectionTree.cpp ../Common/ConnectionTree.h
     ../Common/adressresolver.cpp ../Common/adressresolver.h
     ../Common/dbmanager.cpp ../Common/dbmanager.h
@@ -47,6 +78,9 @@ add_executable(ADS
     ../SOM/neuron.cpp ../SOM/neuron.h
     ../SOM/samplesom.cpp ../SOM/samplesom.h
     ../SOM/selforganizedmap.cpp ../SOM/selforganizedmap.h
+)
+
+add_library(ads_components STATIC
     addruleform.cpp addruleform.h addruleform.ui
     ads_settings_dialog.cpp ads_settings_dialog.h ads_settings_dialog.ui
     anomaly_frame.cpp anomaly_frame.h
@@ -54,22 +88,26 @@ add_executable(ADS
     anomaly_reader_tcp.cpp anomaly_reader_tcp.h
     learning_flow_dialog.cpp learning_flow_dialog.h learning_flow_dialog.ui
     learning_tcp_dialog.cpp learning_tcp_dialog.h learning_tcp_dialog.ui
-    main.cpp
     mainwindow.cpp mainwindow.h mainwindow.ui
     rulesform.cpp rulesform.h rulesform.ui
 )
-target_link_libraries(ADS PRIVATE
-    Qt5::Core
-    Qt5::Gui
-    Qt5::Widgets
-    Qt5::Network
-    Qt5::Sql
+target_compile_features(ads_common PUBLIC cxx_std_23)
+set_target_properties(ads_common PROPERTIES CXX_EXTENSIONS ON)
+target_link_libraries(ads_common PUBLIC
+    Qt${QT_VERSION_MAJOR}::Widgets
+    Qt${QT_VERSION_MAJOR}::Network
+    Qt${QT_VERSION_MAJOR}::Sql
     Threads::Threads
 )
 
-target_compile_features(ADS PRIVATE cxx_std_23)
-# PST still contains a variable-length array; preserve this legacy extension until tested.
-set_target_properties(ADS PROPERTIES CXX_EXTENSIONS ON)
+target_link_libraries(ads_components PUBLIC ads_common)
+
+add_executable(ADS WIN32 MACOSX_BUNDLE main.cpp)
+target_link_libraries(ADS PRIVATE ads_components)
+
+if(BUILD_TESTING)
+    add_subdirectory(../tests ${CMAKE_CURRENT_BINARY_DIR}/tests)
+endif()
 
 install(TARGETS ADS
     BUNDLE DESTINATION .

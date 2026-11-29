@@ -26,6 +26,10 @@
 #include "../Common/utils/PrintfLogger.h"
 #include "../Common/utils/Thread.h"
 
+#ifndef ADS_PROC_DEVICES_PATH
+#define ADS_PROC_DEVICES_PATH "/proc/devices"
+#endif
+
 using namespace std;
 
 Logger *logger;
@@ -133,7 +137,7 @@ void start() {
 
     bool mmapFoundDev = false;
     // read major number for mmap device file
-    std::ifstream in("/proc/devices");
+    std::ifstream in(ADS_PROC_DEVICES_PATH);
     std::string line;
 
     int ndev = 0;

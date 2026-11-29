@@ -48,3 +48,7 @@ Installation and running:
 
 
 
+
+### Characterization tests
+
+See [tests/README.md](tests/README.md) for the test matrix, coverage commands and isolated netfilter test setup.

@@ -128,6 +128,8 @@ signals:
 public slots:
 
 private:
+  friend class PacksReceiverPacketFixture;
+
   class OutputThread : public StdThread {
   public:
     OutputThread(PacksReceiver *_receiver) : StdThread() {
@@ -148,6 +150,8 @@ private:
     void run();
 
   private:
+    friend class PacksReceiverPacketFixture;
+
     PacksReceiver *receiver;
 
     char tcp_beg_conn = 1 + 48;

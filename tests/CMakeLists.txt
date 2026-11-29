@@ -1,0 +1,146 @@
+find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Test)
+find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+
+get_filename_component(REPOSITORY "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+
+function(add_characterization_test name)
+    add_executable(${name} ${ARGN})
+    target_compile_features(${name} PRIVATE cxx_std_17)
+    target_include_directories(${name} PRIVATE "${REPOSITORY}")
+    target_link_libraries(${name} PRIVATE Qt${QT_VERSION_MAJOR}::Test)
+    add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        TIMEOUT 20
+    )
+endfunction()
+
+foreach(component IN ITEMS pst som common receiver ads)
+    add_characterization_test(test_${component} test_${component}.cpp)
+    target_link_libraries(test_${component} PRIVATE ads_common)
+endforeach()
+
+target_link_options(test_common PRIVATE -Wl,--wrap=bind,--wrap=sleep,--wrap=gethostbyname)
+
+target_link_libraries(test_ads PRIVATE ads_components)
+target_sources(test_ads PRIVATE netlink_fixture.cpp)
+target_compile_definitions(test_ads PRIVATE KOHMAR_SOURCE_DIR="${REPOSITORY}")
+target_link_options(test_ads PRIVATE -Wl,--wrap=_ZN14AdressResolver7resolveE7QString)
+add_characterization_test(test_readers test_readers.cpp netlink_fixture.cpp)
+target_link_libraries(test_readers PRIVATE ads_components)
+foreach(target IN ITEMS test_ads test_readers)
+    target_link_options(${target} PRIVATE
+        -Wl,--wrap=socket,--wrap=bind,--wrap=sendmsg,--wrap=recvmsg,--wrap=close)
+endforeach()
+target_link_options(test_readers PRIVATE
+    -Wl,--wrap=_ZN13PacksReceiver22getTcpAnomalyFromQueueEP14AnomalyNodeTCP
+    -Wl,--wrap=_ZN13PacksReceiver23getFlowAnomalyFromQueueEP15AnomalyNodeFlow
+    -Wl,--wrap=_ZN7QThread6msleepEm
+    -Wl,--wrap=_ZN9QDateTime15currentDateTimeEv)
+
+add_library(som_window OBJECT
+    ../SOM/mainwindow.cpp ../SOM/mainwindow.h ../SOM/mainwindow.ui)
+target_link_libraries(som_window PRIVATE Qt${QT_VERSION_MAJOR}::Widgets)
+add_characterization_test(test_som_window test_som_window.cpp)
+target_link_libraries(test_som_window PRIVATE som_window ads_common)
+
+function(add_gui_startup_test component main_source)
+    set(target test_${component}_startup)
+    add_executable(${target} "${main_source}" gui_startup_fixture.cpp)
+    target_link_options(${target} PRIVATE -Wl,--wrap=_ZN12QApplication4execEv)
+    add_test(NAME ${target}
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_gui_startup.py"
+                $<TARGET_FILE:${target}> ${component})
+    set_tests_properties(${target} PROPERTIES TIMEOUT 15)
+endfunction()
+
+add_gui_startup_test(som ../SOM/main.cpp)
+target_link_libraries(test_som_startup PRIVATE som_window ads_common)
+target_compile_definitions(test_som_startup PRIVATE KOHMAR_STARTUP_GRID="table")
+
+add_gui_startup_test(ads ../ADS/main.cpp)
+target_link_libraries(test_ads_startup PRIVATE ads_components)
+target_include_directories(test_ads_startup PRIVATE "${REPOSITORY}")
+target_compile_definitions(test_ads_startup PRIVATE
+    KOHMAR_ADS_STARTUP KOHMAR_STARTUP_GRID="tableWidgetSOM")
+target_link_options(test_ads_startup PRIVATE
+    -Wl,--wrap=_ZN7QThread5startENS_8PriorityE,--wrap=socket,--wrap=bind)
+
+add_executable(pst_demo ../PST/main.cpp)
+target_link_libraries(pst_demo PRIVATE ads_common)
+add_test(NAME test_pst_cli
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_pst_cli.py"
+            $<TARGET_FILE:pst_demo>)
+set_tests_properties(test_pst_cli PROPERTIES TIMEOUT 15)
+
+set(drvctl_sources
+    ../drvctl/ads_drvctl.cpp
+    ../Common/utils/ConfigReader.cpp
+    ../Common/utils/Logger.cpp
+    ../Common/utils/PrintfLogger.cpp
+)
+add_executable(drvctl_test_process ${drvctl_sources} drvctl_fixture.cpp)
+target_compile_definitions(drvctl_test_process PRIVATE ADS_PROC_DEVICES_PATH="proc-devices.fixture")
+target_link_options(drvctl_test_process PRIVATE
+    -Wl,--wrap=system,--wrap=open,--wrap=mknod,--wrap=chmod,--wrap=write,--wrap=unlink,--wrap=sleep,--wrap=close)
+add_test(NAME test_drvctl
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_drvctl.py"
+            $<TARGET_FILE:drvctl_test_process>)
+set_tests_properties(test_drvctl PROPERTIES TIMEOUT 20)
+
+add_executable(receiver_ring_test test_receiver_ring.cpp)
+target_include_directories(receiver_ring_test PRIVATE "${REPOSITORY}")
+target_link_libraries(receiver_ring_test PRIVATE ads_common)
+target_link_options(receiver_ring_test PRIVATE -Wl,--wrap=open,--wrap=mmap,--wrap=pthread_cond_wait)
+foreach(mode IN ITEMS fixture missing read-only)
+    add_test(NAME test_receiver_ring_${mode} COMMAND receiver_ring_test "${mode}")
+    set_tests_properties(test_receiver_ring_${mode} PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        LABELS integration
+        TIMEOUT 10)
+endforeach()
+
+option(KOHMAR_NETFILTER_STAND "Register tests requiring a configured netfilter VM" OFF)
+if(KOHMAR_NETFILTER_STAND)
+    add_test(NAME test_netfilter_stand
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_netfilter_stand.py")
+    add_test(NAME test_receiver_ring_stand COMMAND receiver_ring_test live)
+    set_tests_properties(test_netfilter_stand PROPERTIES LABELS kernel TIMEOUT 15)
+    set_tests_properties(test_receiver_ring_stand PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        LABELS "kernel;integration"
+        RUN_SERIAL TRUE
+        TIMEOUT 15)
+endif()
+
+add_characterization_test(test_legacy_reader test_legacy_reader.cpp)
+target_link_libraries(test_legacy_reader PRIVATE ads_common)
+target_link_options(test_legacy_reader PRIVATE -Wl,--wrap=open,--wrap=mmap,--wrap=pthread_cond_timedwait,--wrap=fork,--wrap=kill)
+add_test(NAME test_legacy_reader_cli
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_legacy_reader_cli.py"
+            $<TARGET_FILE:test_legacy_reader>)
+set_tests_properties(test_legacy_reader_cli PROPERTIES TIMEOUT 15)
+
+add_executable(daemon_test_process daemon_fixture.cpp)
+target_include_directories(daemon_test_process PRIVATE "${REPOSITORY}")
+target_link_libraries(daemon_test_process PRIVATE ads_common)
+target_link_options(daemon_test_process PRIVATE
+    -Wl,--wrap=open,--wrap=fork,--wrap=kill,--wrap=getrlimit
+    -Wl,--wrap=setsid,--wrap=sigaction,--wrap=chdir,--wrap=close,--wrap=dup,--wrap=sigwait)
+add_test(NAME test_daemon
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_daemon.py"
+            $<TARGET_FILE:daemon_test_process>)
+set_tests_properties(test_daemon PROPERTIES TIMEOUT 15)
+
+if(KOHMAR_COVERAGE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    get_property(test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    set(coverage_objects "$<TARGET_FILE:ADS>\n")
+    foreach(target IN LISTS test_targets)
+        get_target_property(kind "${target}" TYPE)
+        if(kind STREQUAL "EXECUTABLE")
+            string(APPEND coverage_objects "$<TARGET_FILE:${target}>\n")
+        endif()
+    endforeach()
+    file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/llvm-coverage-objects.txt"
+         CONTENT "${coverage_objects}")
+endif()

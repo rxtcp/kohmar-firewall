@@ -1,0 +1,48 @@
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+binary = pathlib.Path(sys.argv[1]).resolve()
+fixture_type = sys.argv[2]
+
+with tempfile.TemporaryDirectory() as directory:
+    path = pathlib.Path(directory)
+    if fixture_type == "ads":
+        for protocol in ("http", "ftp", "https", "ssh", "telnet", "common"):
+            (path / f"{protocol}.samples").write_text("12121212\n21212121\n")
+        (path / "flow.samples").write_text("8\n25 0 0 0 0 0 0 0 0\n")
+        (path / "ads.settings").write_text(
+            "tcp_anomaly_depth=3\n"
+            "tcp_anomaly_limit=40\n"
+            "tcp_generate_rules=false\n"
+            "tcp_drop_ports=2\n"
+            "flow_packs_max_count=20\n"
+            "flow_min_count_packs_in_conn=0\n"
+            "flow_anomaly_limit=21\n"
+            "flow_generate_rules=false\n"
+        )
+    else:
+        (path / "flow.samples").write_text("1\n25 0.25\n")
+        (path / "toRecognize.dat").write_text("0.25\n")
+
+    result = subprocess.run([binary], cwd=directory, text=True, capture_output=True,
+                            timeout=5, env=os.environ | {"QT_QPA_PLATFORM": "offscreen"})
+    if result.returncode != 0 or "visible main window with 15x15 SOM grid" not in result.stdout:
+        sys.exit(f"{binary.name} exited with {result.returncode}\n{result.stdout}\n{result.stderr}")
+
+    if fixture_type == "ads":
+        expected = (
+            "tcp_anomaly_depth=5\n"
+            "tcp_anomaly_limit=56\n"
+            "tcp_generate_rules=true\n"
+            "tcp_drop_ports=3\n"
+            "flow_packs_max_count=80\n"
+            "flow_min_count_packs_in_conn=0\n"
+            "flow_anomaly_limit=37\n"
+            "flow_generate_rules=true\n"
+        )
+        stored = (path / "ads.settings").read_text()
+        if stored != expected:
+            sys.exit(f"unexpected persisted ADS settings\n{stored}")

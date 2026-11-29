@@ -1,0 +1,269 @@
+#include "ADS/anomaly_reader_flow.h"
+#include "ADS/anomaly_reader_tcp.h"
+#include "netlink_fixture.h"
+#include "receiver_files.h"
+
+#include <QtTest>
+#include <array>
+#include <memory>
+
+namespace {
+struct EndOfAnomalies {};
+QList<AnomalyNodeTCP> tcpQueue;
+QList<AnomalyNodeFlow> flowQueue;
+qint64 clockMs = 0;
+qint64 clockStep = 200;
+unsigned long pauseMs = 0;
+}
+
+extern "C" bool
+__wrap__ZN13PacksReceiver22getTcpAnomalyFromQueueEP14AnomalyNodeTCP(PacksReceiver *, AnomalyNodeTCP *node) {
+    if (tcpQueue.isEmpty())
+        return false;
+    *node = tcpQueue.takeFirst();
+    return true;
+}
+
+extern "C" bool
+__wrap__ZN13PacksReceiver23getFlowAnomalyFromQueueEP15AnomalyNodeFlow(PacksReceiver *, AnomalyNodeFlow *node) {
+    if (flowQueue.isEmpty())
+        return false;
+    *node = flowQueue.takeFirst();
+    return true;
+}
+
+extern "C" void __wrap__ZN7QThread6msleepEm(unsigned long duration) {
+    pauseMs = duration;
+    throw EndOfAnomalies{};
+}
+
+extern "C" QDateTime __wrap__ZN9QDateTime15currentDateTimeEv() {
+    clockMs += clockStep;
+    return QDateTime::fromMSecsSinceEpoch(clockMs, Qt::UTC);
+}
+
+class ReaderTest : public QObject {
+    Q_OBJECT
+
+private slots:
+    void init() {
+        directory = std::make_unique<TemporaryWorkingDirectory>();
+        QVERIFY(directory->enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        std::srand(1729);
+        receiver = std::make_unique<PacksReceiver>();
+        clockMs = 0;
+        clockStep = 200;
+        pauseMs = 0;
+    }
+
+    void cleanup() {
+        tcpQueue.clear();
+        flowQueue.clear();
+        receiver.reset();
+        directory.reset();
+    }
+
+    void tcpReaderShowsThresholdMatchesAndEmitsOneRulePerTuple_data() {
+        QTest::addColumn<int>("dropPorts");
+        QTest::addColumn<int>("sourcePort");
+        QTest::addColumn<int>("destinationPort");
+        QTest::newRow("all") << TCP_DROP_ALL_PORTS << -1 << -1;
+        QTest::newRow("source") << TCP_DROP_SRC_PORT_ONLY << 12345 << -1;
+        QTest::newRow("destination") << TCP_DROP_DEST_PORT_ONLY << -1 << 80;
+    }
+
+    void tcpReaderShowsThresholdMatchesAndEmitsOneRulePerTuple() {
+        QFETCH(int, dropPorts);
+        QFETCH(int, sourcePort);
+        QFETCH(int, destinationPort);
+        char states[] = "121";
+        const AnomalyNodeTCP hit{inet_addr("192.0.2.1"), inet_addr("198.51.100.2"),
+                                 12345, 80, _TCP, 40., 1, states};
+        auto below = hit;
+        below.anomaly = 39.;
+        tcpQueue = {below, hit, hit};
+        QTableWidget anomalies(0, 8);
+        QTableWidget generated(0, 6);
+        AnomalyTcpFrame graph(nullptr, 40);
+        graph.resize(100, 100);
+        NetlinkFixture link;
+        UnixSemaphore rulesLock, settingsLock;
+        const Rule candidate{-1, 1, "192.0.2.1", "198.51.100.2",
+                             sourcePort, destinationPort, 1, _DROP, "-", "-"};
+        auto otherRules = differentRules(candidate);
+        QList<Rule *> rules;
+        for (auto &rule : otherRules)
+            rules.append(&rule);
+        int threshold = 40, id = -1;
+        bool generateRules = true;
+        AnomalyReaderTcp reader(nullptr, &anomalies, &generated, receiver.get(), &graph,
+                                &rules, &link.manager(), &threshold, &rulesLock,
+                                &generateRules, &settingsLock, &dropPorts, &id);
+        QVERIFY_EXCEPTION_THROWN(reader.run(), EndOfAnomalies);
+        QCOMPARE(pauseMs, 5ul);
+        QCOMPARE(anomalies.rowCount(), 2);
+        QCOMPARE(anomalies.item(0, 1)->text(), QString("40"));
+        QCOMPARE(anomalies.item(0, 2)->text(), QString("192.0.2.1"));
+        QCOMPARE(anomalies.item(0, 3)->text(), QString("12345"));
+        QCOMPARE(anomalies.item(0, 4)->text(), QString("198.51.100.2"));
+        QCOMPARE(anomalies.item(0, 5)->text(), QString("80"));
+        QCOMPARE(anomalies.item(0, 6)->text(), QString("121"));
+        QCOMPARE(anomalies.item(0, 7)->text(), QString("1"));
+        QCOMPARE(generated.rowCount(), 1);
+        QCOMPARE(generated.item(0, 0)->text(), QString("1"));
+        QCOMPARE(rules.size(), int(otherRules.size()) + 1);
+        std::unique_ptr<Rule> rule(rules.last());
+        QCOMPARE(id, -2);
+        QCOMPARE(link.sent.size(), 1);
+        QCOMPARE(link.sent.first().action, ADD_RULE_COMMAND);
+        QCOMPARE(link.sent.first().ruleId, -1);
+        QCOMPARE(link.sent.first().sourcePort, sourcePort);
+        QCOMPARE(link.sent.first().destinationPort, destinationPort);
+    }
+
+    void flowReaderHighlightsWinnerAndCopiesTheSampleAtThreshold_data() {
+        QTest::addColumn<double>("icmpPercentage");
+        QTest::addColumn<int>("tcpConnections");
+        QTest::addColumn<unsigned>("protocol");
+        QTest::newRow("ICMP") << 71. << 31 << 3u;
+        QTest::newRow("TCP") << 70. << 31 << 1u;
+        QTest::newRow("mixed") << 70. << 30 << 0u;
+    }
+
+    void flowReaderHighlightsWinnerAndCopiesTheSampleAtThreshold() {
+        QFETCH(double, icmpPercentage);
+        QFETCH(int, tcpConnections);
+        QFETCH(unsigned, protocol);
+        flowQueue = {{20., tcpConnections, 10., icmpPercentage, 2, 30., 1, 4, 40., 4}};
+        QTableWidget som(2, 3);
+        for (int row = 0; row < som.rowCount(); ++row)
+            for (int column = 0; column < som.columnCount(); ++column)
+                som.setItem(row, column, new QTableWidgetItem);
+        QTableWidget anomalies(0, 3);
+        QTableWidget generated(0, 6);
+        AnomalyTcpFrame graph(nullptr, 40);
+        graph.resize(100, 100);
+        NetlinkFixture link;
+        UnixSemaphore rulesLock, settingsLock;
+        QList<Rule *> rules;
+        int threshold = 40, dropPorts = TCP_DROP_ALL_PORTS, id = -1;
+        bool generateRules = true;
+        AnomalyReaderFlow reader(nullptr, &som, &anomalies, &generated, receiver.get(),
+                                 &graph, &rules, &link.manager(), &threshold, &rulesLock,
+                                 &generateRules, &settingsLock, &dropPorts, &id);
+        QVERIFY_EXCEPTION_THROWN(reader.run(), EndOfAnomalies);
+        QCOMPARE(pauseMs, 100ul);
+        QCOMPARE(som.item(1, 1)->text(), QString("*"));
+        QCOMPARE(anomalies.rowCount(), 1);
+        QCOMPARE(anomalies.item(0, 1)->text(), QString("40"));
+        std::unique_ptr<SampleSom> sample(reader.getSample(0));
+        QCOMPARE(sample->getAnomaly(), 40.);
+        QCOMPARE(sample->getDimension(), 8);
+        const double features[]{20., 2., icmpPercentage, 30., double(tcpConnections), 10., 1., 4.};
+        for (int i = 0; i < 8; ++i)
+            QCOMPARE(sample->getKoeff(i), features[i]);
+        QCOMPARE(id, -1);
+        QCOMPARE(generated.rowCount(), 1);
+        QCOMPARE(rules.size(), 1);
+        std::unique_ptr<Rule> rule(rules.first());
+        QCOMPARE(link.sent.size(), 1);
+        QCOMPARE(link.sent.first().protocol, protocol);
+        QCOMPARE(link.sent.first().sourcePort, -1);
+        QCOMPARE(link.sent.first().destinationPort, -1);
+    }
+
+    void flowReaderSkipsLowScoresAndRespectsDisabledRuleGeneration_data() {
+        QTest::addColumn<bool>("generate");
+        QTest::newRow("no automatic rules") << false;
+        QTest::newRow("duplicate rule") << true;
+    }
+
+    void flowReaderSkipsLowScoresAndRespectsDisabledRuleGeneration() {
+        QFETCH(bool, generate);
+        clockStep = 10;
+        const AnomalyNodeFlow high{20., 1, 10., 10., 2, 30., 1, 4, 55., 4};
+        auto low = high;
+        low.anomaly = 39.;
+        flowQueue = {low, high};
+
+        QTableWidget som(2, 3), anomalies(0, 3), generated(0, 6);
+        AnomalyTcpFrame graph(nullptr, 40);
+        NetlinkFixture link;
+        UnixSemaphore rulesLock, settingsLock;
+        Rule duplicate{-2, 1, "-", "192.168.2.1", -1, -1, 0, _DROP, "-", "-"};
+        auto otherRules = differentRules(duplicate);
+        QList<Rule *> rules;
+        for (auto &rule : otherRules)
+            rules.append(&rule);
+        rules.append(&duplicate);
+
+        int threshold = 40, dropPorts = TCP_DROP_ALL_PORTS, id = -1;
+        AnomalyReaderFlow reader(nullptr, &som, &anomalies, &generated, receiver.get(),
+                                 &graph, &rules, &link.manager(), &threshold, &rulesLock,
+                                 &generate, &settingsLock, &dropPorts, &id);
+        QVERIFY_EXCEPTION_THROWN(reader.run(), EndOfAnomalies);
+        QCOMPARE(anomalies.rowCount(), 1);
+        QCOMPARE(anomalies.item(0, 1)->text(), QString("55"));
+        QCOMPARE(generated.rowCount(), 0);
+        QVERIFY(link.sent.isEmpty());
+        std::unique_ptr<SampleSom> sample(reader.getSample(0));
+        QCOMPARE(sample->getAnomaly(), 55.);
+    }
+
+    void tcpReaderShowsAnomalyWhenRuleGenerationIsOff() {
+        char states[] = "1";
+        tcpQueue = {{inet_addr("192.0.2.1"), inet_addr("198.51.100.2"),
+                     12345, 80, _TCP, 55., 1, states}};
+        QTableWidget anomalies(0, 8), generated(0, 6);
+        AnomalyTcpFrame graph(nullptr, 40);
+        NetlinkFixture link;
+        UnixSemaphore rulesLock, settingsLock;
+        QList<Rule *> rules;
+        int threshold = 40, id = -1, dropPorts = TCP_DROP_ALL_PORTS;
+        bool generate = false;
+        AnomalyReaderTcp reader(nullptr, &anomalies, &generated, receiver.get(), &graph,
+                                &rules, &link.manager(), &threshold, &rulesLock,
+                                &generate, &settingsLock, &dropPorts, &id);
+        QVERIFY_EXCEPTION_THROWN(reader.run(), EndOfAnomalies);
+        QCOMPARE(anomalies.rowCount(), 1);
+        QVERIFY(rules.isEmpty());
+        QVERIFY(link.sent.isEmpty());
+    }
+
+    void graphThrottlesFastUpdatesAndScrollsClippedScores() {
+        AnomalyTcpFrame graph(nullptr, 40);
+        graph.resize(64, 100);
+        graph.paintGraphic();
+        clockStep = 10;
+        graph.addPoint(150.);
+        const auto skipped = graph.grab().toImage();
+        QVERIFY(skipped.pixelColor(50, 4) != QColor(Qt::blue));
+
+        clockStep = 200;
+        for (int i = 0; i < 18; ++i)
+            graph.addPoint(150.);
+        graph.addPoint(25.);
+        const auto scrolled = graph.grab().toImage();
+        QCOMPARE(scrolled.pixelColor(50, 4), QColor(Qt::blue));
+    }
+
+private:
+    static std::array<Rule, 6> differentRules(const Rule &candidate) {
+        std::array<Rule, 6> result{};
+        result.fill(candidate);
+        result[0].action = _ACCEPT;
+        result[1].in_out = 2;
+        result[2].ip_dest = "203.0.113.5";
+        result[3].ip_src = "203.0.113.7";
+        result[4].port_dest = 441;
+        result[5].port_src = 442;
+        return result;
+    }
+
+    std::unique_ptr<TemporaryWorkingDirectory> directory;
+    std::unique_ptr<PacksReceiver> receiver;
+};
+
+QTEST_MAIN(ReaderTest)
+#include "test_readers.moc"

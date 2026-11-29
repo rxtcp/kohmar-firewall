@@ -1,0 +1,130 @@
+#include "PST/pst_predictor.h"
+#include "temporary_files.h"
+
+#include <QtTest>
+#include <array>
+#include <cmath>
+
+class PstTest : public QObject {
+    Q_OBJECT
+
+private slots:
+    void contextIteratesMostRecentSymbolsAndWraps() {
+        Context context(2);
+        QVERIFY(!context.getIterator()->hasNext());
+        context.add('1');
+        context.add('2');
+        context.add('3');
+        QCOMPARE(context.getIterator(), &context);
+        QCOMPARE(context.nextSymbol(), int('3'));
+        QCOMPARE(context.nextSymbol(), int('2'));
+        QVERIFY(!context.hasNext());
+        QCOMPARE(context.getIterator()->nextSymbol(), int('3'));
+    }
+
+    void samplesReadWhitespaceSeparatedTokensAndAppend() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        auto path = directory.filePath("tcp.samples");
+        QVERIFY(writeFile(path, "12  345\n\t6\n"));
+        Samples samples;
+        QCOMPARE(samples.loadFromFile(directory.filePath("missing").toLocal8Bit()), -1);
+        QCOMPARE(samples.numOfSamples(), 0);
+        char initial[] = "77";
+        samples.add(initial);
+        QCOMPARE(samples.loadFromFile(path.toLocal8Bit()), 3);
+        QCOMPARE(samples.numOfSamples(), 4);
+        QCOMPARE(samples.sizeAll(), 8);
+        QCOMPARE(samples.sizeSample(2), 3);
+        QCOMPARE(QByteArray(samples.getSample(1)), QByteArray("12"));
+        QCOMPARE(samples.getElem(2, 1), '4');
+        QCOMPARE(static_cast<unsigned char>(samples.getElem(2, 3)), 255);
+        QCOMPARE(samples.sizeSample(4), -1);
+        for (int i = 1; i < samples.numOfSamples(); ++i)
+            delete[] samples.getSample(i);
+    }
+
+    void nodesFallBackToTheLongestAvailableContext() {
+        std::array<double, 4> rootProb{.1, .3, .4, .2};
+        std::array<double, 4> childProb{.1, .2, .6, .1};
+        std::array<double, 4> grandchildProb{.1, .7, .1, .1};
+        PstNode root("", rootProb.data(), rootProb.size());
+        QCOMPARE(root.subTreeHeight(), 0);
+        root.insert(2, childProb.data());
+        auto *child = root.get(char(2));
+        QVERIFY(child);
+        child->insert(1, grandchildProb.data());
+        auto *grandchild = child->get(char(1));
+        QVERIFY(grandchild);
+        QCOMPARE(root.getAlphabetSize(), 4);
+        QCOMPARE(root.subTreeHeight(), 2);
+        QCOMPARE(root.get(std::string(1, 2)), child);
+        QCOMPARE(root.get(std::string(1, 3)), &root);
+
+        PstArithPredictor predictor(&root);
+        std::array<double, 4> probabilities{};
+        QCOMPARE(predictor.alphabetSize(), 4);
+        QCOMPARE(predictor.predict(probabilities.data()), &root);
+        QCOMPARE(probabilities[2], .4);
+        predictor.increment(1);
+        predictor.increment(2);
+        QCOMPARE(predictor.predict(probabilities.data()), grandchild);
+        QCOMPARE(probabilities[1], .7);
+        predictor.increment(3);
+        QCOMPARE(predictor.predict(probabilities.data()), &root);
+    }
+
+    void alternatingSampleHasConditionalProbabilitiesAndNaturalLogScore() {
+        char training[] = "12121212";
+        char empty[] = "";
+        char afterOne[] = "1";
+        char sequence[] = "1212";
+        PstPredictor predictor;
+        predictor.init(64, .01, 0, 0, 1.05, 1, .2);
+        predictor.learn(training);
+        QVERIFY(predictor.root);
+        QCOMPARE(predictor.root->subTreeHeight(), 1);
+        QCOMPARE(predictor.predict('1', empty), .5);
+        QCOMPARE(predictor.predict('2', afterOne), 1.);
+        QCOMPARE(predictor.logEval(empty), 0.);
+        QVERIFY(std::abs(predictor.logEval(sequence) - std::log(2.)) < 1e-12);
+        char unseen[] = "3";
+        QCOMPARE(predictor.logEval(unseen), 100.);
+
+        predictor.retrainForSeq(afterOne);
+        QVERIFY(std::abs(predictor.predict('1', empty) - .6) < 1e-12);
+        QVERIFY(std::abs(predictor.predict('2', empty) - (.5 - .1 / 63)) < 1e-12);
+        QVERIFY(predictor.logEval(sequence) < std::log(2.));
+    }
+
+    void samplesOverloadExportsGraphWithTcpFlags() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        char training[] = "12121212";
+        Samples samples;
+        samples.add(training);
+        PstPredictor predictor;
+        predictor.init(64, .01, 0, 0, 1.05, 1, .2);
+        predictor.setName("fixture");
+        predictor.learn(&samples);
+        QCOMPARE(readFile("fixture.dot"), QByteArray(
+            "digraph g {\n"
+            "node1[label =\"[-]\"];\n"
+            "node2[label =\"[1]\nack:0 syn:1 fin:0 psh:0 urg:0 rst:0\\n\"];\n"
+            "node1->node2 [label = \"0.5\"];\n"
+            "node3[label =\"[2]\nack:1 syn:0 fin:0 psh:0 urg:0 rst:0\\n\"];\n"
+            "node1->node3 [label = \"0.5\"];\n"
+            "}"));
+    }
+
+    void invalidSmoothingReturnsNoModel() {
+        char training[] = "1212";
+        Samples samples;
+        samples.add(training);
+        PstBuilder builder(64);
+        QVERIFY(builder.build(&samples, .01, 0, .02, 1.05, 1) == nullptr);
+    }
+};
+
+QTEST_GUILESS_MAIN(PstTest)
+#include "test_pst.moc"

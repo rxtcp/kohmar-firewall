@@ -6,6 +6,8 @@
 
 #include "selforganizedmap.h"
 
+#include <limits>
+
 SelfOrganizedMap::SelfOrganizedMap(int n, int m, int _dimension, int _Iters,
                                    double _R, double _G, double _lambda,
                                    double _eta, QObject *parent)
@@ -20,7 +22,7 @@ SelfOrganizedMap::SelfOrganizedMap(int n, int m, int _dimension, int _Iters,
   M = m;
 
   for (int i = 0; i < N * M; i++)
-    network.append(new Neuron(dimension));
+    network.append(new Neuron(dimension, this));
 }
 
 void SelfOrganizedMap::learn(QList<SampleSom *> *_samples) {
@@ -35,15 +37,16 @@ void SelfOrganizedMap::learn(QList<SampleSom *> *_samples) {
   rMin = 1;
   rMax = 3;
 
-  samples = _samples;
 
   for (int iter = 0; iter < Iters; iter++) {
-    for (int i = 0; i < samples->count(); i++) {
+    for (int i = 0; i < _samples->count(); i++) {
       // get Winner
-      winner = getWinnerFor(samples->at(i));
+      winner = getWinnerFor(_samples->at(i));
+      if (winner < 0)
+        continue;
       // modif neurons
       double d0 = distance(
-          samples->at(i),
+          _samples->at(i),
           network[winner]); // distance from the winning neuron to the image
       double d;
 
@@ -51,7 +54,7 @@ void SelfOrganizedMap::learn(QList<SampleSom *> *_samples) {
         if (distanceNeurons(
                 winner, n) /*distance((SampleSom*)network[winner], network[n])*/
             <= R) {
-          d = distance(samples->at(i),
+          d = distance(_samples->at(i),
                        network[n]); // distance from the current neuron inside
                                     // the circle to the image
 
@@ -60,12 +63,12 @@ void SelfOrganizedMap::learn(QList<SampleSom *> *_samples) {
           network[n]->setAnomaly(
               network[n]->getAnomaly() +
               eta * G *
-                  (samples->at(i)->getAnomaly() - network[n]->getAnomaly()));
+                  (_samples->at(i)->getAnomaly() - network[n]->getAnomaly()));
 
           for (int j = 0; j < dimension; j++) {
             network[n]->setKoeff(j, network[n]->getKoeff(j) +
                                         eta * G *
-                                            (samples->at(i)->getKoeff(j) -
+                                            (_samples->at(i)->getKoeff(j) -
                                              network[n]->getKoeff(j)));
 
             if (network[n]->getAnomaly() > 100)
@@ -76,21 +79,21 @@ void SelfOrganizedMap::learn(QList<SampleSom *> *_samples) {
       }
     }
     // modify coefficients
-    eta = etaMax * pow(etaMin / etaMax, iter / Iters);
-    R = rMax * pow(rMin / rMax, iter / Iters);
+    eta = etaMax * pow(etaMin / etaMax, static_cast<double>(iter) / Iters);
+    R = rMax * pow(rMin / rMax, static_cast<double>(iter) / Iters);
   }
 }
 
 int SelfOrganizedMap::getWinnerFor(SampleSom *sample) {
   double d;
   int winner = -1;
-  int min = -1;
+  double minimum = std::numeric_limits<double>::infinity();
 
   for (int i = 0; i < N * M; i++) {
     d = distance(sample, network[i]);
 
-    if (winner == -1 || min > d) {
-      min = d;
+    if (d < minimum) {
+      minimum = d;
       winner = i;
     }
   }
@@ -110,11 +113,11 @@ double SelfOrganizedMap::distance(SampleSom *x1, Neuron *x2) {
 }
 
 double SelfOrganizedMap::distanceNeurons(int a, int b) {
-  int x1 = a / N;
-  int x2 = b / N;
+  int x1 = a / M;
+  int x2 = b / M;
 
-  int y1 = a % N;
-  int y2 = b % N;
+  int y1 = a % M;
+  int y2 = b % M;
 
   double res = (x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1);
   return sqrt(res);

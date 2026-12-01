@@ -31,6 +31,9 @@ protected:
 public:
   PstNode *root;
   PstPredictor();
+  PstPredictor(const PstPredictor &) = delete;
+  PstPredictor &operator=(const PstPredictor &) = delete;
+  ~PstPredictor();
   void init(int _abSize, double _pMin, double _alpha, double _gamma, double _r,
             int _vmmOrder, double _retrainKoeff);
   void learn(char *trainingSequence);

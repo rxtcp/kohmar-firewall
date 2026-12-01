@@ -4,6 +4,7 @@
 #include "ADS/learning_flow_dialog.h"
 #include "ADS/learning_tcp_dialog.h"
 #include "ADS/rulesform.h"
+#include "ADS/mainwindow.h"
 #include "Common/dbmanager.h"
 #include "netlink_fixture.h"
 #include "receiver_files.h"
@@ -11,6 +12,8 @@
 
 #include <QtTest>
 #include <QAbstractButton>
+#include <QAction>
+#include <algorithm>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -393,7 +396,8 @@ private slots:
         Rule rule = exampleRule();
         rule.id_rule = 9;
         auto &link = fixture.manager();
-        link.sendRuleToKernel(&rule);
+        QVERIFY(link.sendRuleToKernel(&rule));
+        QCOMPARE(fixture.sent.last().wireLength, unsigned(NLMSG_HDRLEN + 9 * 4));
         auto command = fixture.sent.last();
         QCOMPARE(command.action, ADD_RULE_COMMAND);
         QCOMPARE(command.ruleId, 9);
@@ -409,9 +413,9 @@ private slots:
         QCOMPARE(fixture.sent.last().action, DELETE_RULE_COMMAND);
 
         fixture.acknowledgement = false;
-        QVERIFY(!link.sendCommand(Command{PAUSE_COMMAND, nullptr}));
+        QVERIFY(!link.sendCommand(Command{PAUSE_COMMAND}));
         fixture.acknowledgement = true;
-        QVERIFY(link.sendCommand(Command{START_COMMAND, nullptr}));
+        QVERIFY(link.sendCommand(Command{START_COMMAND}));
 
         fixture.dynamicRules = {{-2, 2, 0xc0000201, 53, 0xc6336402, -1, 2, _DROP}};
         QList<Rule *> rules;
@@ -425,6 +429,80 @@ private slots:
         QCOMPARE(loaded->port_src, 53);
         QCOMPARE(loaded->port_dest, -1);
         QCOMPARE(loaded->host_name_src, QString("-"));
+    }
+
+    void netlinkReturnsFailureWhenSendOrReplyFails() {
+        NetlinkFixture fixture;
+        fixture.failSend = true;
+        QVERIFY(!fixture.manager().sendCommand(Command{PAUSE_COMMAND}));
+        QVERIFY(fixture.sent.isEmpty());
+        fixture.failSend = false;
+        fixture.staleReply = true;
+        QVERIFY(!fixture.manager().sendCommand(Command{PAUSE_COMMAND}));
+        fixture.staleReply = false;
+        QVERIFY(fixture.manager().sendCommand(Command{START_COMMAND}));
+    }
+
+    void mainWindowLoadsPersistedRulesAndUsesTheSuppliedManager() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter("ADS"));
+        QVERIFY(copyDatabaseFixture());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        Rule persisted = exampleRule();
+        DbManager::addToDb(&persisted);
+        QVERIFY(persisted.id_rule > 0);
+        NetlinkFixture fixture;
+        PacksReceiver receiver;
+        MainWindow window(nullptr, &fixture.manager(), &receiver);
+        QVERIFY(!fixture.sent.isEmpty());
+        QCOMPARE(fixture.sent.first().action, GET_DYNAMIC_RULES_COMMAND);
+        QVERIFY(std::any_of(fixture.sent.cbegin(), fixture.sent.cend(), [&](const auto &command) {
+            return command.action == ADD_RULE_COMMAND && command.ruleId == persisted.id_rule;
+        }));
+        window.findChild<QAction *>("rules")->trigger();
+        auto *form = window.findChild<RulesForm *>();
+        QVERIFY(form);
+        auto *table = form->findChild<QTableWidget *>("tableWidget");
+        QVERIFY(!table->findItems(QString::number(persisted.id_rule), Qt::MatchExactly).isEmpty());
+
+        auto newRule = exampleRule();
+        newRule.port_dest = 8443;
+        answerRuleEditor([&](AddRuleForm &editor) { setRuleEditor(editor, newRule); });
+        form->findChild<QPushButton *>("pushButton")->click();
+        QCOMPARE(fixture.sent.last().action, ADD_RULE_COMMAND);
+        QCOMPARE(fixture.sent.last().destinationPort, 8443);
+    }
+
+    void markingTcpAnomalyAsFalseAlarmRetrainsItsPredictor() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter("ADS"));
+        auto settings = receiverSettings;
+        settings.replace("tcp_anomaly_limit=40", "tcp_anomaly_limit=10");
+        QVERIFY(writeReceiverFiles(settings));
+        PacksReceiver receiver;
+        PacksReceiverPacketFixture packet(receiver);
+        MainWindow window(nullptr, nullptr, &receiver);
+        auto *anomalies = window.findChild<QTableWidget *>("tableWidgetTCPDetAnom");
+        auto *falseAlarm = window.findChild<QPushButton *>("pushButtonFalseAlarm");
+        QVERIFY(anomalies);
+        QVERIFY(falseAlarm);
+
+        packet.tcp(80, true, true);
+        packet.tcp(80, true, true);
+        QTRY_COMPARE(anomalies->rowCount(), 1);
+        QCOMPARE(anomalies->item(0, 6)->text(), QString("33"));
+        QCOMPARE(anomalies->item(0, 7)->text(), QString("1"));
+        const double before = anomalies->item(0, 1)->text().toDouble();
+        anomalies->setCurrentCell(0, 1);
+        falseAlarm->click();
+        QCOMPARE(anomalies->rowCount(), 0);
+
+        // A separate connection uses the same HTTP predictor and packet states.
+        packet.tcp(8080, true, true);
+        packet.tcp(8080, true, true);
+        QTRY_COMPARE(anomalies->rowCount(), 1);
+        QCOMPARE(anomalies->item(0, 6)->text(), QString("33"));
+        QVERIFY(anomalies->item(0, 1)->text().toDouble() < before);
     }
 
     void rulesFormShowsWildcardsAndDeletesConfirmedDynamicRule() {
@@ -463,7 +541,7 @@ private slots:
         QCOMPARE(fixture.sent.first().ruleId, -13);
     }
 
-    void rulesFormPersistsAddEditAndDeleteAndSendsReplacementCommands() {
+    void rulesFormPersistsAddEditAndDeleteAndSendsMatchingCommands() {
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter("ADS"));
         QVERIFY(copyDatabaseFixture());
@@ -500,10 +578,9 @@ private slots:
         });
         form.findChild<QPushButton *>("pushButton_2")->click();
         QCOMPARE(table->item(0, 5)->text(), QString("8443"));
-        QCOMPARE(fixture.sent.size(), 3);
-        QCOMPARE(fixture.sent.at(1).action, DELETE_RULE_COMMAND);
-        QCOMPARE(fixture.sent.at(2).action, ADD_RULE_COMMAND);
-        QCOMPARE(fixture.sent.at(2).destinationPort, 8443);
+        QCOMPARE(fixture.sent.size(), 2);
+        QCOMPARE(fixture.sent.at(1).action, UPDATE_RULE_COMMAND);
+        QCOMPARE(fixture.sent.at(1).destinationPort, 8443);
         std::unique_ptr<QList<Rule *>> reloaded(DbManager::getRulesFromDb());
         QCOMPARE(reloaded->first()->id_rule, created->id_rule);
         QCOMPARE(reloaded->first()->port_dest, 8443);
@@ -514,7 +591,7 @@ private slots:
         form.findChild<QPushButton *>("pushButton_3")->click();
         QCOMPARE(table->rowCount(), 0);
         QVERIFY(users.isEmpty());
-        QCOMPARE(fixture.sent.size(), 4);
+        QCOMPARE(fixture.sent.size(), 3);
         QCOMPARE(fixture.sent.last().action, DELETE_RULE_COMMAND);
         reloaded.reset(DbManager::getRulesFromDb());
         for (const Rule *rule : *reloaded)
@@ -573,7 +650,7 @@ private slots:
         answerRuleEditor([&](AddRuleForm &editor) { setRuleEditor(editor, modified); });
         reloaded.findChild<QPushButton *>("pushButton_2")->click();
         QCOMPARE(rowText(*table, 0), expected(modified, stored->id_rule));
-        QCOMPARE(fixture.sent.size(), 3);
+        QCOMPARE(fixture.sent.size(), 2);
     }
 
     void rulesFormCancelledActionsLeaveTheVisibleRuleAndKernelUnchanged() {

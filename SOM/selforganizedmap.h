@@ -24,7 +24,6 @@ private:
   double lambda;
   double eta;
   QList<Neuron *> network;
-  QList<SampleSom *> *samples;
 
 public:
   explicit SelfOrganizedMap(int n, int m, int _dimension, int _Iters = 100,

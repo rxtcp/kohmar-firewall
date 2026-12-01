@@ -21,27 +21,26 @@ protected:
   // int UNSIGNED_BYTE_MASK = 0xFF;
 
   int alphabetSize;
-  bool *seenAlphabet;
   int strHits;
-  int *strCharHits;
-  int *charStrHits;
-  int *charStrHitsPerSample;
+  std::vector<int> strCharHits;
+  std::vector<int> charStrHits;
+  std::vector<int> charStrHitsPerSample;
 
   Samples *samples;
 
   std::vector<std::string> queryStrs;
-  std::vector<double *> suffStrNextSymProb;
+  std::vector<std::vector<double>> suffStrNextSymProb;
   PstNode *pstRoot;
 
-  PstNode *createPstRoot(double *nextSymProb);
+  PstNode *createPstRoot(const double *nextSymProb);
   void init(double pMin, double nextSymProbMin);
-  void updateQueryStrs(std::string &str, double *nextSymProb, double pMin);
-  void addToTree(std::string &str, double *strNSymProb, double nextSymProbMin);
+  void updateQueryStrs(std::string &str, const std::vector<double> &nextSymProb, double pMin);
+  void addToTree(std::string &str, std::vector<double> strNSymProb, double nextSymProbMin);
   void initHitCounts(std::string &str);
-  bool isConditionB(double *StrNSymProb, double *suffStrNSymProb, double alpha,
+  bool isConditionB(const double *StrNSymProb, const double *suffStrNSymProb, double alpha,
                     double nextSymProbMin, double addedValThreshold);
-  double *smooth(double *prob, double nsMinP);
-  double *computeNextSymProb();
+  void smooth(std::vector<double> &prob, double nsMinP);
+  std::vector<double> computeNextSymProb();
 
 public:
   PstBuilder();

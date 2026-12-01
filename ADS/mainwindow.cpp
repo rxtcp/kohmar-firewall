@@ -6,6 +6,13 @@
 
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
+
+#include <QFileInfo>
+#include <QSaveFile>
+#include <QStatusBar>
+#include <QTextStream>
+#include <algorithm>
+#include <limits>
 //
 
 MainWindow::MainWindow(QWidget *parent, NetLinkManager *mng,
@@ -66,7 +73,7 @@ MainWindow::MainWindow(QWidget *parent, NetLinkManager *mng,
   sem_dynamic_rules = new UnixSemaphore();
   sem_settings_tcp = new UnixSemaphore();
 
-  nlManager = NULL; // mng; /todo check!
+  nlManager = mng;
   packs_receiver = _packs_receiver;
   run_pause = true;
 
@@ -96,7 +103,9 @@ MainWindow::MainWindow(QWidget *parent, NetLinkManager *mng,
   flow_anomaly_frame->move(5, 22);
 
   // RULES
-  user_rules = new QList<Rule *>();
+  user_rules = QFileInfo::exists("../Common/db_firewall.sqlite")
+                   ? DbManager::getRulesFromDb()
+                   : new QList<Rule *>();
   ads_rules = new QList<Rule *>();
 
   connect(ui->menu_2->actions()[0], SIGNAL(triggered()), this,
@@ -113,25 +122,28 @@ MainWindow::MainWindow(QWidget *parent, NetLinkManager *mng,
 
   qDebug() << "main: nl maenagr";
 
-  if (nlManager != NULL) {
-    nlManager->getDynamicRulesFromKernel(ads_rules);
-    user_rules = DbManager::getRulesFromDb();
+  if (nlManager && nlManager->getDynamicRulesFromKernel(ads_rules))
     loadRulesToKernel();
-  }
 
   id_rule_dynamic = -1;
+  for (const auto *rule : *ads_rules) {
+    if (rule->id_rule > std::numeric_limits<int>::min())
+      id_rule_dynamic = std::min(id_rule_dynamic, rule->id_rule - 1);
+  }
+
+  first_generated_rule_id = id_rule_dynamic;
 
   qDebug() << "main: start readers";
 
   // READERS
   tcp_anomaly_reader = new AnomalyReaderTcp(
-      0, ui->tableWidgetTCPDetAnom, ui->tableWidgetGenRules, packs_receiver,
+      this, ui->tableWidgetTCPDetAnom, ui->tableWidgetGenRules, packs_receiver,
       tcp_anomaly_frame, ads_rules, nlManager, &tcp_anomaly_limit,
       sem_dynamic_rules, &tcp_gen_rules, sem_settings_tcp, &tcp_drop_ports,
       &id_rule_dynamic);
 
   flow_anomaly_reader = new AnomalyReaderFlow(
-      0, ui->tableWidgetSOM, ui->tableWidgetFlowDetAnom,
+      this, ui->tableWidgetSOM, ui->tableWidgetFlowDetAnom,
       ui->tableWidgetGroupRules, packs_receiver, flow_anomaly_frame, ads_rules,
       nlManager, &flow_anomaly_limit, sem_dynamic_rules, &flow_gen_rules,
       sem_settings_tcp, &flow_drop_ports, &id_rule_dynamic);
@@ -141,20 +153,30 @@ MainWindow::MainWindow(QWidget *parent, NetLinkManager *mng,
 }
 
 MainWindow::~MainWindow() {
+  tcp_anomaly_reader->stop();
+  flow_anomaly_reader->stop();
+  packs_receiver->stop();
+
+  if (nlManager) {
+    for (const auto *rule : *ads_rules) {
+      if (rule->id_rule <= first_generated_rule_id && rule->id_rule > id_rule_dynamic)
+        nlManager->deleteRuleFromKernel(rule);
+    }
+  }
+  qDeleteAll(*user_rules);
+  qDeleteAll(*ads_rules);
+  delete user_rules;
+  delete ads_rules;
+  delete sem_dynamic_rules;
+  delete sem_settings_tcp;
   delete ui;
-
-  struct Rule *r = new Rule;
-  foreach (r, *ads_rules) { nlManager->deleteRuleFromKernel(r); }
-
-  nlManager->closeNetlinkSocket();
-  tcp_anomaly_reader->terminate();
-  packs_receiver->terminate();
 }
 
 void MainWindow::showRulesForm() {
   RulesForm *form =
-      new RulesForm(0, user_rules, ads_rules, nlManager, sem_dynamic_rules);
-  form->setWindowFlags(((form->windowFlags() | Qt::CustomizeWindowHint) &
+      new RulesForm(this, user_rules, ads_rules, nlManager, sem_dynamic_rules);
+  form->setAttribute(Qt::WA_DeleteOnClose);
+  form->setWindowFlags(((form->windowFlags() | Qt::Window | Qt::CustomizeWindowHint) &
                         ~Qt::WindowMaximizeButtonHint));
   form->setFixedSize(form->size());
   form->show();
@@ -163,8 +185,13 @@ void MainWindow::showRulesForm() {
 void MainWindow::on_MainWindow_destroyed() {}
 
 void MainWindow::loadRulesToKernel() {
-  Rule *r = new Rule;
-  foreach (r, *user_rules) { nlManager->sendRuleToKernel(r); }
+  bool savedRulesLoaded = true;
+  for (const auto *rule : *user_rules) {
+    if (!nlManager->sendRuleToKernel(rule) && !nlManager->updateRuleInKernel(rule))
+      savedRulesLoaded = false;
+  }
+  if (!savedRulesLoaded)
+    statusBar()->showMessage(tr("The kernel did not accept some saved rules."));
 }
 
 void MainWindow::learnTcp() {
@@ -200,37 +227,27 @@ void MainWindow::showSettings() {
     flow_anomaly_frame->setLimit(flow_anomaly_limit);
     packs_receiver->setFlowPacksMaxCount(flow_packs_max_count);
 
-    FILE *file = fopen("ads.settings", "w");
-
-    if (file) {
-      char str1[10];
-      char str2[10];
-
-      if (tcp_gen_rules)
-        strcpy(str1, "true");
-      else
-        strcpy(str1, "false");
-
-      if (flow_gen_rules)
-        strcpy(str2, "true");
-      else
-        strcpy(str2, "false");
-
-      fprintf(file, "tcp_anomaly_depth=%d\n", tcp_depth);
-      fprintf(file, "tcp_anomaly_limit=%d\n", tcp_anomaly_limit);
-      fprintf(file, "tcp_generate_rules=%s\n", str1);
-      fprintf(file, "tcp_drop_ports=%d\n", tcp_drop_ports);
-      fprintf(file, "flow_packs_max_count=%d\n", flow_packs_max_count);
-      fprintf(file, "flow_min_count_packs_in_conn=%d\n",
-              flow_min_count_packs_in_conn);
-      fprintf(file, "flow_anomaly_limit=%d\n", flow_anomaly_limit);
-      fprintf(file, "flow_generate_rules=%s\n", str2);
+    QSaveFile file("ads.settings");
+    if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+      QTextStream out(&file);
+      out << "tcp_anomaly_depth=" << tcp_depth << '\n'
+          << "tcp_anomaly_limit=" << tcp_anomaly_limit << '\n'
+          << "tcp_generate_rules=" << (tcp_gen_rules ? "true" : "false") << '\n'
+          << "tcp_drop_ports=" << tcp_drop_ports << '\n'
+          << "flow_packs_max_count=" << flow_packs_max_count << '\n'
+          << "flow_min_count_packs_in_conn=" << flow_min_count_packs_in_conn << '\n'
+          << "flow_anomaly_limit=" << flow_anomaly_limit << '\n'
+          << "flow_generate_rules=" << (flow_gen_rules ? "true" : "false") << '\n';
+      out.flush();
+      if (out.status() == QTextStream::Ok && file.commit())
+        return;
     }
+    qWarning() << "Could not save ADS settings:" << file.errorString();
   }
 }
 
 void MainWindow::run_pause_firewall() {
-  struct Command com;
+  Command com{};
 
   if (run_pause == false) {
     run_pause = true;
@@ -244,8 +261,8 @@ void MainWindow::run_pause_firewall() {
     com.action = PAUSE_COMMAND;
   }
 
-  com.rule = NULL;
-  nlManager->sendCommand(com);
+  if (nlManager)
+    nlManager->sendCommand(com);
 }
 
 void MainWindow::showAbout() {
@@ -260,8 +277,7 @@ void MainWindow::showAbout() {
 void MainWindow::on_pushButtonFalseAlarm_clicked() {
   int cur_row = ui->tableWidgetTCPDetAnom->currentRow();
   if (cur_row >= 0) {
-    char *states =
-        ui->tableWidgetTCPDetAnom->item(cur_row, 6)->text().toUtf8().data();
+    const auto states = ui->tableWidgetTCPDetAnom->item(cur_row, 6)->text().toLatin1();
     int predictor = ui->tableWidgetTCPDetAnom->item(cur_row, 7)->text().toInt();
     packs_receiver->retrainPredictor(states, predictor);
     ui->tableWidgetTCPDetAnom->removeRow(cur_row);
@@ -274,6 +290,8 @@ void MainWindow::on_pushButtonFalseAlarmFlow_clicked() {
     int numAnomaly =
         ui->tableWidgetFlowDetAnom->item(cur_row, 2)->text().toInt();
     SampleSom *smp = flow_anomaly_reader->getSample(numAnomaly);
+    if (!smp)
+      return;
     // packs_receiver->retrainSom(flow_anomaly_reader->getSample(numAnomaly));
     FILE *file = fopen("flow.samples", "a");
 

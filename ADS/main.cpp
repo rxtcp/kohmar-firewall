@@ -19,7 +19,6 @@
 
 bool checkModLoaded();
 
-NetLinkManager *nl_mngr = NULL;
 
 int main(int argc, char *argv[]) {
   // pthread_t thread1;
@@ -59,20 +58,20 @@ int main(int argc, char *argv[]) {
   */
 
   qDebug() << "starting pack rcv";
-  PacksReceiver *packs_receiver = new PacksReceiver();
-  packs_receiver->start();
+  PacksReceiver packs_receiver;
+  packs_receiver.start();
 
   qDebug() << "starting netlink man";
 
-  nl_mngr = new NetLinkManager(NETLINK_USERSOCK);
+  NetLinkManager nl_mngr(NETLINK_USERSOCK);
 
   qDebug() << "start ui";
 
-  MainWindow *w = new MainWindow(0, nl_mngr, packs_receiver);
-  w->setWindowFlags(((w->windowFlags() | Qt::CustomizeWindowHint) &
+  MainWindow w(nullptr, &nl_mngr, &packs_receiver);
+  w.setWindowFlags(((w.windowFlags() | Qt::CustomizeWindowHint) &
                      ~Qt::WindowMaximizeButtonHint));
   // w->setFixedSize(w->size());
-  w->show();
+  w.show();
 
   return a.exec();
 }

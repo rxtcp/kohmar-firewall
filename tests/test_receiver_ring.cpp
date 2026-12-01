@@ -3,7 +3,6 @@
 
 #include <QApplication>
 #include <QElapsedTimer>
-#include <QSemaphore>
 #include <QUdpSocket>
 
 #include <array>
@@ -18,25 +17,28 @@ constexpr int frameSize = 2048;
 constexpr char ringDevice[] = "/dev/ads_sniff_mmap";
 constexpr char ringFile[] = "ring.fixture";
 
-enum class Device { File, Missing, ReadOnly, Kernel };
+enum class Device { File, Missing, ReadOnly, Kernel, Idle };
 enum class Mapping { Pending, OpenFailed, MapFailed, Ready };
 
 Device device = Device::File;
 std::atomic<Mapping> mapping{Mapping::Pending};
-QSemaphore consumerWaiting;
 int ringDescriptor = -1;
 
 class ReceiverTest {
 public:
     int run() {
         TemporaryWorkingDirectory directory;
-        QByteArray settings = receiverSettings;
-        settings.replace("flow_packs_max_count=20", "flow_packs_max_count=2");
-        if (!directory.enter() || !writeReceiverFiles(settings)
+        if (!directory.enter() || !writeReceiverFiles(receiverSettings)
             || !writeFile("readerd.conf", "max_buffer_memory=8192\n"
                                          "sniffer_memory_map_size=8192\n"
                                          "buffer_delay=5\nlogging=off\n"))
             return fail("could not create receiver files");
+        if (device == Device::Idle &&
+            (!writeFile(ringFile, QByteArray(ringSize, '\0')) ||
+             !writeFile("readerd.conf", "max_buffer_memory=8192\n"
+                                       "sniffer_memory_map_size=8192\n"
+                                       "buffer_delay=60000\nlogging=off\n")))
+            return fail("could not create idle ring");
         if ((device == Device::File || device == Device::ReadOnly) && !writeRing())
             return fail("could not create ring file");
 
@@ -44,20 +46,24 @@ public:
             return fail("could not clear previously captured frames");
 
         std::srand(1729);
-        // The receiver's workers have process lifetime. This test runs in its own process.
-        auto *receiver = new PacksReceiver();
-        receiver->start();
-        receiver->wait();
+        PacksReceiver receiver;
+        receiver.setFlowPacksMaxCount(2);
+        receiver.start();
+        receiver.wait();
         if (!waitFor([&] { return mapping.load() != Mapping::Pending; }))
             return fail("the receiver did not try to map the device");
 
         if (device == Device::Missing)
-            return checkUnavailable(*receiver, Mapping::OpenFailed);
+            return checkUnavailable(receiver, Mapping::OpenFailed);
         if (device == Device::ReadOnly)
-            return checkUnavailable(*receiver, Mapping::MapFailed);
+            return checkUnavailable(receiver, Mapping::MapFailed);
         if (mapping.load() != Mapping::Ready)
             return fail("ring mapping failed");
-        return device == Device::Kernel ? checkLoopback(*receiver) : checkPackets(*receiver);
+        if (device == Device::Idle) {
+            receiver.stop();
+            return checkUnavailable(receiver, Mapping::Ready);
+        }
+        return device == Device::Kernel ? checkLoopback(receiver) : checkPackets(receiver);
     }
 
 private:
@@ -132,14 +138,15 @@ private:
         // The training fixture alternates '1' and '2'; gamma is 0.0001 over 256 symbols.
         const double firstScore = -std::log(0.4873);
         const std::array<double, 2> expected{firstScore, firstScore - std::log(0.9745)};
-        for (const double score : expected) {
+        const std::array<QByteArray, 2> sequences{"1", "12"};
+        for (size_t i = 0; i < expected.size(); ++i) {
             AnomalyNodeTCP tcp{};
             if (!waitFor([&] { return receiver.getTcpAnomalyFromQueue(&tcp); }))
                 return fail("missing TCP anomaly from mapped frame");
-            std::unique_ptr<char[]> states(tcp.states);
             if (tcp.src_ip != inet_addr("10.0.0.8") || tcp.dest_ip != inet_addr("192.168.64.3")
                 || tcp.src_port != 80 || tcp.dest_port != 51000
-                || std::abs(tcp.anomaly - score) > 1e-10 || QByteArray(states.get()) != "")
+                || std::abs(tcp.anomaly - expected[i]) > 1e-10 || tcp.states != sequences[i]
+                || tcp.predictor != 1)
                 return fail("unexpected TCP tuple, state string or score");
         }
 
@@ -161,6 +168,47 @@ private:
         AnomalyNodeTCP extraTcp{};
         if (receiver.getTcpAnomalyFromQueue(&extraTcp) || receiver.getFlowAnomalyFromQueue(&flow))
             return fail("a consumed frame was delivered twice");
+        return checkLatePacket(receiver);
+    }
+
+    static int checkLatePacket(PacksReceiver &receiver) {
+        QFile producer(ringFile);
+        if (!producer.open(QIODevice::ReadWrite))
+            return fail("could not open the ring as a producer");
+        auto *ring = producer.map(0, ringSize);
+        if (!ring)
+            return fail("could not map the producer ring");
+
+        // Publish a valid IPv4 packet with an option word after the queue drains.
+        iphdr ip{};
+        ip.version = 4;
+        ip.ihl = 6;
+        ip.protocol = IPPROTO_TCP;
+        ip.tot_len = htons(24 + sizeof(tcphdr));
+        ip.saddr = inet_addr("10.0.0.8");
+        ip.daddr = inet_addr("192.168.64.3");
+        tcphdr tcp{};
+        tcp.source = htons(22);
+        tcp.dest = htons(51001);
+        tcp.doff = 5;
+        tcp.syn = 1;
+
+        auto *frame = reinterpret_cast<NewPacketHeader *>(ring + frameSize);
+        auto *payload = reinterpret_cast<char *>(frame + 1);
+        std::memcpy(payload, &ip, sizeof(ip));
+        std::memset(payload + sizeof(ip), 0, 4);
+        std::memcpy(payload + 24, &tcp, sizeof(tcp));
+        frame->size = ntohs(ip.tot_len);
+        __atomic_store_n(&frame->flagReady, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(reinterpret_cast<int *>(ring), 1, __ATOMIC_RELEASE);
+        producer.unmap(ring);
+
+        AnomalyNodeTCP next{};
+        if (!waitFor([&] { return receiver.getTcpAnomalyFromQueue(&next); }))
+            return fail("the consumer did not wake for a packet published after idle");
+        if (next.src_port != 22 || next.dest_port != 51001 || next.predictor != 4 ||
+            next.states != "1")
+            return fail("IPv4 options changed the TCP tuple or state");
         return 0;
     }
 
@@ -204,15 +252,9 @@ private:
 extern "C" {
 int __real_open(const char *, int, ...);
 void *__real_mmap(void *, size_t, int, int, int, off_t);
-int __real_pthread_cond_wait(pthread_cond_t *, pthread_mutex_t *);
 
 int __wrap_open(const char *path, int flags, ...) {
     if (std::strcmp(path, ringDevice) == 0) {
-        // The writer must start after the consumer has entered its wait.
-        if (!consumerWaiting.tryAcquire(1, 1500)) {
-            errno = ETIMEDOUT;
-            return -1;
-        }
         if (device == Device::Missing) {
             mapping.store(Mapping::OpenFailed);
             errno = ENOENT;
@@ -241,10 +283,7 @@ void *__wrap_mmap(void *address, size_t length, int protection, int flags, int f
     return result;
 }
 
-int __wrap_pthread_cond_wait(pthread_cond_t *condition, pthread_mutex_t *mutex) {
-    consumerWaiting.release();
-    return __real_pthread_cond_wait(condition, mutex);
-}
+
 }
 
 int main(int argc, char **argv) {
@@ -258,8 +297,10 @@ int main(int argc, char **argv) {
         device = Device::Missing;
     else if (mode == "read-only")
         device = Device::ReadOnly;
+    else if (mode == "stop-idle")
+        device = Device::Idle;
     else if (mode != "fixture")
         return 2;
 
-    std::exit(ReceiverTest().run());
+    return ReceiverTest().run();
 }

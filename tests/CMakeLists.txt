@@ -30,12 +30,11 @@ add_characterization_test(test_readers test_readers.cpp netlink_fixture.cpp)
 target_link_libraries(test_readers PRIVATE ads_components)
 foreach(target IN ITEMS test_ads test_readers)
     target_link_options(${target} PRIVATE
-        -Wl,--wrap=socket,--wrap=bind,--wrap=sendmsg,--wrap=recvmsg,--wrap=close)
+        -Wl,--wrap=socket,--wrap=bind,--wrap=sendmsg,--wrap=recvmsg,--wrap=close,--wrap=setsockopt)
 endforeach()
 target_link_options(test_readers PRIVATE
     -Wl,--wrap=_ZN13PacksReceiver22getTcpAnomalyFromQueueEP14AnomalyNodeTCP
     -Wl,--wrap=_ZN13PacksReceiver23getFlowAnomalyFromQueueEP15AnomalyNodeFlow
-    -Wl,--wrap=_ZN7QThread6msleepEm
     -Wl,--wrap=_ZN9QDateTime15currentDateTimeEv)
 
 add_library(som_window OBJECT
@@ -64,7 +63,7 @@ target_include_directories(test_ads_startup PRIVATE "${REPOSITORY}")
 target_compile_definitions(test_ads_startup PRIVATE
     KOHMAR_ADS_STARTUP KOHMAR_STARTUP_GRID="tableWidgetSOM")
 target_link_options(test_ads_startup PRIVATE
-    -Wl,--wrap=_ZN7QThread5startENS_8PriorityE,--wrap=socket,--wrap=bind)
+    -Wl,--wrap=socket)
 
 add_executable(pst_demo ../PST/main.cpp)
 target_link_libraries(pst_demo PRIVATE ads_common)
@@ -91,8 +90,8 @@ set_tests_properties(test_drvctl PROPERTIES TIMEOUT 20)
 add_executable(receiver_ring_test test_receiver_ring.cpp)
 target_include_directories(receiver_ring_test PRIVATE "${REPOSITORY}")
 target_link_libraries(receiver_ring_test PRIVATE ads_common)
-target_link_options(receiver_ring_test PRIVATE -Wl,--wrap=open,--wrap=mmap,--wrap=pthread_cond_wait)
-foreach(mode IN ITEMS fixture missing read-only)
+target_link_options(receiver_ring_test PRIVATE -Wl,--wrap=open,--wrap=mmap)
+foreach(mode IN ITEMS fixture missing read-only stop-idle)
     add_test(NAME test_receiver_ring_${mode} COMMAND receiver_ring_test "${mode}")
     set_tests_properties(test_receiver_ring_${mode} PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"

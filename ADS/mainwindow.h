@@ -86,6 +86,7 @@ private:
   bool flow_gen_rules;
 
   int id_rule_dynamic;
+  int first_generated_rule_id;
 };
 
 #endif // MAINWINDOW_H

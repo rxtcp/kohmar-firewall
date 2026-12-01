@@ -6,6 +6,7 @@
 
 #include "pst_predictor.h"
 #include <QDebug>
+#include <limits>
 
 PstPredictor::PstPredictor() {
   root = NULL;
@@ -23,83 +24,75 @@ void PstPredictor::init(int _abSize, double _pMin, double _alpha, double _gamma,
   this->retrainKoeff = _retrainKoeff;
 }
 
+PstPredictor::~PstPredictor() { delete root; }
+
 void PstPredictor::learn(char *trainingSequence) {
-  PstBuilder *builder = new PstBuilder(abSize);
-  Samples *samples = new Samples();
-  samples->add(trainingSequence);
-  root = builder->build(samples, pMin, alpha, gamma, r, vmmOrder);
+  Samples samples;
+  samples.add(trainingSequence);
+  PstBuilder builder(abSize);
+  auto *trained = builder.build(&samples, pMin, alpha, gamma, r, vmmOrder);
+  delete root;
+  root = trained;
 }
 
-void PstPredictor::learn(Samples *smps) {
-  PstBuilder *builder = new PstBuilder(abSize);
-  root = builder->build(smps, pMin, alpha, gamma, r, vmmOrder);
+void PstPredictor::learn(Samples *samples) {
+  PstBuilder builder(abSize);
+  auto *trained = builder.build(samples, pMin, alpha, gamma, r, vmmOrder);
+  delete root;
+  root = trained;
+  if (!root)
+    return;
 
-  QString s = root->printMe();
-  FILE *f = fopen((this->fname + ".dot").toLocal8Bit(), "w");
-  fwrite(s.toLocal8Bit(), s.size(), 1, f);
-  fclose(f);
+  const QByteArray dot = root->printMe().toLocal8Bit();
+  if (FILE *file = fopen((fname + ".dot").toLocal8Bit(), "w")) {
+    fwrite(dot.constData(), 1, dot.size(), file);
+    fclose(file);
+  }
 }
 
 double PstPredictor::logEval(char *seq) {
-  double *pArr = new double[abSize];
-  double eval = 0.0;
-  int seqLength = strlen(seq);
+  if (!root)
+    return std::numeric_limits<double>::quiet_NaN();
 
-  PstArithPredictor *pstPredictor = new PstArithPredictor(root);
-
-  for (int i = 0, sym = -1; i < seqLength; i++) {
-    sym = (int)seq[i];
-    pstPredictor->predict(pArr);
-    eval += log(pArr[sym]);
-    pstPredictor->increment(sym);
+  std::vector<double> probabilities(abSize);
+  PstArithPredictor predictor(root);
+  double eval = 0.;
+  for (const char *next = seq; *next; ++next) {
+    const auto symbol = static_cast<unsigned char>(*next);
+    if (symbol >= abSize)
+      return MAX_VAL;
+    predictor.predict(probabilities.data());
+    eval -= log(probabilities[symbol]);
+    predictor.increment(symbol);
   }
-
-  delete pstPredictor;
-
-  // eval *= NEGTIVE_INVERSE_LOG_2;
-  eval *= -1.0;
-
-  if (eval > MAX_VAL)
-    eval = MAX_VAL;
-
-  delete[] pArr;
-
-  return eval;
+  return eval > MAX_VAL ? MAX_VAL : eval;
 }
 
 double PstPredictor::predict(char c, char *seq) {
-  double *pArr = new double[abSize];
-  int seqLength = strlen(seq);
+  const auto symbol = static_cast<unsigned char>(c);
+  if (!root || symbol >= abSize)
+    return 0.;
 
-  PstArithPredictor *pstPredictor = new PstArithPredictor(root);
-
-  for (int i = 0, sym = -1; i < seqLength; i++) {
-    sym = (int)seq[i];
-    pstPredictor->predict(pArr);
-    pstPredictor->increment(sym);
-    // pstPredictor->predict(pArr);
-  }
-
-  pstPredictor->predict(pArr);
-  return pArr[(int)c];
+  std::vector<double> probabilities(abSize);
+  PstArithPredictor predictor(root);
+  for (const char *next = seq; *next; ++next)
+    predictor.increment(static_cast<unsigned char>(*next));
+  predictor.predict(probabilities.data());
+  return probabilities[symbol];
 }
 
 void PstPredictor::retrainForSeq(char *seq) {
-  double *pArr = new double[abSize];
-  double addKoeff;
-  int seqLength = strlen(seq);
-  PstNode *node;
+  if (!root)
+    return;
 
-  PstArithPredictor *pstPredictor = new PstArithPredictor(root);
-
-  for (int i = 0, sym = -1; i < seqLength; i++) {
-    sym = (int)seq[i];
-    node = pstPredictor->predict(pArr);
-
-    addKoeff = pArr[sym] * retrainKoeff;
-
-    node->retrainProbs(addKoeff, sym);
-
-    pstPredictor->increment(sym);
+  std::vector<double> probabilities(abSize);
+  PstArithPredictor predictor(root);
+  for (const char *next = seq; *next; ++next) {
+    const auto symbol = static_cast<unsigned char>(*next);
+    if (symbol >= abSize)
+      return;
+    PstNode *node = predictor.predict(probabilities.data());
+    node->retrainProbs(probabilities[symbol] * retrainKoeff, symbol);
+    predictor.increment(symbol);
   }
 }

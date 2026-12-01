@@ -36,7 +36,11 @@
 #include <sys/mman.h>
 #include <time.h>
 
+#include <array>
+#include <atomic>
+#include <condition_variable>
 #include <iostream>
+#include <mutex>
 #include <queue>
 #include <sstream>
 #include <vector>
@@ -70,20 +74,6 @@
 
 using namespace std;
 
-// forward declaration
-struct DataSaved;
-
-// this data struct we are getting from kernel module
-struct DataFromKernel {
-  char buffer[2000]; // for one mtu packet
-  short length;
-};
-
-struct DataSaved {
-  char *buffer;
-  int length;
-};
-
 struct NewPacketHeader {
   int flagReady;
   int size;
@@ -92,22 +82,23 @@ struct NewPacketHeader {
 class PacksReceiver : public StdThread {
 public:
   explicit PacksReceiver();
-  void run();
+  ~PacksReceiver() override;
+  void run() override;
+  void stop();
 
-  void setIsLearnTcp(bool _isLearn, int _learnedProto);
+  void setIsLearnTcp(bool enabled, int protocol);
   bool getIsLearnTcp();
-  void setIsLearnFlow(bool _isLearn);
+  void setIsLearnFlow(bool enabled);
   bool getIsLearnFlow();
 
-  bool getTcpAnomalyFromQueue(AnomalyNodeTCP *to_save);
-  bool getFlowAnomalyFromQueue(AnomalyNodeFlow *to_save);
-  bool packCanLearned(unsigned int port_dest, unsigned int port_src);
+  bool getTcpAnomalyFromQueue(AnomalyNodeTCP *result);
+  bool getFlowAnomalyFromQueue(AnomalyNodeFlow *result);
+  bool packCanLearned(unsigned int portDest, unsigned int portSrc);
   QList<SampleSom *> getFlowLearningSamplesFromQueue();
-  QList<char *> getLerningStrings(int learned_proto, int *len_to_save);
+  QList<QByteArray> getLearningStrings(int protocol, int *maxLength);
   void clearFlowLearningSamples();
   void clearLearningStrings();
 
-  // settings
   int getTcpDepth();
   int getTcpAnomalyLimit();
   int getTcpDropPorts();
@@ -117,174 +108,105 @@ public:
   int getFlowMinCountPacksInConn();
   int getFlowAnomalyLimit();
   bool getFlowGenerateRules();
-  void setFlowPacksMaxCount(int _max);
+  void setFlowPacksMaxCount(int max);
+  void setCurFlowAnomaly(double anomaly);
 
-  void setCurFlowAnomaly(double _anomaly);
-
-  void retrainPredictor(char *seq, int predictor);
-
-signals:
-
-public slots:
+  void retrainPredictor(const QByteArray &sequence, int predictor);
+  SelfOrganizedMap *getSOM() { return som.get(); }
 
 private:
   friend class PacksReceiverPacketFixture;
 
+  struct Connection {
+    unsigned int ipSrc;
+    unsigned int ipDest;
+    unsigned int portSrc;
+    unsigned int portDest;
+    int packetCount;
+    QByteArray states;
+    QByteArray learningString;
+  };
+
   class OutputThread : public StdThread {
   public:
-    OutputThread(PacksReceiver *_receiver) : StdThread() {
-      receiver = _receiver;
-
-      flow_cur_count = 0;
-      flow_big_count = 0;
-      flow_cur_count = 0;
-      flow_diff_ip_src_count = 0;
-      flow_diff_ports_count = 0;
-      flow_icmp_count = 0;
-      flow_little_count = 0;
-      flow_low_active_conn_count = 0;
-      flow_new_tcp_conn_count = 0;
-      flow_size = 0;
-      flow_udp_count = 0;
-    }
-    void run();
+    explicit OutputThread(PacksReceiver *owner) : receiver(owner) {}
+    void run() override;
 
   private:
     friend class PacksReceiverPacketFixture;
 
     PacksReceiver *receiver;
+    int flow_cur_count = 0;
+    int flow_size = 0;
+    int flow_little_count = 0;
+    int flow_big_count = 0;
+    int flow_new_tcp_conn_count = 0;
+    int flow_udp_count = 0;
+    int flow_icmp_count = 0;
+    int flow_diff_ip_src_count = 0;
 
-    char tcp_beg_conn = 1 + 48;
-    char tcp_beg_conn_else = 63 + 48;
-
-    int flow_cur_count;
-    int flow_size; //_average;
-    int flow_little_count;
-    int flow_big_count;
-    int flow_new_tcp_conn_count;
-    int flow_udp_count;
-    int flow_icmp_count;
-    int flow_diff_ip_src_count;
-    int flow_diff_ports_count;
-    int flow_low_active_conn_count;
-
-    // void addConnectionToTree(const char* data, int len);
     void processing_packet(const char *data, int len);
-    void addStateToTcpConnection(ConnectionTreeNode *con, char new_state);
-    void addStateToLearningString(ConnectionTreeNode *con, char new_state);
-    void addTcpAnomalyToQueue(ConnectionTreeNode *node, double anomaly,
-                              int predictor);
-    bool isIpFromLAN(unsigned int ip);
-    // bool packCanLearned(unsigned int port_dest, unsigned int port_src);
+    void finishFlowWindow();
+    static bool isIpFromLAN(unsigned int ip);
   };
 
   class KernelDataReaderThread : public StdThread {
   public:
-    KernelDataReaderThread(PacksReceiver *_receiver) : StdThread() {
-      receiver = _receiver;
-    }
-    void run();
+    explicit KernelDataReaderThread(PacksReceiver *owner) : receiver(owner) {}
+    void run() override;
 
   private:
     PacksReceiver *receiver;
   };
 
-  //-------------------------
-  // some global data
-  //-------------------------
-  PstPredictor *http_predictor;
-  PstPredictor *ftp_predictor;
-  PstPredictor *https_predictor;
-  PstPredictor *ssh_predictor;
-  PstPredictor *telnet_predictor;
-  PstPredictor *common_predictor;
+  std::array<PstPredictor, 6> predictors;
+  std::unique_ptr<SelfOrganizedMap> som;
 
-  SelfOrganizedMap *som;
-  int N;
-  int M;
-  // int dimension;
-  int Iters;
-  double Radius;
-  double G;
-  double lambda;
-  double eta;
-
-  bool isLearnTcp;
-  bool isLearnFlow;
-  bool tcp_generate_rules;
-  int learnedProtocol;
-  int states_count;
-  int tcp_anomaly_limit;
-  int tcp_drop_ports;
+  // Owns connection state and serializes training with packet processing.
+  std::mutex processingMutex;
+  bool isLearnTcp = false;
+  bool isLearnFlow = false;
+  int learnedProtocol = LEARN_HTTP;
+  int states_count = 4;
+  int tcp_anomaly_limit = 40;
+  int tcp_drop_ports = TCP_DROP_ALL_PORTS;
+  bool tcp_generate_rules = true;
   unsigned int my_ip;
 
-  int flow_packs_max_count;
-  int flow_min_count_packs_in_conn;
-  int flow_anomaly_limit;
-  int flow_som_dimension;
-  bool flow_generate_rules;
-  double flow_cur_anomaly;
-  long flow_cur_anomalies_in_queue;
-  QList<int> packs_sizes;
+  int flow_packs_max_count = 30;
+  int flow_min_count_packs_in_conn = 2;
+  int flow_anomaly_limit = 30;
+  bool flow_generate_rules = false;
+  double flow_cur_anomaly = 0.;
+  static constexpr int flow_som_dimension = 8;
+  QList<SampleSom *> flow_learning_samples;
+  std::vector<Connection> connections_tcp;
+  std::vector<Connection> connections_udp;
+  std::vector<Connection> connections_icmp;
 
-  static const int maxBufferLenConst = 20 * 1024 * 1024 * 2;
-  int bufferLength;
-  /*static*/ long mmapBufSize;
-  int delay;      // buffer's delay in ms
-  Logger *logger; // logger for logging
+  int bufferLength = 0;
+  long mmapBufSize = 0;
+  int delay = 0;
+  std::unique_ptr<Logger> ownedLogger;
+  Logger *logger = nullptr;
 
-  string pathToConfig; // need for daemons
+  std::atomic<bool> stopping{false};
+  std::unique_ptr<OutputThread> outputThread;
+  std::unique_ptr<KernelDataReaderThread> kernelReaderThread;
+  std::mutex outputMutex;
+  std::condition_variable outputReady;
+  std::condition_variable stopRequested;
+  std::queue<std::vector<char>> outputQueue;
+  size_t queuedBytes = 0;
 
-  // c-style for naming to semaphores, buffers, etc
-  /*static*/ UnixSemaphore *sem_output; // sems for queue locking
-  /*static*/ UnixSemaphore *sem_send;
-  /*static*/ UnixSemaphore *sem_pause_kernel_reader;
-  /*static*/ UnixSemaphore *sem_con_tcp;
-  /*static*/ UnixSemaphore *sem_con_udp;
-  /*static*/ UnixSemaphore *sem_con_icmp;
-  /*static*/ UnixSemaphore *sem_is_learn_tcp;
-  /*static*/ UnixSemaphore *sem_is_learn_flow;
-  /*static*/ UnixSemaphore *sem_anomaly_tcp;
-  /*static*/ UnixSemaphore *sem_anomaly_flow;
-  /*static*/ UnixSemaphore *sem_flow_cur_anomaly;
-
-  volatile bool needPauseKernelReader;
-
-  // flags for thread control
-  volatile bool flagStopOutput;
-  volatile bool flagStopKernelReader;
-  // count
-
-  // queue
-  std::queue<DataSaved *> outputQueue;
+  std::mutex anomalyMutex;
   std::queue<AnomalyNodeTCP> anomalyQueueTcp;
   std::queue<AnomalyNodeFlow> anomalyQueueFlow;
-  QList<SampleSom *> flow_learning_samples;
-
-  // conditions and corresponding mutexes for thread wakeups (new data posted to
-  // queues)
-  pthread_cond_t cond_kernel_data_arrive;
-  pthread_mutex_t mutex_kernel_data_arrive;
-
-  pthread_mutex_t mutex_kernel_reader_paused;
-  pthread_cond_t cond_kernel_reader_paused;
-
-  QList<ConnectionTreeNode> connections_tcp;
-  QList<ConnectionTreeNode> connections_udp;
-  QList<ConnectionTreeNode> connections_icmp;
 
   const char *protocol_from_number(int n);
-
-  int ReaderDaemonRereadConfig();
-  int ReaderDaemonStopWork();
-  int ReaderDaemonWork();
   void loadSettings();
   void initPredictors();
   void initSOM();
-  unsigned int ip_str_to_hl(char *ip_str);
-
-public:
-  SelfOrganizedMap *getSOM() { return som; }
 };
 
 #endif // PACKSRECEIVER_H

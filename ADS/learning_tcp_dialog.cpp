@@ -51,9 +51,7 @@ void LearningTcpDialog::on_pushButton_2_clicked() {
 
   isLearn = false;
   packs_receiver->setIsLearnTcp(false, learned_protocol);
-  QList<char *> strings =
-      packs_receiver->getLerningStrings(learned_protocol, &max_len);
-  char *tn;
+  const auto strings = packs_receiver->getLearningStrings(learned_protocol, &max_len);
 
   if (ui->radioButton_5->isChecked()) {
     // retrain = true;
@@ -89,10 +87,8 @@ void LearningTcpDialog::on_pushButton_2_clicked() {
     // if(retrain)
     // fprintf(file, "%d\n", max_len+1);
 
-    foreach (tn, strings) {
-      qDebug() << tn;
-      fprintf(file, "%s\n", tn);
-    }
+    for (const auto &sequence : strings)
+      fprintf(file, "%s\n", sequence.constData());
 
     fclose(file);
   } else {

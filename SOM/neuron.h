@@ -8,24 +8,25 @@
 #define NEURON_H
 
 #include <QObject>
+#include <memory>
 
 class Neuron : public QObject {
   Q_OBJECT
 
 private:
   int dimension;
-  double *koeffs;
+  std::unique_ptr<double[]> koeffs;
   double anomaly;
 
 public:
   explicit Neuron(int _dimension, QObject *parent = 0);
   bool setKoeffs(double *_koeffs);
   bool setKoeff(int index, double value);
-  int getDimension();
+  int getDimension() const;
   double *getKoeffs();
-  double getKoeff(int index);
+  double getKoeff(int index) const;
   void setAnomaly(double _anomaly);
-  double getAnomaly();
+  double getAnomaly() const;
 
 signals:
 

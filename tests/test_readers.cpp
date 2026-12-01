@@ -8,12 +8,10 @@
 #include <memory>
 
 namespace {
-struct EndOfAnomalies {};
 QList<AnomalyNodeTCP> tcpQueue;
 QList<AnomalyNodeFlow> flowQueue;
 qint64 clockMs = 0;
 qint64 clockStep = 200;
-unsigned long pauseMs = 0;
 }
 
 extern "C" bool
@@ -30,11 +28,6 @@ __wrap__ZN13PacksReceiver23getFlowAnomalyFromQueueEP15AnomalyNodeFlow(PacksRecei
         return false;
     *node = flowQueue.takeFirst();
     return true;
-}
-
-extern "C" void __wrap__ZN7QThread6msleepEm(unsigned long duration) {
-    pauseMs = duration;
-    throw EndOfAnomalies{};
 }
 
 extern "C" QDateTime __wrap__ZN9QDateTime15currentDateTimeEv() {
@@ -54,7 +47,6 @@ private slots:
         receiver = std::make_unique<PacksReceiver>();
         clockMs = 0;
         clockStep = 200;
-        pauseMs = 0;
     }
 
     void cleanup() {
@@ -100,8 +92,7 @@ private slots:
         AnomalyReaderTcp reader(nullptr, &anomalies, &generated, receiver.get(), &graph,
                                 &rules, &link.manager(), &threshold, &rulesLock,
                                 &generateRules, &settingsLock, &dropPorts, &id);
-        QVERIFY_EXCEPTION_THROWN(reader.run(), EndOfAnomalies);
-        QCOMPARE(pauseMs, 5ul);
+        reader.processPending();
         QCOMPARE(anomalies.rowCount(), 2);
         QCOMPARE(anomalies.item(0, 1)->text(), QString("40"));
         QCOMPARE(anomalies.item(0, 2)->text(), QString("192.0.2.1"));
@@ -135,6 +126,7 @@ private slots:
         QFETCH(double, icmpPercentage);
         QFETCH(int, tcpConnections);
         QFETCH(unsigned, protocol);
+        clockStep = 600;
         flowQueue = {{20., tcpConnections, 10., icmpPercentage, 2, 30., 1, 4, 40., 4}};
         QTableWidget som(2, 3);
         for (int row = 0; row < som.rowCount(); ++row)
@@ -152,18 +144,18 @@ private slots:
         AnomalyReaderFlow reader(nullptr, &som, &anomalies, &generated, receiver.get(),
                                  &graph, &rules, &link.manager(), &threshold, &rulesLock,
                                  &generateRules, &settingsLock, &dropPorts, &id);
-        QVERIFY_EXCEPTION_THROWN(reader.run(), EndOfAnomalies);
-        QCOMPARE(pauseMs, 100ul);
+        reader.processPending();
         QCOMPARE(som.item(1, 1)->text(), QString("*"));
         QCOMPARE(anomalies.rowCount(), 1);
         QCOMPARE(anomalies.item(0, 1)->text(), QString("40"));
-        std::unique_ptr<SampleSom> sample(reader.getSample(0));
+        const auto *sample = reader.getSample(0);
+        QVERIFY(sample);
         QCOMPARE(sample->getAnomaly(), 40.);
         QCOMPARE(sample->getDimension(), 8);
         const double features[]{20., 2., icmpPercentage, 30., double(tcpConnections), 10., 1., 4.};
         for (int i = 0; i < 8; ++i)
             QCOMPARE(sample->getKoeff(i), features[i]);
-        QCOMPARE(id, -1);
+        QCOMPARE(id, -2);
         QCOMPARE(generated.rowCount(), 1);
         QCOMPARE(rules.size(), 1);
         std::unique_ptr<Rule> rule(rules.first());
@@ -202,12 +194,13 @@ private slots:
         AnomalyReaderFlow reader(nullptr, &som, &anomalies, &generated, receiver.get(),
                                  &graph, &rules, &link.manager(), &threshold, &rulesLock,
                                  &generate, &settingsLock, &dropPorts, &id);
-        QVERIFY_EXCEPTION_THROWN(reader.run(), EndOfAnomalies);
+        reader.processPending();
         QCOMPARE(anomalies.rowCount(), 1);
         QCOMPARE(anomalies.item(0, 1)->text(), QString("55"));
         QCOMPARE(generated.rowCount(), 0);
         QVERIFY(link.sent.isEmpty());
-        std::unique_ptr<SampleSom> sample(reader.getSample(0));
+        const auto *sample = reader.getSample(0);
+        QVERIFY(sample);
         QCOMPARE(sample->getAnomaly(), 55.);
     }
 
@@ -225,10 +218,51 @@ private slots:
         AnomalyReaderTcp reader(nullptr, &anomalies, &generated, receiver.get(), &graph,
                                 &rules, &link.manager(), &threshold, &rulesLock,
                                 &generate, &settingsLock, &dropPorts, &id);
-        QVERIFY_EXCEPTION_THROWN(reader.run(), EndOfAnomalies);
+        reader.processPending();
         QCOMPARE(anomalies.rowCount(), 1);
         QVERIFY(rules.isEmpty());
         QVERIFY(link.sent.isEmpty());
+    }
+
+    void readerTimersUpdateTablesOnTheGuiThreadAndStop() {
+        QTableWidget tcp(0, 8), flow(0, 3), som(2, 3), generated(0, 6);
+        AnomalyTcpFrame tcpGraph, flowGraph;
+        UnixSemaphore rulesLock, settingsLock;
+        QList<Rule *> rules;
+        int threshold = 40, id = -1, dropPorts = TCP_DROP_ALL_PORTS;
+        bool generate = false;
+        AnomalyReaderTcp tcpReader(nullptr, &tcp, &generated, receiver.get(), &tcpGraph,
+                                   &rules, nullptr, &threshold, &rulesLock, &generate,
+                                   &settingsLock, &dropPorts, &id);
+        AnomalyReaderFlow flowReader(nullptr, &som, &flow, &generated, receiver.get(),
+                                     &flowGraph, &rules, nullptr, &threshold, &rulesLock,
+                                     &generate, &settingsLock, &dropPorts, &id);
+        bool tcpInGui = false, flowInGui = false;
+        auto checkThread = [&](QTableWidget &table, bool &inGui) {
+            connect(table.model(), &QAbstractItemModel::rowsInserted, this,
+                    [&inGui] { inGui = QThread::currentThread() == qApp->thread(); },
+                    Qt::DirectConnection);
+        };
+        checkThread(tcp, tcpInGui);
+        checkThread(flow, flowInGui);
+
+        tcpQueue = {{inet_addr("192.0.2.1"), inet_addr("198.51.100.2"),
+                     12345, 80, _TCP, 55., 1, "12"}};
+        flowQueue = {{20., 1, 10., 10., 2, 30., 1, 4, 55., 4}};
+        tcpReader.start();
+        flowReader.start();
+        QTRY_COMPARE(tcp.rowCount(), 1);
+        QTRY_COMPARE(flow.rowCount(), 1);
+        QVERIFY(tcpInGui);
+        QVERIFY(flowInGui);
+        tcpReader.stop();
+        flowReader.stop();
+        tcpQueue = {{inet_addr("192.0.2.1"), inet_addr("198.51.100.2"),
+                     12345, 80, _TCP, 55., 1, "12"}};
+        flowQueue = {{20., 1, 10., 10., 2, 30., 1, 4, 55., 4}};
+        QTest::qWait(120);
+        QCOMPARE(tcp.rowCount(), 1);
+        QCOMPARE(flow.rowCount(), 1);
     }
 
     void graphThrottlesFastUpdatesAndScrollsClippedScores() {

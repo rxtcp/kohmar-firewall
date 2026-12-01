@@ -38,7 +38,7 @@ struct pkt_mmap {
   struct cdev mmap_cdev;
   int max_packets;
   int number_packets;
-  atomic_t number_atomic;
+  spinlock_t writer_lock;
   const struct vm_operations_struct *packet_mmap_ops;
 };
 
@@ -81,7 +81,13 @@ static int mmap_open_rx(struct inode *inode, struct file *filp) { return 0; }
 static int mmap_release_rx(struct inode *inode, struct file *filp) { return 0; }
 /* character device mmap method */
 static int mmap_mmap_rx(struct file *filp, struct vm_area_struct *vma) {
-  return packet_mmap(vma, mmap_rx);
+  int result = -ENODEV;
+
+  mutex_lock(&sniffer_config_lock);
+  if (isSniffer)
+    result = packet_mmap(vma, mmap_rx);
+  mutex_unlock(&sniffer_config_lock);
+  return result;
 }
 
 static int packet_mmap(struct vm_area_struct *vma, struct pkt_mmap *p_mmap) {
@@ -185,26 +191,37 @@ inline void *packet_lookup_frame(unsigned int position,
   return hraw;
 }
 
-inline static void *mmap_get_next_pointer(struct pkt_mmap *p_mmap) {
-  unsigned int pg_vec_pos, frame_offset;
+/* Frame zero publishes the last committed index. State 2 reserves a frame
+ * until the current writer or reader has finished accessing the payload.
+ */
+static bool mmap_capture_packet(struct pkt_mmap *ring, struct sk_buff *skb,
+                                int offset, int length)
+{
+  struct new_packet_header *frame;
+  int next, previous;
+  bool captured = false;
 
-  atomic_inc(&p_mmap->number_atomic);
-  p_mmap->number_packets = atomic_read(&p_mmap->number_atomic);
+  spin_lock_bh(&ring->writer_lock);
+  next = ring->number_packets + 1;
+  if (next >= ring->max_packets)
+    next = 1;
 
-  if (p_mmap->number_packets > p_mmap->max_packets - 1) {
-    p_mmap->number_packets = 1;
-    atomic_set(&p_mmap->number_atomic, 1);
+  frame = packet_lookup_frame(next, ring);
+  previous = READ_ONCE(frame->flag_ready);
+  if ((previous == 0 || previous == 1) &&
+      cmpxchg(&frame->flag_ready, previous, 2) == previous) {
+    if (skb_copy_bits(skb, offset, frame + 1, length) == 0) {
+      frame->size = length;
+      smp_store_release(&frame->flag_ready, 1);
+      ring->number_packets = next;
+      smp_store_release((int *)ring->rb->pg_vec[0], next);
+      captured = true;
+    } else {
+      smp_store_release(&frame->flag_ready, 0);
+    }
   }
-
-  pg_vec_pos = p_mmap->number_packets / p_mmap->rb->frames_per_block;
-  frame_offset = p_mmap->number_packets % p_mmap->rb->frames_per_block;
-
-  *((int *)p_mmap->rb->pg_vec[0]) =
-      p_mmap->number_packets; // 0 index is reserved to put here the last added
-                              // number
-
-  return p_mmap->rb->pg_vec[pg_vec_pos] +
-         (frame_offset * p_mmap->rb->frame_size);
+  spin_unlock_bh(&ring->writer_lock);
+  return captured;
 }
 
 /* init mmap */
@@ -214,32 +231,29 @@ int init_mmap_all(int buf_size, char *chardevname, struct pkt_mmap *p_mmap,
   int block_count;
   int ret;
 
-  if (p_mmap == NULL) {
-    log("!p_mmap");
-    return -1;
-  }
+  if (buf_size < 4096 || PAGE_SIZE != 4096)
+    return -EINVAL;
 
   block_count = buf_size / 4096;
-
   p_mmap->packet_mmap_ops = packet_mmap_ops;
 
-  // 1. fill req
-  p_mmap->req = kmalloc(sizeof(struct tpacket_req), GFP_ATOMIC);
-  memset(p_mmap->req, 0, sizeof(*p_mmap->req));
-  p_mmap->req->tp_block_size = 4096; // one page max
-  p_mmap->req->tp_frame_size = 2048; // greater then mtu size
+  p_mmap->req = kzalloc(sizeof(*p_mmap->req), GFP_KERNEL);
+  if (!p_mmap->req)
+    return -ENOMEM;
+  p_mmap->req->tp_block_size = 4096;
+  p_mmap->req->tp_frame_size = 2048;
   p_mmap->req->tp_block_nr = block_count;
   p_mmap->req->tp_frame_nr = block_count * 2;
-
-  // 2. create pg_vec
-  printk("get order\n");
   p_mmap->order = get_order(p_mmap->req->tp_block_size);
-
-  printk("alloc\n");
+  ret = -ENOMEM;
   p_mmap->pg_vec = alloc_pg_vec(p_mmap->req, p_mmap->order);
+  if (!p_mmap->pg_vec)
+    goto free_req;
 
-  // 3. create rb
-  p_mmap->rb = kmalloc(sizeof(struct packet_ring_buffer), GFP_ATOMIC);
+  p_mmap->rb = kzalloc(sizeof(*p_mmap->rb), GFP_KERNEL);
+  if (!p_mmap->rb)
+    goto free_pages;
+
   p_mmap->rb->pg_vec = p_mmap->pg_vec;
   p_mmap->rb->frame_max = (p_mmap->req->tp_frame_nr - 1);
   p_mmap->rb->head = 0;
@@ -250,36 +264,39 @@ int init_mmap_all(int buf_size, char *chardevname, struct pkt_mmap *p_mmap,
   p_mmap->rb->frames_per_block =
       p_mmap->req->tp_block_size / p_mmap->req->tp_frame_size;
 
-  /* get the major number of the character device */
-  ret = -1;
-  if ((ret = alloc_chrdev_region(&(p_mmap->mmap_dev), 0, 1, chardevname)) < 0) {
-    printk(KERN_ERR "could not allocate major number for mmap\n");
-    goto out_unalloc_region;
-  }
-
-  /* initialize the device structure and register the device with the kernel */
-  cdev_init(&(p_mmap->mmap_cdev), mmap_fops);
-
-  if ((ret = cdev_add(&(p_mmap->mmap_cdev), p_mmap->mmap_dev, 1)) < 0) {
-    printk(KERN_ERR "could not allocate chrdev for mmap\n");
-    goto out_unalloc_region;
-  }
-
   p_mmap->max_packets = p_mmap->req->tp_frame_nr;
+  spin_lock_init(&p_mmap->writer_lock);
 
-  *((int *)p_mmap->rb->pg_vec[0]) = 0;
+  ret = alloc_chrdev_region(&p_mmap->mmap_dev, 0, 1, chardevname);
+  if (ret < 0)
+    goto free_ring;
+
+  cdev_init(&p_mmap->mmap_cdev, mmap_fops);
+  p_mmap->mmap_cdev.owner = THIS_MODULE;
+  ret = cdev_add(&p_mmap->mmap_cdev, p_mmap->mmap_dev, 1);
+  if (ret < 0)
+    goto unregister;
 
   return 0;
 
-out_unalloc_region:
+unregister:
+  unregister_chrdev_region(p_mmap->mmap_dev, 1);
+free_ring:
+  kfree(p_mmap->rb);
+free_pages:
+  free_pg_vec(p_mmap->pg_vec, p_mmap->order, p_mmap->req->tp_block_nr);
+free_req:
+  kfree(p_mmap->req);
   return ret;
 }
 
-void mmap_clear_all(struct pkt_mmap *p_mmap) {
+static void mmap_clear_all(struct pkt_mmap *p_mmap)
+{
   cdev_del(&p_mmap->mmap_cdev);
   unregister_chrdev_region(p_mmap->mmap_dev, 1);
-  printk("mmap free...\n");
   free_pg_vec(p_mmap->pg_vec, p_mmap->order, p_mmap->req->tp_block_nr);
+  kfree(p_mmap->rb);
+  kfree(p_mmap->req);
   kfree(p_mmap);
 }
 

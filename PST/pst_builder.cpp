@@ -5,46 +5,32 @@
  */
 
 #include "pst_builder.h"
+
+#include <algorithm>
 #include <QDebug>
 #include <string>
 using namespace std;
 
-PstBuilder::PstBuilder() {
-  ALPHABET_RANGE = 256;
-  S_INITIAL_SIZE = 1024;
-  strHits = 0;
-  alphabetSize = ALPHABET_RANGE;
-  seenAlphabet = new bool[ALPHABET_RANGE];
-  strCharHits = new int[ALPHABET_RANGE];
-  charStrHits = new int[ALPHABET_RANGE];
-  charStrHitsPerSample = new int[ALPHABET_RANGE];
-  samples = NULL;
-  pstRoot = NULL;
-}
+PstBuilder::PstBuilder() : PstBuilder(256) {}
 
-PstBuilder::PstBuilder(int abSize) {
-  strHits = 0;
-  alphabetSize = abSize;
-  ALPHABET_RANGE = abSize;
-  S_INITIAL_SIZE = 1024;
-  seenAlphabet = new bool[alphabetSize];
-  strCharHits = new int[alphabetSize];
-  charStrHits = new int[alphabetSize];
-  charStrHitsPerSample = new int[alphabetSize];
-  samples = NULL;
-  pstRoot = NULL;
-}
+PstBuilder::PstBuilder(int abSize)
+    : ALPHABET_RANGE(abSize), S_INITIAL_SIZE(1024), alphabetSize(abSize),
+      strHits(0), strCharHits(abSize), charStrHits(abSize),
+      charStrHitsPerSample(abSize), samples(nullptr), pstRoot(nullptr) {}
 
 PstNode *PstBuilder::build(Samples *_samples, double pMin, double alpha,
                            double nextSymProbMin, double addedValThreshold,
                            int strMaxLength) {
   samples = _samples;
+  pstRoot = nullptr;
+  queryStrs.clear();
+  suffStrNextSymProb.clear();
+  if (!samples || samples->sizeAll() == 0 || alphabetSize <= 0)
+    return nullptr;
   init(pMin, nextSymProbMin);
 
   // start building the PST
   string str;
-  double *strNSymProb;
-  double suffStrNSymProb[alphabetSize];
 
   qDebug() << "run build";
 
@@ -52,17 +38,14 @@ PstNode *PstBuilder::build(Samples *_samples, double pMin, double alpha,
     str = queryStrs.at(0);
     queryStrs.erase(queryStrs.begin());
 
-    for (int i = 0; i < alphabetSize; i++) {
-      suffStrNSymProb[i] = suffStrNextSymProb[0][i];
-    }
-
+    const auto suffixProbabilities = std::move(suffStrNextSymProb.front());
     suffStrNextSymProb.erase(suffStrNextSymProb.begin());
 
     initHitCounts(str);
-    strNSymProb = computeNextSymProb();
+    auto strNSymProb = computeNextSymProb();
 
-    if (isConditionB(strNSymProb, suffStrNSymProb, alpha, nextSymProbMin,
-                     addedValThreshold)) {
+    if (isConditionB(strNSymProb.data(), suffixProbabilities.data(), alpha,
+                     nextSymProbMin, addedValThreshold)) {
       addToTree(str, strNSymProb, nextSymProbMin);
     }
 
@@ -78,60 +61,43 @@ void PstBuilder::init(double pMin, double nextSymProbMin) {
     return;
   }
 
-  int numOfSamples = samples->numOfSamples();
-  int allLength = samples->sizeAll();
+  const int numOfSamples = samples->numOfSamples();
+  int allLength = 0;
+  std::fill(strCharHits.begin(), strCharHits.end(), 0);
 
-  for (int i = 0; i < alphabetSize; i++)
-    strCharHits[i] = 0;
-
-  for (int val = 0, sampleSize = 0, sampleID = 0; sampleID < numOfSamples;
-       sampleID++) {
-    sampleSize = samples->sizeSample(sampleID);
-
-    for (int i = 0; i < sampleSize; i++) {
-      val = samples->getElem(sampleID, i);
-      seenAlphabet[val] = true;
-      strCharHits[val]++;
+  for (int sample = 0; sample < numOfSamples; ++sample) {
+    const int size = samples->sizeSample(sample);
+    for (int index = 0; index < size; ++index) {
+      const auto symbol = static_cast<unsigned char>(samples->getElem(sample, index));
+      if (symbol < alphabetSize) {
+        ++strCharHits[symbol];
+        ++allLength;
+      }
     }
   }
 
-  // init seenALPHABET & queryStrs
-  double *prob = new double[alphabetSize];
+  if (allLength == 0)
+    return;
 
-  for (int i = 0; i < alphabetSize; i++) {
-    // if(seenAlphabet[i]) alphabetSize++;
-    prob[i] = strCharHits[i] / (double)allLength;
-
-    if (prob[i] > pMin) {
-      string ch = "0";
-      ch[0] = (char)i;
-
-      queryStrs.push_back(ch);
-      suffStrNextSymProb.push_back(prob);
-    }
-  }
-
-  double *rootsProb = new double[alphabetSize];
-
-  for (int i = 0; i < alphabetSize; i++)
-    rootsProb[i] = prob[i];
-
-  pstRoot = createPstRoot(smooth(rootsProb, nextSymProbMin));
-}
-
-double *PstBuilder::smooth(double *prob, double nsMinP) {
-  double factor = 1 - alphabetSize * nsMinP;
-
+  std::vector<double> prob(alphabetSize);
   for (int i = 0; i < alphabetSize; ++i) {
-    if (seenAlphabet[i]) {
-      prob[i] = factor * prob[i] + nsMinP;
-    }
+    prob[i] = static_cast<double>(strCharHits[i]) / allLength;
+    if (prob[i] > pMin)
+      queryStrs.emplace_back(1, static_cast<char>(i));
   }
 
-  return prob;
+  suffStrNextSymProb.assign(queryStrs.size(), prob);
+  smooth(prob, nextSymProbMin);
+  pstRoot = createPstRoot(prob.data());
 }
 
-PstNode *PstBuilder::createPstRoot(double *nextSymProb) {
+void PstBuilder::smooth(std::vector<double> &prob, double nsMinP) {
+  const double factor = 1 - alphabetSize * nsMinP;
+  for (double &value : prob)
+    value = factor * value + nsMinP;
+}
+
+PstNode *PstBuilder::createPstRoot(const double *nextSymProb) {
   std::string str;
 
   PstNode *root = new PstNode(str, nextSymProb, alphabetSize); //!!
@@ -147,7 +113,7 @@ void PstBuilder::initHitCounts(string &str) {
 
   strHits = 0;
 
-  bool *isUpdatePerSample = new bool[alphabetSize];
+  std::vector<bool> isUpdatePerSample(alphabetSize);
   int sampleSize, loopTest, strSize = str.size();
 
   // BYTE * strBytes;
@@ -168,11 +134,14 @@ void PstBuilder::initHitCounts(string &str) {
       if (j == strSize) {
         strHits++;
 
-        if (i + j < sampleSize)
-          strCharHits[(int)samples->getElem(sampleID, i + j)]++;
+        const auto next = static_cast<unsigned char>(samples->getElem(sampleID, i + j));
+        if (next < alphabetSize)
+          strCharHits[next]++;
 
         if (i > 0) {
-          int charId = samples->getElem(sampleID, i - 1);
+          int charId = static_cast<unsigned char>(samples->getElem(sampleID, i - 1));
+          if (charId >= alphabetSize)
+            continue;
           charStrHits[charId]++;
           if (isUpdatePerSample[charId]) {
             isUpdatePerSample[charId] = false;
@@ -184,8 +153,8 @@ void PstBuilder::initHitCounts(string &str) {
   }
 }
 
-double *PstBuilder::computeNextSymProb() {
-  double *retVal = new double[alphabetSize];
+std::vector<double> PstBuilder::computeNextSymProb() {
+  std::vector<double> retVal(alphabetSize);
 
   int strCharAll = 0;
 
@@ -193,19 +162,22 @@ double *PstBuilder::computeNextSymProb() {
     strCharAll += strCharHits[i];
   }
 
+  if (strCharAll == 0)
+    return retVal;
+
   for (int i = 0; i < alphabetSize; ++i) {
     retVal[i] = (double)strCharHits[i] / strCharAll;
   }
   return retVal;
 }
 
-bool PstBuilder::isConditionB(double *StrNSymProb, double *suffStrNSymProb,
+bool PstBuilder::isConditionB(const double *StrNSymProb, const double *suffStrNSymProb,
                               double alpha, double nextSymProbMin,
                               double addedValThreshold) {
   double factor = 0;
 
   for (int i = 0; i < alphabetSize; i++) {
-    if (StrNSymProb[i] >= (1 + alpha) * nextSymProbMin) {
+    if (StrNSymProb[i] > 0 && StrNSymProb[i] >= (1 + alpha) * nextSymProbMin) {
       factor = StrNSymProb[i] / suffStrNSymProb[i];
 
       if ((factor >= addedValThreshold) || (factor <= 1 / addedValThreshold)) {
@@ -217,15 +189,18 @@ bool PstBuilder::isConditionB(double *StrNSymProb, double *suffStrNSymProb,
   return false;
 }
 
-void PstBuilder::updateQueryStrs(string &str, double *nextSymProb,
+void PstBuilder::updateQueryStrs(string &str, const std::vector<double> &nextSymProb,
                                  double pMin) {
   int allPossibleMatches = 0;
   int test = samples->numOfSamples();
   int chStrLen = str.size() + 1;
 
   for (int i = 0; i < test; i++) {
-    allPossibleMatches += samples->sizeSample(i) - chStrLen + 1;
+    allPossibleMatches += std::max(0, samples->sizeSample(i) - chStrLen + 1);
   }
+
+  if (allPossibleMatches == 0)
+    return;
 
   for (int i = 0; i < alphabetSize; i++) {
     if (((double)charStrHits[i] / allPossibleMatches) >= pMin) {
@@ -240,7 +215,7 @@ void PstBuilder::updateQueryStrs(string &str, double *nextSymProb,
   }
 }
 
-void PstBuilder::addToTree(string &str, double *strNSymProb,
+void PstBuilder::addToTree(string &str, std::vector<double> strNSymProb,
                            double nextSymProbMin) {
   PstNode *deepestNode = pstRoot->get(str);
   int str_length = str.size();
@@ -249,30 +224,22 @@ void PstBuilder::addToTree(string &str, double *strNSymProb,
     deep_length = deepestNode->getString().size();
 
   if (deep_length == str_length - 1) {
-    deepestNode->insert(str[0], smooth(strNSymProb, nextSymProbMin));
+    smooth(strNSymProb, nextSymProbMin);
+    deepestNode->insert(str[0], strNSymProb.data());
   } else {
-    int *savedStrChHits = new int[alphabetSize];
-    int *savedChStrHits = new int[alphabetSize];
-
-    for (int i = 0; i < alphabetSize; i++) {
-      savedChStrHits[i] = charStrHits[i];
-      savedStrChHits[i] = strCharHits[i];
-    }
-
-    double *prob;
+    const auto savedStrChHits = strCharHits;
+    const auto savedChStrHits = charStrHits;
 
     for (int i = str_length - deep_length - 1; i > -1; i--) {
-      string si = "0";
-      si[0] = str[i];
+      string si(1, str[i]);
       initHitCounts(si);
-      prob = computeNextSymProb();
-      deepestNode->insert(str[i], smooth(prob, nextSymProbMin));
+      auto prob = computeNextSymProb();
+      smooth(prob, nextSymProbMin);
+      deepestNode->insert(str[i], prob.data());
     }
 
-    for (int i = 0; i < alphabetSize; i++) {
-      charStrHits[i] = savedChStrHits[i];
-      strCharHits[i] = savedStrChHits[i];
-    }
+    charStrHits = savedChStrHits;
+    strCharHits = savedStrChHits;
 
     // deepestNode = deepestNode->get(str[i]);//
   }

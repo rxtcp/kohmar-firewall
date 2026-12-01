@@ -43,8 +43,6 @@ void LearningFlowDialog::on_pushButton_2_clicked() {
   SampleSom *s;
   foreach (s, cur_samples) { samples.append(s); }
 
-  packs_receiver->clearFlowLearningSamples();
-
   ui->pushButton->setEnabled(true);
   ui->pushButton_3->setEnabled(true);
 }

@@ -7,6 +7,7 @@ import pathlib
 import socket
 import stat
 import struct
+import threading
 import time
 import unittest
 
@@ -16,6 +17,11 @@ SETUP_DEVICE = "/dev/ads_drv_setup"
 RING_DEVICE = "/dev/ads_sniff_mmap"
 NETLINK_USERSOCK = 2
 NLMSG_DONE = 3
+NLMSG_MIN_TYPE = 16
+NLM_F_REQUEST = 1
+DELETE_RULE = 0
+ADD_RULE = 1
+UPDATE_RULE = 2
 GET_DYNAMIC_RULES = 3
 PAUSE = 4
 START = 5
@@ -40,19 +46,102 @@ class NetfilterStandTest(unittest.TestCase):
             finally:
                 self.assertEqual(self.request(link, START), b"\x01")
 
-    def request(self, link, action):
-        # Native alignment matches the C Command struct on the VM.
-        command = struct.pack("@iP", action, 0)
+    def request(self, link, action, rule=(0,) * 8):
+        self.sequence = getattr(self, "sequence", 0) + 1
+        command = struct.pack("=iiIIIiiII", action, *rule)
         length = 16 + len(command)
-        header = struct.pack("=IHHII", length, NLMSG_DONE, 0, 0, link.getsockname()[0])
+        header = struct.pack("=IHHII", length, NLMSG_MIN_TYPE, NLM_F_REQUEST,
+                             self.sequence, link.getsockname()[0])
         self.assertEqual(link.sendto(header + command, (0, 0)), length)
+        return self.receive_reply(link)
+
+    def receive_reply(self, link):
         response, address = link.recvfrom(256)
         self.assertEqual(address, (0, 0))
-        length, message_type, *_ = struct.unpack_from("=IHHII", response)
+        length, message_type, _, sequence, _ = struct.unpack_from("=IHHII", response)
         self.assertEqual(message_type, NLMSG_DONE)
+        self.assertEqual(sequence, self.sequence)
         self.assertGreaterEqual(length, 16)
         self.assertLessEqual(length, len(response))
         return response[16:length]
+
+    def test_rule_edit_preserves_identity_and_changes_the_packet_verdict(self):
+        rule_id = -17
+        localhost = int.from_bytes(socket.inet_aton("127.0.0.1"), "big")
+        loopback = ("127.0.0.1", 0)
+        with (socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_USERSOCK) as link,
+              socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver,
+              socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender,
+              open(SETUP_DEVICE, "wb", buffering=0) as setup):
+            link.bind((0, 0))
+            link.settimeout(2)
+            receiver.bind(loopback)
+            receiver.settimeout(.2)
+            endpoint = receiver.getsockname()
+            rule = (rule_id, 1, localhost, localhost, -1, endpoint[1], 2, 0)
+            try:
+                setup.write(b"drop_packets\n")
+                self.assertEqual(self.request(link, ADD_RULE, rule), b"\x01")
+                sender.sendto(b"before edit", endpoint)
+                with self.assertRaises(socket.timeout):
+                    receiver.recv(64)
+
+                self.assertEqual(self.request(link, UPDATE_RULE, rule[:-1] + (1,)), b"\x01")
+                self.assertEqual(self.request(link, GET_DYNAMIC_RULES), struct.pack("=i", 1))
+                self.assertEqual(struct.unpack("=iIIiIiII", self.receive_reply(link)),
+                                 (rule_id, 1, localhost, -1, localhost, endpoint[1], 2, 1))
+                sender.sendto(b"after edit", endpoint)
+                self.assertEqual(receiver.recv(64), b"after edit")
+
+                self.assertEqual(self.request(link, DELETE_RULE, (rule_id,) + (0,) * 7), b"\x01")
+                self.assertEqual(self.request(link, GET_DYNAMIC_RULES), struct.pack("=i", 0))
+            finally:
+                setup.write(b"pass_packets\n")
+                self.request(link, DELETE_RULE, (rule_id,) + (0,) * 7)
+
+    def test_rules_can_change_while_loopback_packets_are_captured(self):
+        rule_id = -18
+        localhost = int.from_bytes(socket.inet_aton("127.0.0.1"), "big")
+        stop = threading.Event()
+        started = threading.Event()
+        errors = []
+        with (socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_USERSOCK) as link,
+              socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender,
+              socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver,
+              open(SETUP_DEVICE, "wb", buffering=0) as setup):
+            link.bind((0, 0))
+            link.settimeout(2)
+            receiver.bind(("127.0.0.1", 0))
+            endpoint = receiver.getsockname()
+            rule = (rule_id, 1, localhost, localhost, -1, endpoint[1], 2, 1)
+            deletion = (rule_id,) + (0,) * 7
+
+            def send_packets():
+                try:
+                    while not stop.is_set():
+                        sender.sendto(b"loopback fixture", endpoint)
+                        started.set()
+                        stop.wait(.001)
+                except OSError as error:
+                    errors.append(error)
+
+            traffic = threading.Thread(target=send_packets)
+            setup.write(b"drop_packets\n")
+            traffic.start()
+            try:
+                self.assertTrue(started.wait(2))
+                for _ in range(32):
+                    self.assertEqual(self.request(link, ADD_RULE, rule), b"\x01")
+                    self.assertEqual(self.request(link, UPDATE_RULE, rule[:-1] + (0,)), b"\x01")
+                    self.assertEqual(self.request(link, DELETE_RULE, deletion), b"\x01")
+                self.assertEqual(self.request(link, GET_DYNAMIC_RULES), struct.pack("=i", 0))
+            finally:
+                stop.set()
+                traffic.join(2)
+                setup.write(b"pass_packets\n")
+                self.request(link, DELETE_RULE, deletion)
+            self.assertFalse(traffic.is_alive())
+            self.assertFalse(errors)
 
     def test_mapped_ring_captures_udp_sent_over_loopback(self):
         marker = b"kohmar-netfilter-loopback-fixture"

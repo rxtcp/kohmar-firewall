@@ -19,6 +19,8 @@ public:
             tcphdr tcp{};
         } packet;
         setIp(packet.ip, IPPROTO_TCP, inbound);
+        packet.ip.tot_len = htons(sizeof(packet));
+        packet.tcp.doff = 5;
         packet.tcp.source = htons(inbound ? port : 51000);
         packet.tcp.dest = htons(inbound ? 51000 : port);
         packet.tcp.syn = syn;
@@ -34,6 +36,8 @@ public:
         setIp(packet.ip, IPPROTO_UDP, true);
         packet.ip.saddr = inet_addr(source);
         packet.ip.daddr = inet_addr(destination);
+        packet.ip.tot_len = htons(sizeof(packet));
+        packet.udp.len = htons(sizeof(udphdr));
         packet.udp.source = htons(53);
         packet.udp.dest = htons(51000);
         output.processing_packet(reinterpret_cast<const char *>(&packet), sizeof(packet));
@@ -42,6 +46,9 @@ public:
     void ipOnly(int protocol, const char *source = "10.0.0.8",
                 const char *destination = "192.168.64.3") {
         iphdr packet{};
+        packet.version = 4;
+        packet.ihl = 5;
+        packet.tot_len = htons(sizeof(packet));
         packet.protocol = protocol;
         packet.saddr = inet_addr(source);
         packet.daddr = inet_addr(destination);

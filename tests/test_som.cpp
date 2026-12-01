@@ -61,7 +61,7 @@ private slots:
         QVERIFY(error.contains("training sample"));
     }
 
-    void winnerKeepsFirstNeuronWhenDistancesTruncateToTheSameInteger() {
+    void winnerUsesFractionalDistances() {
         SelfOrganizedMap map(1, 3, 1);
         QCOMPARE(map.getN(), 1);
         QCOMPARE(map.getM(), 3);
@@ -70,10 +70,50 @@ private slots:
         map.getNeuron(0, 0)->setKoeff(0, .9);
         map.getNeuron(0, 1)->setKoeff(0, .4);
         map.getNeuron(0, 2)->setKoeff(0, .1);
-        QCOMPARE(map.recognize(&sample), 0);
+        QCOMPARE(map.recognize(&sample), 2);
 
-        map.getNeuron(0, 0)->setKoeff(0, 2.);
-        QCOMPARE(map.recognize(&sample), 1);
+        map.getNeuron(0, 0)->setKoeff(0, .1);
+        QCOMPARE(map.recognize(&sample), 0);
+    }
+
+    void trainingDecaysTheLearningRateAcrossIterations() {
+        SelfOrganizedMap map(1, 1, 1, 3, 0., 1., 1., .5);
+        SampleSom sample(1);
+        sample.setKoeff(0, 1.);
+        map.getNeuron(0, 0)->setKoeff(0, 0.);
+        QList<SampleSom *> samples{&sample};
+        map.learn(&samples);
+        const double thirdRate = .9 * std::pow(.2 / .9, 1. / 3.);
+        const double expected = 1. - (1. - .5) * (1. - .9) * (1. - thirdRate);
+        QVERIFY(std::abs(map.getNeuron(0, 0)->getKoeff(0) - expected) < 1e-12);
+    }
+
+    void trainingShrinksTheNeighborhoodAcrossIterations() {
+        SelfOrganizedMap map(1, 4, 1, 3, 0., 1., 10., .5);
+        SampleSom sample(1);
+        sample.setKoeff(0, 0.);
+        map.getNeuron(0, 0)->setKoeff(0, 0.);
+        for (int column = 1; column < 4; ++column)
+            map.getNeuron(0, column)->setKoeff(0, 2.);
+        QList<SampleSom *> samples{&sample};
+        map.learn(&samples);
+        // The last neuron is inside the radius only during the second pass.
+        const double expected = 2. * (1. - .9 * std::exp(-4. / 100.));
+        QVERIFY(std::abs(map.getNeuron(0, 3)->getKoeff(0) - expected) < 1e-12);
+    }
+
+    void rectangularNeighborhoodUsesTheColumnCount() {
+        SelfOrganizedMap map(2, 3, 1, 1, 1., 1., 10., .5);
+        for (int row = 0; row < map.getN(); ++row)
+            for (int column = 0; column < map.getM(); ++column)
+                map.getNeuron(row, column)->setKoeff(0, 2.);
+        map.getNeuron(0, 2)->setKoeff(0, 0.);
+        SampleSom sample(1);
+        sample.setKoeff(0, 0.);
+        QList<SampleSom *> samples{&sample};
+        map.learn(&samples);
+        QVERIFY(map.getNeuron(0, 1)->getKoeff(0) < 2.);
+        QCOMPARE(map.getNeuron(1, 0)->getKoeff(0), 2.);
     }
 
     void oneTrainingStepMovesOnlyTheWinnerAndCapsItsAnomaly() {

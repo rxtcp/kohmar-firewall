@@ -15,6 +15,7 @@ struct SentNetlinkCommand {
     int destinationPort;
     unsigned int protocol;
     unsigned int verdict;
+    unsigned int wireLength;
 };
 
 class NetlinkFixture {
@@ -30,12 +31,13 @@ public:
     QList<DynamicRuleFromKernel> dynamicRules;
     bool acknowledgement = true;
     bool closed = false;
+    bool failSend = false;
+    bool staleReply = false;
+    unsigned int sequence = 0;
     int replyIndex = 0;
 
 private:
-    // The legacy destructor deletes both an allocation and a pointer into it.
-    alignas(NetLinkManager) unsigned char storage[sizeof(NetLinkManager)]{};
-    NetLinkManager *link;
+    std::unique_ptr<NetLinkManager> link;
 };
 
 #endif

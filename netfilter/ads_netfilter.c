@@ -9,7 +9,9 @@
 
 #include "../config.h"
 
+#include <linux/capability.h>
 #include <linux/cdev.h>
+#include <linux/mutex.h>
 #include <linux/errno.h>
 #include <linux/fs.h>
 #include <linux/ip.h>
@@ -79,7 +81,6 @@ int min_packet_size = 0;
 
 char **filter_classes;
 char **filter_types;
-char *raw;
 
 short drop;
 short isLogging = 1;
@@ -94,15 +95,14 @@ char ifdev[20];
 long buf_size = 3 * 1024 * 1024;
 long resender_buf_size = 3 * 1024 * 1024;
 
-char user_data[80]; /* our device */
-
-struct Rule *RECVED_RULE;
-struct Command *RECEVED_COMMAND;
 struct sock *netlink_sock;
 static bool run_pause = true;
 
 static struct RuleListItem policy_list;
-static int dyn_rules_count = 0;
+static int dyn_rules_count;
+static DEFINE_MUTEX(policy_updates);
+static DEFINE_SPINLOCK(policy_lock);
+static DEFINE_MUTEX(sniffer_config_lock);
 
 // the structure used to register the function
 static struct nf_hook_ops nfho;
@@ -121,96 +121,9 @@ MODULE_AUTHOR("sergey_staroletov, roman_chudov");
 
 //=============FUNCTIONS================================
 
-unsigned int port_str_to_int(char *port_str) {
-  unsigned int port = 0;
-  int i = 0;
-  if (port_str == NULL) {
-    return 0;
-  }
-  while (port_str[i] != '\0') {
-    port = port * 10 + (port_str[i] - '0');
-    ++i;
-  }
-  return port;
-}
-
-/* convert the string to byte array first, e.g.: from "131.132.162.25" to
- * [131][132][162][25] */
-unsigned int ip_str_to_hl(char *ip_str) {
-  unsigned char ip_array[4];
-  int i = 0;
-  unsigned int ip = 0;
-  if (ip_str == NULL) {
-    return 0;
-  }
-  memset(ip_array, 0, 4);
-  while (ip_str[i] != '.') {
-    ip_array[0] = ip_array[0] * 10 + (ip_str[i++] - '0');
-  }
-  ++i;
-  while (ip_str[i] != '.') {
-    ip_array[1] = ip_array[1] * 10 + (ip_str[i++] - '0');
-  }
-  ++i;
-  while (ip_str[i] != '.') {
-    ip_array[2] = ip_array[2] * 10 + (ip_str[i++] - '0');
-  }
-  ++i;
-  while (ip_str[i] != '\0') {
-    ip_array[3] = ip_array[3] * 10 + (ip_str[i++] - '0');
-  }
-  /* convert from byte array to host long integer format */
-  ip = (ip_array[0] << 24);
-  ip = (ip | (ip_array[1] << 16));
-  ip = (ip | (ip_array[2] << 8));
-  ip = (ip | ip_array[3]);
-  // printk(KERN_INFO "ip_str_to_hl convert %s to %u\n", ip_str, ip);
-  return ip;
-}
-
-/* check the two input IP addresses, if they match, only the first few bits
- * (masked bits) are compared */
-bool check_ip(unsigned int ip, unsigned int ip_rule, unsigned int mask) {
-  unsigned int tmp = ntohl(ip); // network to host long
-  int cmp_len = 32;
-  int i = 0, j = 0;
-  if (mask != 0) {
-    cmp_len = 0;
-    for (i = 0; i < 32; ++i) {
-      if (mask & (1 << (32 - 1 - i)))
-        cmp_len++;
-      else
-        break;
-    }
-  }
-
-  /* compare the two IP addresses for the first cmp_len bits */
-  for (i = 31, j = 0; j < cmp_len; --i, ++j) {
-    if ((tmp & (1 << i)) != (ip_rule & (1 << i))) {
-      // printk(KERN_INFO "ip compare: %d bit doesn't match\n", (32-i));
-      return false;
-    }
-  }
-  return true;
-}
-
-void allocate_memory(void) {
-  log("try to alloc buffer");
-  raw = NULL;
-  raw = (char *)kmalloc(MAX_BUFFERED_LEN, GFP_ATOMIC);
-  if (!raw) {
-    log("ERROR in memory allocating");
-  } else {
-    log("allocated memory OK");
-  }
-}
-
 void free_memory(void) {
   int f;
   log("free mem");
-  if (raw)
-    kfree(raw);
-  raw = NULL;
 
   for (f = 0; f < filter_classes_count; f++)
     kfree(filter_classes[f]);
@@ -289,7 +202,7 @@ void change_priority(const char *priority) {
     netfilter_ops_out.priority = NF_IP_PRI_LAST;
 }
 
-void init_run_sniffer(void);
+static int init_run_sniffer(void);
 
 int sniffer_dev_open(struct inode *inode, struct file *filep);
 int sniffer_dev_release(struct inode *inode, struct file *filep);
@@ -303,6 +216,7 @@ struct file_operations dev_fops = {
   read : sniffer_dev_read,
   write : sniffer_dev_write,
   release : sniffer_dev_release,
+  .owner = THIS_MODULE,
 };
 
 int sniffer_dev_open(struct inode *inode, struct file *filep) { return 0; }
@@ -315,45 +229,37 @@ ssize_t sniffer_dev_read(struct file *filep, char *buff, size_t count,
  */
 ssize_t sniffer_dev_write(struct file *filep, const char *buff, size_t count,
                           loff_t *offp) {
-  char saveif[20];
-  char buffer[30];
-  int l;
+  char user_data[80] = {};
+  char *argument;
+  size_t length;
+  int ret = 0;
 
-  strcpy(saveif, ifdev);
-  strcpy(ifdev, "null");
-
-  log("dev_write");
-
-  /* function to copy user space buffer to kernel space*/
-  if (count > 79)
-    count = 79;
-  if (copy_from_user(user_data, buff, count) != 0)
-    log("Userspace -> kernel copy failed!\n");
+  if (!capable(CAP_NET_ADMIN))
+    return -EPERM;
+  if (count == 0)
+    return 0;
+  if (count >= sizeof(user_data))
+    return -EINVAL;
+  if (copy_from_user(user_data, buff, count))
+    return -EFAULT;
 
   user_data[count] = 0;
-
-  for (l = 0; l < count; l++)
-    if (user_data[l] == '\r' || user_data[l] == '\n') {
-      user_data[l] = 0;
-      break;
-    }
-  log("user sent:");
-  log(user_data);
-
-  // start sniffer by request
+  length = strcspn(user_data, "\r\n");
+  user_data[length] = 0;
+  argument = length > 3 ? user_data + 3 : "";
+  mutex_lock(&sniffer_config_lock);
   if (!strcmp(user_data, "sniffer")) {
-    isSniffer = 1;
-    init_run_sniffer();
-    strcpy(ifdev, saveif);
-    return count;
+    if (!isSniffer)
+      ret = init_run_sniffer();
+    goto out;
   }
 
   // setup parameters
   if (!strcmp(user_data, "drop_packets")) {
-    drop = 1;
+    WRITE_ONCE(drop, 1);
     log("enabled packets drop");
   } else if (!strcmp(user_data, "pass_packets")) {
-    drop = 0;
+    WRITE_ONCE(drop, 0);
     log("disabled packets drop");
   }
 
@@ -368,14 +274,15 @@ ssize_t sniffer_dev_write(struct file *filep, const char *buff, size_t count,
   //some commands known to the userspace starter app
 
   if (user_data[0] == 'i' && user_data[1] == 'f') {
-    memset(saveif, 0, sizeof(saveif));
-    strcpy(saveif, user_data + 3);
-    printk("set up drop interface: '%s'\n", saveif);
+    if (isSniffer)
+      ret = -EBUSY;
+    else if (!*argument || strscpy(ifdev, argument, sizeof(ifdev)) < 0)
+      ret = -EINVAL;
   }
 
   // enable mime filtering?
   if (user_data[0] == 'm' && user_data[1] == 'f') {
-    if (user_data[3] == '1') {
+    if (*argument == '1') {
       isFiltering = 1;
       log("packet filtering with mime enabled");
     } else {
@@ -385,7 +292,7 @@ ssize_t sniffer_dev_write(struct file *filep, const char *buff, size_t count,
   }
 
   if (user_data[0] == 'm' && user_data[1] == 'g') {
-    if (user_data[3] == '1') {
+    if (*argument == '1') {
       isMultiFiltering = 1;
       log("multi connection filtering with mime enabled");
     } else {
@@ -395,412 +302,328 @@ ssize_t sniffer_dev_write(struct file *filep, const char *buff, size_t count,
   }
 
   if (user_data[0] == 'p' && user_data[1] == 'r') {
-    strcpy(buffer, user_data + 3);
-    log("change priority to");
-    log(buffer);
-    change_priority(buffer);
+    change_priority(argument);
   }
 
   if (user_data[0] == 't' && user_data[1] == 't') {
-    strcpy(buffer, user_data + 3);
-    log("change targert to");
-    log(buffer);
-    change_targert(buffer);
+    change_targert(argument);
   }
 
   if (user_data[0] == 'm' && user_data[1] == 's') {
-    strcpy(buffer, user_data + 3);
-    min_packet_size = simple_strtol(buffer, NULL, 10);
-    printk("set up min packet size: %d\n", min_packet_size);
+    int size;
+    ret = kstrtoint(argument, 10, &size);
+    if (!ret && size >= 0)
+      WRITE_ONCE(min_packet_size, size);
+    else
+      ret = -EINVAL;
   }
 
   if (user_data[0] == 'b' && user_data[1] == 'f') {
     // set buffer size
-    strcpy(buffer, user_data + 3);
-    buf_size = simple_strtol(buffer, NULL, 10);
+    long size;
+    ret = kstrtol(argument, 10, &size);
+    if (!ret && size >= 4096 && size <= INT_MAX && !isSniffer)
+      buf_size = size;
+    else
+      ret = -EINVAL;
   }
 
   if (user_data[0] == 'c' && user_data[1] == 'c') {
-    char word[50];
-    strcpy(word, user_data + 3);
     if (filter_classes_count < max_filter_rules) {
-      filter_classes[filter_classes_count] = kmalloc(50, GFP_ATOMIC);
-      strcpy(filter_classes[filter_classes_count], word);
-      log("added rule:");
-      log(filter_classes[filter_classes_count]);
-      filter_classes_count++;
+      char *copy = kstrdup(argument, GFP_KERNEL);
+      if (copy)
+        filter_classes[filter_classes_count++] = copy;
+      else
+        ret = -ENOMEM;
     } else {
-      log("too many filter rules!");
+      ret = -ENOSPC;
     }
   }
 
   if (user_data[0] == 'c' && user_data[1] == 't') {
-    char word[50];
-    strcpy(word, user_data + 3);
     if (filter_types_count < max_filter_rules) {
-      filter_types[filter_types_count] = kmalloc(50, GFP_ATOMIC);
-      strcpy(filter_types[filter_types_count], word);
-      log("added rule:");
-      log(filter_types[filter_types_count]);
-      filter_types_count++;
+      char *copy = kstrdup(argument, GFP_KERNEL);
+      if (copy)
+        filter_types[filter_types_count++] = copy;
+      else
+        ret = -ENOMEM;
     } else {
-      log("too many filter rules!");
+      ret = -ENOSPC;
     }
   }
 
-  memset(user_data, 0, sizeof(user_data));
-  strcpy(ifdev, saveif);
-
-  return count;
+out:
+  mutex_unlock(&sniffer_config_lock);
+  return ret < 0 ? ret : count;
 }
 
+static int init_run_sniffer(void)
+{
+  int ret;
 
-void init_run_sniffer(void) {
-  log("init ads_sniffer\n");
+  mmap_rx = kzalloc(sizeof(*mmap_rx), GFP_KERNEL);
+  if (!mmap_rx)
+    return -ENOMEM;
+  ret = init_mmap_all(buf_size, "ads_sniff_mmap", mmap_rx, &packet_mmap_ops_rx,
+                      &mmap_fops_rx);
+  if (ret) {
+    kfree(mmap_rx);
+    mmap_rx = NULL;
+    return ret;
+  }
 
-  allocate_memory();
-  mmap_rx = kmalloc(sizeof(struct pkt_mmap), GFP_ATOMIC);
-
-  init_mmap_all(buf_size, "ads_sniff_mmap", mmap_rx, &packet_mmap_ops_rx,
-                &mmap_fops_rx);
-
-  atomic_set(&mmap_rx->number_atomic, 1);
   atomic_set(&got_p, 0);
   atomic_set(&tracked_connections, 0);
   atomic_set(&filtered_packets, 0);
-
-  // fill in the hook structure for incoming packet hook
   nfho.hook = hook_func_in;
-  nfho.hooknum = NF_INET_LOCAL_IN; // NF_INET_PRE_ROUTING;
+  nfho.hooknum = NF_INET_LOCAL_IN;
   nfho.pf = PF_INET;
   nfho.priority = NF_IP_PRI_FIRST;
-  nf_register_net_hook(&init_net, &nfho); // Register the hook
+  ret = nf_register_net_hook(&init_net, &nfho);
+  if (ret)
+    goto clear_mmap;
 
-  // fill in the hook structure for outgoing packet hook
   nfho_out.hook = hook_func_out;
-  nfho_out.hooknum = NF_INET_LOCAL_OUT; // NF_INET_POST_ROUTING;
+  nfho_out.hooknum = NF_INET_LOCAL_OUT;
   nfho_out.pf = PF_INET;
   nfho_out.priority = NF_IP_PRI_FIRST;
-  nf_register_net_hook(&init_net, &nfho_out); // Register the hook
+  ret = nf_register_net_hook(&init_net, &nfho_out);
+  if (ret) {
+    nf_unregister_net_hook(&init_net, &nfho);
+    goto clear_mmap;
+  }
 
-  log("init ads sniffer done");
+  isSniffer = 1;
+  return 0;
+
+clear_mmap:
+  mmap_clear_all(mmap_rx);
+  mmap_rx = NULL;
+  return ret;
 }
 
-/*
- * FOR RULES
+static bool valid_rule(const struct Command *command)
+{
+  return (command->in_out == 1 || command->in_out == 2) &&
+         command->port_src >= -1 && command->port_src <= 65535 &&
+         command->port_dest >= -1 && command->port_dest <= 65535 &&
+         command->proto <= 3 && command->verdict <= 1;
+}
+
+static void set_rule(struct RuleListItem *rule, const struct Command *command)
+{
+  rule->id_rule = command->id_rule;
+  rule->in_out = command->in_out;
+  rule->src_ip = command->src_ip;
+  rule->dest_ip = command->dest_ip;
+  rule->src_port = command->port_src;
+  rule->dest_port = command->port_dest;
+  rule->proto = command->proto;
+  rule->action = command->verdict;
+}
+
+static bool rule_matches(const struct RuleListItem *rule,
+                         const struct Command *command)
+{
+  return rule->in_out == command->in_out && rule->src_ip == command->src_ip &&
+         rule->dest_ip == command->dest_ip && rule->src_port == command->port_src &&
+         rule->dest_port == command->port_dest && rule->proto == command->proto &&
+         rule->action == command->verdict;
+}
+
+/* The caller serializes policy commands and snapshots with policy_updates.
+ * Packet hooks use policy_lock to protect each traversal from mutations.
  */
+static bool change_rule(const struct Command *command)
+{
+  struct RuleListItem *rule, *existing = NULL;
 
-int add_a_rule(struct Rule *a_rule_desp) {
-  struct RuleListItem *a_rule;
-  struct list_head *p;
-  struct RuleListItem *each_rule;
-  unsigned int ip_src_desp = ip_str_to_hl(a_rule_desp->ip_src);
-  unsigned int ip_dest_desp = ip_str_to_hl(a_rule_desp->ip_dest);
+  if (command->id_rule == 0 ||
+      (command->action != DELETE_RULE_COMMAND && !valid_rule(command)))
+    return false;
 
-  list_for_each(p, &policy_list.list) {
-    each_rule = list_entry(p, struct RuleListItem, list);
-
-    if (each_rule->in_out == a_rule_desp->in_out)
-      if (each_rule->src_ip == ip_src_desp)
-        if (each_rule->dest_ip == ip_dest_desp)
-          if (each_rule->src_port == a_rule_desp->port_src)
-            if (each_rule->dest_port == a_rule_desp->port_dest)
-              if (each_rule->proto == a_rule_desp->proto)
-                if (each_rule->action == a_rule_desp->action)
-                  return 0;
+  list_for_each_entry(rule, &policy_list.list, list) {
+    if (rule->id_rule == command->id_rule)
+      existing = rule;
+    else if (command->action != DELETE_RULE_COMMAND && rule_matches(rule, command))
+      return false;
   }
 
-  a_rule = kmalloc(sizeof(*a_rule), GFP_KERNEL);
-
-  if (a_rule == NULL) {
-    printk(KERN_INFO
-           "Firewall: error: cannot allocate memory for a_new_rule\n");
-    return 0;
-  }
-
-  a_rule->id_rule = a_rule_desp->id_rule;
-  a_rule->in_out = a_rule_desp->in_out;
-  a_rule->src_ip = ip_src_desp;
-  a_rule->dest_ip = ip_dest_desp;
-  a_rule->src_port = a_rule_desp->port_src;
-  a_rule->dest_port = a_rule_desp->port_dest;
-  a_rule->proto = a_rule_desp->proto;
-  a_rule->action = a_rule_desp->action;
-  // a_rule->src_netmask = ip_str_to_hl(a_rule_desp->src_netmask);
-  // a_rule->dest_netmask = ip_str_to_hl(a_rule_desp->dest_netmask);
-  printk(KERN_INFO "Firewall: add_a_rule: in_out=%u, src_ip=%u, src_port=%d, "
-                   "dest_ip=%u, dest_port=%d, proto=%u, action=%u\n",
-         a_rule->in_out, a_rule->src_ip, a_rule->src_port, a_rule->dest_ip,
-         a_rule->dest_port, a_rule->proto, a_rule->action);
-
-  // down_write(&rw_sem);
-  // spin_lock(&lock);
-
-  INIT_LIST_HEAD(&(a_rule->list));
-  list_add_tail(&(a_rule->list), &(policy_list.list));
-
-  if (a_rule_desp->id_rule < 0)
-    dyn_rules_count++;
-  // up_write(&rw_sem);
-  // spin_unlock(&lock);
-
-  return 1;
-}
-
-
-void delete_a_rule(struct Rule *a_rule_desp) {
-  //int i = 0;
-  struct list_head *p, *q;
-  struct RuleListItem *a_rule;
-
-  // down_write(&rw_sem);
-  // spin_lock(&lock);
-
-  list_for_each_safe(p, q, &policy_list.list) {
-    a_rule = list_entry(p, struct RuleListItem, list);
-    if (a_rule->id_rule == a_rule_desp->id_rule) {
-      if (a_rule->id_rule < 0)
+  switch (command->action) {
+  case ADD_RULE_COMMAND:
+    if (existing)
+      return rule_matches(existing, command);
+    rule = kmalloc(sizeof(*rule), GFP_KERNEL);
+    if (!rule)
+      return false;
+    set_rule(rule, command);
+    spin_lock_bh(&policy_lock);
+    list_add_tail(&rule->list, &policy_list.list);
+    spin_unlock_bh(&policy_lock);
+    if (rule->id_rule < 0)
+      dyn_rules_count++;
+    return true;
+  case UPDATE_RULE_COMMAND:
+    if (!existing)
+      return false;
+    spin_lock_bh(&policy_lock);
+    set_rule(existing, command);
+    spin_unlock_bh(&policy_lock);
+    return true;
+  case DELETE_RULE_COMMAND:
+    if (existing) {
+      spin_lock_bh(&policy_lock);
+      list_del(&existing->list);
+      spin_unlock_bh(&policy_lock);
+      if (existing->id_rule < 0)
         dyn_rules_count--;
-
-      list_del(p);
-      kfree(a_rule);
-      log("rule deleted");
-      return;
+      kfree(existing);
     }
+    return true;
+  default:
+    return false;
   }
-
-  // up_write(&rw_sem);
-  // spin_unlock(&lock);
 }
 
-void update_a_rule(struct Rule *a_rule_desp) {
-  struct list_head *p, *q;
-  struct RuleListItem *a_rule;
+static int reply(u32 portid, u32 sequence, const void *payload, size_t length)
+{
+  struct sk_buff *skb = nlmsg_new(length, GFP_KERNEL);
+  struct nlmsghdr *header;
 
-  // down_write(&rw_sem);
-  // spin_lock(&lock);
-
-  list_for_each_safe(p, q, &policy_list.list) {
-    a_rule = list_entry(p, struct RuleListItem, list);
-    if (a_rule->id_rule == a_rule_desp->id_rule) {
-      a_rule->in_out = a_rule_desp->in_out;
-      a_rule->src_ip = a_rule_desp->ip_src;
-      a_rule->src_port = a_rule_desp->port_src;
-      a_rule->dest_ip = a_rule_desp->ip_dest;
-      a_rule->dest_port = a_rule_desp->port_dest;
-      a_rule->proto = a_rule_desp->proto;
-      a_rule->action = a_rule_desp->action;
-
-      kfree(a_rule);
-      log("rule updated");
-      return;
-    }
+  if (!skb)
+    return -ENOMEM;
+  header = nlmsg_put(skb, 0, sequence, NLMSG_DONE, length, 0);
+  if (!header) {
+    kfree_skb(skb);
+    return -EMSGSIZE;
   }
-
-  // up_write(&rw_sem);
-  // spin_unlock(&lock);
+  memcpy(nlmsg_data(header), payload, length);
+  return nlmsg_unicast(netlink_sock, skb, portid);
 }
 
-void return_count_dyn_rules(void) {}
+static void send_dynamic_rules(u32 portid, u32 sequence)
+{
+  const struct RuleListItem *rule;
 
-/* Called when data arrives at the netlink socket, the network packet containing
- * the netlink message is passed in the parameters */
-void netlink_Read_Msg(struct sk_buff *skb_in) {
+  if (reply(portid, sequence, &dyn_rules_count, sizeof(dyn_rules_count)) < 0)
+    return;
+  list_for_each_entry(rule, &policy_list.list, list) {
+    const struct DynamicRuleFromKernel result = {
+      .id_rule = rule->id_rule,
+      .in_out = rule->in_out,
+      .src_ip = rule->src_ip,
+      .src_port = rule->src_port,
+      .dest_ip = rule->dest_ip,
+      .dest_port = rule->dest_port,
+      .proto = rule->proto,
+      .action = rule->action,
+    };
 
-  // pointer to a netlink message
-  struct nlmsghdr *nl_msg;
+    if (rule->id_rule < 0 && reply(portid, sequence, &result, sizeof(result)) < 0)
+      break;
+  }
+}
 
-  // network packet to send response
-  struct sk_buff *skb_out;
+static void netlink_Read_Msg(struct sk_buff *skb)
+{
+  const struct nlmsghdr *header = nlmsg_hdr(skb);
+  const u32 portid = NETLINK_CB(skb).portid;
+  struct Command command;
+  u8 success = 0;
 
-  // auxiliary variables
-  int pid;
-  bool res = true;
+  if (!nlmsg_ok(header, skb->len))
+    return;
+  if (header->nlmsg_type != NLMSG_MIN_TYPE ||
+      !(header->nlmsg_flags & NLM_F_REQUEST) ||
+      nlmsg_len(header) != sizeof(command) ||
+      header->nlmsg_len != skb->len) {
+    reply(portid, header->nlmsg_seq, &success, sizeof(success));
+    return;
+  }
 
-  struct DynamicRuleFromKernel *to_user_space;
-  struct list_head *p;
-  struct RuleListItem *each_rule;
+  memcpy(&command, nlmsg_data(header), sizeof(command));
+  if (command.action == GET_DYNAMIC_RULES_COMMAND) {
+    mutex_lock(&policy_updates);
+    send_dynamic_rules(portid, header->nlmsg_seq);
+    mutex_unlock(&policy_updates);
+    return;
+  }
 
-  // retrieving a netlink message from a network packet
-  nl_msg = (struct nlmsghdr *)skb_in->data;
-
-  RECEVED_COMMAND = (struct Command *)nlmsg_data(nl_msg);
-
-  if (RECEVED_COMMAND == NULL)
-    res = false;
-
-  // store the ID of the process that sent this message
-  pid = nl_msg->nlmsg_pid;
-
-  //=================================================================================
-  if (res) {
-    switch (RECEVED_COMMAND->action) {
-    case ADD_RULE_COMMAND: {
-      res = add_a_rule(RECEVED_COMMAND->rule);
-      log("rule added");
-    } break;
-    case DELETE_RULE_COMMAND: {
-      delete_a_rule(RECEVED_COMMAND->rule);
-    } break;
-    case UPDATE_RULE_COMMAND: {
-      update_a_rule(RECEVED_COMMAND->rule);
-    } break;
-    case START_COMMAND: {
-      run_pause = true;
-    } break;
-    case PAUSE_COMMAND: {
-      run_pause = false;
-    } break;
-    case GET_DYNAMIC_RULES_COMMAND: {
-      printk(KERN_ERR "Firewall: count of dynamic rules = %d\n",
-             dyn_rules_count);
-      // we create a network packet to place a Netlink message in it for a response
-      skb_out = nlmsg_new(MSG_SIZE_INT, 0);
-      if (!skb_out) {
-        printk(KERN_ERR "Firewall: Failed to allocate new skb\n");
-        res = 0;
-      }
-
-      // we create a netlink message with data of size MSG_SIZE in skb_out
-      nl_msg = nlmsg_put(skb_out, 0, 0, NLMSG_DONE, MSG_SIZE_INT, 0);
-      // write to the data area of the response netlink message
-      *((int *)nlmsg_data(nl_msg)) = dyn_rules_count;
-      // we send a network packet to the specified process (pid) via a netlink socket
-      nlmsg_unicast(netlink_sock, skb_out, pid);
-
-      list_for_each(p, &policy_list.list) {
-        each_rule = list_entry(p, struct RuleListItem, list);
-
-        if (each_rule->id_rule < 0) {
-          to_user_space = kmalloc(MSG_SIZE_DYN_RULE, GFP_KERNEL);
-          to_user_space->id_rule = each_rule->id_rule;
-          to_user_space->in_out = each_rule->in_out;
-          to_user_space->src_ip = each_rule->src_ip;
-          to_user_space->src_port = each_rule->src_port;
-          to_user_space->dest_ip = each_rule->dest_ip;
-          to_user_space->dest_port = each_rule->dest_port;
-          to_user_space->proto = each_rule->proto;
-          to_user_space->action = each_rule->action;
-
-          // we create a network packet to place a Netlink message in it for a response
-          skb_out = nlmsg_new(MSG_SIZE_DYN_RULE, 0);
-          if (!skb_out) {
-            printk(KERN_ERR "Firewall: Failed to allocate new skb\n");
-            // return;
-            res = 0;
-          }
-
-          // we create a netlink message with data of size MSG_SIZE in skb_out
-          nl_msg = nlmsg_put(skb_out, 0, 0, NLMSG_DONE, MSG_SIZE_DYN_RULE, 0);
-          // write to the data area of the response netlink message
-          *((struct DynamicRuleFromKernel *)nlmsg_data(nl_msg)) =
-              *to_user_space;
-          // we send a network packet to the specified process (pid) via a netlink socket
-          nlmsg_unicast(netlink_sock, skb_out, pid);
-        }
-      }
-    } break;
-    default:
+  if (netlink_capable(skb, CAP_NET_ADMIN)) {
+    mutex_lock(&policy_updates);
+    switch (command.action) {
+    case ADD_RULE_COMMAND:
+    case UPDATE_RULE_COMMAND:
+    case DELETE_RULE_COMMAND:
+      success = change_rule(&command);
+      break;
+    case START_COMMAND:
+    case PAUSE_COMMAND:
+      WRITE_ONCE(run_pause, command.action == START_COMMAND);
+      success = 1;
       break;
     }
+    mutex_unlock(&policy_updates);
   }
-
-  if (RECEVED_COMMAND->action != GET_DYNAMIC_RULES_COMMAND) {
-    // we create a network packet to place a Netlink message in it for a response
-    skb_out = nlmsg_new(MSG_SIZE_BOOL, 0);
-    if (!skb_out) {
-      printk(KERN_ERR "Firewall: Failed to allocate new skb\n");
-      res = false;
-    }
-
-    // we create a netlink message with data of size MSG_SIZE in skb_out
-    nl_msg = nlmsg_put(skb_out, 0, 0, NLMSG_DONE, MSG_SIZE_BOOL, 0);
-    // write to the data area of the response netlink message
-    *((bool *)nlmsg_data(nl_msg)) = res;
-    // we send a network packet to the specified process (pid) via a netlink socket
-    nlmsg_unicast(netlink_sock, skb_out, pid);
-  }
+  reply(portid, header->nlmsg_seq, &success, sizeof(success));
 }
-
 
 /* Initialization routine */
 
-int init_module() {
+static int __init ads_init(void)
+{
+  struct netlink_kernel_cfg cfg = { .input = netlink_Read_Msg };
+  int ret;
 
-  struct netlink_kernel_cfg cfg = {
-     .input = netlink_Read_Msg,
-  };
-
-  int dev_num = 232;
-
-  log("INIT...");
-
-  INIT_LIST_HEAD(&(policy_list.list));
-
-  log("creating device");
-
-  if (register_chrdev(dev_num, "ads_sniffer", &dev_fops)) {
-    printk("failed to register character device, num = %d\n", 232);
-    return 1;
-  }
-
-  filter_classes = NULL;
-  filter_types = NULL;
-  filter_classes = kmalloc(max_filter_rules * sizeof(char *), GFP_ATOMIC);
-  filter_types = kmalloc(max_filter_rules * sizeof(char *), GFP_ATOMIC);
-
+  INIT_LIST_HEAD(&policy_list.list);
+  filter_classes = kcalloc(max_filter_rules, sizeof(*filter_classes), GFP_KERNEL);
+  filter_types = kcalloc(max_filter_rules, sizeof(*filter_types), GFP_KERNEL);
   if (!filter_classes || !filter_types) {
-    log("ERROR memory allocating for types/classes");
-  };
-
-  init_procfs();
+    ret = -ENOMEM;
+    goto free_filters;
+  }
 
   netlink_sock = netlink_kernel_create(&init_net, NETLINK_USERSOCK, &cfg);
+  if (!netlink_sock) {
+    ret = -ENOMEM;
+    goto free_filters;
+  }
+  ret = register_chrdev(232, "ads_sniffer", &dev_fops);
+  if (ret < 0) {
+    netlink_kernel_release(netlink_sock);
+    goto free_filters;
+  }
 
-  if (netlink_sock == NULL)
-    printk(KERN_ERR "Firewall: Error creating netlink socket.\n");
-
-  log("INIT done");
-
+  init_procfs();
   return 0;
+
+free_filters:
+  free_memory();
+  return ret;
 }
 
-void cleanup(void) { nf_unregister_net_hook(&init_net, &netfilter_ops_out); }
-
-
-/* main cleanup routine */
-void cleanup_module() {
-  struct list_head *p, *q;
-  struct RuleListItem *a_rule;
-
-  printk("unloading ads_drv...");
+static void __exit ads_exit(void)
+{
+  struct RuleListItem *rule, *next;
 
   remove_proc();
-
+  unregister_chrdev(232, "ads_sniffer");
+  netlink_kernel_release(netlink_sock);
   if (isSniffer) {
-    // nf_unregister_hook(&netfilter_ops_out);
     nf_unregister_net_hook(&init_net, &nfho);
     nf_unregister_net_hook(&init_net, &nfho_out);
-
     mmap_clear_all(mmap_rx);
-    free_memory();
   }
 
-  unregister_chrdev(232, "ads_sniffer");
-
-  printk(KERN_INFO "Firewall: free policy list\n");
-
-  list_for_each_safe(p, q, &policy_list.list) {
-    printk(KERN_INFO "Firewall: free one\n");
-    a_rule = list_entry(p, struct RuleListItem, list);
-    list_del(p);
-    kfree(a_rule);
+  list_for_each_entry_safe(rule, next, &policy_list.list, list) {
+    list_del(&rule->list);
+    kfree(rule);
   }
-
-  netlink_kernel_release(netlink_sock);
-
-  printk(KERN_INFO "Firewall: kernel module UNLOADED.\n");
+  free_memory();
 }
+
+module_init(ads_init);
+module_exit(ads_exit);
 
 int hex_to_int(char c) {
   int first = c / 16 - 3;

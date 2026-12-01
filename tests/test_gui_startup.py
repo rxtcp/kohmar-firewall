@@ -1,5 +1,6 @@
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,6 +11,12 @@ fixture_type = sys.argv[2]
 with tempfile.TemporaryDirectory() as directory:
     path = pathlib.Path(directory)
     if fixture_type == "ads":
+        common = path / "Common"
+        common.mkdir()
+        shutil.copyfile(pathlib.Path(__file__).resolve().parents[1] / "Common" / "db_firewall.sqlite",
+                        common / "db_firewall.sqlite")
+        path = path / "ADS"
+        path.mkdir()
         for protocol in ("http", "ftp", "https", "ssh", "telnet", "common"):
             (path / f"{protocol}.samples").write_text("12121212\n21212121\n")
         (path / "flow.samples").write_text("8\n25 0 0 0 0 0 0 0 0\n")
@@ -27,7 +34,7 @@ with tempfile.TemporaryDirectory() as directory:
         (path / "flow.samples").write_text("1\n25 0.25\n")
         (path / "toRecognize.dat").write_text("0.25\n")
 
-    result = subprocess.run([binary], cwd=directory, text=True, capture_output=True,
+    result = subprocess.run([binary], cwd=path, text=True, capture_output=True,
                             timeout=5, env=os.environ | {"QT_QPA_PLATFORM": "offscreen"})
     if result.returncode != 0 or "visible main window with 15x15 SOM grid" not in result.stdout:
         sys.exit(f"{binary.name} exited with {result.returncode}\n{result.stdout}\n{result.stderr}")

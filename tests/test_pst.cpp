@@ -93,8 +93,57 @@ private slots:
 
         predictor.retrainForSeq(afterOne);
         QVERIFY(std::abs(predictor.predict('1', empty) - .6) < 1e-12);
-        QVERIFY(std::abs(predictor.predict('2', empty) - (.5 - .1 / 63)) < 1e-12);
+        QVERIFY(std::abs(predictor.predict('2', empty) - .4) < 1e-12);
         QVERIFY(predictor.logEval(sequence) < std::log(2.));
+    }
+
+    void retrainingPreservesNormalizedProbabilities() {
+        char training[] = "12121212";
+        char sequence[] = "121212";
+        char empty[] = "";
+        PstPredictor predictor;
+        predictor.init(64, .01, 0, .0001, 1.05, 1, 2.);
+        predictor.learn(training);
+        QCOMPARE(predictor.predict('3', empty), .0001);
+        double initialSum = 0.;
+        for (int symbol = 0; symbol < 64; ++symbol)
+            initialSum += predictor.predict(char(symbol), empty);
+        QVERIFY(std::abs(initialSum - 1.) < 1e-12);
+        for (int i = 0; i < 8; ++i)
+            predictor.retrainForSeq(sequence);
+        double sum = 0.;
+        for (int symbol = 0; symbol < 64; ++symbol) {
+            const double p = predictor.predict(char(symbol), empty);
+            QVERIFY(p >= 0. && p <= 1.);
+            sum += p;
+        }
+        QVERIFY(std::abs(sum - 1.) < 1e-12);
+        QVERIFY(std::isfinite(predictor.logEval(sequence)));
+        QVERIFY(predictor.logEval(sequence) >= 0.);
+    }
+
+    void emptySamplesDoNotProduceAModel() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        Samples samples;
+        PstPredictor predictor;
+        predictor.init(64, .01, 0, .0001, 1.05, 1, .2);
+        predictor.setName("empty");
+        predictor.learn(&samples);
+        QVERIFY(!predictor.root);
+        QVERIFY(!QFile::exists("empty.dot"));
+    }
+
+    void rootOnlyModelScoresNonEmptySequence() {
+        char training[] = "1";
+        char sequence[] = "11";
+        PstPredictor predictor;
+        predictor.init(64, .01, 0, .0001, 1.05, 1, .2);
+        predictor.learn(training);
+        QVERIFY(predictor.root);
+        QCOMPARE(predictor.root->subTreeHeight(), 0);
+        const double expected = -2. * std::log(1. - 63. * .0001);
+        QVERIFY(std::abs(predictor.logEval(sequence) - expected) < 1e-12);
     }
 
     void samplesOverloadExportsGraphWithTcpFlags() {

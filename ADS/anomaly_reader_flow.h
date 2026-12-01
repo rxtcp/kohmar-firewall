@@ -9,7 +9,7 @@
 #include <QDebug>
 #include <QListWidget>
 #include <QTableWidget>
-#include <QThread>
+#include <QTimer>
 #include <QTime>
 
 #include "anomaly_frame.h"
@@ -20,7 +20,7 @@
 #include "../Common/utils/UnixSemaphore.h"
 #include "../SOM/samplesom.h"
 
-class AnomalyReaderFlow : public QThread {
+class AnomalyReaderFlow : public QObject {
   Q_OBJECT
 public:
   explicit AnomalyReaderFlow(
@@ -31,7 +31,10 @@ public:
       int *_limit_flow = 0, UnixSemaphore *_sem_dynamic_rules = 0,
       bool *_gen_rules = 0, UnixSemaphore *_sem_settings = 0,
       int *_flow_drop_ports = 0, int *_id_rules_dyn = 0);
-  void run();
+  void start();
+  void stop();
+  void processPending();
+  ~AnomalyReaderFlow() override;
   SampleSom *getSample(int ind);
 
 signals:
@@ -52,13 +55,15 @@ private:
   int *flow_drop_ports;
 
   int *id_rule;
-  int col_rules;
-  int col_anomalies;
+  QTimer timer;
 
   UnixSemaphore *sem_rules;
   UnixSemaphore *sem_settings;
 
   QList<SampleSom *> samples;
+  int old_i = 0;
+  int old_j = 0;
+  QDateTime prevTime;
 
   QString getStrIp(unsigned int ip);
   bool isIpFromLAN(unsigned int ip);

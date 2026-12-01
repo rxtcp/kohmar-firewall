@@ -15,9 +15,11 @@ Context::Context(int maxlength) {
   length = maxlength;
 }
 
-Context::~Context() {}
+Context::~Context() { delete[] context; }
 
 void Context::add(int symbol) {
+  if (length == 0)
+    return;
   context[nextAddIndex] = symbol;
   nextAddIndex = (nextAddIndex + 1) % length;
   population = isFull() ? population : population + 1;

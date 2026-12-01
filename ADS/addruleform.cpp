@@ -188,7 +188,7 @@ void AddRuleForm::on_pushButtonOk_clicked() {
     if (srcIsName && destIsName) {
       foreach (const QHostAddress &src_address, src_adrs) {
         foreach (const QHostAddress &dest_address, dest_adrs) {
-          rule = new Rule;
+          rule = new Rule{};
 
           rule->action = action;
           rule->in_out = in_out;
@@ -206,7 +206,7 @@ void AddRuleForm::on_pushButtonOk_clicked() {
     } else {
       if (srcIsName) {
         foreach (const QHostAddress &src_address, src_adrs) {
-          rule = new Rule;
+          rule = new Rule{};
 
           rule->action = action;
           rule->in_out = in_out;
@@ -223,7 +223,7 @@ void AddRuleForm::on_pushButtonOk_clicked() {
       } else {
         if (destIsName) {
           foreach (const QHostAddress &dest_address, dest_adrs) {
-            rule = new Rule;
+            rule = new Rule{};
 
             rule->action = action;
             rule->in_out = in_out;
@@ -238,7 +238,7 @@ void AddRuleForm::on_pushButtonOk_clicked() {
             rList->append(rule);
           }
         } else {
-          rule = new Rule;
+          rule = new Rule{};
 
           rule->action = action;
           rule->in_out = in_out;

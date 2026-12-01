@@ -10,7 +10,7 @@
 #include <QDebug>
 #include <QListWidget>
 #include <QTableWidget>
-#include <QThread>
+#include <QTimer>
 #include <QTime>
 
 #include "anomaly_frame.h"
@@ -20,7 +20,7 @@
 #include "../Common/structs.h"
 #include "../Common/utils/UnixSemaphore.h"
 
-class AnomalyReaderTcp : public QThread {
+class AnomalyReaderTcp : public QObject {
   Q_OBJECT
 public:
   explicit AnomalyReaderTcp(
@@ -32,7 +32,9 @@ public:
       UnixSemaphore *_sem_settings = 0, int *_tcp_drop_ports = 0,
       int *_id_rules_dyn = 0);
 
-  void run();
+  void start();
+  void stop();
+  void processPending();
 
 private:
   QListWidget *alist;
@@ -48,8 +50,7 @@ private:
 
   int *id_rule;
   int __id;
-  int col_rules;
-  int col_anomalies;
+  QTimer timer;
 
   UnixSemaphore *sem_rules;
   UnixSemaphore *sem_settings;

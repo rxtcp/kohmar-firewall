@@ -11,49 +11,17 @@ using namespace std;
 static int node_id = 0;
 static QString treeDot;
 
-PstNode::PstNode() {
-  ABSIZE = 256;
-  absize = ABSIZE;
-  nextSymProbability = new double[ABSIZE];
-  childrens = new PstNode *[ABSIZE];
+PstNode::PstNode() : PstNode(256) {}
 
-  for (int i = 0; i < absize; i++)
-    childrens[i] = NULL;
+PstNode::PstNode(int alphabetSize)
+    : ABSIZE(alphabetSize), nextSymProbability(alphabetSize),
+      childrens(alphabetSize), isLeaf(true), absize(alphabetSize) {}
 
-  isLeaf = true;
-
-  string str;
-  // strcpy(str, "");
-  idStr = str;
-}
-
-PstNode::PstNode(int alphabetSize) {
-  ABSIZE = alphabetSize;
-  string str;
-  idStr = str;
-
-  absize = alphabetSize;
-  nextSymProbability = new double[absize];
-  childrens = new PstNode *[absize];
-
-  for (int i = 0; i < absize; i++)
-    childrens[i] = NULL;
-
-  isLeaf = true;
-}
-
-PstNode::PstNode(string _idStr, double *_nextSymProbability, int alphabetSize) {
-  isLeaf = true;
-  ABSIZE = alphabetSize;
-  idStr = _idStr;
-  // strcpy(idStr, _idStr);
-  nextSymProbability = _nextSymProbability;
-  absize = alphabetSize;
-  childrens = new PstNode *[absize];
-
-  for (int i = 0; i < absize; i++)
-    childrens[i] = NULL;
-}
+PstNode::PstNode(string id, const double *probabilities, int alphabetSize)
+    : ABSIZE(alphabetSize),
+      nextSymProbability(probabilities, probabilities + alphabetSize),
+      childrens(alphabetSize), isLeaf(true), absize(alphabetSize),
+      idStr(std::move(id)) {}
 
 PstNode *PstNode::get(string str) {
   int strLen = str.size();
@@ -61,12 +29,12 @@ PstNode *PstNode::get(string str) {
   if (strLen == 0) {
     return this;
   } else {
-    int nextSymIndex = str[strLen - 1];
+    int nextSymIndex = static_cast<unsigned char>(str[strLen - 1]);
     char ch = str[strLen - 1]; // last
     // str.erase(strLen - 1);
     str[strLen - 1] = '\0'; // LEAVE?
 
-    if (childrens[nextSymIndex] != NULL) {
+    if (nextSymIndex < absize && childrens[nextSymIndex]) {
       PstNode *ret = childrens[nextSymIndex]->get(str);
       str[strLen - 1] = ch;
       return ret;
@@ -77,12 +45,15 @@ PstNode *PstNode::get(string str) {
   }
 }
 
-PstNode *PstNode::get(char symbol) { return childrens[(int)symbol]; }
+PstNode *PstNode::get(char symbol) {
+  const auto index = static_cast<unsigned char>(symbol);
+  return index < absize ? childrens[index].get() : nullptr;
+}
 
 PstNode *PstNode::get(Context *context) {
   if (context->hasNext()) {
     int symbol = context->nextSymbol();
-    return (childrens[symbol] != NULL) ? childrens[symbol]->get(context) : this;
+    return (symbol >= 0 && symbol < absize && childrens[symbol]) ? childrens[symbol]->get(context) : this;
   } else {
     return this;
   }
@@ -90,22 +61,13 @@ PstNode *PstNode::get(Context *context) {
 
 string PstNode::getString() { return idStr; }
 
-void PstNode::insert(char symbol, double *_nextSymProbability) {
-  if (isLeaf) {
-    isLeaf = false;
-    childrens = new PstNode *[absize];
-    for (int i = 0; i < absize; i++)
-      childrens[i] = NULL;
-  }
+void PstNode::insert(char symbol, const double *probabilities) {
+  const auto index = static_cast<unsigned char>(symbol);
+  if (index >= absize)
+    return;
 
-  // char strDest = new char[2];
-  string strDest = "0";
-  strDest[0] = symbol;
-
-  strDest = strDest + idStr;
-
-  PstNode *newNode = new PstNode(strDest, _nextSymProbability, absize);
-  childrens[(int)symbol] = newNode;
+  isLeaf = false;
+  childrens[index].reset(new PstNode(symbol + idStr, probabilities, absize));
 }
 
 QString str2flags(string str) {
@@ -200,10 +162,13 @@ void PstNode::predict(double *pArr) {
 }
 
 void PstNode::retrainProbs(double addKoeff, int index) {
-  nextSymProbability[index] += addKoeff;
+  const double previous = nextSymProbability[index];
+  if (previous >= 1. || addKoeff <= 0.)
+    return;
 
-  for (int i = 0; i < absize; i++) {
-    if (i != index)
-      nextSymProbability[i] -= (double)addKoeff / (absize - 1);
-  }
+  const double updated = std::min(1., previous + addKoeff);
+  const double remaining = (1. - updated) / (1. - previous);
+  for (double &probability : nextSymProbability)
+    probability *= remaining;
+  nextSymProbability[index] = updated;
 }

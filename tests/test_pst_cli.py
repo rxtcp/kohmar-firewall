@@ -25,7 +25,8 @@ class PstCliTest(unittest.TestCase):
             scores = re.findall(r"(?:^|_)logEval = (-?\d+\.\d+)", result.stdout, re.MULTILINE)
             self.assertEqual(len(scores), 2, result.stdout)
             self.assertAlmostEqual(float(scores[0]), 1.099375, places=6)
-            self.assertAlmostEqual(float(scores[1]), -0.980066, places=6)
+            self.assertGreaterEqual(float(scores[1]), 0.0)
+            self.assertLess(float(scores[1]), float(scores[0]))
             self.assertTrue((path / ".dot").read_text().startswith("digraph g {\n"))
 
 

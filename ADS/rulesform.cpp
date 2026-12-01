@@ -313,7 +313,8 @@ void RulesForm::on_pushButton_clicked() {
       if (!isExist(rule_new)) {
         DbManager::addToDb(rule_new);
         addToGrid(rule_new);
-        nlManager->sendRuleToKernel(rule_new);
+        if (nlManager)
+          nlManager->sendRuleToKernel(rule_new);
         user_rules->append(rule_new);
       } else {
         qDebug() << "rule already exist!";
@@ -340,8 +341,6 @@ void RulesForm::on_pushButton_2_clicked() {
     Rule *rr;
     Rule *rule_to_edit = nullptr;
 
-    // Rule copy = *rule_to_edit;
-
     foreach (rr, *user_rules) {
       if (rr->id_rule == id) {
         rule_to_edit = rr;
@@ -352,7 +351,9 @@ void RulesForm::on_pushButton_2_clicked() {
     if (!rule_to_edit)
       return;
 
-    AddRuleForm *form = new AddRuleForm(0, NULL, rule_to_edit);
+    Rule edited = *rule_to_edit;
+    AddRuleForm editor(nullptr, nullptr, &edited);
+    auto *form = &editor;
     form->setWindowFlags(((form->windowFlags() | Qt::CustomizeWindowHint) &
                           ~Qt::WindowMaximizeButtonHint));
     form->setFixedSize(form->size());
@@ -360,21 +361,17 @@ void RulesForm::on_pushButton_2_clicked() {
     form->exec();
 
     if (form->okay_flag) {
-      if (!isExist(rule_to_edit)) {
+      if (!isExist(&edited)) {
+        *rule_to_edit = edited;
         DbManager::updateInDb(rule_to_edit);
         updateInGrid(cur_row, rule_to_edit);
-        //---nlManager->updateRuleInKernel(rule_to_edit);
-        nlManager->deleteRuleFromKernel(rule_to_edit);
-        nlManager->sendRuleToKernel(rule_to_edit);
+        if (nlManager)
+          nlManager->updateRuleInKernel(rule_to_edit);
       } else {
         qDebug() << "rule already exist!";
         QMessageBox msgBox;
         msgBox.setText("The rule already exists!");
         msgBox.exec();
-
-        form->exec();
-
-        //*rule_to_edit = copy;
       }
     }
   }
@@ -403,7 +400,7 @@ void RulesForm::on_pushButton_3_clicked() {
 
       qDebug() << "DELETE OK";
 
-      Rule *rr, *r;
+      Rule *rr, *r = nullptr;
 
       foreach (rr, *user_rules) {
         if (rr->id_rule == id) {
@@ -412,8 +409,11 @@ void RulesForm::on_pushButton_3_clicked() {
         }
       }
 
+      if (!r)
+        break;
       DbManager::removeFromDb(r->id_rule);
-      nlManager->deleteRuleFromKernel(r);
+      if (nlManager)
+        nlManager->deleteRuleFromKernel(r);
 
       ui->tableWidget->removeRow(cur_row);
 
@@ -530,7 +530,7 @@ void RulesForm::on_pushButton_6_clicked() {
       // msgBox.setText(id);
       // msgBox.exec();
 
-      Rule *rr, *r;
+      Rule *rr, *r = nullptr;
 
       foreach (rr, *dynamic_rules) {
         if (rr->id_rule == id) {
@@ -540,7 +540,8 @@ void RulesForm::on_pushButton_6_clicked() {
       }
 
       if (r) {
-        nlManager->deleteRuleFromKernel(r);
+        if (nlManager)
+          nlManager->deleteRuleFromKernel(r);
 
         ui->tableWidget_2->removeRow(cur_row);
 

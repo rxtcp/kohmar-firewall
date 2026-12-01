@@ -7,6 +7,8 @@
 #ifndef STRUCTS_H
 #define STRUCTS_H
 
+#include <linux/types.h>
+
 #define DELETE_RULE_COMMAND 0
 #define ADD_RULE_COMMAND 1
 #define UPDATE_RULE_COMMAND 2
@@ -48,6 +50,19 @@ struct MyPacket {
   bool psh;
 };
 
+// Fixed-width Netlink payload. IPv4 addresses use host byte order.
+struct Command {
+  __s32 action;
+  __s32 id_rule;
+  __u32 in_out;
+  __u32 src_ip;
+  __u32 dest_ip;
+  __s32 port_src;
+  __s32 port_dest;
+  __u32 proto;
+  __u32 verdict;
+};
+
 struct DynamicRuleFromKernel {
   int id_rule;
   unsigned int in_out;
@@ -62,22 +77,6 @@ struct DynamicRuleFromKernel {
 #ifdef KERNEL_NETFILTER
 
 #include <linux/list.h>
-
-struct Rule {
-  int id_rule;
-  unsigned int in_out;
-  char *ip_src;
-  char *ip_dest;
-  int port_src;
-  int port_dest;
-  unsigned int proto;
-  unsigned int action;
-};
-
-struct Command {
-  int action;
-  struct Rule *rule;
-};
 
 /*structure for firewall policies*/
 struct RuleListItem {
@@ -98,22 +97,6 @@ struct RuleListItem {
 
 #ifndef KERNEL_NETFILTER
 
-struct RuleToKernel {
-  int id_rule;
-  unsigned int in_out;
-  char *ip_src;
-  char *ip_dest;
-  int port_src;
-  int port_dest;
-  unsigned int proto;
-  unsigned int action;
-};
-
-struct Command {
-  int action;
-  struct RuleToKernel *rule;
-};
-
 struct CommandToAds {
   int command;
   unsigned int in_out;
@@ -130,6 +113,7 @@ struct CommandToAds {
 
 //#ifdef ADS_QT
 
+#include <QByteArray>
 #include <QString>
 
 struct Rule {
@@ -157,7 +141,7 @@ struct AnomalyNodeTCP {
   unsigned int proto;
   double anomaly;
   int predictor;
-  char *states;
+  QByteArray states;
 };
 
 struct AnomalyNodeFlow {

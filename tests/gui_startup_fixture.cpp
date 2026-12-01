@@ -20,13 +20,12 @@
 #include <QTimer>
 #endif
 
+#include <cerrno>
 #include <cstdio>
 #include <sys/socket.h>
 
 namespace {
 #ifdef KOHMAR_ADS_STARTUP
-int requestedReaderStarts = 0;
-constexpr int netlinkDescriptor = 431;
 
 template <typename Dialog, typename Trigger, typename Visit>
 bool visitModal(Trigger trigger, Visit visit) {
@@ -78,7 +77,7 @@ bool exerciseAdsWindow(QMainWindow &window, QTableWidget &som) {
             dialog.findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Ok)->click();
             return originalValue;
         });
-    if (!saved)
+    if (!saved || !readFile("ads.settings").contains("tcp_anomaly_depth=5\n"))
         return false;
 
     if (!visitModal<LearningTcpDialog>([&] { tcp->trigger(); }, [](LearningTcpDialog &dialog) {
@@ -129,7 +128,7 @@ extern "C" int __wrap__ZN12QApplication4execEv() {
         if (!table || table->rowCount() != 15 || table->columnCount() != 15)
             continue;
 #ifdef KOHMAR_ADS_STARTUP
-        if (requestedReaderStarts != 2 || window->windowFlags().testFlag(Qt::WindowMaximizeButtonHint)
+        if (window->windowFlags().testFlag(Qt::WindowMaximizeButtonHint)
             || !exerciseAdsWindow(*window, *table))
             continue;
 #endif
@@ -142,21 +141,12 @@ extern "C" int __wrap__ZN12QApplication4execEv() {
 }
 
 #ifdef KOHMAR_ADS_STARTUP
-extern "C" void __wrap__ZN7QThread5startENS_8PriorityE(QThread *, QThread::Priority) {
-    ++requestedReaderStarts;
-}
-
 extern "C" int __real_socket(int, int, int);
 extern "C" int __wrap_socket(int domain, int type, int protocol) {
-    if (domain == AF_NETLINK)
-        return netlinkDescriptor;
+    if (domain == AF_NETLINK) {
+        errno = EPROTONOSUPPORT;
+        return -1;
+    }
     return __real_socket(domain, type, protocol);
-}
-
-extern "C" int __real_bind(int, const sockaddr *, socklen_t);
-extern "C" int __wrap_bind(int fd, const sockaddr *address, socklen_t length) {
-    if (fd == netlinkDescriptor)
-        return 0;
-    return __real_bind(fd, address, length);
 }
 #endif

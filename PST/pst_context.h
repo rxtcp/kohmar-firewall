@@ -31,6 +31,8 @@ private:
 public:
   Context(int maxlength);
   virtual ~Context();
+  Context(const Context &) = delete;
+  Context &operator=(const Context &) = delete;
 
   void add(int symbol);
   bool hasNext();

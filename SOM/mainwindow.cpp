@@ -1,6 +1,9 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
 
+#include <cmath>
+#include <memory>
+
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), ui(new Ui::MainWindow) {
   ui->setupUi(this);
@@ -29,13 +32,19 @@ MainWindow::MainWindow(QWidget *parent)
     ui->table->insertColumn(i);
     ui->table->setColumnWidth(i, 30);
   }
-  dimension = 9;
-  list = SampleSom::loadFromFile("samples-som.dat");
-  loadToRecognizeVector();
-
+  QString error;
+  list = SampleSom::loadFromFile("flow.samples", &error);
+  if (list.isEmpty()) {
+    ui->pushButton->setEnabled(false);
+    ui->pushButton_2->setEnabled(false);
+    ui->listWidget->addItem(error);
+    return;
+  }
   dimension = list.first()->getDimension();
+  loadToRecognizeVector();
+  ui->pushButton_2->setEnabled(false);
 
-  som = new SelfOrganizedMap(N, M, dimension, Iters, Radius, G, lambda, eta, 0);
+  som = new SelfOrganizedMap(N, M, dimension, Iters, Radius, G, lambda, eta, this);
 
   //------------------------------------------------------------------------------------------
   QTableWidgetItem *item = NULL;
@@ -53,6 +62,8 @@ MainWindow::MainWindow(QWidget *parent)
 }
 
 MainWindow::~MainWindow() {
+  qDeleteAll(list);
+  delete toRecognize;
   delete ui;
   // trayIcon->setVisible(false);
   // delete trayIcon;
@@ -71,7 +82,9 @@ void MainWindow::on_pushButton_clicked() {
 
   ui->listWidget_2->clear();
 
+  if (!som) return;
   som->learn(&list);
+  ui->pushButton_2->setEnabled(toRecognize != nullptr);
 
   for (int i = 0; i < N; i++) {
     for (int j = 0; j < M; j++) {
@@ -80,12 +93,13 @@ void MainWindow::on_pushButton_clicked() {
           QString::number(som->getNeuron(i, j)->getKoeff(0)));
 
       color.setRgbF(1.0, 0, 0, som->getNeuron(i, j)->getAnomaly() / 100);
-      ui->table->item(i, j)->setBackgroundColor(color);
+      ui->table->item(i, j)->setBackground(color);
     }
   }
 }
 
 void MainWindow::on_table_cellClicked(int row, int column) {
+  if (!som) return;
   QMessageBox msgBox;
   msgBox.setText(QString::number(som->getNeuron(row, column)->getAnomaly()));
   msgBox.exec();
@@ -98,23 +112,37 @@ void MainWindow::loadToRecognizeVector() {
     return;
   }
 
-  toRecognize = new SampleSom(dimension);
-
+  std::unique_ptr<SampleSom> sample(new SampleSom(dimension));
   QTextStream stream(&file);
-
-  for (int i = 0; i < dimension; i++)
-    toRecognize->setKoeff(i, stream.readLine().toDouble());
-
+  for (int i = 0; i < dimension; ++i) {
+    QString token;
+    stream >> token;
+    bool ok;
+    // The distributed recognition vector uses a decimal comma.
+    const double value = token.replace(',', '.').toDouble(&ok);
+    if (!ok || !std::isfinite(value)) {
+      ui->listWidget->addItem(tr("Invalid value in toRecognize.dat"));
+      return;
+    }
+    sample->setKoeff(i, value);
+  }
+  if (!stream.readAll().trimmed().isEmpty()) {
+    ui->listWidget->addItem(tr("Unexpected extra values in toRecognize.dat"));
+    return;
+  }
+  toRecognize = sample.release();
   file.close();
 }
 
 void MainWindow::on_pushButton_2_clicked() {
+  if (!som || !toRecognize || !ui->pushButton_2->isEnabled()) return;
   int winner = som->recognize(toRecognize);
+  if (winner < 0) return;
 
   int i, j;
 
-  i = winner / N;
-  j = winner - i * N;
+  i = winner / M;
+  j = winner % M;
 
   Neuron *res = som->getNeuron(i, j);
 

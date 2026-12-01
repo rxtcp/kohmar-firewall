@@ -217,30 +217,21 @@ void PstBuilder::updateQueryStrs(string &str, const std::vector<double> &nextSym
 
 void PstBuilder::addToTree(string &str, std::vector<double> strNSymProb,
                            double nextSymProbMin) {
-  PstNode *deepestNode = pstRoot->get(str);
-  int str_length = str.size();
-  int deep_length = 0;
-  if (deepestNode->getString() != "")
-    deep_length = deepestNode->getString().size();
-
-  if (deep_length == str_length - 1) {
-    smooth(strNSymProb, nextSymProbMin);
-    deepestNode->insert(str[0], strNSymProb.data());
-  } else {
-    const auto savedStrChHits = strCharHits;
-    const auto savedChStrHits = charStrHits;
-
-    for (int i = str_length - deep_length - 1; i > -1; i--) {
-      string si(1, str[i]);
-      initHitCounts(si);
-      auto prob = computeNextSymProb();
-      smooth(prob, nextSymProbMin);
-      deepestNode->insert(str[i], prob.data());
+  auto *parent = pstRoot->get(str);
+  // initHitCounts also fills the predecessor counts used to extend this query.
+  const auto predecessors = charStrHits;
+  for (size_t length = parent->getString().size() + 1; length <= str.size(); ++length) {
+    auto suffix = str.substr(str.size() - length);
+    std::vector<double> probabilities;
+    if (length == str.size()) {
+      probabilities = std::move(strNSymProb);
+    } else {
+      initHitCounts(suffix);
+      probabilities = computeNextSymProb();
     }
-
-    charStrHits = savedChStrHits;
-    strCharHits = savedStrChHits;
-
-    // deepestNode = deepestNode->get(str[i]);//
+    smooth(probabilities, nextSymProbMin);
+    parent->insert(suffix.front(), probabilities.data());
+    parent = parent->get(suffix.front());
   }
+  charStrHits = predecessors;
 }

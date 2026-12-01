@@ -28,8 +28,10 @@ public:
 
     NetLinkManager &manager() { return *link; }
     QList<SentNetlinkCommand> sent;
-    QList<DynamicRuleFromKernel> dynamicRules;
+    QList<DynamicRuleFromKernel> dynamicRules, savedRules;
     bool acknowledgement = true;
+    int refuseRequest = 0;
+    int lostReplies = 0;
     bool closed = false;
     bool failSend = false;
     bool staleReply = false;

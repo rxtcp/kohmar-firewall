@@ -25,12 +25,14 @@ public:
   bool sendRuleToKernel(const Rule *rule);
   bool deleteRuleFromKernel(const Rule *rule);
   bool updateRuleInKernel(const Rule *rule);
+  bool getSavedRulesFromKernel(QList<Rule *> *rules);
   bool getDynamicRulesFromKernel(QList<Rule *> *rules);
 
 private:
   int socketFd = -1;
   unsigned int sequence = 0;
 
+  bool getRules(int action, QList<Rule *> *rules);
   bool sendRequest(const Command &command);
   bool receiveReply(void *payload, size_t size);
   bool sendRuleCommand(int action, const Rule &rule);

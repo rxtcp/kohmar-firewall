@@ -27,6 +27,8 @@ public:
                               PacksReceiver *_packs_receiver = 0);
   ~LearningFlowDialog();
 
+  void reject() override;
+
 private slots:
   void on_pushButton_clicked();
   void on_pushButton_2_clicked();
@@ -35,6 +37,7 @@ private slots:
   void on_horizontalSlider_valueChanged(int value);
 
 private:
+  void cancelRecording();
   Ui::LearningFlowDialog *ui;
 
   bool isLearn;

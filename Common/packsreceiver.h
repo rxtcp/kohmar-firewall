@@ -41,6 +41,9 @@
 #include <condition_variable>
 #include <iostream>
 #include <mutex>
+#include <map>
+#include <set>
+#include <chrono>
 #include <queue>
 #include <sstream>
 #include <vector>
@@ -79,7 +82,17 @@ struct NewPacketHeader {
   int size;
 };
 
+struct TrainingParameters {
+  double tcpFeedback = 2.;
+  int somIterations = 150;
+  int somRadius = 4;
+  double somRate = .1;
+};
+
+std::unique_ptr<SampleSom> makeFlowSample(const AnomalyNodeFlow &flow);
+
 class PacksReceiver : public StdThread {
+  Q_OBJECT
 public:
   explicit PacksReceiver();
   ~PacksReceiver() override;
@@ -111,20 +124,36 @@ public:
   void setFlowPacksMaxCount(int max);
   void setCurFlowAnomaly(double anomaly);
 
+  TrainingParameters trainingParameters() const { return training; }
+  void applySettings(int depth, int window, const TrainingParameters &parameters);
+  void correctFlowSample(SampleSom &sample);
+  int sampleReferenceWindow() const { return referenceWindow; }
+  QString captureError();
+  QString flowModelError() const { return trainingError; }
   void retrainPredictor(const QByteArray &sequence, int predictor);
   SelfOrganizedMap *getSOM() { return som.get(); }
+
+signals:
+  void captureFailed(const QString &message);
 
 private:
   friend class PacksReceiverPacketFixture;
 
+  using Clock = std::chrono::steady_clock;
+  using Endpoint = std::pair<unsigned int, unsigned int>;
+  using ConnectionKey = std::pair<Endpoint, Endpoint>;
   struct Connection {
-    unsigned int ipSrc;
-    unsigned int ipDest;
-    unsigned int portSrc;
-    unsigned int portDest;
-    int packetCount;
     QByteArray states;
     QByteArray learningString;
+    Clock::time_point lastSeen{};
+    __be32 initialSequence = 0;
+    bool sawSyn = false;
+    bool originIsFirst = false;
+    unsigned finMask = 0;
+  };
+  struct CapturedPacket {
+    std::vector<char> bytes;
+    AdsCaptureInfo info;
   };
 
   class OutputThread : public StdThread {
@@ -143,9 +172,24 @@ private:
     int flow_new_tcp_conn_count = 0;
     int flow_udp_count = 0;
     int flow_icmp_count = 0;
-    int flow_diff_ip_src_count = 0;
+    std::set<unsigned int> sources;
+    std::map<ConnectionKey, int> tcpActivity, udpActivity;
+    std::vector<int> closedTcpActivity;
+    void finishTcpSession(const ConnectionKey &key);
+    struct Attribution {
+      FlowRuleTarget target;
+      bool seen = false;
+      bool mixed = false;
+      void observe(const FlowRuleTarget &packet);
+    };
+    std::array<Attribution, 4> attribution{};
+    Clock::time_point nextExpiry{};
 
-    void processing_packet(const char *data, int len);
+    void processTcp(const iphdr &ip, const tcphdr &tcp, const ConnectionKey &key,
+                    unsigned direction, Clock::time_point now, std::ostringstream &trace);
+
+    void processing_packet(const char *data, int len, AdsCaptureInfo info = {},
+                           Clock::time_point now = Clock::now());
     void finishFlowWindow();
     static bool isIpFromLAN(unsigned int ip);
   };
@@ -171,7 +215,12 @@ private:
   int tcp_anomaly_limit = 40;
   int tcp_drop_ports = TCP_DROP_ALL_PORTS;
   bool tcp_generate_rules = true;
-  unsigned int my_ip;
+  TrainingParameters training;
+  QString trainingError;
+  int referenceWindow = 0;
+  QString captureFailure;
+  void reportCaptureFailure(const QString &message);
+  void archive(Connection &connection);
 
   int flow_packs_max_count = 30;
   int flow_min_count_packs_in_conn = 2;
@@ -180,9 +229,8 @@ private:
   double flow_cur_anomaly = 0.;
   static constexpr int flow_som_dimension = 8;
   QList<SampleSom *> flow_learning_samples;
-  std::vector<Connection> connections_tcp;
-  std::vector<Connection> connections_udp;
-  std::vector<Connection> connections_icmp;
+  std::map<ConnectionKey, Connection> connections_tcp;
+  QList<QByteArray> completedSequences;
 
   int bufferLength = 0;
   long mmapBufSize = 0;
@@ -196,7 +244,7 @@ private:
   std::mutex outputMutex;
   std::condition_variable outputReady;
   std::condition_variable stopRequested;
-  std::queue<std::vector<char>> outputQueue;
+  std::queue<CapturedPacket> outputQueue;
   size_t queuedBytes = 0;
 
   std::mutex anomalyMutex;

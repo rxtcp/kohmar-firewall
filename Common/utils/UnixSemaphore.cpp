@@ -34,5 +34,5 @@ void UnixSemaphore::wait() {
 }
 
 UnixSemaphore::~UnixSemaphore() {
-  // TODO Auto-generated destructor stub
+  pthread_mutex_destroy(&cs_mutex);
 }

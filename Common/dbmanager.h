@@ -15,13 +15,16 @@
 #include "adressresolver.h"
 #include "structs.h"
 
+class NetLinkManager;
+
 class DbManager {
 public:
   DbManager();
-  static void addToDb(Rule *r);
-  static void updateInDb(Rule *r);
-  static void removeFromDb(int id);
-  static QList<Rule *> *getRulesFromDb();
+  static bool addToDb(Rule *rule);
+  static bool addRules(const QList<Rule *> &rules, NetLinkManager *kernel);
+  static bool updateInDb(Rule *rule, NetLinkManager *kernel = nullptr);
+  static bool removeFromDb(int id, NetLinkManager *kernel = nullptr);
+  static QList<Rule *> *getRulesFromDb(bool *success = nullptr);
 };
 
 #endif // DBMANAGER_H

@@ -20,6 +20,8 @@
 #include <memory>
 #include <sstream>
 #include <sys/socket.h>
+#include <iostream>
+#include <atomic>
 #include <unistd.h>
 
 namespace {
@@ -59,7 +61,7 @@ class CommonTest : public QObject {
 
 private slots:
     void initTestCase() {
-        // CTest may leave stdin closed. These legacy sockets require fd > 0.
+        // Keep standard input available throughout the socket fixtures.
         if (fcntl(STDIN_FILENO, F_GETFD) == -1) {
             input = open("/dev/null", O_RDONLY);
             QCOMPARE(input, STDIN_FILENO);
@@ -195,6 +197,21 @@ private slots:
             QVERIFY(tree.find(10, 20, 30, port));
     }
 
+    void missingLookupLeavesBothChildLinksEmpty() {
+        ConnectionTree tree;
+        tree.insertLeaf(1, 2, 3, 10);
+        auto *root = tree.find(1, 2, 3, 10);
+        QVERIFY(root);
+        QVERIFY(!tree.find(1, 2, 3, 9));
+        QVERIFY(!root->left);
+        QVERIFY(!tree.find(1, 2, 3, 11));
+        QVERIFY(!root->right);
+        QVERIFY(!tree.traverse(true));
+        QVERIFY(!tree.traverse(false));
+        tree.insertLeaf(1, 2, 3, 11);
+        QVERIFY(tree.find(1, 2, 3, 11));
+    }
+
     void treeOrdersAllPartsOfTheConnectionTuple() {
         ConnectionTree tree;
         ConnectionTreeNode base{};
@@ -306,6 +323,35 @@ private slots:
         QCOMPARE(fetched, &submitted);
         QCOMPARE(fetched->taskNum, 17);
         QCOMPARE(fetched->run(0), 0u);
+    }
+
+    void defaultPoolReturnsTwoQueuedTasksInOrder() {
+        TaskPool pool;
+        Task first(1), second(2);
+        QVERIFY(pool.addTask(&first));
+        QVERIFY(pool.addTask(&second));
+        Task *result = nullptr;
+        QVERIFY(pool.fetchWork(&result));
+        QCOMPARE(result, &first);
+        QVERIFY(pool.fetchWork(&result));
+        QCOMPARE(result, &second);
+    }
+
+    void stoppingPoolDrainsAndJoinsItsWorkers() {
+        std::atomic<int> completed{0};
+        struct Count : Task {
+            explicit Count(std::atomic<int> &counter) : Task(0), completed(counter) {}
+            unsigned run(int) override { ++completed; return 0; }
+            std::atomic<int> &completed;
+        };
+        TaskPool pool(2);
+        pool.initialize();
+        for (int i = 0; i < 10; ++i)
+            QVERIFY(pool.addTask(new Count(completed)));
+        pool.stopAllTasks(0);
+        QCOMPARE(completed.load(), 10);
+        Task afterStop(11);
+        QVERIFY(!pool.addTask(&afterStop));
     }
 
     void unixSocketExchangesBytesAndReportsPeerShutdown() {
@@ -434,6 +480,20 @@ private slots:
 
         UnixLowLevelSocket disconnected(-1, "");
         QVERIFY_EXCEPTION_THROWN(disconnected.send("X", 1), SocketException);
+    }
+
+    void senderCanSignalTwiceAndReleaseItsSockets() {
+        QTemporaryDir directory;
+        const auto name = QFileInfo(directory.path()).fileName().toStdString();
+        {
+            SocketSignal waiter(name, Signal::ROLE_WAITER);
+            SocketSignal sender(name, Signal::ROLE_SENDER);
+            for (int i = 0; i < 2; ++i) {
+                sender.signal();
+                waiter.wait();
+            }
+        }
+        QVERIFY(!QFileInfo::exists(QString::fromStdString("/tmp/signal_" + name)));
     }
 
     void socketSignalWaiterAcceptsALocalConnection() {

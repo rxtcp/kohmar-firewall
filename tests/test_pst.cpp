@@ -61,6 +61,9 @@ private slots:
         QCOMPARE(root.get(std::string(1, 2)), child);
         QCOMPARE(root.get(std::string(1, 3)), &root);
 
+        QCOMPARE(root.get(std::string({1, 2})), grandchild);
+        QCOMPARE(root.get(std::string({3, 1, 2})), grandchild);
+
         PstArithPredictor predictor(&root);
         std::array<double, 4> probabilities{};
         QCOMPARE(predictor.alphabetSize(), 4);
@@ -92,8 +95,8 @@ private slots:
         QCOMPARE(predictor.logEval(unseen), 100.);
 
         predictor.retrainForSeq(afterOne);
-        QVERIFY(std::abs(predictor.predict('1', empty) - .6) < 1e-12);
-        QVERIFY(std::abs(predictor.predict('2', empty) - .4) < 1e-12);
+        QVERIFY(std::abs(predictor.predict('1', empty) - 7. / 12.) < 1e-12);
+        QVERIFY(std::abs(predictor.predict('2', empty) - 5. / 12.) < 1e-12);
         QVERIFY(predictor.logEval(sequence) < std::log(2.));
     }
 
@@ -120,6 +123,36 @@ private slots:
         QVERIFY(std::abs(sum - 1.) < 1e-12);
         QVERIFY(std::isfinite(predictor.logEval(sequence)));
         QVERIFY(predictor.logEval(sequence) >= 0.);
+    }
+
+    void contextsWithAnUninformativeSuffixKeepTheirOwnDistribution() {
+        // Each single bit has balanced successors. The pair determines the next bit.
+        char a[] = "001", b[] = "011", c[] = "110", d[] = "100";
+        Samples samples;
+        for (auto *word : {a, b, c, d}) samples.add(word);
+        PstBuilder builder(64);
+        std::unique_ptr<PstNode> root(builder.build(&samples, .01, 0., .0001, 1.05, 2));
+        QVERIFY(root);
+        for (auto *word : {a, b, c, d}) {
+            const std::string context(word, 2);
+            auto *node = root->get(context);
+            QCOMPARE(node->getString(), context);
+            std::array<double, 64> probabilities{};
+            node->predict(probabilities.data());
+            QVERIFY(probabilities[static_cast<unsigned char>(word[2])] > .99);
+        }
+    }
+
+    void alternatingFeedbackKeepsBothObservedOutcomesLearnable() {
+        char training[] = "12", first[] = "1", second[] = "2", empty[] = "";
+        PstPredictor predictor;
+        predictor.init(64, .01, 0., .0001, 1.05, 2, 2.);
+        predictor.learn(training);
+        predictor.retrainForSeq(first);
+        const double remaining = predictor.predict('2', empty);
+        QVERIFY(remaining >= .0001);
+        predictor.retrainForSeq(second);
+        QVERIFY(predictor.predict('2', empty) > remaining);
     }
 
     void emptySamplesDoNotProduceAModel() {

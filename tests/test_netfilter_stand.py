@@ -1,11 +1,14 @@
 """Exercise the loaded module on an isolated Linux VM configured for loopback."""
 
+import ctypes
 import errno
 import mmap
 import os
 import pathlib
 import socket
 import stat
+import subprocess
+import tempfile
 import struct
 import threading
 import time
@@ -25,9 +28,86 @@ UPDATE_RULE = 2
 GET_DYNAMIC_RULES = 3
 PAUSE = 4
 START = 5
+GET_SAVED_RULES = 6
 
 
 class NetfilterStandTest(unittest.TestCase):
+    def test_capture_devices_are_private(self):
+        for path in (SETUP_DEVICE, RING_DEVICE):
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
+    def test_capture_open_requires_network_admin_capability(self):
+        # Drop just CAP_NET_ADMIN in a child that retains the owner's file permissions.
+        pid = os.fork()
+        if pid == 0:
+            class Header(ctypes.Structure):
+                _fields_ = [("version", ctypes.c_uint32), ("pid", ctypes.c_int)]
+            class Caps(ctypes.Structure):
+                _fields_ = [(name, ctypes.c_uint32) for name in ("effective", "permitted", "inheritable")]
+            libc = ctypes.CDLL(None)
+            hdr, caps = Header(0x20080522, 0), (Caps * 2)()
+            if libc.capget(ctypes.byref(hdr), caps) != 0:
+                os._exit(2)
+            caps[0].effective &= ~(1 << 12)
+            if libc.capset(ctypes.byref(hdr), caps) != 0:
+                os._exit(3)
+            try:
+                os.close(os.open(RING_DEVICE, os.O_RDWR))
+            except OSError as err:
+                os._exit(0 if err.errno == errno.EPERM else 4)
+            os._exit(1)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 0)
+
+    def test_large_datagram_preserves_wire_length_and_capture_direction(self):
+        marker = b"large-datagram-fixture"
+        payload = marker + bytes(2300)
+        with (open(RING_DEVICE, "r+b", buffering=0) as device,
+              mmap.mmap(device.fileno(), RING_SIZE, access=mmap.ACCESS_WRITE) as ring):
+            self.deliver_udp(payload)
+            observations = []
+            for offset in range(FRAME_SIZE, RING_SIZE, FRAME_SIZE):
+                ready, captured = struct.unpack_from("=ii", ring, offset)
+                if ready == 1 and marker in ring[offset + 8:offset + 8 + captured]:
+                    wire, direction = struct.unpack_from("=II", ring, offset + FRAME_SIZE - 8)
+                    observations.append((captured, wire, direction))
+            self.assertTrue(observations)
+            for captured, wire, direction in observations:
+                self.assertEqual((captured, wire), (2000, len(payload) + 28))
+                self.assertIn(direction, (1, 2))
+
+    def test_configured_hook_and_priority_control_actual_capture(self):
+        # The suite owns the module in a disposable VM. Restore its original
+        # configuration before the receiver integration test uses it.
+        default = pathlib.Path.cwd() if pathlib.Path("ads_drvctl").exists() else pathlib.Path(__file__).resolve().parents[1] / "drvctl"
+        original_dir = pathlib.Path(os.environ.get("KOHMAR_DRVCTL_DIR", default)).resolve()
+        controller = original_dir / "ads_drvctl"
+        settings = dict(line.split("=", 1) for line in (original_dir / "module.conf").read_text().splitlines()
+                        if "=" in line and not line.lstrip().startswith("#"))
+        module_dir = (original_dir / next((v.strip() for k, v in settings.items()
+                                           if k.strip() == "path_to_ads_drv"), ".")).resolve()
+        with tempfile.TemporaryDirectory() as work:
+            config = pathlib.Path(work, "module.conf")
+            config.write_text(f"path_to_ads_drv={module_dir}\niface=lo\n"
+                              "sniffer=on\nlogging=off\ndrop_packets=off\n"
+                              "sniffer_memory_map_size=8192\ntargert=local_out\npriority=filter\n")
+            subprocess.run([controller, "stop"], cwd=original_dir, check=True)
+            try:
+                subprocess.run([controller, "start"], cwd=work, check=True)
+                priority = pathlib.Path("/sys/module/ads_netfilter/parameters/active_priority")
+                self.assertEqual(int(priority.read_text()), 0)
+                with (open(RING_DEVICE, "r+b", buffering=0) as device,
+                      mmap.mmap(device.fileno(), RING_SIZE, access=mmap.ACCESS_WRITE) as ring):
+                    marker = b"single-output-hook"
+                    self.deliver_udp(marker)
+                    frames = [offset for offset in range(FRAME_SIZE, RING_SIZE, FRAME_SIZE)
+                              if marker in ring[offset+8:offset+2008]]
+                    self.assertEqual(len(frames), 1)
+                    self.assertEqual(struct.unpack_from("=I", ring, frames[0]+FRAME_SIZE-4), (2,))
+            finally:
+                if pathlib.Path("/sys/module/ads_netfilter").exists():
+                    subprocess.run([controller, "stop"], cwd=work, check=True)
+                subprocess.run([controller, "start"], cwd=original_dir, check=True)
+
     def test_setup_device_and_empty_dynamic_rule_list(self):
         self.assertTrue(pathlib.Path("/sys/module/ads_netfilter").is_dir())
         self.assertIn("232 ads_sniffer", pathlib.Path("/proc/devices").read_text())
@@ -98,6 +178,36 @@ class NetfilterStandTest(unittest.TestCase):
             finally:
                 setup.write(b"pass_packets\n")
                 self.request(link, DELETE_RULE, (rule_id,) + (0,) * 7)
+
+    def test_saved_rule_precedence_survives_reverse_registration(self):
+        with (socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_USERSOCK) as link,
+              socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver,
+              socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender,
+              open(SETUP_DEVICE, "wb", buffering=0) as setup):
+            link.bind((0, 0))
+            link.settimeout(2)
+            receiver.bind(("127.0.0.1", 0))
+            receiver.settimeout(1)
+            endpoint = receiver.getsockname()
+            localhost = int.from_bytes(socket.inet_aton(endpoint[0]), "big")
+            allow = (101, 1, localhost, localhost, -1, endpoint[1], 2, 1)
+            deny = (102,) + allow[1:-1] + (0,)
+            setup.write(b"drop_packets\n")
+            try:
+                for order in ((allow, deny), (deny, allow)):
+                    for rule in order:
+                        self.assertEqual(self.request(link, ADD_RULE, rule), b"\x01")
+                    self.assertEqual(self.request(link, GET_SAVED_RULES), struct.pack("=i", 2))
+                    self.assertEqual([struct.unpack_from("=i", self.receive_reply(link))[0]
+                                      for _ in range(2)], [101, 102])
+                    sender.sendto(b"allowed by first saved rule", endpoint)
+                    self.assertEqual(receiver.recv(64), b"allowed by first saved rule")
+                    for rule in order:
+                        self.assertEqual(self.request(link, DELETE_RULE, rule), b"\x01")
+            finally:
+                setup.write(b"pass_packets\n")
+                for rule in (allow, deny):
+                    self.request(link, DELETE_RULE, rule)
 
     def test_rules_can_change_while_loopback_packets_are_captured(self):
         rule_id = -18
@@ -198,7 +308,7 @@ class NetfilterStandTest(unittest.TestCase):
             receiver.settimeout(2)
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
                 sender.sendto(marker, receiver.getsockname())
-            self.assertEqual(receiver.recv(512), marker)
+            self.assertEqual(receiver.recv(len(marker) + 1), marker)
 
     def contains_packet(self, ring, marker):
         for offset in range(FRAME_SIZE, RING_SIZE, FRAME_SIZE):

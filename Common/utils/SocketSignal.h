@@ -5,6 +5,7 @@
 
 #include "LowLevelSocket.h"
 #include "Signal.h"
+#include <memory>
 #include <string>
 
 /* Class that represents a realization of abstract class Signal by using unix
@@ -17,7 +18,7 @@ public:
   virtual ~SocketSignal();
 
 private:
-  LowLevelSocket *socket;
+  std::unique_ptr<LowLevelSocket> socket;
 };
 
 #endif /* SOCKETSIGNAL_H_ */

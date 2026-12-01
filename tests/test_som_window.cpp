@@ -10,12 +10,30 @@ class SomWindowTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void missingSamplesDisableTrainingAndRecognition() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        MainWindow window;
+        QVERIFY(!window.findChild<QPushButton *>("pushButton")->isEnabled());
+        QVERIFY(!window.findChild<QPushButton *>("pushButton_2")->isEnabled());
+    }
+
+    void malformedRecognitionVectorKeepsRecognitionDisabled() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeFile("flow.samples", "2\n30 1 2\n"));
+        QVERIFY(writeFile("toRecognize.dat", "3\ninvalid\n"));
+        MainWindow window;
+        window.findChild<QPushButton *>("pushButton")->click();
+        QVERIFY(!window.findChild<QPushButton *>("pushButton_2")->isEnabled());
+    }
+
     void trainingAndRecognitionPopulateTheGridAndWinnerPanel() {
         std::srand(1729);
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         QVERIFY(writeFile("flow.samples", "1\n25 0.25\n"));
-        QVERIFY(writeFile("toRecognize.dat", "0.25\n"));
+        QVERIFY(writeFile("toRecognize.dat", "0,25\n"));
 
         MainWindow window;
         auto *grid = window.findChild<QTableWidget *>("table");
@@ -27,7 +45,9 @@ private slots:
         QCOMPARE(grid->columnCount(), 15);
         QCOMPARE(initial->count(), 225);
 
+        QVERIFY(!window.findChild<QPushButton *>("pushButton_2")->isEnabled());
         window.findChild<QPushButton *>("pushButton")->click();
+        QVERIFY(window.findChild<QPushButton *>("pushButton_2")->isEnabled());
         QCOMPARE(trained->count(), 225);
         window.findChild<QPushButton *>("pushButton_2")->click();
         QCOMPARE(result->count(), 4);

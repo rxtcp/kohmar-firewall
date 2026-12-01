@@ -92,7 +92,7 @@ void PstPredictor::retrainForSeq(char *seq) {
     if (symbol >= abSize)
       return;
     PstNode *node = predictor.predict(probabilities.data());
-    node->retrainProbs(probabilities[symbol] * retrainKoeff, symbol);
+    node->retrainProbs(retrainKoeff, symbol, gamma);
     predictor.increment(symbol);
   }
 }

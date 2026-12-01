@@ -76,7 +76,10 @@ static struct file_operations mmap_fops_rx = {
 };
 
 /* character device open method */
-static int mmap_open_rx(struct inode *inode, struct file *filp) { return 0; }
+static int mmap_open_rx(struct inode *inode, struct file *filp)
+{
+  return capable(CAP_NET_ADMIN) ? 0 : -EPERM;
+}
 /* character device last close method */
 static int mmap_release_rx(struct inode *inode, struct file *filp) { return 0; }
 /* character device mmap method */
@@ -195,8 +198,10 @@ inline void *packet_lookup_frame(unsigned int position,
  * until the current writer or reader has finished accessing the payload.
  */
 static bool mmap_capture_packet(struct pkt_mmap *ring, struct sk_buff *skb,
-                                int offset, int length)
+                                int offset, int length, unsigned int direction)
 {
+  const int capture_length = min(length, ADS_CAPTURE_BYTES);
+  const struct AdsCaptureInfo info = { length, direction };
   struct new_packet_header *frame;
   int next, previous;
   bool captured = false;
@@ -210,8 +215,10 @@ static bool mmap_capture_packet(struct pkt_mmap *ring, struct sk_buff *skb,
   previous = READ_ONCE(frame->flag_ready);
   if ((previous == 0 || previous == 1) &&
       cmpxchg(&frame->flag_ready, previous, 2) == previous) {
-    if (skb_copy_bits(skb, offset, frame + 1, length) == 0) {
-      frame->size = length;
+    if (skb_copy_bits(skb, offset, frame + 1, capture_length) == 0) {
+      BUILD_BUG_ON(sizeof(*frame) + ADS_CAPTURE_BYTES + sizeof(info) > ADS_FRAME_BYTES);
+      memcpy((char *)frame + ADS_FRAME_BYTES - sizeof(info), &info, sizeof(info));
+      frame->size = capture_length;
       smp_store_release(&frame->flag_ready, 1);
       ring->number_packets = next;
       smp_store_release((int *)ring->rb->pg_vec[0], next);
@@ -241,7 +248,7 @@ int init_mmap_all(int buf_size, char *chardevname, struct pkt_mmap *p_mmap,
   if (!p_mmap->req)
     return -ENOMEM;
   p_mmap->req->tp_block_size = 4096;
-  p_mmap->req->tp_frame_size = 2048;
+  p_mmap->req->tp_frame_size = ADS_FRAME_BYTES;
   p_mmap->req->tp_block_nr = block_count;
   p_mmap->req->tp_frame_nr = block_count * 2;
   p_mmap->order = get_order(p_mmap->req->tp_block_size);

@@ -4,6 +4,7 @@
 
 #include <QtTest>
 #include <cstdarg>
+#include <condition_variable>
 #include <cstring>
 
 namespace {
@@ -13,6 +14,11 @@ char *mapped = nullptr;
 int ringFd = -1;
 int polls = 0;
 bool driveRing = false;
+
+std::mutex waitMutex;
+std::condition_variable waitChanged;
+int waitCalls = 0;
+bool trackWaits = false;
 
 void setFrame(char *memory, int slot, int protocol) {
     iphdr ip{};
@@ -53,6 +59,17 @@ public:
 }
 
 extern "C" {
+int __real_sem_wait(sem_t *);
+int __wrap_sem_wait(sem_t *sem) {
+    if (sem == &outputWakeup.ready) {
+        std::lock_guard<std::mutex> lock(waitMutex);
+        if (trackWaits) {
+            ++waitCalls;
+            waitChanged.notify_all();
+        }
+    }
+    return __real_sem_wait(sem);
+}
 int __real_open(const char *, int, ...);
 void *__real_mmap(void *, size_t, int, int, int, off_t);
 int __real_pthread_cond_timedwait(pthread_cond_t *, pthread_mutex_t *, const timespec *);
@@ -111,6 +128,29 @@ class LegacyReaderTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void idleConsumerSurvivesAWakeupAndIsJoinedOnStop() {
+        flagStopOutput = false;
+        QVERIFY(outputQueue.empty());
+        std::unique_lock<std::mutex> lock(waitMutex);
+        waitCalls = 0;
+        trackWaits = true;
+        OutputThread output;
+        output.start();
+        const auto waitForCalls = [&](int count) {
+            return waitChanged.wait_for(lock, std::chrono::seconds(2), [&] { return waitCalls >= count; });
+        };
+        bool initiallyWaiting = waitForCalls(1);
+        sem_post(&outputWakeup.ready);
+        bool waitingAgain = waitForCalls(2);
+        trackWaits = false;
+        lock.unlock();
+        ReaderDaemonStopWork();
+        output.wait();
+        QVERIFY(initiallyWaiting);
+        QVERIFY(waitingAgain);
+        QVERIFY(outputQueue.empty());
+    }
+
     void protocolNumbersMapToLegacyLabels() {
         for (const auto &entry : protocolLabels)
             QCOMPARE(QByteArray(protocol_from_number(entry.first)), QByteArray(entry.second));
@@ -138,12 +178,13 @@ private slots:
         driveRing = false;
         needPauseKernelReader = false;
 
-        QVERIFY(mapped);
-        QVERIFY(!ready(1));
-        QVERIFY(!ready(2));
-        QVERIFY(!ready(3));
-        QCOMPARE(munmap(mapped, mappingBytes), 0);
-        QCOMPARE(close(ringFd), 0);
+        const QByteArray contents = readFile("legacy-ring.fixture");
+        QCOMPARE(contents.size(), mappingBytes);
+        for (int slot = 1; slot < 4; ++slot) {
+            NewPacketHeader header{};
+            std::memcpy(&header, contents.constData() + slot * frameBytes, sizeof(header));
+            QCOMPARE(header.flagReady, 0);
+        }
         mapped = nullptr;
         ringFd = -1;
         QCOMPARE(outputQueue.size(), size_t(2));

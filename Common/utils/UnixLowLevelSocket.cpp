@@ -20,7 +20,7 @@
 #include <ctime>
 #include <fcntl.h>
 
-UnixLowLevelSocket::UnixLowLevelSocket() { reuse = false; }
+UnixLowLevelSocket::UnixLowLevelSocket() = default;
 
 void UnixLowLevelSocket::setSendBufSize(int buf) {
   int sndsize = buf;
@@ -34,17 +34,17 @@ void UnixLowLevelSocket::setRcvBufSize(int buf) {
 /* send the data by socket */
 int UnixLowLevelSocket::send(const char *buf, int size) {
 
-  // sem->wait() ;
+  // sem.wait() ;
   // std::cout<<"send() calling\n" ;
   int r;
 
-  if (sd > 0)
+  if (sd >= 0)
     r = ::send(sd, buf, size, 0);
   else
     r = -1;
 
   // std::cout<<"send() called\n" ;
-  // sem->post() ;
+  // sem.post() ;
   if (r <= 0) {
     //	std::cout<<"send throw\n" ;
     throw SocketException("send");
@@ -188,9 +188,9 @@ int UnixLowLevelSocket::receive(char *buf, int size) {
                                      // in unblocking -1 is no data means
   } else {
     // unblocking  - we can do it safety
-    sem->wait();
+    sem.wait();
     r = recv(sd, buf, size, 0);
-    sem->post();
+    sem.post();
   }
   return r;
 }
@@ -256,8 +256,8 @@ void UnixLowLevelSocket::initialize(int domain, int type, int protocol) {
 
   // create semaphore - we can use platform factory-but we work on unix version
   // now
-  sem = new UnixSemaphore();
-  sem->open();
+  close();
+  sem.open();
 
   unblocking = false;
 
@@ -286,7 +286,7 @@ void UnixLowLevelSocket::initialize(int domain, int type, int protocol) {
   }
 
   sd = socket(sdomain, stype, protocol);
-  if (sd <= 0)
+  if (sd < 0)
     throw SocketException("socket");
 
   const int on = 1;
@@ -295,8 +295,11 @@ void UnixLowLevelSocket::initialize(int domain, int type, int protocol) {
 /*
  * close socket
  */
-void UnixLowLevelSocket::close() { ::close(sd); }
-
-UnixLowLevelSocket::~UnixLowLevelSocket() {
-  // TODO Auto-generated destructor stub
+void UnixLowLevelSocket::close() {
+  if (sd >= 0) {
+    ::close(sd);
+    sd = -1;
+  }
 }
+
+UnixLowLevelSocket::~UnixLowLevelSocket() { close(); }

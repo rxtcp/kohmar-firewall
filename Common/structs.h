@@ -15,6 +15,7 @@
 #define GET_DYNAMIC_RULES_COMMAND 3
 #define PAUSE_COMMAND 4
 #define START_COMMAND 5
+#define GET_SAVED_RULES_COMMAND 6
 
 #define TCP_DROP_ALL_PORTS 1
 #define TCP_DROP_SRC_PORT_ONLY 2
@@ -33,6 +34,15 @@
 
 #define _DROP 0
 #define _ACCEPT 1
+
+// The frame header and payload offset retain their original layout. A trailer in
+// previously unused padding describes truncated captures and the observed hook.
+#define ADS_FRAME_BYTES 2048
+#define ADS_CAPTURE_BYTES 2000
+struct AdsCaptureInfo {
+  __u32 wire_length;
+  __u32 direction; // 0 for legacy captures, 1 for input, 2 for output
+};
 
 struct MyPacket {
   unsigned int in_out;
@@ -142,6 +152,14 @@ struct AnomalyNodeTCP {
   double anomaly;
   int predictor;
   QByteArray states;
+  unsigned int direction = 0;
+};
+
+struct FlowRuleTarget {
+  unsigned int direction = 0;
+  unsigned int source = 0;
+  unsigned int destination = 0;
+  unsigned int protocol = 0; // rule protocol number (1 TCP, 2 UDP, 3 ICMP)
 };
 
 struct AnomalyNodeFlow {
@@ -157,6 +175,9 @@ struct AnomalyNodeFlow {
   double anomaly;
   //
   int winner; // for som visualization
+  FlowRuleTarget target{};
+  int packetCount = 0;
+  int referenceWindow = 0;
 };
 
 struct ConnectionTreeNode {

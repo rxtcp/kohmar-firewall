@@ -4,6 +4,8 @@
  * @authors Chudov, Staroletov
  */
 
+#include <limits>
+#include <QHostAddress>
 #include "anomaly_reader_tcp.h"
 
 AnomalyReaderTcp::AnomalyReaderTcp(
@@ -83,7 +85,7 @@ void AnomalyReaderTcp::processPending() {
       anomalies_table->setItem(col_anomalies, 6, statesItem);
       anomalies_table->setItem(col_anomalies, 7, predictorItem);
 
-      if (*gen_rules && nlManager) {
+      if (*gen_rules && nlManager && anomaly_node.direction && *id_rule > std::numeric_limits<int>::min()) {
         Rule *rule_new = new Rule;
 
         rule_new->action = _DROP;
@@ -93,7 +95,7 @@ void AnomalyReaderTcp::processPending() {
         rule_new->ip_dest = getStrIp(anomaly_node.dest_ip);
         rule_new->ip_src = getStrIp(anomaly_node.src_ip);
 
-        rule_new->in_out = 1;
+        rule_new->in_out = anomaly_node.direction;
 
         if (*tcp_drop_ports == TCP_DROP_ALL_PORTS) {
           rule_new->port_dest = -1;
@@ -116,9 +118,8 @@ void AnomalyReaderTcp::processPending() {
 
         rule_new->id_rule = *(id_rule);
 
-        if (!isRuleExist(rule_new)) {
+        if (!isRuleExist(rule_new) && nlManager->sendRuleToKernel(rule_new)) {
           rules->append(rule_new);
-          nlManager->sendRuleToKernel(rule_new);
 
           timeItem = new QTableWidgetItem();
           numItem = new QTableWidgetItem();
@@ -158,43 +159,14 @@ void AnomalyReaderTcp::processPending() {
 }
 
 QString AnomalyReaderTcp::getStrIp(unsigned int ip) {
-  int bit1, bit2, bit3, bit4;
-
-  bit1 = 255 & ip;
-  bit2 = (0xff00 & ip) >> 8;
-  bit3 = (0xff0000 & ip) >> 16;
-  bit4 = (0xff000000 & ip) >> 24;
-
-  QString res;
-
-  res = QString::number(bit1) + "." + QString::number(bit2) + "." +
-        QString::number(bit3) + "." + QString::number(bit4);
-
-  return res;
-}
-
-bool AnomalyReaderTcp::isIpFromLAN(unsigned int ip) {
-  bool res = false;
-
-  int bit1, bit2 /*, bit3, bit4*/;
-
-  bit1 = 255 & ip;
-  bit2 = (0xff00 & ip) >> 8;
-  // bit3 = (0xff0000 & ip) >> 16;
-  // bit4 = (0xff000000 & ip) >> 24;
-
-  if ((bit1 == 10) || ((bit1 == 172) && ((bit2 >= 16) && (bit2 <= 31))) ||
-      ((bit1 == 192) && (bit2 == 168)))
-    res = true;
-
-  return res;
+  return QHostAddress(ntohl(ip)).toString();
 }
 
 bool AnomalyReaderTcp::isRuleExist(Rule *rule_to_check) {
   Rule *r;
   foreach (r, *rules) {
     if (r->action == rule_to_check->action &&
-        r->in_out == rule_to_check->in_out &&
+        r->in_out == rule_to_check->in_out && r->proto == rule_to_check->proto &&
         r->ip_dest == rule_to_check->ip_dest &&
         r->ip_src == rule_to_check->ip_src &&
         r->port_dest == rule_to_check->port_dest &&

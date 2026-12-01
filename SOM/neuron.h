@@ -20,7 +20,9 @@ private:
 
 public:
   explicit Neuron(int _dimension, QObject *parent = 0);
-  bool setKoeffs(double *_koeffs);
+  bool setKoeffs(const double *values, size_t count);
+  // Legacy pointer callers supply an array of getDimension() elements.
+  bool setKoeffs(double *values) { return setKoeffs(values, dimension); }
   bool setKoeff(int index, double value);
   int getDimension() const;
   double *getKoeffs();

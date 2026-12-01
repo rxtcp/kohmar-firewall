@@ -18,7 +18,6 @@ AnomalyTcpFrame::AnomalyTcpFrame(QObject *parent, int _anomaly_limit)
   this->setAutoFillBackground(true);
 
   prevTime = QDateTime::currentDateTime();
-  sem = new UnixSemaphore();
 
   /*
   QScrollArea *scroll = new QScrollArea;
@@ -66,13 +65,8 @@ void AnomalyTcpFrame::paintEvent(QPaintEvent *e) {
     // int height = this->height();
 
     p.setPen(QPen(Qt::blue, 1));
-    sem->wait();
-    for (int i = 0; i < points.count() - 1; i++) {
-      // qDebug() << "y = " << QString::number(points[i]->y());
-      p.drawLine(points[i]->x(), points[i]->y(), points[i + 1]->x(),
-                 points[i + 1]->y());
-    }
-    sem->post();
+    for (int i = 1; i < points.size(); ++i)
+      p.drawLine(points.at(i - 1), points.at(i));
 
     p.end(); // painting done
 
@@ -87,55 +81,18 @@ void AnomalyTcpFrame::paintGraphic() {
 }
 
 void AnomalyTcpFrame::addPoint(double y) {
-  double yy;
-  if (prevTime.msecsTo(QDateTime::currentDateTime()) < 100) { // too fast
-    prevTime = QDateTime::currentDateTime();
-    return;
-  }
-
-  // scroll?
-  if (4 * (points.count()) >= this->width()) {
-    QPoint *p0 = points.at(0);
-    sem->wait();
-    points.removeAt(0);
-    if (p0)
-      delete[] p0;
-    sem->post();
-
+  const auto now = QDateTime::currentDateTime();
+  const auto elapsed = prevTime.msecsTo(now);
+  if (elapsed >= 0 && elapsed < 100) return;
+  if (!points.isEmpty() && 4 * points.size() >= width()) {
+    points.removeFirst();
     curX -= 4;
-
-    QPoint *p;
-
-    sem->wait();
-    foreach (p, points) { p->setX(p->x() - 4); }
-    sem->post();
+    for (auto &point : points) point.rx() -= 4;
   }
-
-  QPoint *p = new QPoint[2];
-  // QPoint p[2];
-  p[0].setX(curX);
-
-  int y_percent = (int)(y * this->height()) / 100;
-
-  if (y_percent >= 100)
-    yy = 4;
-  else
-    yy = this->height() - y_percent;
-
-  p[0].setY(yy);
-
-  curX += 2;
-
-  p[1].setX(curX);
-  p[1].setY(this->height());
-
-  curX += 2;
-
-  sem->wait();
-  points.append(p);
-  sem->post();
-
-  prevTime = QDateTime::currentDateTime();
+  const int pixels = static_cast<int>(y * height() / 100.);
+  points.append(QPoint(curX, pixels >= height() ? 4 : height() - pixels));
+  curX += 4;
+  prevTime = now;
 }
 
 void AnomalyTcpFrame::clear() {

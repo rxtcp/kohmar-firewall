@@ -29,7 +29,7 @@ public:
   PstNode();
   PstNode(int abSize);
   PstNode(std::string idStr, const double *_nextSymProbability, int alphabetSize);
-  PstNode *get(std::string str);
+  PstNode *get(const std::string &str);
   PstNode *get(char symbol);
   PstNode *get(Context *context);
   std::string getString();
@@ -39,7 +39,7 @@ public:
   void predict(double *pArr);
   int getAlphabetSize();
   int subTreeHeight();
-  void retrainProbs(double addKoeff, int index);
+  void retrainProbs(double weight, int index, double floor);
 };
 
 #endif // PSTNODE_H

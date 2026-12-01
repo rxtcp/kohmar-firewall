@@ -4,6 +4,8 @@
  * @authors Chudov, Staroletov
  */
 
+#include <limits>
+#include <QHostAddress>
 #include "anomaly_reader_flow.h"
 
 AnomalyReaderFlow::AnomalyReaderFlow(
@@ -88,25 +90,9 @@ void AnomalyReaderFlow::processPending() {
       timeItem->setText(QTime::currentTime().toString("hh:mm:ss"));
       valItem->setText(QString::number(anomaly_node.anomaly));
 
-      /*if(anomaly_node.flow_icmp_count > 70)
-          typeItem->setText("ICMP-flood");
-      else if(anomaly_node.flow_new_tcp_conn_count > 30)
-          typeItem->setText("TCP-DDoS");
-      else typeItem->setText("Смешанный");
-      */
-
-      SampleSom *smp = new SampleSom(8);
-      smp->setKoeff(0, anomaly_node.flow_size_average);
-      smp->setKoeff(1, anomaly_node.flow_diff_ip_src_count);
-      smp->setKoeff(2, anomaly_node.flow_icmp_count);
-      smp->setKoeff(3, anomaly_node.flow_low_active_conn_count);
-      smp->setKoeff(4, anomaly_node.flow_new_tcp_conn_count);
-      smp->setKoeff(5, anomaly_node.flow_udp_count);
-      smp->setKoeff(6, anomaly_node.flow_little_count);
-      smp->setKoeff(7, anomaly_node.flow_big_count);
-      smp->setAnomaly(anomaly_node.anomaly);
+      auto sample = makeFlowSample(anomaly_node);
       typeItem->setText(QString::number(samples.size()));
-      samples.append(smp);
+      samples.append(sample.release());
 
       const int col_anomalies = anomalies_table->rowCount();
       anomalies_table->insertRow(col_anomalies);
@@ -114,35 +100,27 @@ void AnomalyReaderFlow::processPending() {
       anomalies_table->setItem(col_anomalies, 1, valItem);
       anomalies_table->setItem(col_anomalies, 2, typeItem);
 
-      if (*gen_rules && nlManager) {
+      if (*gen_rules && nlManager && anomaly_node.target.direction && *id_rule > std::numeric_limits<int>::min()) {
         Rule *rule_new = new Rule;
 
         rule_new->action = _DROP;
         rule_new->host_name_dest = "-";
         rule_new->host_name_src = "-";
 
-        rule_new->in_out = 1;
+        rule_new->in_out = anomaly_node.target.direction;
+        rule_new->ip_src = getStrIp(anomaly_node.target.source);
+        rule_new->ip_dest = getStrIp(anomaly_node.target.destination);
+        rule_new->proto = anomaly_node.target.protocol;
         rule_new->port_dest = -1;
         rule_new->port_src = -1;
-        rule_new->ip_dest = "192.168.2.1"; // TODO : get my IP
-        rule_new->ip_src = "-";
-        port_dest_str = "Any";
-        port_src_str = "Any";
-
-        if (anomaly_node.flow_icmp_count > 70)
-          rule_new->proto = 3;
-        else if (anomaly_node.flow_new_tcp_conn_count > 30)
-          rule_new->proto = 1;
-        else
-          rule_new->proto = 0;
+        port_dest_str = port_src_str = "Any";
 
         sem_rules->wait();
 
         rule_new->id_rule = *(id_rule);
 
-        if (!isRuleExist(rule_new)) {
+        if (!isRuleExist(rule_new) && nlManager->sendRuleToKernel(rule_new)) {
           rules->append(rule_new);
-          nlManager->sendRuleToKernel(rule_new);
 
           timeItem = new QTableWidgetItem();
           numItem = new QTableWidgetItem();
@@ -182,46 +160,14 @@ void AnomalyReaderFlow::processPending() {
 }
 
 QString AnomalyReaderFlow::getStrIp(unsigned int ip) {
-  int bit1, bit2, bit3, bit4;
-
-  bit1 = 255 & ip;
-  bit2 = (0xff00 & ip) >> 8;
-  bit3 = (0xff0000 & ip) >> 16;
-  bit4 = (0xff000000 & ip) >> 24;
-
-  QString res;
-
-  res = QString::number(bit1) + "." + QString::number(bit2) + "." +
-        QString::number(bit3) + "." + QString::number(bit4);
-
-  return res;
-}
-
-bool AnomalyReaderFlow::isIpFromLAN(unsigned int ip) {
-  bool res = false;
-
-  int bit1, bit2, bit3, bit4;
-
-  bit1 = 255 & ip;
-  bit2 = (0xff00 & ip) >> 8;
-  bit3 = (0xff0000 & ip) >> 16;
-  bit4 = (0xff000000 & ip) >> 24;
-
-  (void)bit3;
-  (void)bit4;
-
-  if ((bit1 == 10) || ((bit1 == 172) && ((bit2 >= 16) && (bit2 <= 31))) ||
-      ((bit1 == 192) && (bit2 == 168)))
-    res = true;
-
-  return res;
+  return QHostAddress(ntohl(ip)).toString();
 }
 
 bool AnomalyReaderFlow::isRuleExist(Rule *rule_to_check) {
   Rule *r;
   foreach (r, *rules) {
     if (r->action == rule_to_check->action &&
-        r->in_out == rule_to_check->in_out &&
+        r->in_out == rule_to_check->in_out && r->proto == rule_to_check->proto &&
         r->ip_dest == rule_to_check->ip_dest &&
         r->ip_src == rule_to_check->ip_src &&
         r->port_dest == rule_to_check->port_dest &&

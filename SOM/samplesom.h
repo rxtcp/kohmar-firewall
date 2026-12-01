@@ -23,7 +23,11 @@ class SampleSom : public Neuron {
 
 public:
   explicit SampleSom(int _dimension);
-  static QList<SampleSom *> loadFromFile(QString file_name);
+  static QList<SampleSom *> loadFromFile(const QString &fileName, QString *error = nullptr,
+                                          int *referenceWindow = nullptr);
+
+  static bool save(const QString &path, const QList<SampleSom *> &samples, int referenceWindow,
+                   bool append, bool normalLabel, QString &error);
 
 signals:
 

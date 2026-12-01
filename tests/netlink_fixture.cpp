@@ -92,16 +92,23 @@ ssize_t __wrap_recvmsg(int fd, msghdr *message, int flags) {
 
     void *payload = NLMSG_DATA(header);
     size_t size;
-    if (active->sent.last().action != GET_DYNAMIC_RULES_COMMAND) {
-        const quint8 ack = active->acknowledgement ? 1 : 0;
+    const int action = active->sent.last().action;
+    const auto &rules = action == GET_DYNAMIC_RULES_COMMAND ? active->dynamicRules : active->savedRules;
+    if (action != GET_DYNAMIC_RULES_COMMAND && action != GET_SAVED_RULES_COMMAND) {
+        if (active->lostReplies > 0) {
+            --active->lostReplies;
+            errno = EAGAIN;
+            return -1;
+        }
+        const quint8 ack = active->acknowledgement && active->sent.size() != active->refuseRequest;
         size = sizeof(ack);
         std::memcpy(payload, &ack, size);
     } else if (active->replyIndex++ == 0) {
-        const int count = active->dynamicRules.size();
+        const int count = rules.size();
         size = sizeof(count);
         std::memcpy(payload, &count, size);
     } else {
-        const auto &rule = active->dynamicRules.at(active->replyIndex - 2);
+        const auto &rule = rules.at(active->replyIndex - 2);
         size = sizeof(rule);
         std::memcpy(payload, &rule, size);
     }

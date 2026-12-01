@@ -1,3 +1,9 @@
+#include <algorithm>
+#include <memory>
+#include <mutex>
+#include <semaphore.h>
+#include <cstring>
+#include <atomic>
 #include "../config.h"
 
 #include <stdio.h>
@@ -57,50 +63,26 @@ static Logger *logger; //logger for logging
 
 string pathToConfig; //need for daemons
 
-//c style for naming to semaphores, buffers, etc
-static UnixSemaphore *sem_output = new UnixSemaphore(); //sems for queue locking
-static UnixSemaphore *sem_send = new UnixSemaphore();
-static UnixSemaphore *sem_pause_kernel_reader = new UnixSemaphore();
-
-volatile bool needPauseKernelReader = false;
-
-//flags for thread control
-volatile bool flagStopOutput;
-volatile bool flagStopKernelReader;
-//count
-
-//forward declaration
-struct DataSaved;
-
-//continue global data
-
-
-//this data struct we are getting from kernel module
-struct DataFromKernel {
-    char buffer[2000]; //for one mtu packet
-    short length;
-};
-
-struct DataSaved {
-    char *buffer;
-    int length;
-};
+static UnixSemaphore sem_pause_kernel_reader;
+std::atomic<bool> needPauseKernelReader{false};
+std::atomic<bool> flagStopOutput{false}, flagStopKernelReader{false};
 
 struct NewPacketHeader {
     int flagReady;
     int size;
 };
 
-// queue
-std::queue<DataSaved*> outputQueue;
-
-//conditions and corresponding mutexes for thread wakeups (new data posted to queues)
-pthread_cond_t cond_kernel_data_arrive = PTHREAD_COND_INITIALIZER;
-pthread_mutex_t mutex_kernel_data_arrive = PTHREAD_MUTEX_INITIALIZER;
+using PacketBatch = std::vector<std::vector<char>>;
+std::queue<PacketBatch> outputQueue;
+std::mutex outputMutex;
+struct OutputWakeup {
+    sem_t ready;
+    OutputWakeup() { sem_init(&ready, 0, 0); }
+    ~OutputWakeup() { sem_destroy(&ready); }
+} outputWakeup;
 
 pthread_mutex_t mutex_kernel_reader_paused = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t cond_kernel_reader_paused = PTHREAD_COND_INITIALIZER;
-
 
 //return protocol name from given number
 const char * protocol_from_number(int n) {
@@ -180,46 +162,17 @@ const char * protocol_from_number(int n) {
 void print_packet(const char* data, int len) {
     stringstream os;
 
-    iphdr *iph = (iphdr*) (data);
-    os.clear();
-    //os << "Decoding packet of size " << len << ", proto " << protocol_from_number(iph->protocol) << endl;
-    int dadd, sadd, bit1, bit2, bit3, bit4;
-    dadd = iph->daddr;
-    sadd = iph->saddr;
-    bit1 = 255 & sadd;
-    bit2 = (0xff00 & sadd) >> 8;
-    bit3 = (0xff0000 & sadd) >> 16;
-    bit4 = (0xff000000 & sadd) >> 24;
-    //os << " IP " << bit1 << "." << bit2 << "." << bit3 << "." << bit4 << ".";
-    //os << "->";
-    //os << dec;
-//print dst ip
-    bit1 = 255 & dadd;
-    bit2 = (0xff00 & dadd) >> 8;
-    bit3 = (0xff0000 & dadd) >> 16;
-    bit4 = (0xff000000 & dadd) >> 24;
-    //os << " IP " << bit1 << "." << bit2 << "." << bit3 << "." << bit4 << ".";
-//print dst mac
-    /*os << " mac (";
-     for (int i = 0; i < 6; i++)
-     os << hex << (unsigned int) mac->dst[i] << ":";
-     os << ") " << endl;*/
-
-    //os << endl;
-    
-    if(iph->protocol == 6)
-    {
-      struct tcphdr *tcp_header = (tcphdr*) (data + sizeof(iphdr));
-      int ack = tcp_header->ack;
-      int syn = tcp_header->syn;
-      int fin = tcp_header->fin;
-      int psh = tcp_header->psh;
-      int urg = tcp_header->urg;
-      int rst = tcp_header->rst;
-      os << "ack=" << ack << " syn=" << syn << " fin=" << fin << " psh=" << psh << " urg=" << urg << " rst=" << rst;
-      os << endl;
+    iphdr ip{};
+    if (len < int(sizeof(ip))) return;
+    std::memcpy(&ip, data, sizeof(ip));
+    const int header = ip.ihl * 4;
+    if (ip.version == 4 && ip.protocol == IPPROTO_TCP && header >= int(sizeof(ip)) &&
+        header + int(sizeof(tcphdr)) <= len) {
+        tcphdr tcp{};
+        std::memcpy(&tcp, data + header, sizeof(tcp));
+        os << "ack=" << tcp.ack << " syn=" << tcp.syn << " fin=" << tcp.fin
+           << " psh=" << tcp.psh << " urg=" << tcp.urg << " rst=" << tcp.rst << std::endl;
     }
-    
     logger->log(os.str());
 }
 
@@ -229,374 +182,134 @@ void print_packet(const char* data, int len) {
  * OutputThread wake ups on new data in queue
  *
  */
-class OutputThread: public Thread {
+class OutputThread : public Thread {
 public:
-    OutputThread() :
-            Thread() {
-    }
-    void run() {
-        DataSaved *data = NULL;
-
-
-        while (true) {
-
-            if (flagStopOutput)
-                break;
-
-            if (outputQueue.empty()) {
-                //waiting for data in queue
-                pthread_mutex_lock(&mutex_kernel_data_arrive);
-                pthread_cond_wait(&cond_kernel_data_arrive, &mutex_kernel_data_arrive);
-                pthread_mutex_unlock(&mutex_kernel_data_arrive);
-            }
-#if DEBUG
-            logger->log("queue getting data and processing...");
-#endif
-
-            sem_output->wait(); //lock
-            if (!outputQueue.empty()) { //if anything exist in queue
-                data = outputQueue.front(); //get it
+    void run() override {
+        for (;;) {
+            while (sem_wait(&outputWakeup.ready) < 0 && errno == EINTR) {}
+            PacketBatch batch;
+            {
+                std::lock_guard<std::mutex> lock(outputMutex);
+                if (outputQueue.empty()) {
+                    if (flagStopOutput) return;
+                    continue;
+                }
+                batch = std::move(outputQueue.front());
                 outputQueue.pop();
-                sem_output->post(); //unlock
-            } else {
-                outputQueue.pop();
-                sem_output->post(); //unlock
-                continue;
             }
-
-            if (!data)
-                continue;
-            
-	    //print packets here!!!!
-
-        //*********************************************************
-
-            char *buf2 = data->buffer;
-            int N = *((int *) buf2);
-             buf2 += sizeof(int);
-             logger->log("got N=" + PrintfLogger::itos(N));
-             for (int p = 0; p < N; p++) {
-                 logger->log("Showing packet " + PrintfLogger::itos(p + 1) + " of " + PrintfLogger::itos(N));
-                 short s_len = *((short *) (buf2));
-                 buf2 += sizeof(short);
-
-                 logger->log("size=" + PrintfLogger::itos(s_len));
-
-                 print_packet(buf2, s_len);
-                 buf2 += s_len;
-             }
-        //**********************************************************
-
-             delete [] data->buffer;
-             delete data;
-
+            logger->log("got N=" + PrintfLogger::itos(batch.size()));
+            for (size_t i = 0; i < batch.size(); ++i) {
+                logger->log("Showing packet " + PrintfLogger::itos(i + 1) + " of " + PrintfLogger::itos(batch.size()));
+                logger->log("size=" + PrintfLogger::itos(batch[i].size()));
+                print_packet(batch[i].data(), batch[i].size());
+            }
+            if (flagStopOutput) {
+                std::lock_guard<std::mutex> lock(outputMutex);
+                if (outputQueue.empty()) return;
+            }
         }
-
-
-
     }
 };
 
-/*
- *
- * ReaderThread - reads data from kernel and put it to buffer which used by Output thread
- *
- *
- */
-class KernelDataReaderThread: public Thread {
-
+class KernelDataReaderThread : public Thread {
 public:
-    KernelDataReaderThread() :
-            Thread() {
-    }
-    void run() {
-
-
-
-    char *output_buf; //sender buffers
-    char *output_buf_start;
-
-    output_buf = new char[bufferLength]; //see private data later
-           if (output_buf == NULL) {
-               logger->log("Can't alloc memory for Remote's buffer");
-               exit(1);
-           }
-           output_buf_start = output_buf;
-
-        //for buffer read delay calculation
-        struct timespec timetoexpire;
-        struct timeval today;
-        int secDelay = delay / 1000;
-        int msecDelay = delay % 1000;
-
-        unsigned int snifferLastReadIndex = 0;
-        unsigned int ourLastWroteIndex = 0;
-
-        pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
-        pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
-
-#if DEBUG
-        logger->log("Reader thread allocating " + PrintfLogger::itos(bufferLength) + "b. memory for buffer...");
-#endif
-        char* outputBuffer = new char[bufferLength];
-
-        if (!outputBuffer) {
-            logger->log("thread: no memory!");
+    void run() override {
+        const int frameSize = 2048;
+        const long size = mmapBufSize / 4096 * 4096;
+        if (size < 4096 || bufferLength < int(sizeof(iphdr))) {
+            logger->log("Invalid packet buffer configuration");
             return;
         }
-
-#if DEBUG
-        logger->log("Reader thread connecting to sniffer...");
-#endif
-
-        struct tpacket_req s_packet_req;
-
-        int block_count = mmapBufSize / 4096;
-
-        s_packet_req.tp_block_size = 4096;
-        s_packet_req.tp_frame_size = 2048;
-        s_packet_req.tp_block_nr = block_count;
-        s_packet_req.tp_frame_nr = block_count * 2;
-
-        /* calculate memory to mmap in the kernel */
-        int size = s_packet_req.tp_block_size * s_packet_req.tp_block_nr;
-
-        /* mmap Tx ring buffers memory */
-
-        int fd;
-
-        if ((fd = open("/dev/sniffer_mmap", O_RDWR | O_SYNC)) < 0) {
-            perror("open");
-            exit(-1);
-        }
-
-        char *ps_header_start = (char *) mmap(0, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        if (ps_header_start == (void*) -1) {
-            perror("mmap");
-            exit(1);
-        }
-
+        int fd = open("/dev/sniffer_mmap", O_RDWR | O_SYNC);
+        if (fd < 0) { perror("open"); exit(-1); }
+        char *base = static_cast<char *>(mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+        const int mapError = errno;
+        close(fd);
+        if (base == MAP_FAILED) { errno = mapError; perror("mmap"); exit(1); }
+        const auto unmap = [size](char *data) { munmap(data, size); };
+        std::unique_ptr<char, decltype(unmap)> mapping(base, unmap);
         logger->log("/dev/sniffer_mmap opened");
-
-        snifferLastReadIndex = s_packet_req.tp_frame_nr;
-
-
-       output_buf_start = output_buf;
-        
-
-        char *pkt;
-        iphdr *iph;
-
-        while (true) {
-
-            if (flagStopKernelReader)
-                break;
-
+        const int slots = size / frameSize;
+        int last = 0;
+        pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+        pthread_cond_t condition = PTHREAD_COND_INITIALIZER;
+        while (!flagStopKernelReader) {
             if (needPauseKernelReader) {
-                //notify we are here
-#if DEBUG
-                logger->log("pausing kernel reader for new packets");
-#endif
-                //notify we are here
                 pthread_mutex_lock(&mutex_kernel_reader_paused);
                 pthread_cond_signal(&cond_kernel_reader_paused);
                 pthread_mutex_unlock(&mutex_kernel_reader_paused);
-
-                //sleep
-                sem_pause_kernel_reader->wait();
-                sem_pause_kernel_reader->post();
-
+                sem_pause_kernel_reader.wait();
+                sem_pause_kernel_reader.post();
             }
-
-           
-            int N = 0;
-
-            char * ps_header = ps_header_start;
-
-            struct NewPacketHeader *hdr;
-
-            //we walk through our last receiver number and
-            //index that stored kernel module in memory
-            //for this index ps_header_start with 0 index is used
-
-            snifferLastReadIndex = *((int*) ps_header_start);
-
-            //old version commented: walk from 1 to frame number
-
-            //ps_header += s_packet_req.tp_frame_size;//move to 1
-            //for (int i = 1; i < s_packet_req.tp_frame_nr; i++) {
-
-            if (ourLastWroteIndex + 1 > s_packet_req.tp_frame_nr)
-                ourLastWroteIndex = 0;
-            if (snifferLastReadIndex >= s_packet_req.tp_frame_nr)
-                snifferLastReadIndex = 1;
-
-            int a = ourLastWroteIndex + 1;
-            ps_header = ps_header_start + a * s_packet_req.tp_frame_size;
-
-            int b = snifferLastReadIndex;
-
-            bool repeatFromOneFlag = 0;
-
-            if (snifferLastReadIndex != ourLastWroteIndex) {
-
-                if (a > b) { //this interval has new packets
-                    b = s_packet_req.tp_frame_nr;
-                    repeatFromOneFlag = 1;
-                }
-
-                //printf("[A B]=[%d %d]/%d flag=%d\n\n", a, b,
-                //		s_packet_req.tp_frame_nr, repeatFromOneFlag);
-
-                output_buf = output_buf_start;
-                output_buf += sizeof(int); //place for packets count
-                
-                for (int i = a; i <= b; i++) {
-                    if (i == b)
-                        if (repeatFromOneFlag) {
-                            a = 1;
-                            i = 0;
-                            ps_header = ps_header_start + s_packet_req.tp_frame_size;
-                            b = snifferLastReadIndex;
-                            repeatFromOneFlag = 0;
-                            continue;
+            const int head = __atomic_load_n(reinterpret_cast<int *>(base), __ATOMIC_ACQUIRE);
+            PacketBatch batch;
+            size_t bytes = 0;
+            if (head > 0 && head < slots) {
+                const auto frameAt = [&](int slot) {
+                    return reinterpret_cast<NewPacketHeader *>(base + slot * frameSize);
+                };
+                if (head != last || __atomic_load_n(&frameAt(head)->flagReady, __ATOMIC_ACQUIRE) == 1) {
+                    do {
+                        last = last + 1 < slots ? last + 1 : 1;
+                        auto *frame = frameAt(last);
+                        int ready = 1;
+                        if (!__atomic_compare_exchange_n(&frame->flagReady, &ready, 2, false,
+                                                         __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) continue;
+                        const int length = frame->size;
+                        if (length >= int(sizeof(iphdr)) && length <= 2000 &&
+                            bytes + length <= size_t(bufferLength)) {
+                            const char *packet = reinterpret_cast<const char *>(frame + 1);
+                            batch.emplace_back(packet, packet + length);
+                            bytes += length;
                         }
-
-                    hdr = (NewPacketHeader *) ps_header;
-
-                    if (hdr->flagReady == 1) {
-                        ourLastWroteIndex = i;
-
-                        //here we put packet
-                        //calculate IP
-                        pkt = (char *) (ps_header + sizeof(NewPacketHeader));
-                        iph = (iphdr*) pkt;
-
-                        {
-
-                            *((short*) output_buf) = hdr->size; //first put size
-                            output_buf += sizeof(short);
-                            memcpy(output_buf, pkt, hdr->size); //minus mac header
-#if DEBUG
-                            logger->log("[mmap]getting from index = " + PrintfLogger::itos(i));
-                            logger->log("hder size = " + PrintfLogger::itos(hdr->size));
-                            //print_packet(send_buf,hdr->size);
-#endif
-
-
-                            //print packet can be here
-                            //print_packet(ouput_buf,hdr->size);
-
-                            output_buf += (hdr->size);
-
-                            N++;
-                        } 
-                        hdr->flagReady = 0;
-                    }
-
-                    ps_header += s_packet_req.tp_frame_size;
-
+                        __atomic_store_n(&frame->flagReady, 0, __ATOMIC_RELEASE);
+                    } while (last != head);
                 }
-
-
-                    if (N > 0) {
-                        //add to queue
-#if DEBUG
-                        logger->log(" got N=" + PrintfLogger::itos(N) + " packets ...");
-#endif
-
-                        DataSaved *data_to_save = new DataSaved;
-
-                        *((int*) output_buf_start) = N;
-
-                        int size = output_buf - output_buf_start;
-                        char *buff = new char[(size < 1024) ? 10240 : size * 10];
-                        //
-                        memcpy(buff, output_buf_start, size);
-                        data_to_save->buffer = buff;
-                        data_to_save->length = size;
-
-
-                        ps_header = ps_header_start;
-#if DEBUG
-                        logger->log("add to queue...");
-#endif
-                        //we must to think which queue we must to use
-
-                        sem_output->wait();
-                        outputQueue.push(data_to_save);
-                        sem_output->post();
-
-//wake the threads
-                        pthread_mutex_lock(&mutex_kernel_data_arrive);
-                        pthread_cond_broadcast(&cond_kernel_data_arrive);
-                        pthread_mutex_unlock(&mutex_kernel_data_arrive);
-                    }
             }
-            //-- this code is pthread_sleep(delay)
-            gettimeofday(&today, NULL);
-            timetoexpire.tv_sec = today.tv_sec + secDelay;
-            long nano = (long) today.tv_usec * 1000 + (long) msecDelay * 1000000;
-            if (nano > 999999999) {
-                timetoexpire.tv_sec += 1;
-                timetoexpire.tv_nsec = nano - 999999999;
-            } else {
-                timetoexpire.tv_nsec = nano;
-            }
-            do {
-                pthread_cond_timedwait(&cond, &mutex, &timetoexpire);
-                gettimeofday(&today, NULL);
-                if (today.tv_sec > timetoexpire.tv_sec)
-                    break;
-                else {
-                    if (today.tv_sec == timetoexpire.tv_sec)
-                        if (today.tv_usec * 1000000 > timetoexpire.tv_nsec)
-                            break;
+            if (!batch.empty()) {
+                std::lock_guard<std::mutex> lock(outputMutex);
+                if (!flagStopKernelReader) {
+                    outputQueue.push(std::move(batch));
+                    sem_post(&outputWakeup.ready);
                 }
-            } while (true);
-            //-- end of sleep
+            }
+            timespec deadline{};
+            clock_gettime(CLOCK_REALTIME, &deadline);
+            const int ms = std::max(1, delay);
+            deadline.tv_sec += ms / 1000;
+            deadline.tv_nsec += (ms % 1000) * 1000000L;
+            deadline.tv_sec += deadline.tv_nsec / 1000000000L;
+            deadline.tv_nsec %= 1000000000L;
+            pthread_mutex_lock(&mutex);
+            pthread_cond_timedwait(&condition, &mutex, &deadline);
+            pthread_mutex_unlock(&mutex);
         }
+        pthread_mutex_destroy(&mutex);
+        pthread_cond_destroy(&condition);
     }
 };
 
-
+int ReaderDaemonStopWork() {
+    flagStopKernelReader = true;
+    flagStopOutput = true;
+    sem_post(&outputWakeup.ready);
+    return 0;
+}
 
 int ReaderDaemonWork() {
-
-    flagStopOutput = 0;
-    flagStopKernelReader = 0;
-    OutputThread * othread;
-
-
-   
-//create threads
-    
-    othread = new OutputThread();
-    othread->start();
-
-
-//kernel reader thread
-    KernelDataReaderThread *thread = new KernelDataReaderThread();
-    thread->start();
-
-//wait :)
-    int a;
-    cin >> a;
-
+    flagStopOutput = false;
+    flagStopKernelReader = false;
+    OutputThread output;
+    KernelDataReaderThread kernel;
+    output.start();
+    kernel.start();
+    int input;
+    cin >> input;
+    ReaderDaemonStopWork();
+    kernel.wait();
+    output.wait();
     return 0;
 }
-
-int ReaderDaemonStopWork() {
-    flagStopOutput = 1;
-    flagStopKernelReader = 1;
-
-
-    sleep(2);
-    return 0;
-}
-
-
-
 
 int ReaderDaemonRereadConfig() {
 

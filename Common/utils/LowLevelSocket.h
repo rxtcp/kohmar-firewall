@@ -63,8 +63,8 @@ public:
   virtual ~LowLevelSocket();
 
 protected:
-  bool unblocking;
-  bool reuse;
+  bool unblocking = false;
+  bool reuse = false;
 };
 
 #endif /* LOWLEVELSOCKET_H_ */

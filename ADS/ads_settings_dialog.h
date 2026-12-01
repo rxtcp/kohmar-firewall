@@ -10,6 +10,8 @@
 #include "../Common/structs.h"
 #include <QDialog>
 
+struct TrainingParameters;
+
 namespace Ui {
 class AdsSettingsDialog;
 }
@@ -23,7 +25,7 @@ public:
                              int *_tcp_depth = 0, int *_tcp_limit = 0,
                              bool *_tcp_gen_rules = 0, int *_tcp_ports = 0,
                              int *_flow_limit = 0, bool *_flow_gen_rules = 0,
-                             int *_flow_max_packs = 0);
+                             int *_flow_max_packs = 0, TrainingParameters *parameters = nullptr);
   ~AdsSettingsDialog();
 
 private slots:
@@ -31,6 +33,7 @@ private slots:
 
 private:
   Ui::AdsSettingsDialog *ui;
+  TrainingParameters *training;
   int *tcp_depth;
   int *tcp_limit;
   int *tcp_ports;

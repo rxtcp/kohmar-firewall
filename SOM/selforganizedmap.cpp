@@ -26,22 +26,13 @@ SelfOrganizedMap::SelfOrganizedMap(int n, int m, int _dimension, int _Iters,
 }
 
 void SelfOrganizedMap::learn(QList<SampleSom *> *_samples) {
-  int winner;
-  double etaMin;
-  double etaMax;
-  double rMin;
-  double rMax;
-
-  etaMin = 0.2;
-  etaMax = 0.9;
-  rMin = 1;
-  rMax = 3;
-
-
-  for (int iter = 0; iter < Iters; iter++) {
+  for (int iter = 0; iter < Iters; ++iter) {
+    const double progress = Iters > 1 ? double(iter) / (Iters - 1) : 0.;
+    const double rate = eta * std::pow(.25, progress);
+    const double radius = R > 1. ? R * std::pow(1. / R, progress) : R;
     for (int i = 0; i < _samples->count(); i++) {
       // get Winner
-      winner = getWinnerFor(_samples->at(i));
+      const int winner = getWinnerFor(_samples->at(i));
       if (winner < 0)
         continue;
       // modif neurons
@@ -53,7 +44,7 @@ void SelfOrganizedMap::learn(QList<SampleSom *> *_samples) {
       for (int n = 0; n < N * M; n++) {
         if (distanceNeurons(
                 winner, n) /*distance((SampleSom*)network[winner], network[n])*/
-            <= R) {
+            <= radius) {
           d = distance(_samples->at(i),
                        network[n]); // distance from the current neuron inside
                                     // the circle to the image
@@ -62,12 +53,12 @@ void SelfOrganizedMap::learn(QList<SampleSom *> *_samples) {
           // GArray[n] = G;
           network[n]->setAnomaly(
               network[n]->getAnomaly() +
-              eta * G *
+              rate * G *
                   (_samples->at(i)->getAnomaly() - network[n]->getAnomaly()));
 
           for (int j = 0; j < dimension; j++) {
             network[n]->setKoeff(j, network[n]->getKoeff(j) +
-                                        eta * G *
+                                        rate * G *
                                             (_samples->at(i)->getKoeff(j) -
                                              network[n]->getKoeff(j)));
 
@@ -78,9 +69,6 @@ void SelfOrganizedMap::learn(QList<SampleSom *> *_samples) {
         }
       }
     }
-    // modify coefficients
-    eta = etaMax * pow(etaMin / etaMax, static_cast<double>(iter) / Iters);
-    R = rMax * pow(rMin / rMax, static_cast<double>(iter) / Iters);
   }
 }
 

@@ -60,6 +60,7 @@ private:
   QList<Rule *> *ads_rules;
   NetLinkManager *nlManager;
   PacksReceiver *packs_receiver;
+  void refreshSomColors();
   void loadRulesToKernel();
   bool isLearnTcp;
   bool run_pause;

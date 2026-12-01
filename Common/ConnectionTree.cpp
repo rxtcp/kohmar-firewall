@@ -147,6 +147,7 @@ void ConnectionTree::insertLeaf(unsigned int _ip_src, unsigned int _ip_dest,
 }
 
 ConnectionTreeNode *ConnectionTree::traverse(bool deleteall) {
+  if (!root) return nullptr;
   int sk = 0;
   ConnectionTreeNode *result = root;
   ConnectionTreeNode *sta[MAX];
@@ -207,12 +208,18 @@ ConnectionTreeNode *ConnectionTree::traverse(bool deleteall) {
     tn = sta[UV];
   }
 
+  if (deleteall) {
+    root = nullptr;
+    count = 0;
+    return nullptr;
+  }
   return result;
 }
 
 void ConnectionTree::del(unsigned int _ip_src, unsigned int _ip_dest,
                          unsigned int _port_src, unsigned int _port_dest) {
-  ConnectionTreeNode *to_del = new ConnectionTreeNode;
+  ConnectionTreeNode key{};
+  ConnectionTreeNode *to_del = &key;
   to_del->ip_src = _ip_src;
   to_del->ip_dest = _ip_dest;
   to_del->port_dest = _port_dest;
@@ -222,7 +229,6 @@ void ConnectionTree::del(unsigned int _ip_src, unsigned int _ip_dest,
     delete root;
     root = NULL;
     count = 0;
-    delete to_del;
     return;
   }
 
@@ -344,8 +350,7 @@ void ConnectionTree::del(unsigned int _ip_src, unsigned int _ip_dest,
                   p->right = tn1->left;
               }
               delete tn1;
-            }
-            if (tn1->left == NULL) {
+            } else if (tn1->left == NULL) {
               if (tn1 == root)
                 root = tn1->right;
               else {
@@ -643,47 +648,16 @@ ConnectionTreeNode *ConnectionTree::find(unsigned int _ip_src,
                                          unsigned int _ip_dest,
                                          unsigned int _port_src,
                                          unsigned int _port_dest) {
-  if (root == NULL)
-    return NULL;
-
-  ConnectionTreeNode *res = NULL;
-  ConnectionTreeNode *t = root;
-  ConnectionTreeNode *tn = new ConnectionTreeNode;
-
-  tn->ip_dest = _ip_dest;
-  tn->ip_src = _ip_src;
-  tn->port_dest = _port_dest;
-  tn->port_src = _port_src;
-
-  bool PR = 1;
-
-  while (PR) {
-    if (isEqual(tn, t)) {
-      res = t;
-      break;
-    }
-
-    if (isGreather(t, tn)) {
-      if (t->left != NULL) {
-        t = t->left;
-      } else {
-        t->left = tn;
-        PR = 0;
-      }
-    } else {
-      if (isGreather(tn, t)) {
-        if (t->right != NULL) {
-          t = t->right;
-        } else {
-          t->right = tn;
-          PR = 0;
-        }
-      }
-    }
+  ConnectionTreeNode key{};
+  key.ip_src = _ip_src;
+  key.ip_dest = _ip_dest;
+  key.port_src = _port_src;
+  key.port_dest = _port_dest;
+  for (auto *node = root; node; ) {
+    if (isEqual(node, &key)) return node;
+    node = isGreather(node, &key) ? node->left : node->right;
   }
-  delete tn;
-  tn = NULL;
-  return res;
+  return nullptr;
 }
 
 int ConnectionTree::height(ConnectionTreeNode *_root) {

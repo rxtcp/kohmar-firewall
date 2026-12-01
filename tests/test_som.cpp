@@ -21,22 +21,27 @@ private slots:
         QCOMPARE(scalar.getKoeff(1), 0.);
         QVERIFY(!scalar.setKoeff(1, 3.));
         double values[] = {.2, .4};
-        QVERIFY(scalar.setKoeffs(values));
+        double scalarValue[]{.2};
+        QVERIFY(scalar.setKoeffs(scalarValue));
+        QVERIFY(!scalar.setKoeffs(values, 2));
         QCOMPARE(scalar.getKoeffs()[0], .2);
+        QVERIFY(!scalar.setKoeff(-1, 0.));
+        QCOMPARE(scalar.getKoeff(-1), 0.);
         scalar.setAnomaly(65.);
         QCOMPARE(scalar.getAnomaly(), 65.);
 
         Neuron vector(2);
         QVERIFY(vector.setKoeff(0, .8));
-        QVERIFY(!vector.setKoeffs(values));
-        QCOMPARE(vector.getKoeff(0), .8);
+        QVERIFY(vector.setKoeffs(values));
+        QCOMPARE(vector.getKoeff(0), .2);
+        QCOMPARE(vector.getKoeff(1), .4);
     }
 
-    void sampleReaderUsesCurrentDirectoryFlowSamplesAndPreservesOrder() {
+    void sampleReaderUsesRequestedFileAndPreservesOrder() {
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
-        QVERIFY(writeFile("different.samples", "1\n99 9\n"));
-        QVERIFY(writeFile("flow.samples", "2\n25 .1 .2\n80 .3 .4\n"));
+        QVERIFY(writeFile("flow.samples", "1\n99 9\n"));
+        QVERIFY(writeFile("different.samples", "2\n25 .1 .2\n80 .3 .4\n"));
         const auto samples = SampleSom::loadFromFile("different.samples");
         QCOMPARE(samples.size(), 2);
         QCOMPARE(samples.at(0)->getDimension(), 2);
@@ -47,18 +52,22 @@ private slots:
         qDeleteAll(samples);
     }
 
-    void missingFlowSamplesShowsAnErrorAndReturnsAnEmptyList() {
+    void missingFlowSamplesReportsTheFileAndReturnsAnEmptyList() {
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         QString error;
-        QTimer::singleShot(0, [&] {
-            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
-                error = box->text();
-                box->accept();
-            }
-        });
-        QVERIFY(SampleSom::loadFromFile("unused").isEmpty());
-        QVERIFY(error.contains("training sample"));
+        QVERIFY(SampleSom::loadFromFile("missing.samples", &error).isEmpty());
+        QVERIFY(error.contains("missing.samples"));
+    }
+
+    void truncatedTrainingRecordRejectsTheFile() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeFile("flow.samples", "2\n25 1 2\n80 3\n"));
+        auto samples = SampleSom::loadFromFile("flow.samples");
+        const int count = samples.size();
+        qDeleteAll(samples);
+        QCOMPARE(count, 0);
     }
 
     void winnerUsesFractionalDistances() {
@@ -77,19 +86,18 @@ private slots:
     }
 
     void trainingDecaysTheLearningRateAcrossIterations() {
-        SelfOrganizedMap map(1, 1, 1, 3, 0., 1., 1., .5);
+        SelfOrganizedMap map(1, 1, 1, 3, 0., 1., 1., .8);
         SampleSom sample(1);
         sample.setKoeff(0, 1.);
         map.getNeuron(0, 0)->setKoeff(0, 0.);
         QList<SampleSom *> samples{&sample};
         map.learn(&samples);
-        const double thirdRate = .9 * std::pow(.2 / .9, 1. / 3.);
-        const double expected = 1. - (1. - .5) * (1. - .9) * (1. - thirdRate);
+        const double expected = 1. - (1. - .8) * (1. - .4) * (1. - .2);
         QVERIFY(std::abs(map.getNeuron(0, 0)->getKoeff(0) - expected) < 1e-12);
     }
 
     void trainingShrinksTheNeighborhoodAcrossIterations() {
-        SelfOrganizedMap map(1, 4, 1, 3, 0., 1., 10., .5);
+        SelfOrganizedMap map(1, 4, 1, 3, 3., 1., 10., .5);
         SampleSom sample(1);
         sample.setKoeff(0, 0.);
         map.getNeuron(0, 0)->setKoeff(0, 0.);
@@ -97,8 +105,8 @@ private slots:
             map.getNeuron(0, column)->setKoeff(0, 2.);
         QList<SampleSom *> samples{&sample};
         map.learn(&samples);
-        // The last neuron is inside the radius only during the second pass.
-        const double expected = 2. * (1. - .9 * std::exp(-4. / 100.));
+        // The last neuron is inside the radius only during the first pass.
+        const double expected = 2. * (1. - .5 * std::exp(-4. / 100.));
         QVERIFY(std::abs(map.getNeuron(0, 3)->getKoeff(0) - expected) < 1e-12);
     }
 

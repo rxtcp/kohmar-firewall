@@ -2,6 +2,7 @@
 #define TESTS_RECEIVER_PACKET_FIXTURE_H
 
 #include "Common/packsreceiver.h"
+#include <cstring>
 
 class PacksReceiverPacketFixture {
 public:
@@ -13,7 +14,8 @@ public:
         return receiver.protocol_from_number(number);
     }
 
-    void tcp(unsigned port, bool syn, bool ack, bool inbound = true) {
+    void tcp(unsigned port, bool syn, bool ack, bool inbound = true, bool reset = false, bool fin = false,
+             unsigned sequence = 0) {
         struct {
             iphdr ip{};
             tcphdr tcp{};
@@ -25,7 +27,11 @@ public:
         packet.tcp.dest = htons(inbound ? 51000 : port);
         packet.tcp.syn = syn;
         packet.tcp.ack = ack;
-        output.processing_packet(reinterpret_cast<const char *>(&packet), sizeof(packet));
+        packet.tcp.rst = reset;
+        packet.tcp.fin = fin;
+        packet.tcp.seq = htonl(sequence);
+        output.processing_packet(reinterpret_cast<const char *>(&packet), sizeof(packet),
+                                 {sizeof(packet), inbound ? 1u : 2u}, now);
     }
 
     void udp(const char *source = "10.0.0.8", const char *destination = "192.168.64.3") {
@@ -40,7 +46,7 @@ public:
         packet.udp.len = htons(sizeof(udphdr));
         packet.udp.source = htons(53);
         packet.udp.dest = htons(51000);
-        output.processing_packet(reinterpret_cast<const char *>(&packet), sizeof(packet));
+        output.processing_packet(reinterpret_cast<const char *>(&packet), sizeof(packet), {sizeof(packet), 1}, now);
     }
 
     void ipOnly(int protocol, const char *source = "10.0.0.8",
@@ -52,7 +58,33 @@ public:
         packet.protocol = protocol;
         packet.saddr = inet_addr(source);
         packet.daddr = inet_addr(destination);
-        output.processing_packet(reinterpret_cast<const char *>(&packet), sizeof(packet));
+        output.processing_packet(reinterpret_cast<const char *>(&packet), sizeof(packet), {sizeof(packet), 1}, now);
+    }
+
+    void icmpEcho() {
+        struct { iphdr ip{}; unsigned char echo[64]{}; } packet;
+        setIp(packet.ip, IPPROTO_ICMP, true);
+        packet.ip.tot_len = htons(sizeof(packet));
+        packet.echo[0] = 8; // echo request
+        output.processing_packet(reinterpret_cast<const char *>(&packet), sizeof(packet),
+                                 {sizeof(packet), 1}, now);
+    }
+
+    void advance(std::chrono::minutes interval) { now += interval; }
+
+    void datagram(int wireLength, const char *source = "10.0.0.8") {
+        QByteArray bytes(std::min(2000, wireLength), '\0');
+        iphdr ip{};
+        setIp(ip, IPPROTO_UDP, true);
+        ip.saddr = inet_addr(source);
+        ip.tot_len = htons(wireLength);
+        udphdr udp{};
+        udp.source = htons(53);
+        udp.dest = htons(51000);
+        udp.len = htons(wireLength - sizeof(ip));
+        std::memcpy(bytes.data(), &ip, sizeof(ip));
+        std::memcpy(bytes.data() + sizeof(ip), &udp, sizeof(udp));
+        output.processing_packet(bytes.constData(), bytes.size(), {unsigned(wireLength), 1}, now);
     }
 
 private:
@@ -66,6 +98,7 @@ private:
         header.daddr = inbound ? local : remote;
     }
 
+    std::chrono::steady_clock::time_point now{};
     NullLogger logger;
     PacksReceiver::OutputThread output;
 };

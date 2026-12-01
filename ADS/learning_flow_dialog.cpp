@@ -20,7 +20,24 @@ LearningFlowDialog::LearningFlowDialog(QWidget *parent,
   isLearn = false;
 }
 
-LearningFlowDialog::~LearningFlowDialog() { delete ui; }
+void LearningFlowDialog::cancelRecording() {
+  if (isLearn) {
+    packs_receiver->setIsLearnFlow(false);
+    packs_receiver->clearFlowLearningSamples();
+    isLearn = false;
+  }
+}
+
+void LearningFlowDialog::reject() {
+  cancelRecording();
+  QDialog::reject();
+}
+
+LearningFlowDialog::~LearningFlowDialog() {
+  cancelRecording();
+  qDeleteAll(samples);
+  delete ui;
+}
 
 void LearningFlowDialog::on_pushButton_clicked() {
   ui->pushButton->setEnabled(false);
@@ -49,51 +66,15 @@ void LearningFlowDialog::on_pushButton_2_clicked() {
 
 void LearningFlowDialog::on_pushButton_3_clicked() {
   QMessageBox msgBox;
-  bool retrain;
-  char file_mode[2];
-
-  if (ui->radioButton_5->isChecked()) {
-    retrain = true;
-    file_mode[0] = 'w';
-  } else {
-    retrain = false;
-    file_mode[0] = 'a';
-  }
-  file_mode[1] = '\0';
-
-  if (samples.count() == 0) {
-    msgBox.setText("Null training set!");
+  QString error;
+  if (!SampleSom::save("flow.samples", samples, packs_receiver->sampleReferenceWindow(),
+                       !ui->radioButton_5->isChecked(), false, error)) {
+    msgBox.setText(error);
     msgBox.exec();
     return;
   }
-
-  int dim, i;
-  FILE *file = fopen("flow.samples", file_mode);
-
-  if (!file) {
-    msgBox.setText("Unable to open the file for saving!");
-    msgBox.exec();
-    return;
-  }
-
-  dim = samples[0]->getDimension();
-
-  if (retrain)
-    fprintf(file, "%d\n\n", dim);
-
-  SampleSom *s;
-  foreach (s, samples) {
-    fprintf(file, "%lf\n", s->getAnomaly());
-
-    for (i = 0; i < dim; i++) {
-      fprintf(file, "%lf\n", s->getKoeff(i));
-    }
-
-    fprintf(file, "\n");
-    delete s;
-  }
-
-  fclose(file);
+  qDeleteAll(samples);
+  samples.clear();
 
   msgBox.setText(
       "The training set has been saved!\nFor the changes to take effect, "

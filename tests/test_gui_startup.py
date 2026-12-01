@@ -49,6 +49,7 @@ with tempfile.TemporaryDirectory() as directory:
             "flow_min_count_packs_in_conn=0\n"
             "flow_anomaly_limit=37\n"
             "flow_generate_rules=true\n"
+            "tcp_feedback=2\nsom_iterations=150\nsom_rate=0.1\nsom_radius=4\n"
         )
         stored = (path / "ads.settings").read_text()
         if stored != expected:

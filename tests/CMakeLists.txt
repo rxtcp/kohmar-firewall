@@ -81,7 +81,7 @@ set(drvctl_sources
 add_executable(drvctl_test_process ${drvctl_sources} drvctl_fixture.cpp)
 target_compile_definitions(drvctl_test_process PRIVATE ADS_PROC_DEVICES_PATH="proc-devices.fixture")
 target_link_options(drvctl_test_process PRIVATE
-    -Wl,--wrap=system,--wrap=open,--wrap=mknod,--wrap=chmod,--wrap=write,--wrap=unlink,--wrap=sleep,--wrap=close)
+    -Wl,--wrap=posix_spawnp,--wrap=waitpid,--wrap=open,--wrap=mknod,--wrap=lstat,--wrap=chmod,--wrap=write,--wrap=unlink,--wrap=sleep,--wrap=close)
 add_test(NAME test_drvctl
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_drvctl.py"
             $<TARGET_FILE:drvctl_test_process>)
@@ -114,7 +114,7 @@ endif()
 
 add_characterization_test(test_legacy_reader test_legacy_reader.cpp)
 target_link_libraries(test_legacy_reader PRIVATE ads_common)
-target_link_options(test_legacy_reader PRIVATE -Wl,--wrap=open,--wrap=mmap,--wrap=pthread_cond_timedwait,--wrap=fork,--wrap=kill)
+target_link_options(test_legacy_reader PRIVATE -Wl,--wrap=open,--wrap=mmap,--wrap=pthread_cond_timedwait,--wrap=sem_wait,--wrap=fork,--wrap=kill)
 add_test(NAME test_legacy_reader_cli
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_legacy_reader_cli.py"
             $<TARGET_FILE:test_legacy_reader>)

@@ -3,412 +3,266 @@
  * @license GNU GPL
  * @authors Chudov, Staroletov
  */
-
 #include "dbmanager.h"
+#include "netlinkmanager.h"
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QUuid>
+#include <algorithm>
+#include <limits>
+#include <set>
+#include <memory>
 
-DbManager::DbManager() {}
-
-void DbManager::addToDb(Rule *r) {
-#ifndef ADS_DAEMON
-  QMessageBox msgBox;
-#endif // ADS_DAEMON
-
-  QSqlDatabase dBase;
-
-  try {
-    dBase = QSqlDatabase::addDatabase("QSQLITE");
-    dBase.setDatabaseName("../Common/db_firewall.sqlite");
-
-    if (!dBase.open()) {
-#ifndef ADS_DAEMON
-      msgBox.setText("Error connecting to database!");
-      msgBox.exec();
-#endif // ADS_DAEMON
-      qDebug() << "Error connecting to database!";
-      dBase.close();
-      return;
-    }
-
-    // get data
-    QSqlQuery query;
-    QString sql = "INSERT INTO rule(in_out, ip_src, ip_dest, port_src, "
-                  "port_dest, proto, action, src_name, dest_name) values('" +
-                  QString::number(r->in_out) + "', '" + r->ip_src + "', '" +
-                  r->ip_dest + "', '" + QString::number(r->port_src) + "', '" +
-                  QString::number(r->port_dest) + "', '" +
-                  QString::number(r->proto) + "', '" +
-                  QString::number(r->action) + "', '" + r->host_name_src +
-                  "', '" + r->host_name_dest + "')";
-
-    // query.prepare(sql);
-    // query.bindValue(":field1", QString::number(r->in_out));
-
-    if (!query.exec(sql)) {
-#ifndef ADS_DAEMON
-      msgBox.setText("DB insert error!");
-      msgBox.exec();
-#endif // ADS_DAEMON
-      qDebug() << "DB insert error!";
-      dBase.close();
-      // return;
-    }
-
-    r->id_rule = query.lastInsertId().toUInt();
-
-    dBase.close();
-  } catch (...) {
-#ifndef ADS_DAEMON
-    msgBox.setText("Error!");
-    msgBox.exec();
-#endif // ADS_DAEMON
-    qDebug() << "error1";
+namespace {
+class Connection {
+public:
+  Connection() : name(QUuid::createUuid().toString()), db(QSqlDatabase::addDatabase("QSQLITE", name)) {
+    db.setDatabaseName("../Common/db_firewall.sqlite");
   }
-
-  try {
-    dBase.close();
-  } catch (...) {
+  ~Connection() {
+    db.close();
+    db = QSqlDatabase();
+    QSqlDatabase::removeDatabase(name);
   }
+  QString name;
+  QSqlDatabase db;
+};
+
+bool report(const QString &message, const QSqlError &detail) {
+  qWarning() << message << detail.text();
+#ifndef ADS_DAEMON
+  QMessageBox box;
+  box.setText(message);
+  box.exec();
+#endif
+  return false;
 }
 
-void DbManager::removeFromDb(int id) {
-#ifndef ADS_DAEMON
-  QMessageBox msgBox;
-  // msgBox.exec();
-#endif // ADS_DAEMON
-
-  QSqlDatabase dBase;
-
-  try {
-    qDebug() << "Remove from DB: id=" + QString::number(id);
-    dBase = QSqlDatabase::addDatabase("QSQLITE");
-    dBase.setDatabaseName("../Common/db_firewall.sqlite");
-
-    if (!dBase.open()) {
-#ifndef ADS_DAEMON
-      msgBox.setText("Error connecting to database");
-      msgBox.exec();
-#endif // ADS_DAEMON
-      qDebug() << "Error connecting to database!";
-      dBase.close();
-      return;
-    }
-
-    // get data
-    QSqlQuery query;
-    QString sql = "DELETE FROM rule WHERE id_rule=" + QString::number(id);
-
-    if (!query.exec(sql)) {
-#ifndef ADS_DAEMON
-      msgBox.setText("Deletion error from database!");
-      msgBox.exec();
-#endif // ADS_DAEMON
-      qDebug() << "Deletion error from database!";
-      dBase.close();
-      // return;
-    }
-
-    dBase.close();
-  } catch (...) {
-#ifndef ADS_DAEMON
-    msgBox.setText("Error!");
-    msgBox.exec();
-#endif // ADS_DAEMON
-    qDebug() << "error2";
-  }
-
-  try {
-    dBase.close();
-  } catch (...) {
-  }
+const QString selectRules = QStringLiteral(
+    "SELECT id_rule,in_out,ip_src,ip_dest,port_src,port_dest,proto,action,dest_name,src_name FROM rule");
+Rule readRule(const QSqlQuery &q) {
+  return {q.value(0).toInt(), q.value(1).toUInt(), q.value(2).toString(), q.value(3).toString(),
+          q.value(4).toInt(), q.value(5).toInt(), q.value(6).toUInt(), q.value(7).toUInt(),
+          q.value(8).toString(), q.value(9).toString()};
 }
 
-void DbManager::updateInDb(Rule *r) {
-#ifndef ADS_DAEMON
-  QMessageBox msgBox;
-  // msgBox.exec();
-#endif // ADS_DAEMON
+enum class Change { Add, Edit, Remove };
 
-  QSqlDatabase dBase;
-
-  try {
-    qDebug() << "Update in DB: id=" + QString::number(r->id_rule);
-    dBase = QSqlDatabase::addDatabase("QSQLITE");
-    dBase.setDatabaseName("../Common/db_firewall.sqlite");
-
-    if (!dBase.open()) {
-#ifndef ADS_DAEMON
-      msgBox.setText("Error connecting to database!");
-      msgBox.exec();
-#endif // ADS_DAEMON
-      qDebug() << "Error connecting to database!";
-      dBase.close();
-      return;
-    }
-
-    // get data
-    QSqlQuery query;
-    QString sql = "UPDATE rule SET in_out='" + QString::number(r->in_out) +
-                  "', ip_src='" + r->ip_src + "', ip_dest='" + r->ip_dest +
-                  "', port_src='" + QString::number(r->port_src) +
-                  "', port_dest='" + QString::number(r->port_dest) +
-                  "', proto='" + QString::number(r->proto) + "', action='" +
-                  QString::number(r->action) + "', src_name='" +
-                  r->host_name_src + "', dest_name='" + r->host_name_dest +
-                  "' WHERE id_rule='" + QString::number(r->id_rule) + "'";
-
-    if (!query.exec(sql)) {
-#ifndef ADS_DAEMON
-      msgBox.setText("Database update error!");
-      msgBox.exec();
-#endif // ADS_DAEMON
-      qDebug() << "Database update error!";
-      dBase.close();
-      // return;
-    }
-
-    dBase.close();
-  } catch (...) {
-#ifndef ADS_DAEMON
-    msgBox.setText("Error!");
-    msgBox.exec();
-#endif // ADS_DAEMON
-    qDebug() << "error3";
+bool writeRule(QSqlDatabase &db, Change action, Rule &r) {
+  QSqlQuery q(db);
+  if (action == Change::Remove) {
+    q.prepare("DELETE FROM rule WHERE id_rule=?");
+  } else {
+    q.prepare(action == Change::Add
+        ? "INSERT INTO rule(in_out,ip_src,ip_dest,port_src,port_dest,proto,action,dest_name,src_name) "
+          "VALUES(?,?,?,?,?,?,?,?,?)"
+        : "UPDATE rule SET in_out=?,ip_src=?,ip_dest=?,port_src=?,port_dest=?,proto=?,action=?,"
+          "dest_name=?,src_name=? WHERE id_rule=?");
+    for (const auto &v : QVariantList{r.in_out, r.ip_src, r.ip_dest, r.port_src, r.port_dest,
+                                      r.proto, r.action, r.host_name_dest, r.host_name_src})
+      q.addBindValue(v);
   }
-
-  try {
-    dBase.close();
-  } catch (...) {
+  if (action != Change::Add) q.addBindValue(r.id_rule);
+  if (!q.exec() || q.numRowsAffected() != 1) {
+    qWarning() << q.lastError().text();
+    return false;
   }
+  if (action == Change::Add) {
+    const auto id = q.lastInsertId().toLongLong();
+    if (id < 1 || id > std::numeric_limits<int>::max()) return false;
+    r.id_rule = static_cast<int>(id);
+  }
+  return true;
 }
 
-QList<Rule *> *DbManager::getRulesFromDb() {
-  QList<Rule *> *user_rules = new QList<Rule *>();
+bool hasName(const QString &name) { return !name.isEmpty() && name != "-"; }
 
-  // connect to DB
-  QSqlDatabase dBase;
-  dBase = QSqlDatabase::addDatabase("QSQLITE");
-  dBase.setDatabaseName("../Common/db_firewall.sqlite");
+QString dnsGroup(const Rule &r) {
+  if (!hasName(r.host_name_src) && !hasName(r.host_name_dest)) return {};
+  QJsonArray fields{r.host_name_src, hasName(r.host_name_src) ? QString() : r.ip_src,
+                    r.host_name_dest, hasName(r.host_name_dest) ? QString() : r.ip_dest,
+                    int(r.in_out), r.port_src, r.port_dest, int(r.proto), int(r.action)};
+  return QString::fromUtf8(QJsonDocument(fields).toJson(QJsonDocument::Compact));
+}
 
-  if (!dBase.open()) {
-#ifndef ADS_DAEMON
-    QMessageBox msgBox;
-    msgBox.setText("Error connecting to database!");
-    msgBox.exec();
-#endif // ADS_DAEMON
-    qDebug() << "Error connecting to database!";
-    qApp->quit();
-  }
+// A manually removed or individually edited address must stay removed when its siblings refresh.
+bool ensureExclusions(QSqlDatabase &db) {
+  QSqlQuery q(db);
+  return q.exec("CREATE TABLE IF NOT EXISTS dns_exclusion (group_key TEXT, src TEXT, dst TEXT,"
+                " PRIMARY KEY(group_key,src,dst))");
+}
+bool setExcluded(QSqlDatabase &db, const Rule &r, bool excluded) {
+  const auto group = dnsGroup(r);
+  if (group.isEmpty()) return true;
+  if (!ensureExclusions(db)) return false;
+  QSqlQuery q(db);
+  q.prepare(excluded ? "INSERT OR IGNORE INTO dns_exclusion VALUES(?,?,?)"
+                     : "DELETE FROM dns_exclusion WHERE group_key=? AND src=? AND dst=?");
+  q.addBindValue(group);
+  q.addBindValue(r.ip_src);
+  q.addBindValue(r.ip_dest);
+  return q.exec();
+}
 
-  // get data
-  QSqlQuery query;
+bool applyKernel(NetLinkManager &kernel, Change action, const Rule &r) {
+  if (action == Change::Add) return kernel.sendRuleToKernel(&r);
+  if (action == Change::Edit) return kernel.updateRuleInKernel(&r);
+  return kernel.deleteRuleFromKernel(&r);
+}
 
-  if (!query.exec("SELECT * FROM rule ORDER BY id_rule DESC")) {
-#ifndef ADS_DAEMON
-    QMessageBox msgBox;
-    msgBox.setText("Database read error!");
-    msgBox.exec();
-#endif // ADS_DAEMON
-    qDebug() << "Database read error!";
-    qApp->quit();
-  }
+bool mutate(Change action, const QList<Rule *> &rules, NetLinkManager *kernel) {
+  Connection connection;
+  auto &db = connection.db;
+  const QString error = action == Change::Add ? "DB insert error!" :
+                        action == Change::Edit ? "Database update error!" : "Deletion error from database!";
+  if (!db.open())
+    return report(action == Change::Remove ? "Error connecting to database" : "Error connecting to database!", db.lastError());
+  if (!db.transaction()) return report(error, db.lastError());
 
-  QSqlRecord rec = query.record();
-
-  int id_rule, in_out, proto, action, port_dest, port_src;
-  QString ip_src, ip_dest, src_name, dest_name;
-  // QTableWidgetItem *idItem, *inOutItem, *ipSrcItem, *portSrcItem,
-  // *ipDestItem, *portDestItem, *protoItem, *actItem;
-  Rule *rule;
-
-  // append to user_rules
-  while (query.next()) {
-    id_rule = query.value(rec.indexOf("id_rule")).toInt();
-    in_out = query.value(rec.indexOf("in_out")).toUInt();
-    ip_src = query.value(rec.indexOf("ip_src")).toString();
-    port_src = query.value(rec.indexOf("port_src")).toInt();
-    ip_dest = query.value(rec.indexOf("ip_dest")).toString();
-    port_dest = query.value(rec.indexOf("port_dest")).toInt();
-    proto = query.value(rec.indexOf("proto")).toUInt();
-    action = query.value(rec.indexOf("action")).toUInt();
-    src_name = query.value(rec.indexOf("src_name")).toString();
-    dest_name = query.value(rec.indexOf("dest_name")).toString();
-
-    if (src_name != "-" && dest_name != "-") {
-      QList<QHostAddress> src_adrs = AdressResolver::resolve(src_name);
-      QList<QHostAddress> dest_adrs = AdressResolver::resolve(dest_name);
-
-      if (src_adrs.count() != 0 && dest_adrs.count() != 0) {
-        foreach (const QHostAddress &src_address, src_adrs) {
-          foreach (const QHostAddress &dest_address, dest_adrs) {
-            rule = new Rule;
-
-            rule->id_rule = id_rule;
-            rule->action = action;
-            rule->in_out = in_out;
-            rule->ip_dest = dest_address.toString();
-            rule->ip_src = src_address.toString();
-            rule->port_dest = port_dest;
-            rule->port_src = port_src;
-            rule->proto = proto;
-            rule->host_name_src = src_name;
-            rule->host_name_dest = dest_name;
-
-            user_rules->append(rule);
-          }
-        }
-      } else {
-        if (src_adrs.count() == 0 && dest_adrs.count() != 0) {
-          foreach (const QHostAddress &dest_address, dest_adrs) {
-            rule = new Rule;
-
-            rule->id_rule = id_rule;
-            rule->action = action;
-            rule->in_out = in_out;
-            rule->ip_dest = dest_address.toString();
-            rule->ip_src = ip_src;
-            rule->port_dest = port_dest;
-            rule->port_src = port_src;
-            rule->proto = proto;
-            rule->host_name_src = src_name;
-            rule->host_name_dest = dest_name;
-
-            user_rules->append(rule);
-          }
-        } else {
-          if (src_adrs.count() != 0 && dest_adrs.count() == 0) {
-            foreach (const QHostAddress &src_address, src_adrs) {
-              rule = new Rule;
-
-              rule->id_rule = id_rule;
-              rule->action = action;
-              rule->in_out = in_out;
-              rule->ip_dest = ip_dest;
-              rule->ip_src = src_address.toString();
-              rule->port_dest = port_dest;
-              rule->port_src = port_src;
-              rule->proto = proto;
-              rule->host_name_src = src_name;
-              rule->host_name_dest = dest_name;
-
-              user_rules->append(rule);
-            }
-          } else {
-            rule = new Rule;
-
-            rule->id_rule = id_rule;
-            rule->action = action;
-            rule->in_out = in_out;
-            rule->ip_dest = ip_dest;
-            rule->ip_src = ip_src;
-            rule->port_dest = port_dest;
-            rule->port_src = port_src;
-            rule->proto = proto;
-            rule->host_name_src = src_name;
-            rule->host_name_dest = dest_name;
-
-            user_rules->append(rule);
-          }
+  QList<Rule> changed, previous;
+  for (auto *input : rules) {
+    Rule r = *input;
+    Rule old = r;
+    if (action != Change::Add) {
+      QSqlQuery q(db);
+      q.prepare(selectRules + " WHERE id_rule=?");
+      q.addBindValue(r.id_rule);
+      if (!q.exec() || !q.next()) return report(error, q.lastError());
+      old = readRule(q);
+      q.finish();
+      const auto previousGroup = dnsGroup(old);
+      const bool changedEndpoint = old.ip_src != r.ip_src || old.ip_dest != r.ip_dest;
+      if (!previousGroup.isEmpty() &&
+          (action == Change::Remove || changedEndpoint || dnsGroup(r) != previousGroup)) {
+        if (!setExcluded(db, old, true)) return report(error, db.lastError());
+        if (action == Change::Edit) {
+          r.host_name_src = "-";
+          r.host_name_dest = "-";
         }
       }
-    } else {
-      if (src_name != "-") {
-        QList<QHostAddress> src_adrs = AdressResolver::resolve(src_name);
-
-        if (src_adrs.count() != 0) {
-          foreach (const QHostAddress &src_address, src_adrs) {
-            rule = new Rule;
-
-            rule->id_rule = id_rule;
-            rule->action = action;
-            rule->in_out = in_out;
-            rule->ip_dest = ip_dest;
-            rule->ip_src = src_address.toString();
-            rule->port_dest = port_dest;
-            rule->port_src = port_src;
-            rule->proto = proto;
-            rule->host_name_src = src_name;
-            rule->host_name_dest = "-";
-
-            user_rules->append(rule);
-          }
-        } else {
-          rule = new Rule;
-
-          rule->id_rule = id_rule;
-          rule->action = action;
-          rule->in_out = in_out;
-          rule->ip_dest = ip_dest;
-          rule->ip_src = ip_src;
-          rule->port_dest = port_dest;
-          rule->port_src = port_src;
-          rule->proto = proto;
-          rule->host_name_src = src_name;
-          rule->host_name_dest = "-";
-
-          user_rules->append(rule);
-        }
-      } else {
-        if (dest_name != "-") {
-          QList<QHostAddress> dest_adrs = AdressResolver::resolve(dest_name);
-
-          if (dest_adrs.count() != 0) {
-            foreach (const QHostAddress &dest_address, dest_adrs) {
-              rule = new Rule;
-
-              rule->id_rule = id_rule;
-              rule->action = action;
-              rule->in_out = in_out;
-              rule->ip_dest = dest_address.toString();
-              rule->ip_src = ip_src;
-              rule->port_dest = port_dest;
-              rule->port_src = port_src;
-              rule->proto = proto;
-              rule->host_name_dest = dest_name;
-              rule->host_name_src = "-";
-
-              user_rules->append(rule);
-            }
-          } else {
-            rule = new Rule;
-
-            rule->id_rule = id_rule;
-            rule->action = action;
-            rule->in_out = in_out;
-            rule->ip_dest = ip_dest;
-            rule->ip_src = ip_src;
-            rule->port_dest = port_dest;
-            rule->port_src = port_src;
-            rule->proto = proto;
-            rule->host_name_dest = dest_name;
-            rule->host_name_src = "-";
-
-            user_rules->append(rule);
-          }
-        } else {
-          rule = new Rule;
-
-          rule->id_rule = id_rule;
-          rule->in_out = in_out;
-          rule->ip_src = ip_src;
-          rule->port_src = port_src;
-          rule->ip_dest = ip_dest;
-          rule->port_dest = port_dest;
-          rule->proto = proto;
-          rule->action = action;
-          rule->host_name_src = "-";
-          rule->host_name_dest = "-";
-
-          user_rules->append(rule);
-        }
-      }
+    } else if (!setExcluded(db, r, false)) {
+      return report(error, db.lastError());
     }
-
-    // nlManager->sendRuleToKernel(rule);
-
-    // count++;
+    if (!writeRule(db, action, r)) return report(error, db.lastError());
+    changed.append(r);
+    previous.append(action == Change::Add ? r : old);
   }
 
-  dBase.close();
+  int acknowledged = 0;
+  if (kernel) {
+    for (const Rule &r : changed) {
+      if (!applyKernel(*kernel, action, r)) break;
+      ++acknowledged;
+    }
+  }
+  const bool accepted = !kernel || acknowledged == changed.size();
+  if (!accepted || !db.commit()) {
+    const auto sqlError = db.lastError();
+    const auto undo = action == Change::Add ? Change::Remove : action == Change::Remove ? Change::Add : Change::Edit;
+    while (acknowledged > 0) {
+      if (!applyKernel(*kernel, undo, previous.at(--acknowledged)))
+        qWarning() << "Could not restore kernel rule" << previous.at(acknowledged).id_rule;
+    }
+    db.rollback();
+    return accepted ? report(error, sqlError) : false;
+  }
+  for (int i = 0; i < changed.size(); ++i) *rules[i] = changed.at(i);
+  return true;
+}
 
-  return user_rules;
+using Endpoint = QPair<QString, QString>;
+
+QStringList addresses(const QString &host, const QStringList &saved) {
+  QStringList current;
+  if (hasName(host)) {
+    for (const auto &address : AdressResolver::resolve(host))
+      if (address.protocol() == QAbstractSocket::IPv4Protocol) current << address.toString();
+  }
+  if (current.isEmpty()) current = saved;
+  current.removeDuplicates();
+  current.sort();
+  return current;
+}
+
+// Match saved endpoint pairs first, then reuse obsolete IDs for new addresses.
+// This also expands legacy databases containing a single row for a DNS name.
+bool refreshGroup(QSqlDatabase &db, const QString &key, const QList<Rule> &rows) {
+  const Rule &base = rows.first();
+  QSet<Endpoint> excluded;
+  QSqlQuery q(db);
+  q.prepare("SELECT src,dst FROM dns_exclusion WHERE group_key=?");
+  q.addBindValue(key);
+  if (!q.exec()) return false;
+  while (q.next()) excluded.insert({q.value(0).toString(), q.value(1).toString()});
+  q.finish();
+  QStringList src, dst;
+  for (const Rule &r : rows) { src << r.ip_src; dst << r.ip_dest; }
+  const auto sources = addresses(base.host_name_src, src);
+  const auto destinations = addresses(base.host_name_dest, dst);
+  std::set<Endpoint> wanted;
+  for (const auto &s : sources)
+    for (const auto &d : destinations)
+      if (!excluded.contains({s, d})) wanted.insert({s, d});
+  QList<Rule> stale;
+  for (const Rule &r : rows)
+    if (!wanted.erase({r.ip_src, r.ip_dest})) stale.append(r);
+  for (const auto &endpoint : wanted) {
+    bool insert = stale.isEmpty();
+    Rule r = insert ? base : stale.takeFirst();
+    r.ip_src = endpoint.first;
+    r.ip_dest = endpoint.second;
+    if (!writeRule(db, insert ? Change::Add : Change::Edit, r)) return false;
+  }
+  for (auto &r : stale)
+    if (!writeRule(db, Change::Remove, r)) return false;
+  return true;
+}
+}
+
+DbManager::DbManager() = default;
+bool DbManager::addToDb(Rule *r) { return addRules({r}, nullptr); }
+bool DbManager::addRules(const QList<Rule *> &rules, NetLinkManager *kernel) {
+  return mutate(Change::Add, rules, kernel);
+}
+bool DbManager::updateInDb(Rule *r, NetLinkManager *kernel) {
+  return mutate(Change::Edit, {r}, kernel);
+}
+bool DbManager::removeFromDb(int id, NetLinkManager *kernel) {
+  Rule r{};
+  r.id_rule = id;
+  return mutate(Change::Remove, {&r}, kernel);
+}
+
+QList<Rule *> *DbManager::getRulesFromDb(bool *success) {
+  if (success) *success = false;
+  auto result = std::unique_ptr<QList<Rule *>>(new QList<Rule *>);
+  Connection connection;
+  auto &db = connection.db;
+  if (!db.open()) {
+    report("Error connecting to database!", db.lastError());
+    return result.release();
+  }
+  QMap<QString, QList<Rule>> groups;
+  QSqlQuery query(db);
+  bool ok = db.transaction() && query.exec(selectRules + " ORDER BY id_rule");
+  while (ok && query.next()) {
+    const auto r = readRule(query);
+    const auto key = dnsGroup(r);
+    if (!key.isEmpty()) groups[key].append(r);
+  }
+  ok = ok && !query.lastError().isValid();
+  query.finish();
+  if (ok && !groups.isEmpty()) ok = ensureExclusions(db);
+  for (auto it = groups.cbegin(); ok && it != groups.cend(); ++it)
+    ok = refreshGroup(db, it.key(), it.value());
+  if (ok) ok = query.exec(selectRules + " ORDER BY id_rule DESC");
+  while (ok && query.next()) result->append(new Rule(readRule(query)));
+  ok = ok && !query.lastError().isValid();
+  query.finish();
+  if (!ok || !db.commit()) {
+    qDeleteAll(*result);
+    result->clear();
+    report("Database read error!", query.lastError().isValid() ? query.lastError() : db.lastError());
+  } else if (success) *success = true;
+  return result.release();
 }

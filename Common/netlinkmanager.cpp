@@ -126,8 +126,16 @@ bool NetLinkManager::sendRuleCommand(int action, const Rule &rule) {
     }
   }
 
-  if (sendCommand(command))
-    return true;
+  // Rule operations are idempotent by ID. A lost reply can follow a successful
+  // mutation, so retry the same operation once. A negative acknowledgement is final.
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    unsigned char result = 0;
+    if (!sendRequest(command)) break;
+    if (receiveReply(&result, sizeof(result))) {
+      if (result == 1) return true;
+      break;
+    }
+  }
 
   qWarning() << "Netlink did not confirm command" << action << "for rule" << rule.id_rule;
   return false;
@@ -146,8 +154,16 @@ bool NetLinkManager::updateRuleInKernel(const Rule *rule) {
 }
 
 bool NetLinkManager::getDynamicRulesFromKernel(QList<Rule *> *rules) {
+  return getRules(GET_DYNAMIC_RULES_COMMAND, rules);
+}
+
+bool NetLinkManager::getSavedRulesFromKernel(QList<Rule *> *rules) {
+  return getRules(GET_SAVED_RULES_COMMAND, rules);
+}
+
+bool NetLinkManager::getRules(int action, QList<Rule *> *rules) {
   Command command{};
-  command.action = GET_DYNAMIC_RULES_COMMAND;
+  command.action = action;
   int count = 0;
   if (!sendRequest(command) || !receiveReply(&count, sizeof(count)) || count < 0)
     return false;

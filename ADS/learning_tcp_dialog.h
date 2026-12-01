@@ -25,18 +25,21 @@ public:
                              PacksReceiver *_packs_receiver = 0);
   ~LearningTcpDialog();
 
+  void reject() override;
+
 private slots:
   void on_pushButton_clicked();
   void on_pushButton_2_clicked();
   void on_pushButton_3_clicked();
 
 private:
+  void cancelRecording();
   Ui::LearningTcpDialog *ui;
   int learned_protocol;
   bool isLearn;
   PacksReceiver *packs_receiver;
 
-  void closeEvent(QCloseEvent *event);
+
 };
 
 #endif // LEARNING_TCP_DIALOG_H

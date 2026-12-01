@@ -7,7 +7,6 @@
 #ifndef MYFRAME_H
 #define MYFRAME_H
 
-#include "../Common/utils/UnixSemaphore.h"
 #include <QDateTime>
 #include <QDebug>
 #include <QFrame>
@@ -31,9 +30,8 @@ private:
   int whatToDraw;
   int curX;
   int anomaly_limit;
-  QList<QPoint *> points;
+  QList<QPoint> points;
   QDateTime prevTime;
-  UnixSemaphore *sem;
 
 signals:
 

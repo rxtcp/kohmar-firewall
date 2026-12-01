@@ -1,15 +1,11 @@
+#pragma once
 
-#include <iostream>
-#include <pthread.h>
-#include <semaphore.h>
-#include <unistd.h>
+#include <condition_variable>
+#include <mutex>
+#include <queue>
+#include <thread>
 #include <vector>
 
-using namespace std;
-/*
-WorkerThread class
-This class needs to be sobclassed by the user.
-*/
 class Task {
 public:
   int taskNum;
@@ -23,42 +19,24 @@ public:
   virtual ~Task() {}
 };
 
-/*
-ThreadPool class manages all the ThreadPool related activities. This includes
-keeping track of idle threads and ynchronizations between all threads.
-*/
 class TaskPool {
 public:
   TaskPool();
-  TaskPool(int maxTasksCount);
+  explicit TaskPool(int maxTasksCount);
   virtual ~TaskPool();
 
-  void stopAllTasks(int maxPollSecs);
-
+  void initialize();
+  void stopAllTasks(int maxPollSecs = 0);
+  // Successful submission transfers the task to the worker or caller of fetchWork.
   bool addTask(Task *task);
   bool fetchWork(Task **task);
 
-  void initialize();
-
-  static void *run(void *param);
-
-  static pthread_mutex_t mutexSyncTasks;
-  static pthread_mutex_t mutexTaskComplete;
-
 private:
-  int maxTasks;
-
-  pthread_cond_t condCrit;
-  sem_t availableWork;
-  sem_t availableTasks;
-
-  // WorkerThread ** workerQueue;
-  vector<Task *> tasksQueue;
-
-  int topIndex;
-  int bottomIndex;
-
-  int incompleteWork;
-
-  int queueSize;
+  const size_t capacity;
+  std::mutex mutex;
+  std::mutex lifecycle;
+  std::condition_variable work, space;
+  std::queue<Task *> queue;
+  std::vector<std::thread> workers;
+  bool stopping = false;
 };

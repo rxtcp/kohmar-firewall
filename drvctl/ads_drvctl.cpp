@@ -4,234 +4,164 @@
  * @authors Staroletov, Chudov
  */
 
-#include <cstdlib>
+#include "../Common/utils/ConfigReader.h"
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
 #include <fstream>
-#include <iomanip>
 #include <iostream>
+#include <spawn.h>
 #include <sstream>
-
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
-
-#include <errno.h>
-#include <fcntl.h>
-#include <stdarg.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
-
-#include "../Common/utils/ConfigReader.h"
-#include "../Common/utils/Logger.h"
-#include "../Common/utils/PrintfLogger.h"
-#include "../Common/utils/Thread.h"
+#include <vector>
 
 #ifndef ADS_PROC_DEVICES_PATH
 #define ADS_PROC_DEVICES_PATH "/proc/devices"
 #endif
 
-using namespace std;
+extern char **environ;
 
-Logger *logger;
+namespace {
+const char setupDevice[] = "/dev/ads_drv_setup";
+const char captureDevice[] = "/dev/ads_sniff_mmap";
 
-string path;
-string iface;
-string drop;
-long buf_size;
-long max_mime_memory;
-string classes;
-string types;
-string logging;
-string filtering;
-string filtering_multi;
-string prior;
-string targert;
-string resender;
-int resender_poll_delay;
-int resender_mmap;
-int min_size;
-string sniffer;
-int fd;
-char buf[255];
-
-bool connect() {
-  logger->log("Connecting to device...");
-  fd = open("/dev/ads_drv_setup", O_WRONLY);
-  if (fd == -1) {
-    logger->log("Can't access character data device /dev/ads_drv_setup! Module "
-                "works wrong");
+bool runModuleTool(const char *tool, const std::string &argument) {
+  char *args[] = {const_cast<char *>(tool), const_cast<char *>(argument.c_str()), nullptr};
+  pid_t child;
+  int error = posix_spawnp(&child, tool, nullptr, nullptr, args, environ);
+  if (error) {
+    std::cerr << tool << ": " << std::strerror(error) << '\n';
     return false;
   }
-  return true;
+  int status;
+  pid_t result;
+  do {
+    result = waitpid(child, &status, 0);
+  } while (result == -1 && errno == EINTR);
+  return result == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
-void start() {
-  int r;
-  logger->log("STARTING");
-
-  logger->log("Loading our module via insmod...");
-  sprintf(buf, "insmod %s/ads_netfilter.ko", path.c_str());
-  int res = system(buf);
-  if (res != 0) {
-    logger->log("Unable to install module!");
-    exit(1);
-  }
-  logger->log("Creating virtual device...");
-
-  dev_t dev = makedev(232, 0);
-  mknod("/dev/ads_drv_setup", S_IFCHR + O_RDWR, dev);
-  chmod("/dev/ads_drv_setup", 0777);
-
-  connect();
-
-  if (sniffer == "on") {
-
-    logger->log("Configuring module priority...");
-    sprintf(buf, "pr %s\n", prior.c_str());
-    r = write(fd, buf, strlen(buf));
-
-    logger->log("Configuring module target...");
-    sprintf(buf, "tt %s\n", targert.c_str());
-    r = write(fd, buf, strlen(buf));
-
-    logger->log("Configuring if " + iface + "...");
-    sprintf(buf, "if %s\n", iface.c_str());
-    r = write(fd, buf, strlen(buf));
-
-    logger->log("Configuring drop/pass packets...");
-    if (drop == "on")
-      sprintf(buf, "drop_packets\n");
-    else
-      sprintf(buf, "pass_packets\n");
-    r = write(fd, buf, strlen(buf));
-
-    logger->log("Configuring buffer size...");
-
-    sprintf(buf, "bf %ld\n", buf_size);
-
-    r = write(fd, buf, strlen(buf));
-
-    logger->log("Configuring filtering enabled...");
-
-    if (filtering == "on")
-      sprintf(buf, "mf 1\n");
-    else
-      sprintf(buf, "mf 0\n");
-    r = write(fd, buf, strlen(buf));
-
-    if (filtering_multi == "on")
-      sprintf(buf, "mg 1\n");
-    else
-      sprintf(buf, "mg 0\n");
-    r = write(fd, buf, strlen(buf));
-
-    logger->log("Configuring minimum packet size...");
-
-    sprintf(buf, "ms %d\n", min_size);
-    r = write(fd, buf, strlen(buf));
-
-    logger->log("Activating ads_sniffer...");
-
-    sprintf(buf, "sniffer\n");
-    r = write(fd, buf, strlen(buf));
-
-    bool mmapFoundDev = false;
-    // read major number for mmap device file
-    std::ifstream in(ADS_PROC_DEVICES_PATH);
-    std::string line;
-
-    int ndev = 0;
-
-    while (std::getline(in, line)) {
-      if (line.find("ads_sniff_mmap") != -1ul) {
-        mmapFoundDev = true;
-        ndev = atoi(line.substr(0, line.find(' ')).c_str());
-        logger->log("Found dev ads_sniff number='" + PrintfLogger::itos(ndev) +
-                    "'");
-        break;
-      }
-    }
-
-    if (!mmapFoundDev) {
-      logger->log("ads_sniff_mmap not found in /proc/devices");
-      exit(1);
-    }
-    dev_t dev = makedev(ndev, 0);
-    mknod("/dev/ads_sniff_mmap", S_IFCHR + O_RDWR, dev);
-    chmod("/dev/ads_sniff_mmap", 0777);
-
-    in.close();
-  }
-
-  logger->log("Configuring logging...");
-
-  if (logging == "on") {
-    sprintf(buf, "logging\n");
-    r = write(fd, buf, strlen(buf));
+bool createDevice(const char *path, int majorNumber, std::vector<const char *> &created) {
+  const auto device = makedev(majorNumber, 0);
+  if (mknod(path, S_IFCHR | 0600, device) == 0) {
+    created.push_back(path);
   } else {
-    sprintf(buf, "nologging\n");
-    r = write(fd, buf, strlen(buf));
+    struct stat existing{};
+    if (errno != EEXIST || lstat(path, &existing) < 0 ||
+        !S_ISCHR(existing.st_mode) || existing.st_rdev != device) {
+      perror(path);
+      return false;
+    }
+  }
+  if (chmod(path, 0600) == 0) return true;
+  perror(path);
+  return false;
+}
+
+bool removeDevice(const char *path) {
+  if (unlink(path) == 0 || errno == ENOENT)
+    return true;
+  perror(path);
+  return false;
+}
+
+int captureMajor() {
+  std::ifstream devices(ADS_PROC_DEVICES_PATH);
+  std::string line, name;
+  int number;
+  while (std::getline(devices, line)) {
+    std::istringstream entry(line);
+    if (entry >> number >> name && name == "ads_sniff_mmap" && number > 0)
+      return number;
+  }
+  std::cout << "ads_sniff_mmap not found in " << ADS_PROC_DEVICES_PATH << '\n';
+  return -1;
+}
+
+bool configure(ConfigReader &config, std::vector<const char *> &created) {
+  if (!createDevice(setupDevice, 232, created))
+    return false;
+  int fd = open(setupDevice, O_WRONLY | O_NOFOLLOW);
+  if (fd < 0) {
+    std::cout << "Can't access character data device " << setupDevice << '\n';
+    perror(setupDevice);
+    return false;
   }
 
-  (void)r;
- }
-
-void stop() {
-
-  logger->log("STOPPING");
-
-  logger->log("Stop ads userspace apps...");
-  // int r = system("killall ADS");
-
-  sleep(2);
-
-  logger->log("Unlinking virtual devices...");
-  unlink("/dev/ads_drv_setup");
-  unlink("/dev/ads_sniff_mmap");
-
-  logger->log("Unloading module via rmmod...");
-  sprintf(buf, "rmmod %s/ads_netfilter.ko", path.c_str());
-  int res = system(buf);
-  if (res != 0) {
-    logger->log("Unable to unload module!");
-    exit(1);
+  auto send = [fd](std::string command) {
+    command += '\n';
+    ssize_t written;
+    do {
+      written = write(fd, command.data(), command.size());
+    } while (written < 0 && errno == EINTR);
+    if (written == static_cast<ssize_t>(command.size()))
+      return true;
+    std::cerr << "Configuration failed for " << command
+              << (written < 0 ? std::strerror(errno) : "short write") << '\n';
+    return false;
+  };
+  bool ok = true;
+  if (config.getGlobalProperty("sniffer", "on") == "on") {
+    const auto target = config.getGlobalProperty("target", config.getGlobalProperty("targert", "local_both"));
+    ok = send("pr " + config.getGlobalProperty("priority", "first")) &&
+         send("tt " + target) && send("if " + config.getGlobalProperty("iface", "eth0")) &&
+         send(config.getGlobalProperty("drop_packets", "on") == "on" ? "drop_packets" : "pass_packets") &&
+         send("bf " + std::to_string(config.getGlobalProperty("sniffer_memory_map_size", 41943040))) &&
+         send("mf 0") && send("mg 0") &&
+         send("ms " + std::to_string(config.getGlobalProperty("min_packet_size", 0))) &&
+         send("sniffer");
+    if (ok) {
+      int number = captureMajor();
+      ok = number > 0 && createDevice(captureDevice, number, created);
+    }
   }
+  if (ok)
+    ok = send(config.getGlobalProperty("logging", "on") == "on" ? "logging" : "nologging");
+  if (close(fd) < 0) {
+    perror(setupDevice);
+    return false;
+  }
+  return ok;
+}
+
+bool start() {
+  ConfigReader config("module.conf");
+  if (!runModuleTool("insmod", config.getGlobalProperty("path_to_ads_drv", ".") + "/ads_netfilter.ko")) {
+    std::cout << "Unable to install module!\n";
+    return false;
+  }
+  std::vector<const char *> created;
+  if (configure(config, created))
+    return true;
+  if (runModuleTool("rmmod", "ads_netfilter")) {
+    for (const char *path : created)
+      removeDevice(path);
+  } else {
+    std::cerr << "Unable to unload module after setup failure.\n";
+  }
+  return false;
+}
+
+bool stop() {
+  if (!runModuleTool("rmmod", "ads_netfilter")) {
+    std::cout << "Unable to unload module!\n";
+    return false;
+  }
+  bool ok = removeDevice(setupDevice);
+  return removeDevice(captureDevice) && ok;
+}
 }
 
 int main(int argc, char **argv) {
-
-  if (argc != 2 || (strcmp(argv[1], "stop") && strcmp(argv[1], "start") &&
-                    strcmp(argv[1], "restart"))) {
-    cout << "ads .ko configurator. Usage ads_drvctl start|stop|restart" << endl;
-    return 0;
+  if (argc == 2) {
+    const std::string action(argv[1]);
+    if (action == "start") return start() ? 0 : 1;
+    if (action == "stop") return stop() ? 0 : 1;
+    if (action == "restart") return stop() && start() ? 0 : 1;
   }
-
-  logger = new PrintfLogger();
-
-  logger->log("reading config...");
-
-  ConfigReader reader("module.conf");
-  path = reader.getGlobalProperty("path_to_ads_drv", ".");
-  iface = reader.getGlobalProperty("iface", "eth0");
-  drop = reader.getGlobalProperty("drop_packets", "on");
-  buf_size = reader.getGlobalProperty("sniffer_memory_map_size", 41943040);
-  logging = reader.getGlobalProperty("logging", "on");
-  prior = reader.getGlobalProperty("priority", "first");
-  targert = reader.getGlobalProperty("targert", "forward");
-
-  min_size = reader.getGlobalProperty("min_packet_size", 0);
-
-  sniffer = reader.getGlobalProperty("sniffer", "on");
-
-  if (!strcmp(argv[1], "start")) {
-    start();
-  } else if (!strcmp(argv[1], "stop")) {
-    stop();
-  } else if (!strcmp(argv[1], "restart")) {
-    stop();
-    sleep(2);
-    start();
-  }
-
-  close(fd);
+  std::cout << "ads .ko configurator. Usage ads_drvctl start|stop|restart\n";
+  return 0;
 }

@@ -51,7 +51,7 @@
 #define log(S) ;
 #endif
 
-#define MAX_BUFFERED_LEN 2000
+
 
 /* Own family for netlink socket */
 #define NETLINK_USER 31
@@ -66,7 +66,7 @@ struct machdr {
   char type[2]; /* mac type */
 };
 
-static struct nf_hook_ops netfilter_ops_out; /* NF_IP_POST_ROUTING */
+
 struct net_device *dev;
 
 atomic_t got_p;
@@ -99,14 +99,16 @@ struct sock *netlink_sock;
 static bool run_pause = true;
 
 static struct RuleListItem policy_list;
-static int dyn_rules_count;
 static DEFINE_MUTEX(policy_updates);
 static DEFINE_SPINLOCK(policy_lock);
 static DEFINE_MUTEX(sniffer_config_lock);
 
 // the structure used to register the function
-static struct nf_hook_ops nfho;
-static struct nf_hook_ops nfho_out;
+static struct nf_hook_ops hooks[2];
+static unsigned int hook_count;
+static int target_hook = -1; /* local input and output by default */
+static int hook_priority = NF_IP_PRI_FIRST;
+module_param_named(active_priority, hooks[0].priority, int, 0444);
 
 //============Our includes ===========
 #include "../Common/structs.h"
@@ -143,63 +145,47 @@ void free_memory(void) {
 }
 
 
-void change_targert(const char *targert) {
-#if LINUX_VERSION_CODE > KERNEL_VERSION(2, 6, 22)
-  if (!strcmp(targert, "pre_routing"))
-    netfilter_ops_out.hooknum = NF_INET_PRE_ROUTING;
-  if (!strcmp(targert, "local_in"))
-    netfilter_ops_out.hooknum = NF_INET_LOCAL_IN;
-  if (!strcmp(targert, "forward"))
-    netfilter_ops_out.hooknum = NF_INET_FORWARD;
-  if (!strcmp(targert, "local_out"))
-    netfilter_ops_out.hooknum = NF_INET_LOCAL_OUT;
-  if (!strcmp(targert, "post_routing"))
-    netfilter_ops_out.hooknum = NF_INET_POST_ROUTING;
-  if (!strcmp(targert, "numhooks"))
-    netfilter_ops_out.hooknum = NF_INET_NUMHOOKS;
-#else
-  if (!strcmp(targert, "pre_routing"))
-    netfilter_ops_out.hooknum = NF_IP_PRE_ROUTING;
-  if (!strcmp(targert, "local_in"))
-    netfilter_ops_out.hooknum = NF_IP_LOCAL_IN;
-  if (!strcmp(targert, "forward"))
-    netfilter_ops_out.hooknum = NF_IP_FORWARD;
-  if (!strcmp(targert, "local_out"))
-    netfilter_ops_out.hooknum = NF_IP_LOCAL_OUT;
-  if (!strcmp(targert, "post_routing"))
-    netfilter_ops_out.hooknum = NF_IP_POST_ROUTING;
-  if (!strcmp(targert, "numhooks"))
-    netfilter_ops_out.hooknum = NF_IP_NUMHOOKS;
-#endif
-}
+struct named_setting {
+  const char *name;
+  int value;
+};
 
-void change_priority(const char *priority) {
-  if (!strcmp(priority, "first"))
-    netfilter_ops_out.priority = NF_IP_PRI_FIRST;
-  if (!strcmp(priority, "conntrack_defrag"))
-    netfilter_ops_out.priority = NF_IP_PRI_CONNTRACK_DEFRAG;
-  if (!strcmp(priority, "raw"))
-    netfilter_ops_out.priority = NF_IP_PRI_RAW;
-  if (!strcmp(priority, "selinux_first"))
-    netfilter_ops_out.priority = NF_IP_PRI_SELINUX_FIRST;
-  if (!strcmp(priority, "conntrack"))
-    netfilter_ops_out.priority = NF_IP_PRI_CONNTRACK;
-  if (!strcmp(priority, "mangle"))
-    netfilter_ops_out.priority = NF_IP_PRI_MANGLE;
-  if (!strcmp(priority, "nat_dst"))
-    netfilter_ops_out.priority = NF_IP_PRI_NAT_DST;
-  if (!strcmp(priority, "filter"))
-    netfilter_ops_out.priority = NF_IP_PRI_FILTER;
-  if (!strcmp(priority, "security"))
-    netfilter_ops_out.priority = NF_IP_PRI_SECURITY;
-  if (!strcmp(priority, "nat_src"))
-    netfilter_ops_out.priority = NF_IP_PRI_NAT_SRC;
-  if (!strcmp(priority, "selinux_last"))
-    netfilter_ops_out.priority = NF_IP_PRI_SELINUX_LAST;
-  if (!strcmp(priority, "conntrack_confirm"))
-    netfilter_ops_out.priority = NF_IP_PRI_CONNTRACK_CONFIRM;
-  if (!strcmp(priority, "last"))
-    netfilter_ops_out.priority = NF_IP_PRI_LAST;
+static const struct named_setting hook_targets[] = {
+  {"local_both", -1},
+  {"pre_routing", NF_INET_PRE_ROUTING}, {"local_in", NF_INET_LOCAL_IN},
+  {"forward", NF_INET_FORWARD}, {"local_out", NF_INET_LOCAL_OUT},
+  {"post_routing", NF_INET_POST_ROUTING},
+};
+
+static const struct named_setting hook_priorities[] = {
+  {"first", NF_IP_PRI_FIRST},
+  {"conntrack_defrag", NF_IP_PRI_CONNTRACK_DEFRAG},
+  {"raw", NF_IP_PRI_RAW},
+  {"selinux_first", NF_IP_PRI_SELINUX_FIRST},
+  {"conntrack", NF_IP_PRI_CONNTRACK},
+  {"mangle", NF_IP_PRI_MANGLE},
+  {"nat_dst", NF_IP_PRI_NAT_DST},
+  {"filter", NF_IP_PRI_FILTER},
+  {"security", NF_IP_PRI_SECURITY},
+  {"nat_src", NF_IP_PRI_NAT_SRC},
+  {"selinux_last", NF_IP_PRI_SELINUX_LAST},
+  {"conntrack_confirm", NF_IP_PRI_CONNTRACK_CONFIRM},
+  {"last", NF_IP_PRI_LAST},
+};
+
+static int select_setting(const char *text, const struct named_setting *settings,
+                          size_t count, int *result)
+{
+  size_t i;
+  if (isSniffer)
+    return -EBUSY;
+  for (i = 0; i < count; ++i) {
+    if (!strcmp(text, settings[i].name)) {
+      *result = settings[i].value;
+      return 0;
+    }
+  }
+  return -EINVAL;
 }
 
 static int init_run_sniffer(void);
@@ -302,11 +288,11 @@ ssize_t sniffer_dev_write(struct file *filep, const char *buff, size_t count,
   }
 
   if (user_data[0] == 'p' && user_data[1] == 'r') {
-    change_priority(argument);
+    ret = select_setting(argument, hook_priorities, ARRAY_SIZE(hook_priorities), &hook_priority);
   }
 
   if (user_data[0] == 't' && user_data[1] == 't') {
-    change_targert(argument);
+    ret = select_setting(argument, hook_targets, ARRAY_SIZE(hook_targets), &target_hook);
   }
 
   if (user_data[0] == 'm' && user_data[1] == 's') {
@@ -375,23 +361,18 @@ static int init_run_sniffer(void)
   atomic_set(&got_p, 0);
   atomic_set(&tracked_connections, 0);
   atomic_set(&filtered_packets, 0);
-  nfho.hook = hook_func_in;
-  nfho.hooknum = NF_INET_LOCAL_IN;
-  nfho.pf = PF_INET;
-  nfho.priority = NF_IP_PRI_FIRST;
-  ret = nf_register_net_hook(&init_net, &nfho);
+  hook_count = target_hook < 0 ? 2 : 1;
+  hooks[0].pf = NFPROTO_IPV4;
+  hooks[0].hook = capture_hook;
+  hooks[0].priority = hook_priority;
+  hooks[0].hooknum = target_hook < 0 ? NF_INET_LOCAL_IN : target_hook;
+  if (hook_count == 2) {
+    hooks[1] = hooks[0];
+    hooks[1].hooknum = NF_INET_LOCAL_OUT;
+  }
+  ret = nf_register_net_hooks(&init_net, hooks, hook_count);
   if (ret)
     goto clear_mmap;
-
-  nfho_out.hook = hook_func_out;
-  nfho_out.hooknum = NF_INET_LOCAL_OUT;
-  nfho_out.pf = PF_INET;
-  nfho_out.priority = NF_IP_PRI_FIRST;
-  ret = nf_register_net_hook(&init_net, &nfho_out);
-  if (ret) {
-    nf_unregister_net_hook(&init_net, &nfho);
-    goto clear_mmap;
-  }
 
   isSniffer = 1;
   return 0;
@@ -437,12 +418,17 @@ static bool rule_matches(const struct RuleListItem *rule,
 static bool change_rule(const struct Command *command)
 {
   struct RuleListItem *rule, *existing = NULL;
+  struct list_head *position = &policy_list.list;
 
   if (command->id_rule == 0 ||
       (command->action != DELETE_RULE_COMMAND && !valid_rule(command)))
     return false;
 
   list_for_each_entry(rule, &policy_list.list, list) {
+    /* Saved rules keep creation order across reloads. Automatic rules follow them. */
+    if (position == &policy_list.list && command->id_rule > 0 &&
+        (rule->id_rule < 0 || rule->id_rule > command->id_rule))
+      position = &rule->list;
     if (rule->id_rule == command->id_rule)
       existing = rule;
     else if (command->action != DELETE_RULE_COMMAND && rule_matches(rule, command))
@@ -458,10 +444,8 @@ static bool change_rule(const struct Command *command)
       return false;
     set_rule(rule, command);
     spin_lock_bh(&policy_lock);
-    list_add_tail(&rule->list, &policy_list.list);
+    list_add_tail(&rule->list, position);
     spin_unlock_bh(&policy_lock);
-    if (rule->id_rule < 0)
-      dyn_rules_count++;
     return true;
   case UPDATE_RULE_COMMAND:
     if (!existing)
@@ -475,8 +459,6 @@ static bool change_rule(const struct Command *command)
       spin_lock_bh(&policy_lock);
       list_del(&existing->list);
       spin_unlock_bh(&policy_lock);
-      if (existing->id_rule < 0)
-        dyn_rules_count--;
       kfree(existing);
     }
     return true;
@@ -501,11 +483,15 @@ static int reply(u32 portid, u32 sequence, const void *payload, size_t length)
   return nlmsg_unicast(netlink_sock, skb, portid);
 }
 
-static void send_dynamic_rules(u32 portid, u32 sequence)
+static void send_rules(u32 portid, u32 sequence, bool dynamic)
 {
   const struct RuleListItem *rule;
 
-  if (reply(portid, sequence, &dyn_rules_count, sizeof(dyn_rules_count)) < 0)
+  int count = 0;
+  list_for_each_entry(rule, &policy_list.list, list)
+    if ((rule->id_rule < 0) == dynamic)
+      ++count;
+  if (reply(portid, sequence, &count, sizeof(count)) < 0)
     return;
   list_for_each_entry(rule, &policy_list.list, list) {
     const struct DynamicRuleFromKernel result = {
@@ -519,7 +505,7 @@ static void send_dynamic_rules(u32 portid, u32 sequence)
       .action = rule->action,
     };
 
-    if (rule->id_rule < 0 && reply(portid, sequence, &result, sizeof(result)) < 0)
+    if ((rule->id_rule < 0) == dynamic && reply(portid, sequence, &result, sizeof(result)) < 0)
       break;
   }
 }
@@ -542,9 +528,10 @@ static void netlink_Read_Msg(struct sk_buff *skb)
   }
 
   memcpy(&command, nlmsg_data(header), sizeof(command));
-  if (command.action == GET_DYNAMIC_RULES_COMMAND) {
+  if (command.action == GET_DYNAMIC_RULES_COMMAND ||
+      (command.action == GET_SAVED_RULES_COMMAND && netlink_capable(skb, CAP_NET_ADMIN))) {
     mutex_lock(&policy_updates);
-    send_dynamic_rules(portid, header->nlmsg_seq);
+    send_rules(portid, header->nlmsg_seq, command.action == GET_DYNAMIC_RULES_COMMAND);
     mutex_unlock(&policy_updates);
     return;
   }
@@ -610,8 +597,7 @@ static void __exit ads_exit(void)
   unregister_chrdev(232, "ads_sniffer");
   netlink_kernel_release(netlink_sock);
   if (isSniffer) {
-    nf_unregister_net_hook(&init_net, &nfho);
-    nf_unregister_net_hook(&init_net, &nfho_out);
+    nf_unregister_net_hooks(&init_net, hooks, hook_count);
     mmap_clear_all(mmap_rx);
   }
 

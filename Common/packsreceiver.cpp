@@ -13,9 +13,12 @@
 #include <iterator>
 
 namespace {
-constexpr int frameSize = 2048;
+constexpr int frameSize = ADS_FRAME_BYTES;
 constexpr int blockSize = 4096;
-constexpr int maxPacketSize = 2000;
+constexpr int maxPacketSize = ADS_CAPTURE_BYTES;
+constexpr double tcpFloor = .0001;
+static_assert(sizeof(NewPacketHeader) + maxPacketSize + sizeof(AdsCaptureInfo) <= frameSize,
+              "Ring payload overlaps the trailer");
 constexpr int frameFree = 0;
 constexpr int frameReady = 1;
 constexpr int frameInUse = 2;
@@ -56,7 +59,7 @@ bool canLearnTcp(int protocol, unsigned int first, unsigned int second) {
 }
 } // namespace
 
-PacksReceiver::PacksReceiver() : my_ip(inet_addr("192.168.64.3")) {
+PacksReceiver::PacksReceiver() {
   loadSettings();
   initPredictors();
   initSOM();
@@ -69,14 +72,16 @@ PacksReceiver::~PacksReceiver() {
 
 void PacksReceiver::run() {
   ConfigReader config("./readerd.conf");
-  if (!config.isOk())
+  if (!config.isOk()) {
+    reportCaptureFailure("Cannot read readerd.conf");
     return;
+  }
 
   bufferLength = config.getGlobalProperty("max_buffer_memory", 40 * 1024 * 1024);
   mmapBufSize = config.getGlobalProperty("sniffer_memory_map_size", 0);
   delay = std::max(1, config.getGlobalProperty("buffer_delay", 100));
   if (bufferLength < maxPacketSize || mmapBufSize < blockSize) {
-    qWarning() << "Invalid packet buffer configuration";
+    reportCaptureFailure("Invalid packet buffer configuration in readerd.conf");
     return;
   }
 
@@ -167,8 +172,9 @@ const char *PacksReceiver::protocol_from_number(int n) {
 void PacksReceiver::setIsLearnTcp(bool enabled, int protocol) {
   std::lock_guard<std::mutex> lock(processingMutex);
   if (enabled && !isLearnTcp) {
-    for (auto &connection : connections_tcp)
-      connection.learningString.clear();
+    completedSequences.clear();
+    for (auto &entry : connections_tcp)
+      entry.second.learningString.clear();
   }
   isLearnTcp = enabled;
   learnedProtocol = protocol;
@@ -189,31 +195,41 @@ bool PacksReceiver::getIsLearnFlow() {
   return isLearnFlow;
 }
 
-void PacksReceiver::OutputThread::processing_packet(const char *data, int len) {
+void PacksReceiver::archive(Connection &connection) {
+  if (!connection.learningString.isEmpty())
+    completedSequences.append(std::move(connection.learningString));
+}
+
+void PacksReceiver::OutputThread::Attribution::observe(const FlowRuleTarget &packet) {
+  if (!seen) {
+    target = packet;
+    seen = true;
+  } else if (target.source != packet.source || target.destination != packet.destination ||
+             target.direction != packet.direction) {
+    mixed = true;
+  }
+}
+
+void PacksReceiver::OutputThread::processing_packet(const char *data, int len, AdsCaptureInfo info,
+                                                   Clock::time_point now) {
   iphdr ip{};
   if (len < static_cast<int>(sizeof(ip)))
     return;
   std::memcpy(&ip, data, sizeof(ip));
   const int ipLength = ip.ihl * 4;
-  const int totalLength = ntohs(ip.tot_len);
-  if (ip.version != 4 || ipLength < static_cast<int>(sizeof(ip)) ||
-      totalLength < ipLength || totalLength > len)
+  const int wireLength = ntohs(ip.tot_len);
+  if (ip.version != 4 || ipLength < static_cast<int>(sizeof(ip)) || ipLength > len ||
+      wireLength < ipLength || (wireLength > len &&
+          (len != maxPacketSize || info.wire_length != static_cast<unsigned>(wireLength))))
     return;
-  len = totalLength;
-
   if (!(isIpFromLAN(ip.daddr) || isIpFromLAN(ip.saddr)))
     return;
 
-  int srcPort = 0;
-  int destPort = 0;
-  char state = 0;
-  std::ostringstream trace;
-  std::vector<Connection> *connections;
-  const int transportLength = len - ipLength;
+  const int transportLength = std::min(wireLength, len) - ipLength;
   const bool laterFragment = (ntohs(ip.frag_off) & 0x1fff) != 0;
-
+  tcphdr tcp{};
+  unsigned srcPort = 0, destPort = 0, proto;
   if (ip.protocol == IPPROTO_TCP) {
-    tcphdr tcp{};
     if (laterFragment || transportLength < static_cast<int>(sizeof(tcp)))
       return;
     std::memcpy(&tcp, data + ipLength, sizeof(tcp));
@@ -221,11 +237,7 @@ void PacksReceiver::OutputThread::processing_packet(const char *data, int len) {
       return;
     srcPort = ntohs(tcp.source);
     destPort = ntohs(tcp.dest);
-    trace << "ack=" << tcp.ack << " syn=" << tcp.syn << " fin=" << tcp.fin
-          << " psh=" << tcp.psh << " urg=" << tcp.urg << " rst=" << tcp.rst << '\n';
-    state = '0' + tcp.syn + 2 * tcp.ack + 4 * tcp.psh + 8 * tcp.rst +
-            16 * tcp.urg + 32 * tcp.fin;
-    connections = &receiver->connections_tcp;
+    proto = 1;
   } else if (ip.protocol == IPPROTO_UDP) {
     udphdr udp{};
     if (laterFragment || transportLength < static_cast<int>(sizeof(udp)))
@@ -233,97 +245,165 @@ void PacksReceiver::OutputThread::processing_packet(const char *data, int len) {
     std::memcpy(&udp, data + ipLength, sizeof(udp));
     srcPort = ntohs(udp.source);
     destPort = ntohs(udp.dest);
-    connections = &receiver->connections_udp;
-    ++flow_udp_count;
+    proto = 2;
   } else if (ip.protocol == IPPROTO_ICMP) {
-    connections = &receiver->connections_icmp;
-    ++flow_icmp_count;
+    proto = 3;
   } else {
     return;
   }
 
-  ++flow_cur_count;
-  flow_size += len;
-  if (len < 80)
-    ++flow_little_count;
-  else if (len > 2000)
-    ++flow_big_count;
-
   std::lock_guard<std::mutex> lock(receiver->processingMutex);
-  bool knownSource = false;
-  auto existing = connections->end();
-  for (auto it = connections->begin(); it != connections->end(); ++it) {
-    const auto &connection = *it;
-    if (ip.daddr == receiver->my_ip && connection.ipSrc == ip.saddr)
-      knownSource = true;
-    if ((connection.ipSrc == ip.saddr && connection.ipDest == ip.daddr &&
-         connection.portSrc == static_cast<unsigned>(srcPort) &&
-         connection.portDest == static_cast<unsigned>(destPort)) ||
-        (connection.ipSrc == ip.daddr && connection.ipDest == ip.saddr &&
-         connection.portSrc == static_cast<unsigned>(destPort) &&
-         connection.portDest == static_cast<unsigned>(srcPort))) {
-      existing = it;
-      break;
-    }
-  }
+  ++flow_cur_count;
+  sources.insert(ip.saddr);
+  flow_size += wireLength;
+  if (wireLength < 80)
+    ++flow_little_count;
+  else if (wireLength > 2000)
+    ++flow_big_count;
+  const unsigned direction = info.direction <= 2 ? info.direction : 0;
+  attribution[proto].observe({direction, ip.saddr, ip.daddr, proto});
 
-  if (!knownSource)
-    ++flow_diff_ip_src_count;
-  if (existing == connections->end()) {
-    connections->push_back({ip.saddr, ip.daddr, static_cast<unsigned>(srcPort),
-                            static_cast<unsigned>(destPort), 1, {}, {}});
-    existing = std::prev(connections->end());
-    if (ip.protocol == IPPROTO_TCP)
-      ++flow_new_tcp_conn_count;
-  } else {
-    ++existing->packetCount;
-  }
-
-  if (ip.protocol == IPPROTO_TCP) {
-    auto &connection = *existing;
-    if (connection.states.size() >= receiver->states_count)
-      connection.states.remove(0, 1);
-    connection.states.append(state);
-    trace << "states: " << connection.states.constData();
-    if (receiver->isLearnTcp) {
-      if (canLearnTcp(receiver->learnedProtocol, destPort, srcPort))
-        connection.learningString.append(state);
-    } else {
-      const int predictor = predictorFor(srcPort, destPort);
-      auto &model = receiver->predictors[predictor - 1];
-      if (model.root) {
-        const double score = model.logEval(connection.states.data());
-        trace << "     " << predictorNames[predictor - 1] << "_logEval = " << score;
-        std::lock_guard<std::mutex> queueLock(receiver->anomalyMutex);
-        receiver->anomalyQueueTcp.push({
-            connection.ipSrc, connection.ipDest, static_cast<int>(connection.portSrc),
-            static_cast<int>(connection.portDest), _TCP, score, predictor,
-            connection.states});
+  // Expire idle sessions even during intervals with only UDP/ICMP traffic.
+  auto &connections = receiver->connections_tcp;
+  if (now >= nextExpiry) {
+    for (auto it = connections.begin(); it != connections.end();) {
+      if (now - it->second.lastSeen >= std::chrono::minutes(5)) {
+        finishTcpSession(it->first);
+        receiver->archive(it->second);
+        it = connections.erase(it);
+      } else {
+        ++it;
       }
     }
+    nextExpiry = now + std::chrono::minutes(1);
   }
-
+  Endpoint source(ip.saddr, srcPort), destination(ip.daddr, destPort);
+  const ConnectionKey key = std::minmax(source, destination);
+  if (proto == 1) {
+    std::ostringstream trace;
+    processTcp(ip, tcp, key, direction, now, trace);
+    if (receiver->logger)
+      receiver->logger->log(trace.str());
+  } else if (proto == 2) {
+    ++udpActivity[key];
+    ++flow_udp_count;
+  } else {
+    ++flow_icmp_count;
+  }
   if (flow_cur_count >= receiver->flow_packs_max_count)
     finishFlowWindow();
-  if (receiver->logger && trace.tellp() > 0)
-    receiver->logger->log(trace.str());
+}
+
+void PacksReceiver::OutputThread::finishTcpSession(const ConnectionKey &key) {
+  const auto current = tcpActivity.find(key);
+  if (current != tcpActivity.end()) {
+    closedTcpActivity.push_back(current->second);
+    tcpActivity.erase(current);
+  }
+}
+
+void PacksReceiver::OutputThread::processTcp(const iphdr &ip, const tcphdr &tcp,
+    const ConnectionKey &key, unsigned direction, Clock::time_point now, std::ostringstream &trace) {
+  auto &connections = receiver->connections_tcp;
+  auto it = connections.find(key);
+  const int srcPort = ntohs(tcp.source), destPort = ntohs(tcp.dest);
+  const bool first = key.first == Endpoint(ip.saddr, srcPort);
+  const bool opening = tcp.syn && !tcp.ack;
+  if (it != connections.end()) {
+    const auto &old = it->second;
+    if (now - old.lastSeen >= std::chrono::minutes(5) ||
+        (opening && (!old.sawSyn || old.finMask || old.initialSequence != tcp.seq ||
+                     old.originIsFirst != first))) {
+      finishTcpSession(key);
+      receiver->archive(it->second);
+      connections.erase(it);
+      it = connections.end();
+    }
+  }
+  if (it == connections.end()) {
+    it = connections.emplace(key, Connection{}).first;
+    ++flow_new_tcp_conn_count;
+  }
+  ++tcpActivity[key];
+  auto &connection = it->second;
+  connection.lastSeen = now;
+  if (opening) {
+    connection.sawSyn = true;
+    connection.initialSequence = tcp.seq;
+    connection.originIsFirst = first;
+  }
+  const char state = '0' + tcp.syn + 2 * tcp.ack + 4 * tcp.psh + 8 * tcp.rst +
+                     16 * tcp.urg + 32 * tcp.fin;
+  connection.states.append(state);
+  connection.states = connection.states.right(receiver->states_count);
+  trace << "states: " << connection.states.constData();
+  if (receiver->isLearnTcp) {
+    if (canLearnTcp(receiver->learnedProtocol, destPort, srcPort))
+      connection.learningString.append(state);
+  } else {
+    const int predictor = predictorFor(srcPort, destPort);
+    auto &model = receiver->predictors[predictor - 1];
+    if (model.root) {
+      // The GUI threshold is on a 0..100 scale. A full window of floor-probability
+      // states is 100; a partially populated window contributes only observed states.
+      const double maximum = -std::log(tcpFloor) * receiver->states_count;
+      const double score = std::min(100., 100. * model.logEval(connection.states.data()) / maximum);
+      trace << " " << predictorNames[predictor - 1] << " score=" << score;
+      std::lock_guard<std::mutex> queueLock(receiver->anomalyMutex);
+      receiver->anomalyQueueTcp.push({ip.saddr, ip.daddr, srcPort, destPort, _TCP,
+                                    score, predictor, connection.states, direction});
+    }
+  }
+  if (tcp.fin)
+    connection.finMask |= first ? 1u : 2u;
+  if (tcp.rst || (connection.finMask == 3 && tcp.ack && !tcp.fin)) {
+    finishTcpSession(key);
+    receiver->archive(connection);
+    connections.erase(it);
+  }
+}
+
+std::unique_ptr<SampleSom> makeFlowSample(const AnomalyNodeFlow &flow) {
+  std::unique_ptr<SampleSom> sample(new SampleSom(8));
+  const double scale = flow.referenceWindow > 0 && flow.packetCount > 0
+      ? static_cast<double>(flow.referenceWindow) / flow.packetCount : 1.;
+  sample->setAnomaly(flow.anomaly);
+  sample->setKoeff(0, flow.flow_size_average);
+  sample->setKoeff(1, scale * flow.flow_diff_ip_src_count);
+  sample->setKoeff(2, flow.flow_icmp_count);
+  sample->setKoeff(3, flow.flow_low_active_conn_count);
+  sample->setKoeff(4, scale * flow.flow_new_tcp_conn_count);
+  sample->setKoeff(5, flow.flow_udp_count);
+  sample->setKoeff(6, scale * flow.flow_little_count);
+  sample->setKoeff(7, scale * flow.flow_big_count);
+
+  return sample;
 }
 
 void PacksReceiver::OutputThread::finishFlowWindow() {
-  int lowActivity = 0;
-  const size_t connectionCount =
-      receiver->connections_tcp.size() + receiver->connections_udp.size();
-  for (auto *connections : {&receiver->connections_tcp, &receiver->connections_udp}) {
-    for (auto &connection : *connections) {
-      if (connection.packetCount < receiver->flow_min_count_packs_in_conn)
+  const auto isLow = [this](int count) { return count < receiver->flow_min_count_packs_in_conn; };
+  int lowActivity = std::count_if(closedTcpActivity.begin(), closedTcpActivity.end(), isLow);
+  const size_t connectionCount = tcpActivity.size() + udpActivity.size() + closedTcpActivity.size();
+  for (const auto *activity : {&tcpActivity, &udpActivity}) {
+    for (const auto &entry : *activity)
+      if (isLow(entry.second))
         ++lowActivity;
-      connection.packetCount = 0;
-    }
   }
 
   AnomalyNodeFlow flow{};
   flow.flow_size_average = static_cast<double>(flow_size) / flow_cur_count;
-  flow.flow_diff_ip_src_count = flow_diff_ip_src_count;
+  flow.flow_diff_ip_src_count = static_cast<int>(sources.size());
+  flow.packetCount = flow_cur_count;
+  flow.referenceWindow = receiver->referenceWindow;
+  unsigned proto = 0;
+  if (100 * flow_icmp_count > 70 * flow_cur_count)
+    proto = 3;
+  else if (100 * flow_udp_count > 70 * flow_cur_count)
+    proto = 2;
+  else if (100 * flow_new_tcp_conn_count > 30 * flow_cur_count)
+    proto = 1;
+  if (attribution[proto].seen && !attribution[proto].mixed)
+    flow.target = attribution[proto].target;
   flow.flow_icmp_count = 100. * flow_icmp_count / flow_cur_count;
   flow.flow_low_active_conn_count = connectionCount ? 100. * lowActivity / connectionCount : 0.;
   flow.flow_new_tcp_conn_count = flow_new_tcp_conn_count;
@@ -341,20 +421,11 @@ void PacksReceiver::OutputThread::finishFlowWindow() {
     receiver->logger->log(trace.str());
   }
 
-  std::unique_ptr<SampleSom> sample(new SampleSom(flow_som_dimension));
-  sample->setKoeff(0, flow.flow_size_average);
-  sample->setKoeff(1, flow.flow_diff_ip_src_count);
-  sample->setKoeff(2, flow.flow_icmp_count);
-  sample->setKoeff(3, flow.flow_low_active_conn_count);
-  sample->setKoeff(4, flow.flow_new_tcp_conn_count);
-  sample->setKoeff(5, flow.flow_udp_count);
-  sample->setKoeff(6, flow.flow_little_count);
-  sample->setKoeff(7, flow.flow_big_count);
-
+  auto sample = makeFlowSample(flow);
   if (receiver->isLearnFlow) {
     sample->setAnomaly(receiver->flow_cur_anomaly);
     receiver->flow_learning_samples.append(sample.release());
-  } else {
+  } else if (receiver->trainingError.isEmpty()) {
     auto &map = *receiver->som;
     flow.winner = map.recognize(sample.get());
     if (flow.winner >= 0) {
@@ -371,7 +442,11 @@ void PacksReceiver::OutputThread::finishFlowWindow() {
   flow_new_tcp_conn_count = 0;
   flow_udp_count = 0;
   flow_icmp_count = 0;
-  flow_diff_ip_src_count = 0;
+  sources.clear();
+  tcpActivity.clear();
+  closedTcpActivity.clear();
+  udpActivity.clear();
+  attribution = {};
 }
 
 void PacksReceiver::OutputThread::run() {
@@ -385,9 +460,9 @@ void PacksReceiver::OutputThread::run() {
 
     auto packet = std::move(receiver->outputQueue.front());
     receiver->outputQueue.pop();
-    receiver->queuedBytes -= packet.size();
+    receiver->queuedBytes -= packet.bytes.size();
     lock.unlock();
-    processing_packet(packet.data(), static_cast<int>(packet.size()));
+    processing_packet(packet.bytes.data(), static_cast<int>(packet.bytes.size()), packet.info);
     lock.lock();
   }
 }
@@ -396,13 +471,18 @@ void PacksReceiver::KernelDataReaderThread::run() {
   const long mappedSize = receiver->mmapBufSize / blockSize * blockSize;
   const int frameCount = static_cast<int>(mappedSize / frameSize);
   const int fd = open("/dev/ads_sniff_mmap", O_RDWR | O_SYNC);
-  if (fd < 0)
+  if (fd < 0) {
+    receiver->reportCaptureFailure(QString("open /dev/ads_sniff_mmap: %1").arg(strerror(errno)));
     return;
+  }
 
   void *address = mmap(nullptr, mappedSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  const int mapError = errno;
   close(fd);
-  if (address == MAP_FAILED)
+  if (address == MAP_FAILED) {
+    receiver->reportCaptureFailure(QString("mmap /dev/ads_sniff_mmap: %1").arg(strerror(mapError)));
     return;
+  }
 
   const auto unmap = [mappedSize](char *data) { munmap(data, mappedSize); };
   std::unique_ptr<char, decltype(unmap)> mapping(static_cast<char *>(address), unmap);
@@ -428,7 +508,10 @@ void PacksReceiver::KernelDataReaderThread::run() {
             {
               std::lock_guard<std::mutex> lock(receiver->outputMutex);
               if (receiver->queuedBytes + size <= static_cast<size_t>(receiver->bufferLength)) {
-                receiver->outputQueue.emplace(payload, payload + size);
+                AdsCaptureInfo info{};
+                std::memcpy(&info, reinterpret_cast<const char *>(frame) + frameSize - sizeof(info),
+                            sizeof(info));
+                receiver->outputQueue.push({std::vector<char>(payload, payload + size), info});
                 receiver->queuedBytes += size;
               }
             }
@@ -450,12 +533,13 @@ QList<QByteArray> PacksReceiver::getLearningStrings(int protocol, int *maxLength
   QList<QByteArray> sequences;
   *maxLength = 0;
   if (!isLearnTcp && protocol == learnedProtocol) {
-    for (const auto &connection : connections_tcp) {
-      if (!connection.learningString.isEmpty()) {
-        sequences.append(connection.learningString);
-        *maxLength = std::max(*maxLength, static_cast<int>(connection.learningString.size()));
-      }
+    sequences = completedSequences;
+    for (const auto &entry : connections_tcp) {
+      if (!entry.second.learningString.isEmpty())
+        sequences.append(entry.second.learningString);
     }
+    for (const auto &sequence : sequences)
+      *maxLength = std::max(*maxLength, static_cast<int>(sequence.size()));
   }
   return sequences;
 }
@@ -491,6 +575,16 @@ void PacksReceiver::loadSettings() {
     if (parsed == "true" || parsed == "false")
       value = parsed == "true";
   };
+  readInt("som_iterations", training.somIterations, 20, 1000);
+  readInt("som_radius", training.somRadius, 1, 99);
+  const auto readDouble = [&settings](const char *key, double &value, double low, double high) {
+    bool ok = false;
+    const double input = settings.value(key).toDouble(&ok);
+    if (ok && input >= low && input <= high)
+      value = input;
+  };
+  readDouble("tcp_feedback", training.tcpFeedback, 0., 99.99);
+  readDouble("som_rate", training.somRate, .01, 1.);
   readInt("tcp_anomaly_depth", states_count, 2, 6);
   readInt("tcp_anomaly_limit", tcp_anomaly_limit, 10, 100);
   readInt("tcp_drop_ports", tcp_drop_ports, 1, 3);
@@ -530,7 +624,7 @@ void PacksReceiver::initPredictors() {
     }
 
     auto &predictor = predictors[index];
-    predictor.init(256, .0001, 0., .0001, 1.05, count, 2.);
+    predictor.init(256, .0001, 0., tcpFloor, 1.05, 6, training.tcpFeedback);
     predictor.setName(name);
     predictor.learn(&samples);
     for (int sample = 0; sample < samples.numOfSamples(); ++sample)
@@ -539,22 +633,9 @@ void PacksReceiver::initPredictors() {
 }
 
 bool PacksReceiver::OutputThread::isIpFromLAN(unsigned int ip) {
-  bool res = false;
-  // stringstream os;
-
-  int bit1, bit2, bit3, bit4;
-
-  bit1 = 255 & ip;
-  bit2 = (0xff00 & ip) >> 8;
-  bit3 = (0xff0000 & ip) >> 16;
-  bit4 = (0xff000000 & ip) >> 24;
-  (void)bit4;
-
-  if ((bit1 == 10) || ((bit1 == 127) && (bit2 == 0) && (bit3 == 0)) ||
-      ((bit1 == 172) && ((bit2 >= 16) && (bit2 <= 31))) ||
-      ((bit1 == 192) && (bit2 == 168)))
-    res = true;
-  return res;
+  const unsigned address = ntohl(ip);
+  return (address >> 24) == 10 || (address >> 8) == 0x7f0000 ||
+         (address >> 20) == 0xac1 || (address >> 16) == 0xc0a8;
 }
 
 void PacksReceiver::setCurFlowAnomaly(double anomaly) {
@@ -562,10 +643,52 @@ void PacksReceiver::setCurFlowAnomaly(double anomaly) {
   flow_cur_anomaly = anomaly;
 }
 
+void PacksReceiver::reportCaptureFailure(const QString &message) {
+  {
+    std::lock_guard<std::mutex> lock(outputMutex);
+    captureFailure = message;
+  }
+  qWarning().noquote() << message;
+  emit captureFailed(message);
+}
+
+QString PacksReceiver::captureError() {
+  std::lock_guard<std::mutex> lock(outputMutex);
+  return captureFailure;
+}
+
+void PacksReceiver::applySettings(int depth, int window, const TrainingParameters &parameters) {
+  std::lock_guard<std::mutex> lock(processingMutex);
+  states_count = std::max(2, std::min(6, depth));
+  flow_packs_max_count = std::max(1, std::min(200, window));
+  const bool rebuild = training.somIterations != parameters.somIterations ||
+                       training.somRadius != parameters.somRadius || training.somRate != parameters.somRate;
+  training = parameters;
+  for (auto &predictor : predictors)
+    predictor.setRetrainCoefficient(training.tcpFeedback);
+  if (rebuild)
+    initSOM();
+}
+
+void PacksReceiver::correctFlowSample(SampleSom &sample) {
+  std::lock_guard<std::mutex> lock(processingMutex);
+  const int winner = som->recognize(&sample);
+  if (winner >= 0) {
+    auto *neuron = som->getNeuron(winner / som->getM(), winner % som->getM());
+    neuron->setAnomaly(neuron->getAnomaly() * (1. - training.somRate));
+  }
+}
+
 void PacksReceiver::initSOM() {
-  som.reset(new SelfOrganizedMap(15, 15, flow_som_dimension, 150, 4, 5, 15, .1));
-  auto samples = SampleSom::loadFromFile("./flow.samples");
-  som->learn(&samples);
+  som.reset(new SelfOrganizedMap(15, 15, flow_som_dimension, training.somIterations,
+                                 training.somRadius, 5, 15, training.somRate));
+  auto samples = SampleSom::loadFromFile("./flow.samples", &trainingError, &referenceWindow);
+  if (!samples.isEmpty() && samples.first()->getDimension() != flow_som_dimension)
+    trainingError = "flow.samples: expected eight features";
+  if (trainingError.isEmpty())
+    som->learn(&samples);
+  else
+    referenceWindow = flow_packs_max_count;
   qDeleteAll(samples);
 }
 
@@ -585,8 +708,9 @@ void PacksReceiver::clearFlowLearningSamples() {
 void PacksReceiver::clearLearningStrings() {
   std::lock_guard<std::mutex> lock(processingMutex);
   if (!isLearnTcp) {
-    for (auto &connection : connections_tcp)
-      connection.learningString.clear();
+    completedSequences.clear();
+    for (auto &entry : connections_tcp)
+      entry.second.learningString.clear();
   }
 }
 

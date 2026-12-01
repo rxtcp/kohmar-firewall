@@ -23,26 +23,15 @@ PstNode::PstNode(string id, const double *probabilities, int alphabetSize)
       childrens(alphabetSize), isLeaf(true), absize(alphabetSize),
       idStr(std::move(id)) {}
 
-PstNode *PstNode::get(string str) {
-  int strLen = str.size();
-
-  if (strLen == 0) {
-    return this;
-  } else {
-    int nextSymIndex = static_cast<unsigned char>(str[strLen - 1]);
-    char ch = str[strLen - 1]; // last
-    // str.erase(strLen - 1);
-    str[strLen - 1] = '\0'; // LEAVE?
-
-    if (nextSymIndex < absize && childrens[nextSymIndex]) {
-      PstNode *ret = childrens[nextSymIndex]->get(str);
-      str[strLen - 1] = ch;
-      return ret;
-    } else { // therefore this corresponds to the largest suffix
-      str[strLen - 1] = ch;
-      return this;
-    }
+PstNode *PstNode::get(const string &str) {
+  auto *node = this;
+  for (auto it = str.rbegin(); it != str.rend(); ++it) {
+    auto *child = node->get(*it);
+    if (!child)
+      break;
+    node = child;
   }
+  return node;
 }
 
 PstNode *PstNode::get(char symbol) {
@@ -161,14 +150,13 @@ void PstNode::predict(double *pArr) {
     pArr[i] = nextSymProbability[i];
 }
 
-void PstNode::retrainProbs(double addKoeff, int index) {
-  const double previous = nextSymProbability[index];
-  if (previous >= 1. || addKoeff <= 0.)
+void PstNode::retrainProbs(double weight, int index, double floor) {
+  if (weight <= 0.)
     return;
-
-  const double updated = std::min(1., previous + addKoeff);
-  const double remaining = (1. - updated) / (1. - previous);
-  for (double &probability : nextSymProbability)
-    probability *= remaining;
-  nextSymProbability[index] = updated;
+  // Mix the current distribution with one smoothed observation.
+  const double step = weight / (1. + weight);
+  for (int i = 0; i < absize; ++i) {
+    const double observed = i == index ? 1. - (absize - 1) * floor : floor;
+    nextSymProbability[i] += step * (observed - nextSymProbability[i]);
+  }
 }

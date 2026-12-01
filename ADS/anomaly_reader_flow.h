@@ -66,7 +66,6 @@ private:
   QDateTime prevTime;
 
   QString getStrIp(unsigned int ip);
-  bool isIpFromLAN(unsigned int ip);
   bool isRuleExist(Rule *rule_to_check);
 };
 

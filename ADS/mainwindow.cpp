@@ -34,7 +34,8 @@ MainWindow::MainWindow(QWidget *parent, NetLinkManager *mng,
   ui->tableWidgetFlowDetAnom->setColumnHidden(2, true);
 
   // som table
-  SelfOrganizedMap *som = _packs_receiver->getSOM();
+  packs_receiver = _packs_receiver;
+  SelfOrganizedMap *som = packs_receiver->getSOM();
   QTableWidget *som_table = ui->tableWidgetSOM;
   int N = som->getN();
   int M = som->getM();
@@ -61,20 +62,20 @@ MainWindow::MainWindow(QWidget *parent, NetLinkManager *mng,
     }
   }
 
-  QColor color;
-  for (int i = 0; i < N; i++) {
-    for (int j = 0; j < M; j++) {
-      color.setRgbF(1.0, 0, 0, som->getNeuron(i, j)->getAnomaly() / 100);
-      som_table->item(i, j)->setBackgroundColor(color);
-    }
-  }
+  refreshSomColors();
 
   // SEMAPHORES
   sem_dynamic_rules = new UnixSemaphore();
   sem_settings_tcp = new UnixSemaphore();
 
   nlManager = mng;
-  packs_receiver = _packs_receiver;
+  auto *captureStatus = new QLabel(this);
+  statusBar()->addPermanentWidget(captureStatus);
+  connect(packs_receiver, &PacksReceiver::captureFailed, captureStatus, &QLabel::setText,
+          Qt::QueuedConnection);
+  captureStatus->setText(packs_receiver->captureError());
+  if (!packs_receiver->flowModelError().isEmpty())
+    statusBar()->addPermanentWidget(new QLabel(packs_receiver->flowModelError(), this));
   run_pause = true;
 
   isLearnTcp = packs_receiver->getIsLearnTcp();
@@ -103,8 +104,9 @@ MainWindow::MainWindow(QWidget *parent, NetLinkManager *mng,
   flow_anomaly_frame->move(5, 22);
 
   // RULES
+  bool databaseLoaded = false;
   user_rules = QFileInfo::exists("../Common/db_firewall.sqlite")
-                   ? DbManager::getRulesFromDb()
+                   ? DbManager::getRulesFromDb(&databaseLoaded)
                    : new QList<Rule *>();
   ads_rules = new QList<Rule *>();
 
@@ -112,8 +114,7 @@ MainWindow::MainWindow(QWidget *parent, NetLinkManager *mng,
           SLOT(showSettings()));
   connect(ui->menu_3->actions()[0], SIGNAL(triggered()), this,
           SLOT(showRulesForm()));
-  // connect(ui->menu_3->actions()[1], SIGNAL(triggered()), this,
-  // SLOT(run_pause_firewall()));
+  connect(ui->run_stop_action, &QAction::triggered, this, &MainWindow::run_pause_firewall);
   connect(ui->menu_4->actions()[0], SIGNAL(triggered()), this,
           SLOT(learnTcp()));
   connect(ui->menu_4->actions()[1], SIGNAL(triggered()), this,
@@ -122,8 +123,12 @@ MainWindow::MainWindow(QWidget *parent, NetLinkManager *mng,
 
   qDebug() << "main: nl maenagr";
 
-  if (nlManager && nlManager->getDynamicRulesFromKernel(ads_rules))
-    loadRulesToKernel();
+  if (nlManager) {
+    if (!nlManager->getDynamicRulesFromKernel(ads_rules))
+      statusBar()->showMessage(tr("Could not read rules from the kernel."));
+    else if (databaseLoaded)
+      loadRulesToKernel();
+  }
 
   id_rule_dynamic = -1;
   for (const auto *rule : *ads_rules) {
@@ -185,17 +190,43 @@ void MainWindow::showRulesForm() {
 void MainWindow::on_MainWindow_destroyed() {}
 
 void MainWindow::loadRulesToKernel() {
+  QList<Rule *> installed;
+  if (!nlManager->getSavedRulesFromKernel(&installed)) {
+    statusBar()->showMessage(tr("Could not read saved rules from the kernel."));
+    return;
+  }
+  QMap<int, Rule *> desired;
+  for (auto *rule : *user_rules) desired.insert(rule->id_rule, rule);
   bool savedRulesLoaded = true;
-  for (const auto *rule : *user_rules) {
-    if (!nlManager->sendRuleToKernel(rule) && !nlManager->updateRuleInKernel(rule))
+  for (auto *r : installed) {
+    if (!desired.contains(r->id_rule) && !nlManager->deleteRuleFromKernel(r))
       savedRulesLoaded = false;
   }
+  qDeleteAll(installed);
+  for (const auto *rule : desired)
+    if (!nlManager->sendRuleToKernel(rule) && !nlManager->updateRuleInKernel(rule))
+      savedRulesLoaded = false;
   if (!savedRulesLoaded)
     statusBar()->showMessage(tr("The kernel did not accept some saved rules."));
 }
 
+void MainWindow::refreshSomColors() {
+  auto *som = packs_receiver->getSOM();
+  auto *som_table = ui->tableWidgetSOM;
+  const int N = som->getN(), M = som->getM();
+  QColor color;
+  for (int i = 0; i < N; i++) {
+    for (int j = 0; j < M; j++) {
+      color.setRgbF(1.0, 0, 0, som->getNeuron(i, j)->getAnomaly() / 100);
+      som_table->item(i, j)->setBackground(color);
+    }
+  }
+
+}
+
 void MainWindow::learnTcp() {
-  LearningTcpDialog *form = new LearningTcpDialog(0, packs_receiver);
+  LearningTcpDialog dialog(this, packs_receiver);
+  auto *form = &dialog;
   form->setWindowFlags(((form->windowFlags() | Qt::CustomizeWindowHint) &
                         ~Qt::WindowMaximizeButtonHint &
                         ~Qt::WindowCloseButtonHint));
@@ -204,7 +235,8 @@ void MainWindow::learnTcp() {
 }
 
 void MainWindow::learnFlow() {
-  LearningFlowDialog *form = new LearningFlowDialog(0, packs_receiver);
+  LearningFlowDialog dialog(this, packs_receiver);
+  auto *form = &dialog;
   form->setWindowFlags(((form->windowFlags() | Qt::CustomizeWindowHint) &
                         ~Qt::WindowMaximizeButtonHint &
                         ~Qt::WindowCloseButtonHint));
@@ -213,10 +245,12 @@ void MainWindow::learnFlow() {
 }
 
 void MainWindow::showSettings() {
-  AdsSettingsDialog *form = new AdsSettingsDialog(
-      0, sem_settings_tcp, &tcp_depth, &tcp_anomaly_limit, &tcp_gen_rules,
+  TrainingParameters parameters = packs_receiver->trainingParameters();
+  AdsSettingsDialog dialog(
+      this, sem_settings_tcp, &tcp_depth, &tcp_anomaly_limit, &tcp_gen_rules,
       &tcp_drop_ports, &flow_anomaly_limit, &flow_gen_rules,
-      &flow_packs_max_count);
+      &flow_packs_max_count, &parameters);
+  auto *form = &dialog;
 
   form->setWindowFlags(((form->windowFlags() | Qt::CustomizeWindowHint) &
                         ~Qt::WindowMaximizeButtonHint));
@@ -225,7 +259,8 @@ void MainWindow::showSettings() {
   if (form->exec()) {
     tcp_anomaly_frame->setLimit(tcp_anomaly_limit);
     flow_anomaly_frame->setLimit(flow_anomaly_limit);
-    packs_receiver->setFlowPacksMaxCount(flow_packs_max_count);
+    packs_receiver->applySettings(tcp_depth, flow_packs_max_count, parameters);
+    refreshSomColors();
 
     QSaveFile file("ads.settings");
     if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
@@ -237,7 +272,11 @@ void MainWindow::showSettings() {
           << "flow_packs_max_count=" << flow_packs_max_count << '\n'
           << "flow_min_count_packs_in_conn=" << flow_min_count_packs_in_conn << '\n'
           << "flow_anomaly_limit=" << flow_anomaly_limit << '\n'
-          << "flow_generate_rules=" << (flow_gen_rules ? "true" : "false") << '\n';
+          << "flow_generate_rules=" << (flow_gen_rules ? "true" : "false") << '\n'
+          << "tcp_feedback=" << parameters.tcpFeedback << '\n'
+          << "som_iterations=" << parameters.somIterations << '\n'
+          << "som_rate=" << parameters.somRate << '\n'
+          << "som_radius=" << parameters.somRadius << '\n';
       out.flush();
       if (out.status() == QTextStream::Ok && file.commit())
         return;
@@ -247,22 +286,15 @@ void MainWindow::showSettings() {
 }
 
 void MainWindow::run_pause_firewall() {
-  Command com{};
-
-  if (run_pause == false) {
-    run_pause = true;
-    ui->run_stop_action->setText("Pause");
-
-    com.action = START_COMMAND;
-  } else {
-    run_pause = false;
-    ui->run_stop_action->setText("Continue");
-
-    com.action = PAUSE_COMMAND;
+  Command command{};
+  command.action = run_pause ? PAUSE_COMMAND : START_COMMAND;
+  if (!nlManager || !nlManager->sendCommand(command)) {
+    statusBar()->showMessage(tr("The kernel did not confirm the firewall state change."));
+    return;
   }
-
-  if (nlManager)
-    nlManager->sendCommand(com);
+  run_pause = !run_pause;
+  ui->run_stop_action->setText(run_pause ? tr("Pause") : tr("Continue"));
+  statusBar()->clearMessage();
 }
 
 void MainWindow::showAbout() {
@@ -292,25 +324,14 @@ void MainWindow::on_pushButtonFalseAlarmFlow_clicked() {
     SampleSom *smp = flow_anomaly_reader->getSample(numAnomaly);
     if (!smp)
       return;
-    // packs_receiver->retrainSom(flow_anomaly_reader->getSample(numAnomaly));
-    FILE *file = fopen("flow.samples", "a");
-
-    if (!file) {
-      QMessageBox msgBox;
-      msgBox.setText("Unable to open a file for saving!");
-      msgBox.exec();
+    QString error;
+    if (!SampleSom::save("flow.samples", {smp}, packs_receiver->sampleReferenceWindow(),
+                         true, true, error)) {
+      QMessageBox::warning(this, tr("Flow training"), error);
       return;
     }
-
-    fprintf(file, "%f\n", smp->getAnomaly());
-
-    for (int i = 0; i < 8; i++) {
-      fprintf(file, "%f\n", smp->getKoeff(i));
-    }
-
-    fprintf(file, "\n");
-
-    fclose(file);
+    packs_receiver->correctFlowSample(*smp);
+    refreshSomColors();
     ui->tableWidgetFlowDetAnom->removeRow(cur_row);
   }
 }

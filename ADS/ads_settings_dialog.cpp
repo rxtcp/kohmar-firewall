@@ -5,6 +5,7 @@
  */
 
 #include "ads_settings_dialog.h"
+#include "../Common/packsreceiver.h"
 #include "ui_ads_settings_dialog.h"
 
 AdsSettingsDialog::AdsSettingsDialog(QWidget *parent,
@@ -12,9 +13,15 @@ AdsSettingsDialog::AdsSettingsDialog(QWidget *parent,
                                      int *_tcp_depth, int *_tcp_limit,
                                      bool *_tcp_gen_rules, int *_tcp_ports,
                                      int *_flow_limit, bool *_flow_gen_rules,
-                                     int *_flow_max_packs)
+                                     int *_flow_max_packs, TrainingParameters *parameters)
     : QDialog(parent), ui(new Ui::AdsSettingsDialog) {
   ui->setupUi(this);
+  training = parameters;
+  const TrainingParameters values = training ? *training : TrainingParameters{};
+  ui->doubleSpinBoxAddCoeff->setValue(values.tcpFeedback);
+  ui->spinBoxTrainingIt->setValue(values.somIterations);
+  ui->doubleSpinBoxInitTrainCoeff->setValue(values.somRate);
+  ui->spinBoxModRadius->setValue(values.somRadius);
 
   tcp_depth = _tcp_depth;
   tcp_limit = _tcp_limit;
@@ -48,6 +55,12 @@ AdsSettingsDialog::~AdsSettingsDialog() { delete ui; }
 void AdsSettingsDialog::on_buttonBox_accepted() {
   // sem_settings_tcp->wait();
 
+  if (training) {
+    training->tcpFeedback = ui->doubleSpinBoxAddCoeff->value();
+    training->somIterations = ui->spinBoxTrainingIt->value();
+    training->somRate = ui->doubleSpinBoxInitTrainCoeff->value();
+    training->somRadius = ui->spinBoxModRadius->value();
+  }
   *tcp_depth = ui->spinBoxDepth->value();
   *tcp_limit = ui->spinBoxAnomalyThr->value();
   *tcp_gen_rules = ui->checkBoxTCPGenRule->isChecked();

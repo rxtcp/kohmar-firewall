@@ -18,7 +18,23 @@ LearningTcpDialog::LearningTcpDialog(QWidget *parent,
   isLearn = false;
 }
 
-LearningTcpDialog::~LearningTcpDialog() { delete ui; }
+void LearningTcpDialog::cancelRecording() {
+  if (isLearn) {
+    packs_receiver->setIsLearnTcp(false, learned_protocol);
+    packs_receiver->clearLearningStrings();
+    isLearn = false;
+  }
+}
+
+void LearningTcpDialog::reject() {
+  cancelRecording();
+  QDialog::reject();
+}
+
+LearningTcpDialog::~LearningTcpDialog() {
+  cancelRecording();
+  delete ui;
+}
 
 void LearningTcpDialog::on_pushButton_clicked() {
   ui->pushButton->setEnabled(false);
@@ -104,13 +120,6 @@ void LearningTcpDialog::on_pushButton_2_clicked() {
                  "take effect,\nyou need to restart the program!");
   msgBox.exec();
   this->close();
-}
-
-void LearningTcpDialog::closeEvent(QCloseEvent *event) {
-  (void)event;
-
-  if (this->isLearn)
-    return;
 }
 
 void LearningTcpDialog::on_pushButton_3_clicked() {

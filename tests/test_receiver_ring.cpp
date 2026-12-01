@@ -128,6 +128,9 @@ private:
     static int checkUnavailable(PacksReceiver &receiver, Mapping expected) {
         AnomalyNodeTCP tcp{};
         AnomalyNodeFlow flow{};
+        if (expected != Mapping::Ready &&
+            !waitFor([&] { return receiver.captureError().contains("ads_sniff_mmap"); }))
+            return fail("open/mmap failure must identify the capture device");
         if (mapping.load() != expected || receiver.getTcpAnomalyFromQueue(&tcp)
             || receiver.getFlowAnomalyFromQueue(&flow))
             return fail("an unavailable ring must produce no anomalies");
@@ -143,9 +146,10 @@ private:
             AnomalyNodeTCP tcp{};
             if (!waitFor([&] { return receiver.getTcpAnomalyFromQueue(&tcp); }))
                 return fail("missing TCP anomaly from mapped frame");
-            if (tcp.src_ip != inet_addr("10.0.0.8") || tcp.dest_ip != inet_addr("192.168.64.3")
-                || tcp.src_port != 80 || tcp.dest_port != 51000
-                || std::abs(tcp.anomaly - expected[i]) > 1e-10 || tcp.states != sequences[i]
+            if (tcp.src_ip != inet_addr(i == 0 ? "10.0.0.8" : "192.168.64.3") ||
+                tcp.dest_ip != inet_addr(i == 0 ? "192.168.64.3" : "10.0.0.8")
+                || tcp.src_port != (i == 0 ? 80 : 51000) || tcp.dest_port != (i == 0 ? 51000 : 80)
+                || std::abs(tcp.anomaly - expected[i] * 100. / (-3. * std::log(.0001))) > 1e-10 || tcp.states != sequences[i]
                 || tcp.predictor != 1)
                 return fail("unexpected TCP tuple, state string or score");
         }

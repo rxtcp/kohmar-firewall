@@ -38,6 +38,7 @@ public:
             int _vmmOrder, double _retrainKoeff);
   void learn(char *trainingSequence);
   void learn(Samples *smps);
+  void setRetrainCoefficient(double value) { retrainKoeff = value; }
   void retrainForSeq(char *seq);
   // double predict(int symbol, char *context);
   double logEval(char *testSequence);

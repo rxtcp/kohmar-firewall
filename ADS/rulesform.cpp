@@ -7,11 +7,34 @@
 #include "rulesform.h"
 #include "ui_rulesform.h"
 
+#include <QLabel>
+
+namespace {
+void writeRow(QTableWidget *table, int row, const Rule &rule) {
+  const bool sorting = table->isSortingEnabled();
+  table->setSortingEnabled(false);
+  const QStringList protocols{"Any", "TCP", "UDP", "ICMP"};
+  const auto port = [](int p) { return p == -1 ? QStringLiteral("Any") : QString::number(p); };
+  const QStringList columns{
+      QString::number(qAbs(qint64(rule.id_rule))), rule.in_out == 1 ? "Input" : "Output",
+      rule.ip_src == "-" ? "Any" : rule.ip_src, port(rule.port_src),
+      rule.ip_dest == "-" ? "Any" : rule.ip_dest, port(rule.port_dest),
+      protocols.value(rule.proto), rule.action == _DROP ? "Deny" : "Accept",
+      rule.host_name_src, rule.host_name_dest};
+  for (int i = 0; i < columns.size(); ++i)
+    table->setItem(row, i, new QTableWidgetItem(columns.at(i)));
+  table->setSortingEnabled(sorting);
+}
+}
+
 RulesForm::RulesForm(QWidget *parent, QList<Rule *> *_user_rules,
                      QList<Rule *> *_dyn_rules, NetLinkManager *mng,
                      UnixSemaphore *_sem_dyn_rules)
     : QWidget(parent), ui(new Ui::RulesForm) {
   ui->setupUi(this);
+  status = new QLabel(this);
+  ui->tabWidget->setCornerWidget(status);
+
   ui->tableWidget->setColumnWidth(2, 140);
   ui->tableWidget->setColumnWidth(3, 120);
   ui->tableWidget->setColumnWidth(4, 140);
@@ -39,293 +62,47 @@ RulesForm::RulesForm(QWidget *parent, QList<Rule *> *_user_rules,
 RulesForm::~RulesForm() { delete ui; }
 
 void RulesForm::fillUserGrid() {
-  QTableWidgetItem *idItem, *inOutItem, *ipSrcItem, *portSrcItem, *ipDestItem,
-      *portDestItem, *protoItem, *actItem, *hostNameSrc, *hostNameDest;
-  int count = 0;
-  Rule *r;
-
-  foreach (r, *user_rules) {
-    idItem = new QTableWidgetItem();
-    inOutItem = new QTableWidgetItem();
-    ipSrcItem = new QTableWidgetItem();
-    portSrcItem = new QTableWidgetItem();
-    ipDestItem = new QTableWidgetItem();
-    portDestItem = new QTableWidgetItem();
-    protoItem = new QTableWidgetItem();
-    actItem = new QTableWidgetItem();
-    hostNameSrc = new QTableWidgetItem();
-    hostNameDest = new QTableWidgetItem();
-
-    idItem->setText(QString::number(r->id_rule));
-
-    if (r->in_out == 1)
-      inOutItem->setText("Input");
-    else
-      inOutItem->setText("Output");
-
-    if (r->ip_src == "-")
-      ipSrcItem->setText("Any");
-    else
-      ipSrcItem->setText(r->ip_src);
-
-    if (r->port_src == -1)
-      portSrcItem->setText("Any");
-    else
-      portSrcItem->setText(QString::number(r->port_src));
-
-    if (r->ip_dest == "-")
-      ipDestItem->setText("Any");
-    else
-      ipDestItem->setText(r->ip_dest);
-
-    if (r->port_dest == -1)
-      portDestItem->setText("Any");
-    else
-      portDestItem->setText(QString::number(r->port_dest));
-
-    switch (r->proto) {
-    case 0: {
-      protoItem->setText("Any");
-    } break;
-    case 1: {
-      protoItem->setText("TCP");
-    } break;
-    case 2: {
-      protoItem->setText("UDP");
-    } break;
-    case 3: {
-      protoItem->setText("ICMP");
-    } break;
-    default:
-      break;
-    }
-
-    if (r->action == 0)
-      actItem->setText("Deny");
-    else
-      actItem->setText("Accept");
-
-    hostNameSrc->setText(r->host_name_src);
-    hostNameDest->setText(r->host_name_dest);
-
-    ui->tableWidget->insertRow(count);
-    ui->tableWidget->setItem(count, 0, idItem);
-    ui->tableWidget->setItem(count, 1, inOutItem);
-    ui->tableWidget->setItem(count, 2, ipSrcItem);
-    ui->tableWidget->setItem(count, 3, portSrcItem);
-    ui->tableWidget->setItem(count, 4, ipDestItem);
-    ui->tableWidget->setItem(count, 5, portDestItem);
-    ui->tableWidget->setItem(count, 6, protoItem);
-    ui->tableWidget->setItem(count, 7, actItem);
-    ui->tableWidget->setItem(count, 8, hostNameSrc);
-    ui->tableWidget->setItem(count, 9, hostNameDest);
+  for (const Rule *r : *user_rules) {
+    ui->tableWidget->insertRow(0);
+    writeRow(ui->tableWidget, 0, *r);
   }
 }
 
 void RulesForm::fillDynamicGrid() {
-  QTableWidgetItem *idItem, *inOutItem, *ipSrcItem, *portSrcItem, *ipDestItem,
-      *portDestItem, *protoItem, *actItem, *hostNameSrc, *hostNameDest;
-  int count = 0;
-  Rule *r;
-
   sem_dyn_rules->wait();
-
-  foreach (r, *dynamic_rules) {
-    idItem = new QTableWidgetItem();
-    inOutItem = new QTableWidgetItem();
-    ipSrcItem = new QTableWidgetItem();
-    portSrcItem = new QTableWidgetItem();
-    ipDestItem = new QTableWidgetItem();
-    portDestItem = new QTableWidgetItem();
-    protoItem = new QTableWidgetItem();
-    actItem = new QTableWidgetItem();
-    hostNameSrc = new QTableWidgetItem();
-    hostNameDest = new QTableWidgetItem();
-
-    idItem->setText(QString::number(-1 * (r->id_rule)));
-
-    if (r->in_out == 1)
-      inOutItem->setText("Input");
-    else
-      inOutItem->setText("Output");
-
-    if (r->ip_src == "-")
-      ipSrcItem->setText("Any");
-    else
-      ipSrcItem->setText(r->ip_src);
-
-    if (r->port_src == -1)
-      portSrcItem->setText("Any");
-    else
-      portSrcItem->setText(QString::number(r->port_src));
-
-    if (r->ip_dest == "-")
-      ipDestItem->setText("Any");
-    else
-      ipDestItem->setText(r->ip_dest);
-
-    if (r->port_dest == -1)
-      portDestItem->setText("Any");
-    else
-      portDestItem->setText(QString::number(r->port_dest));
-
-    switch (r->proto) {
-    case 0: {
-      protoItem->setText("Any");
-    } break;
-    case 1: {
-      protoItem->setText("TCP");
-    } break;
-    case 2: {
-      protoItem->setText("UDP");
-    } break;
-    case 3: {
-      protoItem->setText("ICMP");
-    } break;
-    default:
-      break;
-    }
-
-    if (r->action == 0)
-      actItem->setText("Deny");
-    else
-      actItem->setText("Accept");
-
-    hostNameSrc->setText(r->host_name_src);
-    hostNameDest->setText(r->host_name_dest);
-
-    ui->tableWidget_2->insertRow(count);
-    ui->tableWidget_2->setItem(count, 0, idItem);
-    ui->tableWidget_2->setItem(count, 1, inOutItem);
-    ui->tableWidget_2->setItem(count, 2, ipSrcItem);
-    ui->tableWidget_2->setItem(count, 3, portSrcItem);
-    ui->tableWidget_2->setItem(count, 4, ipDestItem);
-    ui->tableWidget_2->setItem(count, 5, portDestItem);
-    ui->tableWidget_2->setItem(count, 6, protoItem);
-    ui->tableWidget_2->setItem(count, 7, actItem);
-    ui->tableWidget_2->setItem(count, 8, hostNameSrc);
-    ui->tableWidget_2->setItem(count, 9, hostNameDest);
+  for (const Rule *r : *dynamic_rules) {
+    ui->tableWidget_2->insertRow(0);
+    writeRow(ui->tableWidget_2, 0, *r);
   }
-
   sem_dyn_rules->post();
 }
 
-void RulesForm::addToGrid(Rule *r) {
-  QTableWidgetItem *idItem, *inOutItem, *ipSrcItem, *portSrcItem, *ipDestItem,
-      *portDestItem, *protoItem, *actItem, *hostNameSrc, *hostNameDest;
-  int count = ui->tableWidget->rowCount();
-
-  idItem = new QTableWidgetItem();
-  inOutItem = new QTableWidgetItem();
-  ipSrcItem = new QTableWidgetItem();
-  portSrcItem = new QTableWidgetItem();
-  ipDestItem = new QTableWidgetItem();
-  portDestItem = new QTableWidgetItem();
-  protoItem = new QTableWidgetItem();
-  actItem = new QTableWidgetItem();
-  hostNameSrc = new QTableWidgetItem();
-  hostNameDest = new QTableWidgetItem();
-
-  idItem->setText(QString::number(r->id_rule));
-
-  if (r->in_out == 1)
-    inOutItem->setText("Input");
-  else
-    inOutItem->setText("Output");
-
-  // ipSrcItem->setText(r->ip_src);
-  if (r->ip_src == "-")
-    ipSrcItem->setText("Any");
-  else
-    ipSrcItem->setText(r->ip_src);
-
-  if (r->port_src == -1)
-    portSrcItem->setText("Any");
-  else
-    portSrcItem->setText(QString::number(r->port_src));
-
-  // ipDestItem->setText(r->ip_dest);
-  if (r->ip_dest == "-")
-    ipDestItem->setText("Any");
-  else
-    ipDestItem->setText(r->ip_dest);
-
-  if (r->port_dest == -1)
-    portDestItem->setText("Any");
-  else
-    portDestItem->setText(QString::number(r->port_dest));
-
-  switch (r->proto) {
-  case 0: {
-    protoItem->setText("Any");
-  } break;
-  case 1: {
-    protoItem->setText("TCP");
-  } break;
-  case 2: {
-    protoItem->setText("UDP");
-  } break;
-  case 3: {
-    protoItem->setText("ICMP");
-  } break;
-  default:
-    break;
-  }
-
-  if (r->action == 0)
-    actItem->setText("Deny");
-  else
-    actItem->setText("Accept");
-
-  hostNameSrc->setText(r->host_name_src);
-  hostNameDest->setText(r->host_name_dest);
-
-  ui->tableWidget->insertRow(count);
-  ui->tableWidget->setItem(count, 0, idItem);
-  ui->tableWidget->setItem(count, 1, inOutItem);
-  ui->tableWidget->setItem(count, 2, ipSrcItem);
-  ui->tableWidget->setItem(count, 3, portSrcItem);
-  ui->tableWidget->setItem(count, 4, ipDestItem);
-  ui->tableWidget->setItem(count, 5, portDestItem);
-  ui->tableWidget->setItem(count, 6, protoItem);
-  ui->tableWidget->setItem(count, 7, actItem);
-  ui->tableWidget->setItem(count, 8, hostNameSrc);
-  ui->tableWidget->setItem(count, 9, hostNameDest);
-}
-
 void RulesForm::on_pushButton_clicked() {
-  QList<Rule *> *list = new QList<Rule *>();
-
-  // Rule * rule_new = new Rule;
-  // rule_new->ip_src = "-1";
-
-  AddRuleForm *form = new AddRuleForm(0, list, NULL);
-  form->setWindowFlags(((form->windowFlags() | Qt::CustomizeWindowHint) &
-                        ~Qt::WindowMaximizeButtonHint));
-  form->setFixedSize(form->size());
-  form->setModal(true);
-  form->exec();
-
-  if (form->okay_flag) {
-    Rule *rule_new = new Rule;
-
-    foreach (rule_new, *list) {
-      if (!isExist(rule_new)) {
-        DbManager::addToDb(rule_new);
-        addToGrid(rule_new);
-        if (nlManager)
-          nlManager->sendRuleToKernel(rule_new);
-        user_rules->append(rule_new);
-      } else {
-        qDebug() << "rule already exist!";
-        QMessageBox msgBox;
-        msgBox.setText("The rule already exists!");
-        msgBox.exec();
+  QList<Rule *> additions;
+  AddRuleForm editor(this, &additions, nullptr);
+  editor.setFixedSize(editor.size());
+  editor.exec();
+  status->clear();
+  if (editor.okay_flag) {
+    for (auto *r : additions) {
+      if (isExist(r)) {
+        QMessageBox::information(this, tr("Rules"), tr("The rule already exists!"));
+        qDeleteAll(additions);
+        return;
       }
     }
-  } else {
-    delete list;
+    if (DbManager::addRules(additions, nlManager)) {
+      for (auto *r : additions) {
+        const int row = ui->tableWidget->rowCount();
+        ui->tableWidget->insertRow(row);
+        writeRow(ui->tableWidget, row, *r);
+        user_rules->append(r);
+      }
+      return;
+    }
+    status->setText(tr("Could not apply the new rules."));
   }
+  qDeleteAll(additions);
 }
 
 void RulesForm::on_pushButton_2_clicked() {
@@ -362,11 +139,11 @@ void RulesForm::on_pushButton_2_clicked() {
 
     if (form->okay_flag) {
       if (!isExist(&edited)) {
-        *rule_to_edit = edited;
-        DbManager::updateInDb(rule_to_edit);
-        updateInGrid(cur_row, rule_to_edit);
-        if (nlManager)
-          nlManager->updateRuleInKernel(rule_to_edit);
+        if (DbManager::updateInDb(&edited, nlManager)) {
+          *rule_to_edit = edited;
+          writeRow(ui->tableWidget, cur_row, *rule_to_edit);
+          status->clear();
+        } else status->setText(tr("Could not apply the edit."));
       } else {
         qDebug() << "rule already exist!";
         QMessageBox msgBox;
@@ -411,14 +188,14 @@ void RulesForm::on_pushButton_3_clicked() {
 
       if (!r)
         break;
-      DbManager::removeFromDb(r->id_rule);
-      if (nlManager)
-        nlManager->deleteRuleFromKernel(r);
-
+      if (!DbManager::removeFromDb(r->id_rule, nlManager)) {
+        status->setText(tr("Could not remove the rule."));
+        return;
+      }
       ui->tableWidget->removeRow(cur_row);
-
-      // user_rules->removeAt(remove_ind);
       user_rules->removeOne(r);
+      delete r;
+      status->clear();
     } break;
     default:
       break;
@@ -426,85 +203,15 @@ void RulesForm::on_pushButton_3_clicked() {
   }
 }
 
-void RulesForm::updateInGrid(int row, Rule *r) {
-  if (r->ip_dest == "-")
-    ui->tableWidget->item(row, 4)->setText("Any");
-  else
-    ui->tableWidget->item(row, 4)->setText(r->ip_dest);
-
-  if (r->ip_src == "-")
-    ui->tableWidget->item(row, 2)->setText("Any");
-  else
-    ui->tableWidget->item(row, 2)->setText(r->ip_src);
-
-  ui->tableWidget->item(row, 8)->setText(r->host_name_src);
-  ui->tableWidget->item(row, 9)->setText(r->host_name_dest);
-  // ui->tableWidget->item(row, 1)->setText(QString::number(r->in_out));
-  // ui->tableWidget->item(row, 3)->setText(QString::number(r->port_src));
-  // ui->tableWidget->item(row, 5)->setText(QString::number(r->port_dest));
-  // ui->tableWidget->item(row, 6)->setText(QString::number(r->proto));
-  // ui->tableWidget->item(row, 7)->setText(QString::number(r->action));
-
-  if (r->in_out == 1)
-    ui->tableWidget->item(row, 1)->setText("Input");
-  else
-    ui->tableWidget->item(row, 1)->setText("Output");
-
-  if (r->port_src == -1)
-    ui->tableWidget->item(row, 3)->setText("Any");
-  else
-    ui->tableWidget->item(row, 3)->setText(QString::number(r->port_src));
-
-  if (r->port_dest == -1)
-    ui->tableWidget->item(row, 5)->setText("Any");
-  else
-    ui->tableWidget->item(row, 5)->setText(QString::number(r->port_dest));
-
-  switch (r->proto) {
-  case 0: {
-    ui->tableWidget->item(row, 6)->setText("Any");
-  } break;
-  case 1: {
-    ui->tableWidget->item(row, 6)->setText("TCP");
-  } break;
-  case 2: {
-    ui->tableWidget->item(row, 6)->setText("UDP");
-  } break;
-  case 3: {
-    ui->tableWidget->item(row, 6)->setText("ICMP");
-  } break;
-  default:
-    break;
-  }
-
-  if (r->action == 0)
-    ui->tableWidget->item(row, 7)->setText("Deny");
-  else
-    ui->tableWidget->item(row, 7)->setText("Accept");
-}
-
 bool RulesForm::isExist(Rule *toCheck) {
-  Rule *r = new Rule;
-  bool res = false;
-
-  foreach (r, *user_rules) {
-    if (r->action == toCheck->action)
-      if (r->in_out == toCheck->in_out)
-        if (r->ip_dest == toCheck->ip_dest)
-          if (r->ip_src == toCheck->ip_src)
-            if (r->port_dest == toCheck->port_dest)
-              if (r->port_src == toCheck->port_src)
-                if (r->proto == toCheck->proto)
-                  if (r->id_rule != toCheck->id_rule) {
-                    res = true;
-                    break;
-                  }
-  }
-
-  return res;
+  for (const Rule *r : *user_rules)
+    if (r->id_rule != toCheck->id_rule && r->action == toCheck->action &&
+        r->in_out == toCheck->in_out && r->proto == toCheck->proto &&
+        r->ip_src == toCheck->ip_src && r->ip_dest == toCheck->ip_dest &&
+        r->port_src == toCheck->port_src && r->port_dest == toCheck->port_dest)
+      return true;
+  return false;
 }
-
-void RulesForm::on_pushButton_5_clicked() {}
 
 void RulesForm::on_pushButton_6_clicked() {
   int cur_row = ui->tableWidget_2->currentRow();
@@ -524,8 +231,7 @@ void RulesForm::on_pushButton_6_clicked() {
     case QMessageBox::Ok: {
 
       QString id_str = ui->tableWidget_2->item(cur_row, 0)->text();
-      int id = id_str.toInt();
-      id *= -1;
+      const qint64 id = -id_str.toLongLong();
 
       // msgBox.setText(id);
       // msgBox.exec();
@@ -540,13 +246,17 @@ void RulesForm::on_pushButton_6_clicked() {
       }
 
       if (r) {
-        if (nlManager)
-          nlManager->deleteRuleFromKernel(r);
+        if (nlManager && !nlManager->deleteRuleFromKernel(r)) {
+          status->setText(tr("Could not remove the rule."));
+          return;
+        }
+        status->clear();
 
         ui->tableWidget_2->removeRow(cur_row);
 
         sem_dyn_rules->wait();
         dynamic_rules->removeOne(r);
+        delete r;
         sem_dyn_rules->post();
       }
     } break;

@@ -16,6 +16,7 @@
 #include <QWidget>
 #include <QtSql>
 
+class QLabel;
 namespace Ui {
 class RulesForm;
 }
@@ -33,10 +34,10 @@ private slots:
   void on_pushButton_clicked();
   void on_pushButton_2_clicked();
   void on_pushButton_3_clicked();
-  void on_pushButton_5_clicked();
   void on_pushButton_6_clicked();
 
 private:
+  QLabel *status;
   Ui::RulesForm *ui;
   QList<Rule *> *user_rules;
   QList<Rule *> *dynamic_rules;
@@ -45,8 +46,6 @@ private:
 
   void fillUserGrid();
   void fillDynamicGrid();
-  void addToGrid(Rule *r);
-  void updateInGrid(int row, Rule *r);
   bool isExist(Rule *r);
 };
 

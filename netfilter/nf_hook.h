@@ -83,24 +83,28 @@ static unsigned int capture_and_filter(struct sk_buff *skb,
     spin_unlock_bh(&policy_lock);
   }
 
-  if (verdict == NF_ACCEPT && packet_length <= MAX_BUFFERED_LEN &&
+  if (verdict == NF_ACCEPT &&
       packet_length >= READ_ONCE(min_packet_size) &&
-      mmap_capture_packet(mmap_rx, skb, network_offset, packet_length))
+      mmap_capture_packet(mmap_rx, skb, network_offset, packet_length, direction))
     atomic_inc(&got_p);
 
   return verdict;
 }
 
-static unsigned int hook_func_out(void *priv, struct sk_buff *skb,
-                                  const struct nf_hook_state *state)
-{
-  return capture_and_filter(skb, state->out, 2);
-}
-
-static unsigned int hook_func_in(void *priv, struct sk_buff *skb,
+static unsigned int capture_hook(void *priv, struct sk_buff *skb,
                                  const struct nf_hook_state *state)
 {
-  return capture_and_filter(skb, state->in, 1);
+  switch (state->hook) {
+  case NF_INET_PRE_ROUTING:
+  case NF_INET_LOCAL_IN:
+    return capture_and_filter(skb, state->in, 1);
+  case NF_INET_FORWARD:
+    if (state->in && !strcmp(state->in->name, ifdev))
+      return capture_and_filter(skb, state->in, 1);
+    fallthrough;
+  default:
+    return capture_and_filter(skb, state->out, 2);
+  }
 }
 
 #endif

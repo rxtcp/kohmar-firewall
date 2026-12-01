@@ -40,8 +40,8 @@ protected:
 private:
     Ui::MainWindow *ui;
     QList<SampleSom*> list;
-    SelfOrganizedMap * som;
-    SampleSom * toRecognize;
+    SelfOrganizedMap *som = nullptr;
+    SampleSom *toRecognize = nullptr;
     int N;
     int M;
     int dimension;

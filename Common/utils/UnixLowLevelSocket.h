@@ -13,7 +13,6 @@ public:
   UnixLowLevelSocket(int descriptor, std::string addr) {
     this->sd = descriptor;
     this->addr = addr;
-    sem = new UnixSemaphore();
   };
   void initialize(int domain, int type, int protocol);
 
@@ -39,10 +38,9 @@ public:
   virtual ~UnixLowLevelSocket();
 
 private:
-  int sd;
-  bool reuse;
+  int sd = -1;
   std::string addr;
-  UnixSemaphore *sem;
+  UnixSemaphore sem;
 };
 
 #endif /* UNIXLOWLEVELSOCKET_H_ */

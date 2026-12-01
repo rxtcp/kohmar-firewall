@@ -40,14 +40,26 @@ Installation and running:
 5. copy *.samples *.settings *.conf from ADS to a build targert dir. 
 6. edit ./drvctl/module.conf to specify a network interface 
 7. run sudo ads_drvctl start in ./drvctl and check if no errors
-8. run ADS in ./ADS
+8. run ADS in ./ADS with access to the capture device and the required network capability
 9. ping the specified interface, debug output should scroll. Run youtube/etc to test. Anomaly graph should paint points.
-10. currently it should just to show anomalies but do not apply the minied rules. 
+10. To apply confirmed rules, enable packet filtering with `drop_packets=on` in the module configuration.
 11. it comes with very simple training sets. Record your training sets using a menu (especially for SOM). 
 
 
 
 
+
+### Detection and rule configuration
+
+ADS expresses TCP surprise on a 0–100 scale. A full window of states at the PST probability floor scores 100. During startup of a connection, only observed states contribute to the score. The supplied window has three states and its alert threshold is 40. An explicit reset, a completed two-sided close, a new opening sequence, or five minutes of inactivity starts a fresh session.
+
+The supplied ADS flow model contains six synthetic profiles for a 20-packet window. Its eight features are mean IPv4 packet length, distinct sources, ICMP percentage, percentage of low-activity connections, new TCP connections, UDP percentage, packets shorter than 80 bytes, and packets longer than 2000 bytes. The last feature uses the original IPv4 length even when capture stores only a 2000-byte prefix. The default low-activity cutoff is two packets per connection within the window.
+
+An optional `#window N` line follows the dimension in `flow.samples`. ADS scales count features to that reference window when the configured window changes. Existing numeric-only files retain their original raw-count interpretation. The standalone SOM dataset contains the historical examples, including all 17 previous ADS vectors. A false-alarm correction appends an example with label zero and lowers the anomaly score of the winning neuron immediately.
+
+The kernel option `target=local_both` captures incoming and outgoing local traffic. Single-hook options are `pre_routing`, `local_in`, `forward`, `local_out`, and `post_routing`. Existing configurations using `targert` are accepted. Run the module and ADS from the same revision. The device nodes default to mode `0600`. Capture and rule management require `CAP_NET_ADMIN`. With `drop_packets=off` the module captures traffic and passes packets.
+
+User rules are evaluated in ascending SQLite ID order, followed by automatic rules. Rule creation, editing and deletion use kernel acknowledgements. At startup ADS reconciles the module’s positive rule IDs with the saved database. DNS rules keep a separate persistent ID for each IPv4 endpoint pair. An offline lookup falls back to saved addresses. Editing an individual DNS row pins its numeric endpoints and removing a row excludes that pair from subsequent DNS refreshes.
 
 ### Characterization tests
 

@@ -86,11 +86,14 @@ file(RELATIVE_PATH ads_data_from_bin "${CMAKE_INSTALL_FULL_BINDIR}"
      "${CMAKE_INSTALL_FULL_DATADIR}/kohmar-firewall")
 target_compile_definitions(ads_common PRIVATE ADS_INSTALLED_DATA="${ads_data_from_bin}")
 
-set(ads_data ads.settings readerd.conf flow.samples http.samples https.samples ftp.samples
+set(ads_data ads.settings readerd.conf icon.png flow.samples http.samples https.samples ftp.samples
     ssh.samples telnet.samples common.samples ../Common/db_firewall.sqlite)
 foreach(asset IN LISTS ads_data)
     get_filename_component(name "${asset}" NAME)
     configure_file("${asset}" "ads-data/${name}" COPYONLY)
+    foreach(configuration IN LISTS CMAKE_CONFIGURATION_TYPES)
+        configure_file("${asset}" "${configuration}/ads-data/${name}" COPYONLY)
+    endforeach()
 endforeach()
 install(FILES ${ads_data} DESTINATION "${ads_install_data}")
 
@@ -101,6 +104,7 @@ add_library(ads_components STATIC
     anomaly_reader_flow.cpp anomaly_reader_flow.h
     anomaly_reader_tcp.cpp anomaly_reader_tcp.h
     automatic_rules.cpp automatic_rules.h
+    background_task.h
     learning_flow_dialog.cpp learning_flow_dialog.h learning_flow_dialog.ui
     learning_tcp_dialog.cpp learning_tcp_dialog.h learning_tcp_dialog.ui
     mainwindow.cpp mainwindow.h mainwindow.ui

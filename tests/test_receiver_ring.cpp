@@ -1,6 +1,7 @@
 #include "Common/netlinkmanager.h"
 #include "Common/packsreceiver.h"
 #include "receiver_files.h"
+#include "receiver_packet_fixture.h"
 
 #include <QApplication>
 #include <QElapsedTimer>
@@ -18,7 +19,7 @@ constexpr int frameSize = 2048;
 constexpr char ringDevice[] = "/dev/ads_sniff_mmap";
 constexpr char ringFile[] = "ring.fixture";
 
-enum class Device { File, Overrun, Incompatible, Missing, ReadOnly, Kernel, Idle };
+enum class Device { File, Overrun, QueuePressure, Incompatible, Missing, ReadOnly, Kernel, Idle };
 enum class Mapping { Pending, OpenFailed, MapFailed, Ready };
 
 Device device = Device::File;
@@ -43,8 +44,11 @@ public:
             return fail("could not create idle ring");
         if ((device == Device::File || device == Device::ReadOnly) && !writeRing())
             return fail("could not create ring file");
-        if (device == Device::Overrun && !writeRing(true))
+        if ((device == Device::Overrun || device == Device::QueuePressure) && !writeRing(true))
             return fail("could not create a ring containing four publications");
+        if (device == Device::QueuePressure &&
+            !writeFile("readerd.conf", "max_buffer_memory=2150\nbuffer_delay=5\nlogging=off\n"))
+            return fail("could not configure a one-packet buffer");
         if (device == Device::Incompatible && !writeEmptyRing(0))
             return fail("could not create a legacy ring");
 
@@ -58,6 +62,9 @@ public:
         std::srand(1729);
         PacksReceiver receiver;
         receiver.setFlowPacksMaxCount(2);
+        std::unique_lock<std::mutex> paused;
+        if (device == Device::QueuePressure)
+            paused = PacksReceiverPacketFixture::holdProcessing(receiver);
         receiver.start();
         receiver.wait();
         if (!waitFor([&] { return mapping.load() != Mapping::Pending; }))
@@ -80,6 +87,11 @@ public:
                 ? 0 : fail("a legacy kernel ring must cause a capture error");
         if (device == Device::Overrun)
             return checkOverrun(receiver);
+        if (device == Device::QueuePressure) {
+            const bool lost = waitFor([&] { return receiver.droppedCaptureCount() >= 2; });
+            paused.unlock();
+            return lost ? 0 : fail("the memory budget must count queue slots as well as payloads");
+        }
         return device == Device::Kernel ? checkLoopback(receiver) : checkPackets(receiver);
     }
 
@@ -103,14 +115,14 @@ private:
 
     static bool writeEmptyRing(unsigned version) {
         QByteArray bytes(ringSize, '\0');
-        const AdsRingControl control{0, version, 0};
+        const AdsRingControl control{0, version, {0, 0}};
         std::memcpy(bytes.data(), &control, sizeof(control));
         return writeFile(ringFile, bytes);
     }
 
     static bool writeRing(bool overrun = false) {
         QByteArray bytes(ringSize, '\0');
-        const AdsRingControl control{overrun ? 1u : 3u, ADS_RING_VERSION, overrun ? 4u : 3u};
+        const AdsRingControl control{overrun ? 1u : 3u, ADS_RING_VERSION, {overrun ? 4u : 3u, 0}};
         std::memcpy(bytes.data(), &control, sizeof(control));
         for (int slot = overrun ? 1 : 2; slot <= 3; ++slot) {
             iphdr ip{};
@@ -155,11 +167,14 @@ private:
         QFile file(ringDevice);
         if (!file.open(QIODevice::ReadWrite))
             return false;
-        auto *bytes = file.map(0, ringSize);
+        const auto size = PacketRingReader::mappingSize(file.handle());
+        if (!size)
+            return false;
+        auto *bytes = file.map(0, size);
         if (!bytes)
             return false;
         const int consumed = 0;
-        for (int offset = frameSize; offset < ringSize; offset += frameSize)
+        for (size_t offset = frameSize; offset < size; offset += frameSize)
             std::memcpy(bytes + offset, &consumed, sizeof(consumed));
         return file.unmap(bytes);
     }
@@ -213,7 +228,7 @@ private:
             if (tcp.src_ip != inet_addr(i == 0 ? "10.0.0.8" : "192.168.64.3") ||
                 tcp.dest_ip != inet_addr(i == 0 ? "192.168.64.3" : "10.0.0.8")
                 || tcp.src_port != (i == 0 ? 80 : 51000) || tcp.dest_port != (i == 0 ? 51000 : 80)
-                || std::abs(tcp.anomaly - expected[i] * 100. / (-3. * std::log(.0001))) > 1e-10 || tcp.states != sequences[i]
+                || std::abs(tcp.anomaly - expected[i] * 100. / (-(i + 1.) * std::log(.0001))) > 1e-10 || tcp.states != sequences[i]
                 || tcp.predictor != 1)
                 return fail("unexpected TCP tuple, state string or score");
         }
@@ -272,7 +287,10 @@ private:
         __atomic_store_n(&frame->flagReady, 1, __ATOMIC_RELEASE);
         auto *control = reinterpret_cast<AdsRingControl *>(ring);
         __atomic_store_n(&control->head, 1, __ATOMIC_RELAXED);
-        __atomic_store_n(&control->sequence, sequence, __ATOMIC_RELEASE);
+        __atomic_store_n(&control->publication, 1, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        __atomic_store_n(&control->sequence.low, unsigned(sequence), __ATOMIC_RELAXED);
+        __atomic_store_n(&control->publication, 2, __ATOMIC_RELEASE);
         producer.unmap(ring);
 
         AnomalyNodeTCP next{};
@@ -385,6 +403,8 @@ int main(int argc, char **argv) {
         device = Device::Idle;
     else if (mode == "overrun")
         device = Device::Overrun;
+    else if (mode == "queue-pressure")
+        device = Device::QueuePressure;
     else if (mode == "incompatible")
         device = Device::Incompatible;
     else if (mode != "fixture")

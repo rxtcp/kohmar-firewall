@@ -11,6 +11,13 @@ static int __init test_ipv4_length(void)
   struct iphdr *ip;
   int result = -EINVAL;
 
+  if (ads_forward_directions(3, 3, 3) != 3 || ads_forward_directions(3, 3, 4) != 1 ||
+      ads_forward_directions(3, 2, 3) != 2 || ads_forward_directions(3, 5, 6) != 0 ||
+      ads_forward_directions(0, 0, 0) != 0) {
+    kfree_skb(skb);
+    pr_err("ADS forwarded packet direction regression\n");
+    return -EINVAL;
+  }
   if (!skb)
     return -ENOMEM;
   skb_put(skb, offset + length);

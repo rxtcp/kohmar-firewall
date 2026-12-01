@@ -5,6 +5,7 @@
 #include "PlatformFactory.h"
 
 #include <pthread.h>
+#include <memory>
 
 /*
  * Class for provide mylti-threading
@@ -20,12 +21,9 @@ protected:
   }
 
 private:
-  LowLevelThread *systemThread; // lov level thread which does actual threading
+  std::unique_ptr<LowLevelThread> systemThread;
 public:
-  Thread() {
-    // get low level thread from a platform
-    systemThread = PlatformFactory::getInstance()->createLowLevelThread();
-  }
+  Thread() : systemThread(PlatformFactory::getInstance()->createLowLevelThread()) {}
   virtual ~Thread();
 
   virtual void run() = 0; // run is abstract

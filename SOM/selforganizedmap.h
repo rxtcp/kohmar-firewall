@@ -1,51 +1,55 @@
 /*
  * Anomaly Detection System for network traffic
  * @license GNU GPL
- * @authors Chudov, Staroletov
  */
-
 #ifndef SELFORGANIZEDMAP_H
 #define SELFORGANIZEDMAP_H
 
-#include "neuron.h"
 #include "samplesom.h"
-#include <QObject>
+#include <QHash>
 #include <QVector>
-#include <qmath.h>
+#include <memory>
+#include <vector>
 
-class SelfOrganizedMap : public QObject {
-  Q_OBJECT
-private:
-  int N;
-  int M;
-  int dimension;
-  int Iters;
-  double R;
-  double G;
-  double lambda;
-  double eta;
-  QList<Neuron *> network;
-  QVector<double> featureScales;
+class QSettings;
 
+struct SomTrainingParameters {
+  int somIterations = 150;
+  int somRadius = 4;
+  double somRate = .1;
+
+  static SomTrainingParameters fromSettings(const QSettings &settings);
+};
+
+class SelfOrganizedMap {
 public:
-  explicit SelfOrganizedMap(int n, int m, int _dimension, int _Iters = 100,
-                            double _R = 2, double _G = 2, double _lambda = 2,
-                            double _eta = 2, QObject *parent = nullptr,
+  explicit SelfOrganizedMap(int rows, int columns, int dimension, int iterations = 100,
+                            double radius = 2., double lambda = 2., double learningRate = .1,
                             const QVector<double> &scales = {});
-  void learn(QList<SampleSom *> *_samples);
-  int recognize(SampleSom *sample, double *distanceToWinner = nullptr);
-  Neuron *getNeuron(int i, int j);
-  int getN() { return N; }
-  int getM() { return M; }
+  void learn(QList<SampleSom *> *samples);
+  int recognize(const SampleSom *sample, double *distanceToWinner = nullptr) const;
+  double score(const SampleSom *sample, int *winner = nullptr) const;
+  Neuron *getNeuron(int row, int column) const;
+  int getN() const { return rows; }
+  int getM() const { return columns; }
+
+  static QVector<double> flowScales(int dimension, int referenceWindow);
 
 private:
-  int getWinnerFor(SampleSom *sample, double *distanceToWinner = nullptr);
-  double distance(SampleSom *x1, Neuron *x2);
-  double distanceNeurons(int a, int b);
+  double distance(const SampleSom &sample, const Neuron &neuron) const;
+  double distanceNeurons(int a, int b) const;
+  QByteArray sampleKey(const SampleSom &sample) const;
 
-signals:
-
-public slots:
+  int rows;
+  int columns;
+  int dimension;
+  int iterations;
+  double radius;
+  double lambda;
+  double learningRate;
+  std::vector<std::unique_ptr<Neuron>> network;
+  QVector<double> scales;
+  QHash<QByteArray, double> knownLabels;
 };
 
 #endif // SELFORGANIZEDMAP_H

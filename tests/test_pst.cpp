@@ -2,10 +2,15 @@
 #include "temporary_files.h"
 
 #include <QtTest>
+static_assert(!std::is_copy_constructible_v<PstArithPredictor>);
+static_assert(!std::is_copy_assignable_v<PstArithPredictor>);
 
 namespace {
 thread_local bool countSampleScans = false;
 thread_local size_t scannedBytes = 0;
+thread_local bool measureScoreWork = false;
+thread_local int treeWalks = 0;
+thread_local int copiedDistributions = 0;
 }
 
 extern "C" size_t __real_strlen(const char *);
@@ -15,8 +20,21 @@ extern "C" size_t __wrap_strlen(const char *text) {
         scannedBytes += length;
     return length;
 }
+
+extern "C" int __real__ZN7PstNode13subTreeHeightEv(PstNode *);
+extern "C" int __wrap__ZN7PstNode13subTreeHeightEv(PstNode *node) {
+    treeWalks += measureScoreWork;
+    return __real__ZN7PstNode13subTreeHeightEv(node);
+}
+
+extern "C" void __real__ZN7PstNode7predictEPd(PstNode *, double *);
+extern "C" void __wrap__ZN7PstNode7predictEPd(PstNode *node, double *probabilities) {
+    copiedDistributions += measureScoreWork;
+    __real__ZN7PstNode7predictEPd(node, probabilities);
+}
 #include <array>
 #include <cmath>
+#include <limits>
 
 class PstTest : public QObject {
     Q_OBJECT
@@ -127,6 +145,25 @@ private slots:
         QVERIFY(predictor.logEval(sequence) < std::log(2.));
     }
 
+    void scoringUsesContextWithoutWalkingTheTreeOrCopyingDistributions() {
+        char training[] = "12121212";
+        PstPredictor predictor;
+        predictor.init(64, .01, 0., 0., 1.05, 2, .2);
+        predictor.learn(training);
+        QVERIFY(predictor.root);
+        QVERIFY(predictor.root->subTreeHeight() >= 1);
+        treeWalks = copiedDistributions = 0;
+        measureScoreWork = true;
+        constexpr int evaluations = 64;
+        double total = 0.;
+        for (int i = 0; i < evaluations; ++i)
+            total += predictor.logEval("1212");
+        measureScoreWork = false;
+        QVERIFY(std::abs(total - evaluations * std::log(2.)) < 1e-10);
+        QCOMPARE(treeWalks, 0);
+        QCOMPARE(copiedDistributions, 0);
+    }
+
     void retrainingPreservesNormalizedProbabilities() {
         char training[] = "12121212";
         char sequence[] = "121212";
@@ -182,6 +219,71 @@ private slots:
         QVERIFY(predictor.predict('2', empty) > remaining);
     }
 
+    void fittingSeveralObservationsAtOneNodeDoesNotWorsenTheirSequence() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        Samples samples;
+        samples.add("1");
+        samples.add("2");
+        PstPredictor predictor;
+        predictor.init(64, .001, 0., .0001, 1.05, 0, 2.);
+        predictor.learn(&samples);
+        char sequence[] = "12";
+        const double before = predictor.logEval(sequence);
+        predictor.retrainForSeq(sequence);
+        QVERIFY(predictor.logEval(sequence) <= before + 1e-12);
+    }
+
+    void depthZeroUsesOnlyTheUnconditionalDistribution() {
+        Samples samples;
+        samples.add("121212");
+        PstBuilder builder(64);
+        std::unique_ptr<PstNode> root(builder.build(&samples, .001, 0., .0001, 1.05, 0));
+        QVERIFY(root);
+        QCOMPARE(root->subTreeHeight(), 0);
+    }
+
+    void contextSupportCountsPositionsWithARecordedSuccessor() {
+        Samples samples;
+        for (const char *record : {"121", "112", "112", "2221"})
+            samples.add(record);
+        PstBuilder builder(64);
+        std::unique_ptr<PstNode> root(builder.build(&samples, .18, 0., .0001, 1.5, 2));
+        QVERIFY(root);
+        // One of the five length-two positions with a successor is "12".
+        const std::string context = "12";
+        QCOMPARE(root->get(context)->getString(), context);
+    }
+
+    void aFailedSampleLoadLeavesThePreviousCollectionIntact() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = directory.filePath("samples");
+        Samples samples;
+        samples.add("12");
+        QVERIFY(writeFile(path, QByteArray("22\n1\0" "2\n", 7)));
+        QCOMPARE(samples.loadFromFile(path.toLocal8Bit()), -1);
+        QCOMPARE(samples.numOfSamples(), 1);
+        QCOMPARE(QByteArray(samples.getSample(0)), QByteArray("12"));
+    }
+
+    void sampleEpochIsOnlyUpdatedByACompleteValidFile() {
+        QTemporaryDir directory;
+        const auto path = directory.filePath("http.samples");
+        const QString epoch = "6a0a9ce2-7ccc-48fe-b257-89086489a7cb";
+        QString error, loadedEpoch;
+        QVERIFY(Samples::save(path, {"12"}, false, error, epoch));
+        Samples samples;
+        QCOMPARE(samples.loadFromFile(QFile::encodeName(path), &loadedEpoch), 1);
+        QCOMPARE(loadedEpoch, epoch);
+        for (const auto &invalid : {QByteArray("#feedback-epoch"), QByteArray("#feedback-epoch x\n13\n")}) {
+            QVERIFY(writeFile(path, invalid));
+            QCOMPARE(samples.loadFromFile(QFile::encodeName(path), &loadedEpoch), -1);
+            QCOMPARE(loadedEpoch, epoch);
+            QCOMPARE(samples.numOfSamples(), 1);
+        }
+    }
+
     void emptySamplesDoNotProduceAModel() {
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
@@ -206,6 +308,24 @@ private slots:
         QVERIFY(std::abs(predictor.logEval(sequence) - expected) < 1e-12);
     }
 
+    void heldOutStateSequencesKeepKnownAndUnseenTransitionsOnOppositeSidesOfTheThreshold() {
+        PstPredictor predictor;
+        predictor.init(64, .001, 0, .0001, 1.05, 2, .2);
+        char training[] = "122222222222";
+        predictor.learn(training);
+        QVERIFY(predictor.root);
+        const auto alert = [&predictor](std::string_view trace) {
+            return predictor.logEval(trace) / (-std::log(.0001) * trace.size()) >= .40;
+        };
+        const std::string_view normal[]{"2222", "12222", "2222222"};
+        const std::string_view unusual[]{"9902", "2:9", "00222"};
+        const auto falseAlarms = std::count_if(std::begin(normal), std::end(normal), alert);
+        const auto missed = std::count_if(std::begin(unusual), std::end(unusual),
+                                          [&](auto trace) { return !alert(trace); });
+        QCOMPARE(falseAlarms, 0);
+        QCOMPARE(missed, 0);
+    }
+
     void samplesOverloadExportsGraphWithTcpFlags() {
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
@@ -219,19 +339,57 @@ private slots:
         QCOMPARE(readFile("fixture.dot"), QByteArray(
             "digraph g {\n"
             "node1[label =\"[-]\"];\n"
-            "node2[label =\"[1]\nack:0 syn:1 fin:0 psh:0 urg:0 rst:0\\n\"];\n"
+            "node2[label =\"[1]\\nack:0 syn:1 fin:0 psh:0 urg:0 rst:0\\n\"];\n"
             "node1->node2 [label = \"0.5\"];\n"
-            "node3[label =\"[2]\nack:1 syn:0 fin:0 psh:0 urg:0 rst:0\\n\"];\n"
+            "node3[label =\"[2]\\nack:1 syn:0 fin:0 psh:0 urg:0 rst:0\\n\"];\n"
             "node1->node3 [label = \"0.5\"];\n"
             "}"));
     }
 
-    void invalidSmoothingReturnsNoModel() {
-        char training[] = "1212";
+    void graphEscapesContextTextAndEachExportStartsWithTheSameNodeIds() {
+        std::vector<double> probabilities(256, 1. / 256.);
+        PstNode root("-", probabilities.data(), 256);
+        root.insert('"', probabilities.data());
+        root.insert('\\', probabilities.data());
+        const auto first = root.printMe();
+        QCOMPARE(first, root.printMe());
+        QVERIFY(first.contains("[\\\"-]"));
+        QVERIFY(first.contains("[\\\\-]"));
+    }
+
+    void graphWriteFailureLeavesTheTrainedModelAvailable() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(QDir().mkdir("unwritable.dot"));
         Samples samples;
-        samples.add(training);
+        samples.add("12121212");
+        PstPredictor predictor;
+        predictor.init(64, .01, 0, .0001, 1.05, 2, .2);
+        predictor.setName("unwritable");
+        predictor.learn(&samples);
+        QVERIFY(std::isfinite(predictor.logEval("1212")));
+        QVERIFY(QFileInfo("unwritable.dot").isDir());
+    }
+
+    void invalidPstParametersDoNotProduceAModel() {
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        Samples samples;
+        samples.add("1212");
         PstBuilder builder(64);
-        QVERIFY(builder.build(&samples, .01, 0, .02, 1.05, 1) == nullptr);
+        QVERIFY(!builder.build(nullptr, .01, 0, .001, 1.05, 1));
+        for (int alphabet : {0, 257}) {
+            PstBuilder invalid(alphabet);
+            QVERIFY(!invalid.build(&samples, .01, 0, .001, 1.05, 1));
+        }
+        QVERIFY(!builder.build(&samples, .01, 0, .001, 1.05, -1));
+        for (double support : {-1., 1.01, nan})
+            QVERIFY(!builder.build(&samples, support, 0, .001, 1.05, 1));
+        for (double alpha : {-.1, nan})
+            QVERIFY(!builder.build(&samples, .01, alpha, .001, 1.05, 1));
+        for (double floor : {-.1, .02, nan})
+            QVERIFY(!builder.build(&samples, .01, 0, floor, 1.05, 1));
+        for (double ratio : {.99, nan})
+            QVERIFY(!builder.build(&samples, .01, 0, .001, ratio, 1));
     }
 };
 

@@ -10,10 +10,8 @@ int LowLevelSocket::send(std::string buf) {
 /* receive to a string */
 int LowLevelSocket::receive(std::string &buf) {
   char charbuf[1024];
-  memset(charbuf, 0, sizeof(charbuf));
-  // receive from charbuf and return it as string
   int r = receive(charbuf, 1023);
-  buf = charbuf;
+  buf.assign(charbuf, r > 0 ? static_cast<size_t>(r) : 0);
   return r;
 }
 

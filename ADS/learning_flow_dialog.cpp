@@ -43,6 +43,7 @@ LearningFlowDialog::~LearningFlowDialog() {
 void LearningFlowDialog::on_pushButton_clicked() {
   ui->pushButton->setEnabled(false);
   ui->pushButton_2->setEnabled(true);
+  ui->horizontalSlider->setEnabled(false);
   cur_anomaly_level = ui->horizontalSlider->value();
   isLearn = true;
   packs_receiver->setCurFlowAnomaly(cur_anomaly_level);
@@ -63,6 +64,7 @@ void LearningFlowDialog::on_pushButton_2_clicked() {
 
   ui->pushButton->setEnabled(true);
   ui->pushButton_3->setEnabled(true);
+  ui->horizontalSlider->setEnabled(true);
 }
 
 void LearningFlowDialog::on_pushButton_3_clicked() {

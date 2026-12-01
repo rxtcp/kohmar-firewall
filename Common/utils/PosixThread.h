@@ -2,24 +2,20 @@
 #define POSIXTHREAD_H_
 
 #include "LowLevelThread.h"
-
 #include <pthread.h>
 
-/*
- * Posix thread realization of LovLevel Thread
- */
 class PosixThread : public LowLevelThread {
 public:
-  PosixThread();
-  void create(void *(*threadFunc)(void *), void *param) {
-    pthread_create(&thread, NULL, threadFunc, param);
-  }
-  void join() { pthread_join(thread, NULL); }
-
-  virtual ~PosixThread();
+  PosixThread() = default;
+  PosixThread(const PosixThread &) = delete;
+  PosixThread &operator=(const PosixThread &) = delete;
+  void create(void *(*threadFunc)(void *), void *param) override;
+  void join() override;
+  ~PosixThread() override;
 
 private:
-  pthread_t thread;
+  pthread_t thread{};
+  bool joinable = false;
 };
 
-#endif /* POSIXTHREAD_H_ */
+#endif

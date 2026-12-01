@@ -3,10 +3,11 @@
 #ifndef SOCKETSIGNAL_H_
 #define SOCKETSIGNAL_H_
 
-#include "LowLevelSocket.h"
+#include "UnixLowLevelSocket.h"
 #include "Signal.h"
 #include <memory>
 #include <string>
+#include <sys/types.h>
 
 /* Class that represents a realization of abstract class Signal by using unix
  * sockets  */
@@ -18,7 +19,10 @@ public:
   virtual ~SocketSignal();
 
 private:
-  std::unique_ptr<LowLevelSocket> socket;
+  std::string path;
+  std::unique_ptr<UnixLowLevelSocket> socket;
+  dev_t device = 0;
+  ino_t inode = 0;
 };
 
 #endif /* SOCKETSIGNAL_H_ */

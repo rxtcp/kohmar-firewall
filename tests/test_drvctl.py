@@ -27,7 +27,7 @@ SHUTDOWN = [
 START_WITHOUT_SNIFFER = [
     "system modprobe nf_defrag_ipv4",
     "system insmod /test/module/ads_netfilter.ko",
-    "mknod /dev/ads_drv_setup 20600 232:0",
+    "mknod /dev/ads_drv_setup 20600 243:0",
     "chmod /dev/ads_drv_setup 600",
     "open /dev/ads_drv_setup 1",
     "write 431 nologging",
@@ -36,7 +36,7 @@ START_WITHOUT_SNIFFER = [
 
 
 class DriverControlTest(unittest.TestCase):
-    def invoke(self, *arguments, config=CONFIG, devices="241 ads_sniff_mmap\n", **env):
+    def invoke(self, *arguments, config=CONFIG, devices="243 ads_sniffer\n241 ads_sniff_mmap\n", **env):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory)
             if config is not None:
@@ -54,7 +54,7 @@ class DriverControlTest(unittest.TestCase):
         for arguments in [(), ("unknown",), ("start", "stop")]:
             with self.subTest(arguments=arguments):
                 result, operations = self.invoke(*arguments)
-                self.assertEqual(result.returncode, 0)
+                self.assertEqual(result.returncode, 2)
                 self.assertIn("Usage ads_drvctl start|stop|restart", result.stdout)
                 self.assertEqual(operations, [])
 
@@ -67,36 +67,64 @@ class DriverControlTest(unittest.TestCase):
             "write 431 if lo",
             "write 431 pass_packets",
             "write 431 bf 8192",
-            "write 431 mf 0",
-            "write 431 mg 0",
             "write 431 ms 64",
             "write 431 sniffer",
             "mknod /dev/ads_sniff_mmap 20600 241:0",
             "chmod /dev/ads_sniff_mmap 600",
         ] + START_WITHOUT_SNIFFER[5:])
 
-    def test_missing_config_uses_defaults(self):
+    def test_missing_config_does_not_load_module_with_unrequested_defaults(self):
         result, operations = self.invoke("start", config=None)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Error reading config file module.conf", result.stderr)
-        for expected in ["system insmod ./ads_netfilter.ko", "write 431 if eth0",
-                         "write 431 pass_packets", "write 431 bf 41943040",
-                         "write 431 tt local_both", "write 431 pr first",
-                         "write 431 ms 0", "write 431 logging"]:
-            self.assertIn(expected, operations)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("module.conf", result.stderr)
+        self.assertEqual(operations, [])
+
+    def test_invalid_module_configuration_fails_before_loading_any_module(self):
+        for assignment in ("sniffer=maybe", "drop_packets=yes", "logging=flase", "iface=",
+                           "path_to_ads_drv=", "min_packet_size=-1", "sniffer_memory_map_size=20bytes"):
+            with self.subTest(assignment=assignment):
+                result, operations = self.invoke("start", config=CONFIG + assignment + "\n")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Invalid configuration", result.stderr)
+                self.assertEqual(operations, [])
 
     def test_start_with_sniffer_off_configures_only_logging(self):
         result, operations = self.invoke("start", config=CONFIG + "sniffer=off\n")
         self.assertEqual(result.returncode, 0)
         self.assertEqual(operations, START_WITHOUT_SNIFFER)
 
-    def test_missing_mmap_device_fails_before_configuring_logging(self):
-        result, operations = self.invoke("start", devices="232 ads_sniffer\n")
+    def test_start_with_sniffer_off_keeps_filter_hooks_when_drop_is_enabled(self):
+        config = (CONFIG.replace("drop_packets=off", "drop_packets=on") +
+                  "sniffer=off\npolicy_database=/test/policy.sqlite\n")
+        result, operations = self.invoke("start", config=config)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(operations, START_WITHOUT_SNIFFER[:5] + [
+            "write 431 pr last", "write 431 tt local_out", "write 431 if lo",
+            "write 431 drop_packets", "system ADS --load-policy /test/policy.sqlite",
+            "write 431 filter",
+        ] + START_WITHOUT_SNIFFER[5:])
+
+    def test_failed_policy_load_prevents_filter_registration(self):
+        config = CONFIG.replace("drop_packets=off", "drop_packets=on")
+        result, operations = self.invoke("start", config=config, DRVCTL_POLICY_FAIL="1")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("ads_sniff_mmap not found", result.stdout)
+        self.assertIn("system ADS --load-policy", operations)
+        self.assertNotIn("write 431 sniffer", operations)
+        self.assertIn("system rmmod ads_netfilter", operations)
+
+    def test_missing_mmap_device_fails_before_configuring_logging(self):
+        result, operations = self.invoke("start", devices="243 ads_sniffer\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ads_sniff_mmap not found", result.stderr)
         self.assertIn("write 431 sniffer", operations)
         self.assertNotIn("write 431 nologging", operations)
         self.assertIn("system rmmod ads_netfilter", operations)
+
+    def test_unregistered_setup_device_does_not_create_a_guessed_node(self):
+        result, operations = self.invoke("start", devices="Block devices:\n243 ads_sniffer\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ads_sniffer not found", result.stderr)
+        self.assertEqual(operations, START_WITHOUT_SNIFFER[:2] + SHUTDOWN[:1])
 
     def test_start_aborts_on_setup_errors(self):
         for failure in ("DRVCTL_MKNOD_FAIL", "DRVCTL_CHMOD_FAIL", "DRVCTL_WRITE_FAIL"):
@@ -121,6 +149,31 @@ class DriverControlTest(unittest.TestCase):
         self.assertIn("Unable to install module!", result.stdout)
         self.assertEqual(operations, START_WITHOUT_SNIFFER[:2])
 
+    def test_start_rejects_spawn_wait_and_signal_failures(self):
+        for failure, expected_operations in (
+            ("DRVCTL_SPAWN_FAIL", 2),
+            ("DRVCTL_TOOL_TERMINATED", 2),
+            ("DRVCTL_WAIT_FAIL", 1),
+        ):
+            with self.subTest(failure=failure):
+                result, operations = self.invoke("start", **{failure: "1"})
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(operations, START_WITHOUT_SNIFFER[:expected_operations])
+
+    def test_interrupted_wait_and_write_resume_setup(self):
+        result, operations = self.invoke("start", config=CONFIG + "sniffer=off\n",
+                                         DRVCTL_WAIT_INTERRUPTED="1", DRVCTL_WRITE_INTERRUPTED="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(operations, START_WITHOUT_SNIFFER[:5] + ["write 431 nologging"]
+                         + START_WITHOUT_SNIFFER[5:])
+
+    def test_short_write_and_failed_close_roll_back_setup(self):
+        for failure in ("DRVCTL_SHORT_WRITE", "DRVCTL_CLOSE_FAIL"):
+            with self.subTest(failure=failure):
+                result, operations = self.invoke("start", config=CONFIG + "sniffer=off\n", **{failure: "1"})
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(operations, START_WITHOUT_SNIFFER + SHUTDOWN[:2])
+
     def test_failed_defrag_dependency_load_prevents_partial_startup(self):
         result, operations = self.invoke("start", DRVCTL_SYSTEM_FAIL="1")
         self.assertEqual(result.returncode, 1)
@@ -136,12 +189,25 @@ class DriverControlTest(unittest.TestCase):
         self.assertTrue(any("rmmod" in op for op in operations))
 
     def test_stop_and_restart_remove_devices_after_successful_unload(self):
-        stopped, operations = self.invoke("stop")
+        installed = {"DRVCTL_EXISTING": "device", "DRVCTL_CAPTURE_EXISTING": "device"}
+        stopped, operations = self.invoke("stop", **installed)
         self.assertEqual(stopped.returncode, 0)
         self.assertEqual(operations, SHUTDOWN)
         restarted, operations = self.invoke("restart", config=CONFIG + "sniffer=off\n")
         self.assertEqual(restarted.returncode, 0)
-        self.assertEqual(operations, SHUTDOWN + START_WITHOUT_SNIFFER)
+        self.assertEqual(operations, SHUTDOWN[:1] + START_WITHOUT_SNIFFER)
+
+    def test_stop_preserves_regular_file_and_device_with_unrelated_major(self):
+        stopped, operations = self.invoke("stop", DRVCTL_EXISTING="file",
+                                          DRVCTL_CAPTURE_EXISTING="foreign")
+        self.assertEqual(stopped.returncode, 0)
+        self.assertEqual(operations, SHUTDOWN[:1])
+
+    def test_stop_reports_cleanup_failure_and_still_checks_the_other_device(self):
+        result, operations = self.invoke("stop", DRVCTL_EXISTING="device",
+                                         DRVCTL_CAPTURE_EXISTING="device", DRVCTL_UNLINK_FAIL="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(operations, SHUTDOWN)
 
     def test_failed_unload_stops_restart_before_loading_module(self):
         result, operations = self.invoke("restart", DRVCTL_SYSTEM_FAIL="1")

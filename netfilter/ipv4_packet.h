@@ -17,4 +17,10 @@ static inline unsigned int ads_ipv4_length(const struct sk_buff *skb,
   return length;
 }
 
+static inline unsigned int ads_forward_directions(int active, int input, int output)
+{
+  return (active && input == active ? 1u : 0u) |
+         (active && output == active ? 2u : 0u);
+}
+
 #endif

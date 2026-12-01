@@ -7,231 +7,111 @@
 #include "pst_builder.h"
 
 #include <algorithm>
-#include <QDebug>
-#include <string>
-using namespace std;
+#include <cmath>
+#include <string_view>
+#include <unordered_map>
 
-PstBuilder::PstBuilder() : PstBuilder(256) {}
+namespace {
+struct Distribution {
+  std::unordered_map<unsigned, size_t> counts;
+  size_t total = 0;
 
-PstBuilder::PstBuilder(int abSize)
-    : ALPHABET_RANGE(abSize), S_INITIAL_SIZE(1024), alphabetSize(abSize),
-      strHits(0), strCharHits(abSize), charStrHits(abSize),
-      charStrHitsPerSample(abSize), samples(nullptr), pstRoot(nullptr) {}
-
-PstNode *PstBuilder::build(Samples *_samples, double pMin, double alpha,
-                           double nextSymProbMin, double addedValThreshold,
-                           int strMaxLength) {
-  samples = _samples;
-  pstRoot = nullptr;
-  queryStrs.clear();
-  suffStrNextSymProb.clear();
-  if (!samples || samples->sizeAll() == 0 || alphabetSize <= 0)
-    return nullptr;
-  init(pMin, nextSymProbMin);
-
-  // start building the PST
-  string str;
-
-  qDebug() << "run build";
-
-  while (queryStrs.size() > 0) {
-    str = queryStrs.at(0);
-    queryStrs.erase(queryStrs.begin());
-
-    const auto suffixProbabilities = std::move(suffStrNextSymProb.front());
-    suffStrNextSymProb.erase(suffStrNextSymProb.begin());
-
-    initHitCounts(str);
-    auto strNSymProb = computeNextSymProb();
-
-    if (isConditionB(strNSymProb.data(), suffixProbabilities.data(), alpha,
-                     nextSymProbMin, addedValThreshold)) {
-      addToTree(str, strNSymProb, nextSymProbMin);
-    }
-
-    if ((int)str.size() < strMaxLength)
-      updateQueryStrs(str, strNSymProb, pMin);
+  void observe(unsigned symbol) {
+    ++counts[symbol];
+    ++total;
   }
 
-  return pstRoot;
-}
-
-void PstBuilder::init(double pMin, double nextSymProbMin) {
-  if (nextSymProbMin * alphabetSize > 1) {
-    return;
+  double probability(unsigned symbol) const {
+    const auto found = counts.find(symbol);
+    return found == counts.end() ? 0. : static_cast<double>(found->second) / total;
   }
 
-  const int numOfSamples = samples->numOfSamples();
-  int allLength = 0;
-  std::fill(strCharHits.begin(), strCharHits.end(), 0);
-
-  for (int sample = 0; sample < numOfSamples; ++sample) {
-    const int size = samples->sizeSample(sample);
-    for (int index = 0; index < size; ++index) {
-      const auto symbol = static_cast<unsigned char>(samples->getElem(sample, index));
-      if (symbol < alphabetSize) {
-        ++strCharHits[symbol];
-        ++allLength;
-      }
-    }
+  std::vector<double> smoothed(int alphabetSize, double floor) const {
+    std::vector<double> result(alphabetSize, floor);
+    const auto remaining = 1. - alphabetSize * floor;
+    for (const auto &[symbol, count] : counts)
+      result[symbol] += remaining * (static_cast<double>(count) / total);
+    return result;
   }
+};
 
-  if (allLength == 0)
-    return;
-
-  std::vector<double> prob(alphabetSize);
-  for (int i = 0; i < alphabetSize; ++i) {
-    prob[i] = static_cast<double>(strCharHits[i]) / allLength;
-    if (prob[i] > pMin)
-      queryStrs.emplace_back(1, static_cast<char>(i));
+bool improvesPrediction(const Distribution &current, const Distribution &suffix,
+                        double minimum, double ratioThreshold) {
+  for (const auto &[symbol, count] : current.counts) {
+    const auto probability = static_cast<double>(count) / current.total;
+    if (probability < minimum)
+      continue;
+    const auto previous = suffix.probability(symbol);
+    if (!previous || probability >= previous * ratioThreshold ||
+        probability * ratioThreshold <= previous)
+      return true;
   }
-
-  suffStrNextSymProb.assign(queryStrs.size(), prob);
-  smooth(prob, nextSymProbMin);
-  pstRoot = createPstRoot(prob.data());
-}
-
-void PstBuilder::smooth(std::vector<double> &prob, double nsMinP) {
-  const double factor = 1 - alphabetSize * nsMinP;
-  for (double &value : prob)
-    value = factor * value + nsMinP;
-}
-
-PstNode *PstBuilder::createPstRoot(const double *nextSymProb) {
-  std::string str;
-
-  PstNode *root = new PstNode(str, nextSymProb, alphabetSize); //!!
-  return root;
-}
-
-void PstBuilder::initHitCounts(string &str) {
-  for (int i = 0; i < alphabetSize; i++) {
-    strCharHits[i] = 0;
-    charStrHits[i] = 0;
-    charStrHitsPerSample[i] = 0;
-  }
-
-  strHits = 0;
-
-  std::vector<bool> isUpdatePerSample(alphabetSize);
-  int sampleSize, loopTest, strSize = str.size();
-
-  // BYTE * strBytes;
-  for (int sampleID = 0, numOfSamples = samples->numOfSamples();
-       sampleID < numOfSamples; sampleID++) {
-    for (int i = 0; i < alphabetSize; i++)
-      isUpdatePerSample[i] = true;
-
-    sampleSize = samples->sizeSample(sampleID);
-    loopTest = sampleSize - strSize;
-
-    for (int i = 0, j = 0; i < loopTest; i++) {
-      for (j = 0; j < strSize; j++) {
-        if (samples->getElem(sampleID, i + j) != str[j])
-          break;
-      }
-
-      if (j == strSize) {
-        strHits++;
-
-        const auto next = static_cast<unsigned char>(samples->getElem(sampleID, i + j));
-        if (next < alphabetSize)
-          strCharHits[next]++;
-
-        if (i > 0) {
-          int charId = static_cast<unsigned char>(samples->getElem(sampleID, i - 1));
-          if (charId >= alphabetSize)
-            continue;
-          charStrHits[charId]++;
-          if (isUpdatePerSample[charId]) {
-            isUpdatePerSample[charId] = false;
-            charStrHitsPerSample[charId]++;
-          }
-        }
-      }
-    }
-  }
-}
-
-std::vector<double> PstBuilder::computeNextSymProb() {
-  std::vector<double> retVal(alphabetSize);
-
-  int strCharAll = 0;
-
-  for (int i = 0; i < alphabetSize; i++) {
-    strCharAll += strCharHits[i];
-  }
-
-  if (strCharAll == 0)
-    return retVal;
-
-  for (int i = 0; i < alphabetSize; ++i) {
-    retVal[i] = (double)strCharHits[i] / strCharAll;
-  }
-  return retVal;
-}
-
-bool PstBuilder::isConditionB(const double *StrNSymProb, const double *suffStrNSymProb,
-                              double alpha, double nextSymProbMin,
-                              double addedValThreshold) {
-  double factor = 0;
-
-  for (int i = 0; i < alphabetSize; i++) {
-    if (StrNSymProb[i] > 0 && StrNSymProb[i] >= (1 + alpha) * nextSymProbMin) {
-      factor = StrNSymProb[i] / suffStrNSymProb[i];
-
-      if ((factor >= addedValThreshold) || (factor <= 1 / addedValThreshold)) {
-        return true;
-      }
-    }
-  }
-
   return false;
 }
-
-void PstBuilder::updateQueryStrs(string &str, const std::vector<double> &nextSymProb,
-                                 double pMin) {
-  int allPossibleMatches = 0;
-  int test = samples->numOfSamples();
-  int chStrLen = str.size() + 1;
-
-  for (int i = 0; i < test; i++) {
-    allPossibleMatches += std::max(0, samples->sizeSample(i) - chStrLen + 1);
-  }
-
-  if (allPossibleMatches == 0)
-    return;
-
-  for (int i = 0; i < alphabetSize; i++) {
-    if (((double)charStrHits[i] / allPossibleMatches) >= pMin) {
-      // char * ch = new char[2];
-      string out;
-      string ch = "0";
-      ch[0] = (char)i;
-      out = ch + str;
-      queryStrs.push_back(out);
-      suffStrNextSymProb.push_back(nextSymProb);
-    }
-  }
 }
 
-void PstBuilder::addToTree(string &str, std::vector<double> strNSymProb,
-                           double nextSymProbMin) {
-  auto *parent = pstRoot->get(str);
-  // initHitCounts also fills the predecessor counts used to extend this query.
-  const auto predecessors = charStrHits;
-  for (size_t length = parent->getString().size() + 1; length <= str.size(); ++length) {
-    auto suffix = str.substr(str.size() - length);
-    std::vector<double> probabilities;
-    if (length == str.size()) {
-      probabilities = std::move(strNSymProb);
-    } else {
-      initHitCounts(suffix);
-      probabilities = computeNextSymProb();
+PstBuilder::PstBuilder(int alphabetSize) : alphabetSize(alphabetSize) {}
+
+PstNode *PstBuilder::build(const Samples *samples, double pMin, double alpha,
+                           double probabilityFloor, double ratioThreshold,
+                           int maximumDepth) const {
+  if (!samples || alphabetSize < 1 || alphabetSize > 256 || maximumDepth < 0 ||
+      !std::isfinite(pMin) || pMin < 0. || pMin > 1. ||
+      !std::isfinite(alpha) || alpha < 0. || !std::isfinite(ratioThreshold) ||
+      ratioThreshold < 1. || !std::isfinite(probabilityFloor) ||
+      probabilityFloor < 0. || alphabetSize * probabilityFloor > 1.)
+    return nullptr;
+
+  int longest = 0;
+  for (int i = 0; i < samples->numOfSamples(); ++i)
+    longest = std::max(longest, samples->sizeSample(i));
+  if (!longest)
+    return nullptr;
+
+  const auto depth = static_cast<size_t>(std::min(maximumDepth, longest - 1));
+  using Contexts = std::unordered_map<std::string_view, Distribution>;
+  std::vector<Contexts> contexts(depth + 1);
+  std::vector<size_t> opportunities(depth + 1, 0);
+  for (int i = 0; i < samples->numOfSamples(); ++i) {
+    const std::string_view record(samples->getSample(i), samples->sizeSample(i));
+    size_t preceding = 0;
+    for (size_t position = 0; position < record.size(); ++position) {
+      const auto symbol = static_cast<unsigned char>(record[position]);
+      if (symbol >= alphabetSize) {
+        preceding = 0;
+        continue;
+      }
+      for (size_t length = 0; length <= std::min(depth, preceding); ++length) {
+        ++opportunities[length];
+        contexts[length][record.substr(position - length, length)].observe(symbol);
+      }
+      ++preceding;
     }
-    smooth(probabilities, nextSymProbMin);
-    parent->insert(suffix.front(), probabilities.data());
-    parent = parent->get(suffix.front());
   }
-  charStrHits = predecessors;
+
+  const auto unconditional = contexts.front().find({});
+  if (unconditional == contexts.front().end())
+    return nullptr;
+  const auto base = unconditional->second.smoothed(alphabetSize, probabilityFloor);
+  auto root = std::make_unique<PstNode>("", base.data(), alphabetSize);
+
+  for (size_t length = 1; length <= depth; ++length) {
+    for (const auto &[context, distribution] : contexts[length]) {
+      // Both counts refer to contexts with a recorded successor.
+      if (static_cast<double>(distribution.total) / opportunities[length] < pMin)
+        continue;
+      const auto &suffix = contexts[length - 1].at(context.substr(1));
+      if (!improvesPrediction(distribution, suffix, (1. + alpha) * probabilityFloor, ratioThreshold))
+        continue;
+
+      auto *parent = root->get(context);
+      for (size_t size = parent->getString().size() + 1; size <= length; ++size) {
+        const auto label = context.substr(length - size);
+        const auto probabilities = contexts[size].at(label).smoothed(alphabetSize, probabilityFloor);
+        parent->insert(label.front(), probabilities.data());
+        parent = parent->get(label.front());
+      }
+    }
+  }
+  return root.release();
 }

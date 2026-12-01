@@ -28,10 +28,13 @@ namespace {
 const char setupDevice[] = "/dev/ads_drv_setup";
 const char captureDevice[] = "/dev/ads_sniff_mmap";
 
-bool runModuleTool(const char *tool, const std::string &argument) {
-  char *args[] = {const_cast<char *>(tool), const_cast<char *>(argument.c_str()), nullptr};
+bool runTool(const char *tool, const std::vector<std::string> &arguments) {
+  std::vector<char *> args{const_cast<char *>(tool)};
+  for (const auto &argument : arguments)
+    args.push_back(const_cast<char *>(argument.c_str()));
+  args.push_back(nullptr);
   pid_t child;
-  int error = posix_spawnp(&child, tool, nullptr, nullptr, args, environ);
+  int error = posix_spawnp(&child, tool, nullptr, nullptr, args.data(), environ);
   if (error) {
     std::cerr << tool << ": " << std::strerror(error) << '\n';
     return false;
@@ -68,23 +71,85 @@ bool removeDevice(const char *path) {
   return false;
 }
 
-int captureMajor() {
+int deviceMajor(const char *deviceName) {
   std::ifstream devices(ADS_PROC_DEVICES_PATH);
   std::string line, name;
   int number;
   while (std::getline(devices, line)) {
+    if (line == "Block devices:")
+      break;
     std::istringstream entry(line);
-    if (entry >> number >> name && name == "ads_sniff_mmap" && number > 0)
+    if (entry >> number >> name && name == deviceName && number > 0)
       return number;
   }
-  std::cout << "ads_sniff_mmap not found in " << ADS_PROC_DEVICES_PATH << '\n';
   return -1;
 }
 
-bool configure(ConfigReader &config, std::vector<const char *> &created) {
-  if (!createDevice(setupDevice, 232, created))
+struct ModuleSettings {
+  std::string directory;
+  std::string target;
+  std::string priority;
+  std::string interfaceName;
+  std::string policyLoader;
+  std::string policyDatabase;
+  int ringSize;
+  int minimumSize;
+  bool capture;
+  bool drop;
+  bool logging;
+};
+
+bool loadSettings(ModuleSettings &settings) {
+  ConfigReader config("module.conf", false);
+  if (!config.isOk())
     return false;
-  int fd = open(setupDevice, O_WRONLY | O_NOFOLLOW);
+
+  std::map<std::string, std::string> properties;
+  config.getAllGlobalProperties(properties);
+  const auto number = [&](const char *name, int fallback) {
+    return properties.count(name) ? config.getGlobalProperty(name, -1) : fallback;
+  };
+  const auto capture = config.getGlobalProperty("sniffer", "on");
+  const auto drop = config.getGlobalProperty("drop_packets", "off");
+  const auto logging = config.getGlobalProperty("logging", "on");
+  const auto isBoolean = [](const std::string &value) { return value == "on" || value == "off"; };
+  settings = {config.getGlobalProperty("path_to_ads_drv", "."),
+              config.getGlobalProperty("target", config.getGlobalProperty("targert", "local_both")),
+              config.getGlobalProperty("priority", "first"),
+              config.getGlobalProperty("iface", "eth0"),
+              config.getGlobalProperty("policy_loader", "ADS"),
+              config.getGlobalProperty("policy_database", ""),
+              number("sniffer_memory_map_size", 41943040),
+              number("min_packet_size", 0), capture == "on", drop == "on", logging == "on"};
+  if (!isBoolean(capture) || !isBoolean(drop) || !isBoolean(logging) ||
+      settings.ringSize <= 0 || settings.minimumSize < 0 ||
+      settings.directory.empty() || settings.interfaceName.empty()) {
+    std::cerr << "Invalid configuration in module.conf\n";
+    return false;
+  }
+  return true;
+}
+
+bool removeRegisteredDevice(const char *path, int majorNumber) {
+  struct stat entry{};
+  if (majorNumber <= 0)
+    return true;
+  if (lstat(path, &entry) < 0)
+    return errno == ENOENT;
+  if (!S_ISCHR(entry.st_mode) || entry.st_rdev != makedev(majorNumber, 0))
+    return true;
+  return removeDevice(path);
+}
+
+bool configure(const ModuleSettings &settings, std::vector<const char *> &created) {
+  const int setupMajor = deviceMajor("ads_sniffer");
+  if (setupMajor <= 0) {
+    std::cerr << "ads_sniffer not found in " << ADS_PROC_DEVICES_PATH << '\n';
+    return false;
+  }
+  if (!createDevice(setupDevice, setupMajor, created))
+    return false;
+  int fd = open(setupDevice, O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
   if (fd < 0) {
     std::cout << "Can't access character data device " << setupDevice << '\n';
     perror(setupDevice);
@@ -104,22 +169,33 @@ bool configure(ConfigReader &config, std::vector<const char *> &created) {
     return false;
   };
   bool ok = true;
-  if (config.getGlobalProperty("sniffer", "on") == "on") {
-    const auto target = config.getGlobalProperty("target", config.getGlobalProperty("targert", "local_both"));
-    ok = send("pr " + config.getGlobalProperty("priority", "first")) &&
-         send("tt " + target) && send("if " + config.getGlobalProperty("iface", "eth0")) &&
-         send(config.getGlobalProperty("drop_packets", "off") == "on" ? "drop_packets" : "pass_packets") &&
-         send("bf " + std::to_string(config.getGlobalProperty("sniffer_memory_map_size", 41943040))) &&
-         send("mf 0") && send("mg 0") &&
-         send("ms " + std::to_string(config.getGlobalProperty("min_packet_size", 0))) &&
-         send("sniffer");
-    if (ok) {
-      int number = captureMajor();
-      ok = number > 0 && createDevice(captureDevice, number, created);
+  if (settings.capture || settings.drop) {
+    ok = send("pr " + settings.priority) &&
+         send("tt " + settings.target) && send("if " + settings.interfaceName) &&
+         send(settings.drop ? "drop_packets" : "pass_packets");
+    if (ok && settings.capture) {
+      ok = send("bf " + std::to_string(settings.ringSize)) &&
+           send("ms " + std::to_string(settings.minimumSize));
+    }
+    if (ok && settings.drop) {
+      std::vector<std::string> args{"--load-policy"};
+      if (!settings.policyDatabase.empty())
+        args.push_back(settings.policyDatabase);
+      ok = runTool(settings.policyLoader.c_str(), args);
+      if (!ok)
+        std::cerr << "Could not load the saved firewall policy.\n";
+    }
+    if (ok)
+      ok = send(settings.capture ? "sniffer" : "filter");
+    if (ok && settings.capture) {
+      const int majorNumber = deviceMajor("ads_sniff_mmap");
+      if (majorNumber <= 0)
+        std::cerr << "ads_sniff_mmap not found in " << ADS_PROC_DEVICES_PATH << '\n';
+      ok = majorNumber > 0 && createDevice(captureDevice, majorNumber, created);
     }
   }
   if (ok)
-    ok = send(config.getGlobalProperty("logging", "on") == "on" ? "logging" : "nologging");
+    ok = send(settings.logging ? "logging" : "nologging");
   if (close(fd) < 0) {
     perror(setupDevice);
     return false;
@@ -128,19 +204,21 @@ bool configure(ConfigReader &config, std::vector<const char *> &created) {
 }
 
 bool start() {
-  ConfigReader config("module.conf");
-  if (!runModuleTool("modprobe", "nf_defrag_ipv4")) {
+  ModuleSettings settings{};
+  if (!loadSettings(settings))
+    return false;
+  if (!runTool("modprobe", {"nf_defrag_ipv4"})) {
     std::cerr << "Unable to load IPv4 defragmentation support.\n";
     return false;
   }
-  if (!runModuleTool("insmod", config.getGlobalProperty("path_to_ads_drv", ".") + "/ads_netfilter.ko")) {
+  if (!runTool("insmod", {settings.directory + "/ads_netfilter.ko"})) {
     std::cout << "Unable to install module!\n";
     return false;
   }
   std::vector<const char *> created;
-  if (configure(config, created))
+  if (configure(settings, created))
     return true;
-  if (runModuleTool("rmmod", "ads_netfilter")) {
+  if (runTool("rmmod", {"ads_netfilter"})) {
     for (const char *path : created)
       removeDevice(path);
   } else {
@@ -150,12 +228,15 @@ bool start() {
 }
 
 bool stop() {
-  if (!runModuleTool("rmmod", "ads_netfilter")) {
+  const int setupMajor = deviceMajor("ads_sniffer");
+  const int captureMajor = deviceMajor("ads_sniff_mmap");
+  if (!runTool("rmmod", {"ads_netfilter"})) {
     std::cout << "Unable to unload module!\n";
     return false;
   }
-  bool ok = removeDevice(setupDevice);
-  return removeDevice(captureDevice) && ok;
+  const bool setupRemoved = removeRegisteredDevice(setupDevice, setupMajor);
+  const bool captureRemoved = removeRegisteredDevice(captureDevice, captureMajor);
+  return setupRemoved && captureRemoved;
 }
 }
 
@@ -167,5 +248,5 @@ int main(int argc, char **argv) {
     if (action == "restart") return stop() && start() ? 0 : 1;
   }
   std::cout << "ads .ko configurator. Usage ads_drvctl start|stop|restart\n";
-  return 0;
+  return 2;
 }

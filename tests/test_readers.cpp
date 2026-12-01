@@ -322,7 +322,7 @@ private slots:
         qDeleteAll(rules);
     }
 
-    void automaticIdsAdvanceEvenWhenTheKernelCannotConfirmThePreviousRule() {
+    void automaticRuleWithMissingRepliesStaysVisibleAndIsReconciled() {
         AnomalyNodeTCP event{inet_addr("192.0.2.1"), inet_addr("198.51.100.2"),
                              443, 50100, _TCP, 75., 3, "12", 1};
         tcpQueue = {event};
@@ -342,19 +342,49 @@ private slots:
                                 &controller, &threshold, &generate, &settings, &ports);
         reader.processPending();
         QTRY_COMPARE(failure.size(), 1);
+        QCOMPARE(generated.rowCount(), 1);
+        QVERIFY(generated.item(0, 0)->toolTip().contains("Waiting"));
         QCOMPARE(link.dynamicRules.size(), 1);
         QCOMPARE(link.dynamicRules.first().id_rule, -1);
         link.lookupUnreachable = false;
         event.src_ip = inet_addr("192.0.2.2");
         tcpQueue = {event};
         reader.processPending();
-        QTRY_COMPARE(generated.rowCount(), 1);
+        QTRY_COMPARE(generated.rowCount(), 2);
         QCOMPARE(link.dynamicRules.size(), 2);
         QCOMPARE(link.dynamicRules.last().id_rule, -2);
+        controller.refresh();
+        QTRY_COMPARE(rules.size(), 2);
+        for (int row = 0; row < generated.rowCount(); ++row)
+            QVERIFY(generated.item(row, 0)->toolTip().isEmpty());
         QVERIFY(controller.revoke(*anomalies.item(0, 0), generated));
         QCOMPARE(link.dynamicRules.size(), 1);
         QCOMPARE(link.dynamicRules.first().id_rule, -2);
         qDeleteAll(rules);
+    }
+
+    void repeatedAlertsRetainTheRuleAfterTheFirstAlertLeavesHistory() {
+        QTableWidget anomalies(0, 8), generated(0, 6);
+        AnomalyTcpFrame graph(nullptr, 40);
+        NetlinkFixture link;
+        link.trackRules = true;
+        UnixSemaphore settings;
+        QList<Rule *> rules;
+        int threshold = 40, id = -1, ports = TCP_DROP_ALL_PORTS;
+        bool generate = true;
+        AutomaticRules controller(rules, &link.manager(), id);
+        AnomalyReaderTcp reader(nullptr, &anomalies, &generated, receiver.get(), &graph,
+                               &controller, &threshold, &generate, &settings, &ports);
+        for (int i = 0; i <= AutomaticRules::alertHistoryLimit; ++i)
+            tcpQueue.append({inet_addr("192.0.2.1"), inet_addr("198.51.100.2"),
+                             12345, 80, _TCP, 55., 1, "12", 1});
+        while (!tcpQueue.isEmpty())
+            reader.processPending();
+        QTRY_COMPARE(generated.rowCount(), 1);
+        QCOMPARE(anomalies.rowCount(), AutomaticRules::alertHistoryLimit);
+        QVERIFY(controller.revoke(*anomalies.item(0, 0), generated));
+        QCOMPARE(generated.rowCount(), 0);
+        QVERIFY(link.dynamicRules.isEmpty());
     }
 
     void alertHistoryRetainsOnlyRecentRowsAndTheirOwnFlowSamples() {
@@ -436,26 +466,28 @@ private slots:
             graph.addPoint(25.);
         const auto image = graph.grab().toImage();
         bool found = false;
-        for (int x = 5; x < 40; ++x)
-            found |= image.pixelColor(x, 75) == QColor(Qt::blue);
+        for (int x = 20; x < 40; ++x)
+            found |= image.pixelColor(x, 71) == QColor(Qt::blue);
         QVERIFY(found);
     }
 
-    void graphThrottlesFastUpdatesAndScrollsClippedScores() {
+    void graphKeepsLaterPeaksAndDrawsTheFullScoreRange() {
         AnomalyTcpFrame graph(nullptr, 40);
         graph.resize(64, 100);
         graph.paintGraphic();
         clockStep = 10;
+        graph.addPoint(0.);
+        QCOMPARE(graph.grab().toImage().pixelColor(20, 94), QColor(Qt::blue));
         graph.addPoint(150.);
-        const auto skipped = graph.grab().toImage();
-        QVERIFY(skipped.pixelColor(50, 4) != QColor(Qt::blue));
+        QCOMPARE(graph.grab().toImage().pixelColor(20, 4), QColor(Qt::blue));
+        QCOMPARE(graph.grab().toImage().pixelColor(20, 94), QColor(Qt::white));
 
         clockStep = 200;
         for (int i = 0; i < 18; ++i)
             graph.addPoint(150.);
         graph.addPoint(25.);
         const auto scrolled = graph.grab().toImage();
-        QCOMPARE(scrolled.pixelColor(50, 4), QColor(Qt::blue));
+        QCOMPARE(scrolled.pixelColor(40, 4), QColor(Qt::blue));
     }
 
 private:

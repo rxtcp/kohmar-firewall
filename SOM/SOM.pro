@@ -33,3 +33,7 @@ FORMS    += mainwindow.ui
 OTHER_FILES += \
     toRecognize.dat \
     flow.samples
+
+som_data.files = $$PWD/flow.samples $$PWD/toRecognize.dat
+som_data.path = $$OUT_PWD
+COPIES += som_data

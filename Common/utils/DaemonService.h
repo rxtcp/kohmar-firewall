@@ -3,37 +3,25 @@
 
 #include "Logger.h"
 #include "Service.h"
-#include <signal.h>
 
-/*
- * successor of Service. Can install a new service as a daemon or stop it
- */
 class DaemonService : public Service {
 public:
-  DaemonService();
-  void setLogger(Logger *logger) { this->logger = logger; }
-  void setup();
-  void stop();
+  void setLogger(Logger *value) { logger = value; }
+  void setup() override;
+  void stop() override;
   void stopWorker();
   void sendUserSignalToWorker();
-  void startWithMonitoring(int (*startFunc)(void), int (*stopFunc)(void),
-                           int (*rereadCfgFun)(void));
+  int startWithMonitoring(int (*startWork)(), int (*stopWork)(), int (*reloadConfig)());
+  ~DaemonService() override;
 
-  const static int CHILD_NEED_RESTART = 1;
-  const static int CHILD_NEED_TERMINATE = 2;
+private:
+  int runWorker(int (*startWork)(), int (*stopWork)(), int (*reloadConfig)());
+  void notifyStartup(bool started);
+  void log(const std::string &message);
 
-  virtual ~DaemonService();
-  // private:
-  static void signal_handler(int sig, siginfo_t *si, void *ptr);
-  // static void  signal_handler(int sig) ;
-
-  int workProc();
-  static int (*startFunc)(void);
-  static int (*stopFunc)(void);
-  static int (*rereadCfgFun)(void);
-
-  static Logger *logger;
-  static Logger *sysLogger;
+  Logger *logger = nullptr;
+  int startupFd = -1;
+  bool ownsMonitorPid = false;
 };
 
-#endif /* DAEMONSERVICE_H_ */
+#endif

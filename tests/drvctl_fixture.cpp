@@ -5,6 +5,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <spawn.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
@@ -13,6 +14,8 @@ namespace {
 constexpr int setupDescriptor = 431;
 const char *lastTool = nullptr;
 bool enabled(const char *name) { return std::getenv(name) != nullptr; }
+bool interruptedWait = false;
+bool interruptedWrite = false;
 }
 
 extern "C" {
@@ -22,32 +25,54 @@ int __real_close(int);
 
 int __wrap_posix_spawnp(pid_t *child, const char *tool, const posix_spawn_file_actions_t *,
                         const posix_spawnattr_t *, char *const argv[], char *const []) {
-    std::printf("operation system %s %s\n", tool, argv[1]);
+    std::printf("operation system %s", tool);
+    for (int i = 1; argv[i]; ++i)
+        std::printf(" %s", argv[i]);
+    std::puts("");
     lastTool = tool;
+    if (enabled("DRVCTL_SPAWN_FAIL") && !std::strcmp(tool, "insmod"))
+        return ENOENT;
     *child = 431;
     return 0;
 }
 pid_t __wrap_waitpid(pid_t child, int *status, int) {
+    if (enabled("DRVCTL_WAIT_INTERRUPTED") && !interruptedWait) {
+        interruptedWait = true;
+        errno = EINTR;
+        return -1;
+    }
+    if (enabled("DRVCTL_WAIT_FAIL")) {
+        errno = ECHILD;
+        return -1;
+    }
+    if (enabled("DRVCTL_TOOL_TERMINATED") && !std::strcmp(lastTool, "insmod")) {
+        *status = SIGTERM;
+        return child;
+    }
     const bool fail = enabled("DRVCTL_SYSTEM_FAIL") ||
-                      (enabled("DRVCTL_INSMOD_FAIL") && !std::strcmp(lastTool, "insmod"));
+                      (enabled("DRVCTL_INSMOD_FAIL") && !std::strcmp(lastTool, "insmod")) ||
+                      (enabled("DRVCTL_POLICY_FAIL") && !std::strcmp(lastTool, "ADS"));
     *status = fail ? (1 << 8) : 0;
     return child;
 }
 
 int __real_lstat(const char *, struct stat *);
 int __wrap_lstat(const char *path, struct stat *info) {
-    if (std::strcmp(path, "/dev/ads_drv_setup")) return __real_lstat(path, info);
+    const bool setup = std::strcmp(path, "/dev/ads_drv_setup") == 0;
+    if (!setup && std::strcmp(path, "/dev/ads_sniff_mmap")) return __real_lstat(path, info);
+    const char *entry = std::getenv(setup ? "DRVCTL_EXISTING" : "DRVCTL_CAPTURE_EXISTING");
     *info = {};
-    if (!enabled("DRVCTL_EXISTING")) { errno = ENOENT; return -1; }
-    info->st_mode = std::strcmp(std::getenv("DRVCTL_EXISTING"), "device") ? S_IFREG : S_IFCHR;
-    info->st_rdev = makedev(232, 0);
+    if (!entry) { errno = ENOENT; return -1; }
+    info->st_mode = std::strcmp(entry, "file") ? S_IFCHR : S_IFREG;
+    info->st_rdev = makedev(std::strcmp(entry, "foreign") == 0 ? 99 : setup ? 243 : 241, 0);
     return 0;
 }
 
 int __wrap_mknod(const char *path, mode_t mode, dev_t device) {
     std::printf("operation mknod %s %o %u:%u\n", path, unsigned(mode),
                 major(device), minor(device));
-    if (enabled("DRVCTL_EXISTING") && !std::strcmp(path, "/dev/ads_drv_setup")) {
+    struct stat existing{};
+    if (__wrap_lstat(path, &existing) == 0) {
         errno = EEXIST;
         return -1;
     }
@@ -82,11 +107,26 @@ ssize_t __wrap_write(int descriptor, const void *bytes, size_t length) {
         return __real_write(descriptor, bytes, length);
     std::printf("operation write %d %.*s", descriptor, int(length),
                 static_cast<const char *>(bytes));
-    return descriptor == setupDescriptor && !enabled("DRVCTL_WRITE_FAIL") ? ssize_t(length) : -1;
+    if (enabled("DRVCTL_WRITE_INTERRUPTED") && !interruptedWrite) {
+        interruptedWrite = true;
+        errno = EINTR;
+        return -1;
+    }
+    if (enabled("DRVCTL_SHORT_WRITE"))
+        return ssize_t(length - 1);
+    if (enabled("DRVCTL_WRITE_FAIL")) {
+        errno = EIO;
+        return -1;
+    }
+    return descriptor == setupDescriptor ? ssize_t(length) : -1;
 }
 
 int __wrap_unlink(const char *path) {
     std::printf("operation unlink %s\n", path);
+    if (enabled("DRVCTL_UNLINK_FAIL") && !std::strcmp(path, "/dev/ads_drv_setup")) {
+        errno = EACCES;
+        return -1;
+    }
     return 0;
 }
 
@@ -99,6 +139,10 @@ int __wrap_close(int descriptor) {
     if (descriptor != setupDescriptor && descriptor != STDIN_FILENO && descriptor != -1)
         return __real_close(descriptor);
     std::printf("operation close %d\n", descriptor);
+    if (descriptor == setupDescriptor && enabled("DRVCTL_CLOSE_FAIL")) {
+        errno = EIO;
+        return -1;
+    }
     return 0;
 }
 }

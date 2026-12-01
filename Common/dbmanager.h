@@ -7,10 +7,6 @@
 #ifndef DBMANAGER_H
 #define DBMANAGER_H
 
-#ifndef ADS_DAEMON
-#include <QMessageBox>
-#endif // ADS_DAEMON
-
 #include "QtSql"
 #include "adressresolver.h"
 #include "structs.h"
@@ -21,10 +17,13 @@ class DbManager {
 public:
   DbManager();
   static bool addToDb(Rule *rule);
-  static bool addRules(const QList<Rule *> &rules, NetLinkManager *kernel);
-  static bool updateInDb(Rule *rule, NetLinkManager *kernel = nullptr);
-  static bool removeFromDb(int id, NetLinkManager *kernel = nullptr);
-  static QList<Rule *> *getRulesFromDb(bool *success = nullptr);
+  static bool addRules(const QList<Rule *> &rules, NetLinkManager *kernel, bool *pending = nullptr);
+  static bool updateInDb(Rule *rule, NetLinkManager *kernel = nullptr, bool *pending = nullptr);
+  static bool removeFromDb(int id, NetLinkManager *kernel = nullptr, bool *pending = nullptr);
+  static bool removeFromDb(const Rule &rule, NetLinkManager *kernel, bool *pending);
+  static QList<Rule *> *getRulesFromDb(bool *success = nullptr, bool refreshNames = true,
+                                      bool includeInactive = false);
+  static bool loadBootPolicy(const QString &path, QList<Rule> &rules);
 };
 
 #endif // DBMANAGER_H

@@ -9,7 +9,11 @@
 #include <QFile>
 #include <QLockFile>
 #include <QSaveFile>
+#include <QUuid>
+#include <algorithm>
 #include <fstream>
+#include <iterator>
+#include <limits>
 
 void Samples::add(const char *smp) { samples.emplace_back(smp); }
 
@@ -32,23 +36,45 @@ int Samples::sizeAll() const {
   return res;
 }
 
-int Samples::loadFromFile(const char *filename) {
+int Samples::loadFromFile(const char *filename, QString *feedbackEpoch,
+                          unsigned char firstSymbol, unsigned char lastSymbol) {
   std::ifstream file(filename);
   if (!file)
     return -1;
 
-  int count = 0;
+  std::vector<std::string> loaded;
+  QString epoch;
   std::string token;
   while (file >> token) {
-    add(token.c_str());
-    ++count;
+    if (loaded.empty() && epoch.isEmpty() && token == "#feedback-epoch") {
+      if (!(file >> token))
+        return -1;
+      const auto identifier = QUuid(QString::fromStdString(token));
+      if (identifier.isNull())
+        return -1;
+      epoch = identifier.toString(QUuid::WithoutBraces);
+      continue;
+    }
+    if (token.size() > size_t(std::numeric_limits<int>::max()) ||
+        std::any_of(token.begin(), token.end(), [&](unsigned char symbol) {
+          return symbol < firstSymbol || symbol > lastSymbol;
+        }))
+      return -1;
+    loaded.push_back(std::move(token));
   }
+  if (file.bad() || !file.eof() || loaded.size() > size_t(std::numeric_limits<int>::max()) - samples.size())
+    return -1;
+  const int count = loaded.size();
+  samples.insert(samples.end(), std::make_move_iterator(loaded.begin()), std::make_move_iterator(loaded.end()));
+  if (feedbackEpoch)
+    *feedbackEpoch = std::move(epoch);
   return count;
 }
 
 const char *Samples::getSample(int index) const { return samples[index].c_str(); }
 
-bool Samples::save(const QString &path, const QList<QByteArray> &lines, bool append, QString &error) {
+bool Samples::save(const QString &path, const QList<QByteArray> &lines, bool append, QString &error,
+                   const QString &feedbackEpoch) {
   QLockFile lock(path + ".lock");
   if (!lock.tryLock(0)) {
     error = "Cannot lock " + path;
@@ -58,6 +84,13 @@ bool Samples::save(const QString &path, const QList<QByteArray> &lines, bool app
   if (!file.open(QIODevice::WriteOnly)) {
     error = file.errorString();
     return false;
+  }
+  if (!append && !feedbackEpoch.isEmpty()) {
+    const auto header = "#feedback-epoch " + feedbackEpoch.toLatin1() + '\n';
+    if (file.write(header) != header.size()) {
+      error = file.errorString();
+      return false;
+    }
   }
   QFile previous(path);
   if (append && previous.exists()) {

@@ -5,22 +5,23 @@
  */
 
 #include "addruleform.h"
+#include "../Common/adressresolver.h"
 #include "ui_addruleform.h"
 
+#include <QMessageBox>
+#include <QThread>
+#include <QUrl>
+#include <arpa/inet.h>
+#include <memory>
+
 AddRuleForm::AddRuleForm(QWidget *parent, QList<Rule *> *_list, Rule *_rule)
-    : QDialog(parent), ui(new Ui::AddRuleForm) {
+    : QDialog(parent), ui(new Ui::AddRuleForm), rule(_rule), rList(_list) {
   ui->setupUi(this);
 
-  rule = _rule;
-  rList = _list;
-  okay_flag = false;
-
-  if (rule == NULL /*rule->ip_src == "-1"*/) {
-    this->setWindowTitle("Add a rule");
-    flag_add_edit = true;
+  if (!rule) {
+    setWindowTitle(tr("Add a rule"));
   } else {
-    this->setWindowTitle("Modify a rule");
-    flag_add_edit = false;
+    setWindowTitle(tr("Modify a rule"));
 
     if (rule->in_out == 1)
       ui->comboBoxTrafficType->setCurrentIndex(0);
@@ -66,212 +67,131 @@ AddRuleForm::AddRuleForm(QWidget *parent, QList<Rule *> *_list, Rule *_rule)
 
 AddRuleForm::~AddRuleForm() { delete ui; }
 
+namespace {
+bool isLiteral(const QString &address) {
+  in_addr ipv4{};
+  return address == "-" || inet_pton(AF_INET, address.toLatin1().constData(), &ipv4) == 1;
+}
+
+std::optional<QStringList> resolveEndpoint(const QString &address, bool name) {
+  if (!name)
+    return QStringList{address};
+  const auto resolved = AdressResolver::resolve(address);
+  if (!resolved)
+    return std::nullopt;
+  QStringList rows;
+  for (const auto &ip : *resolved)
+    rows.append(ip.toString());
+  return rows;
+}
+
+struct LookupResult {
+  std::optional<QStringList> sources;
+  std::optional<QStringList> destinations;
+};
+}
+
+void AddRuleForm::setLookupPending(bool pending) {
+  for (auto *control : QList<QWidget *>{ui->pushButtonOk, ui->comboBoxTrafficType, ui->comboBoxProtocol,
+                                        ui->comboBoxAction, ui->checkBoxSrcAdrAny, ui->checkBoxDstAAny,
+                                        ui->checkBoxSrcPortAny, ui->checkBoxDstPortAny})
+    control->setEnabled(!pending);
+  ui->lineEditSrcAddr->setEnabled(!pending && !ui->checkBoxSrcAdrAny->isChecked());
+  ui->lineEditDstAddr->setEnabled(!pending && !ui->checkBoxDstAAny->isChecked());
+  ui->spinBoxSrcPort->setEnabled(!pending && !ui->checkBoxSrcPortAny->isChecked());
+  ui->spinBoxDstPort->setEnabled(!pending && !ui->checkBoxDstPortAny->isChecked());
+}
+
+void AddRuleForm::acceptRule(const Rule &candidate, const QStringList &sources,
+                             const QStringList &destinations) {
+  if (rule) {
+    *rule = candidate;
+  } else {
+    if (!rList)
+      return;
+    if (sources.size() > ADS_MAX_SAVED_RULES / destinations.size()) {
+      QMessageBox::information(this, tr("Rules"), tr("The name resolves to too many address pairs."));
+      return;
+    }
+    for (const auto &source : sources) {
+      for (const auto &destination : destinations) {
+        auto *entry = new Rule(candidate);
+        entry->ip_src = source;
+        entry->ip_dest = destination;
+        rList->append(entry);
+      }
+    }
+  }
+  okay_flag = true;
+  accept();
+}
+
 void AddRuleForm::on_pushButtonOk_clicked() {
-  QMessageBox msg;
-  // QUrl url;
-  QList<QHostAddress> src_adrs;
-  QList<QHostAddress> dest_adrs;
-  bool srcIsName = false;
-  bool destIsName = false;
-
-  unsigned int in_out;
-  QString ip_src;
-  QString ip_dest;
-  int port_src;
-  int port_dest;
-  unsigned int proto;
-  unsigned int action;
-
-  int result;
-  struct sockaddr_in sa;
-
-  if (ui->comboBoxTrafficType->currentIndex() == 0)
-    in_out = 1;
-  else
-    in_out = 2;
-
-  if (ui->checkBoxSrcPortAny->isChecked())
-    port_src = -1;
-  else
-    port_src = ui->spinBoxSrcPort->value();
-
-  if (ui->checkBoxDstPortAny->isChecked())
-    port_dest = -1;
-  else
-    port_dest = ui->spinBoxDstPort->value();
-
-  proto = ui->comboBoxProtocol->currentIndex();
-  if (proto == 3 && (port_src != -1 || port_dest != -1)) {
-    msg.setText(tr("Choose Any for both ports in an ICMP rule."));
-    msg.exec();
+  Rule candidate = rule ? *rule : Rule{};
+  candidate.in_out = ui->comboBoxTrafficType->currentIndex() == 0 ? 1 : 2;
+  candidate.port_src = ui->checkBoxSrcPortAny->isChecked() ? -1 : ui->spinBoxSrcPort->value();
+  candidate.port_dest = ui->checkBoxDstPortAny->isChecked() ? -1 : ui->spinBoxDstPort->value();
+  candidate.proto = ui->comboBoxProtocol->currentIndex();
+  candidate.action = ui->comboBoxAction->currentIndex();
+  candidate.ip_src = ui->checkBoxSrcAdrAny->isChecked() ? QStringLiteral("-")
+                                                     : ui->lineEditSrcAddr->text().trimmed();
+  candidate.ip_dest = ui->checkBoxDstAAny->isChecked() ? QStringLiteral("-")
+                                                    : ui->lineEditDstAddr->text().trimmed();
+  if (candidate.proto == 3 && (candidate.port_src != -1 || candidate.port_dest != -1)) {
+    QMessageBox::information(this, tr("Rules"), tr("Choose Any for both ports in an ICMP rule."));
     return;
   }
 
-  action = ui->comboBoxAction->currentIndex();
-
-  if (ui->checkBoxSrcAdrAny->isChecked())
-    ip_src = "-";
-  else
-    ip_src = ui->lineEditSrcAddr->text().trimmed();
-
-  if (ui->checkBoxDstAAny->isChecked())
-    ip_dest = "-";
-  else
-    ip_dest = ui->lineEditDstAddr->text().trimmed();
-
-  if (ip_src != "-") {
-    result = inet_pton(AF_INET, ip_src.toUtf8().data(), &(sa.sin_addr));
-
-    if (!result) {
-      if (rule == NULL) {
-        QUrl url = QUrl::fromUserInput(ip_src);
-
-        if (url == QUrl()) {
-          msg.setText("Source address is incorrect!");
-          msg.exec();
-          return;
-        } else {
-          src_adrs = AdressResolver::resolve(ip_src);
-
-          if (src_adrs.count()) {
-            srcIsName = true;
-          } else {
-            msg.setText("Source address: no such address!");
-            msg.exec();
-            return;
-          }
-        }
-      } else {
-        msg.setText("Source IP specified is incorrect! (when changing, only "
-                    "the IP address can be specified)");
-        msg.exec();
-        return;
-      }
-    }
+  const bool sourceName = !isLiteral(candidate.ip_src), destinationName = !isLiteral(candidate.ip_dest);
+  if (sourceName && (rule || QUrl::fromUserInput(candidate.ip_src).isEmpty())) {
+    QMessageBox::information(this, tr("Rules"), rule ? tr("Source IP specified is incorrect! (when changing, only "
+                                                        "the IP address can be specified)")
+                                                    : tr("Source address is incorrect!"));
+    return;
+  }
+  if (destinationName && (rule || QUrl::fromUserInput(candidate.ip_dest).isEmpty())) {
+    QMessageBox::information(this, tr("Rules"), rule ? tr("Dst IP specified is incorrect! (when changing, only "
+                                                        "the IP address can be specified)")
+                                                    : tr("Dst address is incorrect!"));
+    return;
+  }
+  if (!rule) {
+    candidate.host_name_src = sourceName ? candidate.ip_src : QStringLiteral("-");
+    candidate.host_name_dest = destinationName ? candidate.ip_dest : QStringLiteral("-");
+  }
+  if (!sourceName && !destinationName) {
+    acceptRule(candidate, {candidate.ip_src}, {candidate.ip_dest});
+    return;
   }
 
-  if (ip_dest != "-") {
-    result = inet_pton(AF_INET, ip_dest.toUtf8().data(), &(sa.sin_addr));
-
-    if (!result) {
-      if (rule == NULL) {
-        QUrl url = QUrl::fromUserInput(ip_dest);
-
-        if (url == QUrl()) {
-          msg.setText("Dst address is incorrect!");
-          msg.exec();
-          return;
-        } else {
-          dest_adrs = AdressResolver::resolve(ip_dest);
-
-          if (dest_adrs.count()) {
-            destIsName = true;
-          } else {
-            msg.setText("Dst address: no such address!");
-            msg.exec();
-            return;
-          }
-        }
-      } else {
-        msg.setText("Dst IP specified is incorrect! (when changing, only the "
-                    "IP address can be specified)");
-        msg.exec();
-        return;
-      }
-    }
-  }
-
-  if (rule != NULL) {
-    rule->action = action;
-    rule->in_out = in_out;
-    rule->ip_dest = ip_dest;
-    rule->ip_src = ip_src;
-    rule->port_dest = port_dest;
-    rule->port_src = port_src;
-    rule->proto = proto;
-  } else {
-    if (srcIsName && destIsName) {
-      foreach (const QHostAddress &src_address, src_adrs) {
-        foreach (const QHostAddress &dest_address, dest_adrs) {
-          rule = new Rule{};
-
-          rule->action = action;
-          rule->in_out = in_out;
-          rule->ip_dest = dest_address.toString();
-          rule->ip_src = src_address.toString();
-          rule->port_dest = port_dest;
-          rule->port_src = port_src;
-          rule->proto = proto;
-          rule->host_name_src = ip_src;
-          rule->host_name_dest = ip_dest;
-
-          rList->append(rule);
-        }
-      }
+  setLookupPending(true);
+  auto resolved = std::make_shared<LookupResult>();
+  // The DNS thread owns its input, so closing the editor does not wait for DNS.
+  auto *lookup = QThread::create([resolved, candidate, sourceName, destinationName] {
+    resolved->sources = resolveEndpoint(candidate.ip_src, sourceName);
+    if (resolved->sources && !resolved->sources->isEmpty())
+      resolved->destinations = resolveEndpoint(candidate.ip_dest, destinationName);
+  });
+  connect(lookup, &QThread::finished, this, [this, resolved, candidate, lookup] {
+    lookup->wait();
+    setLookupPending(false);
+    if (!resolved->sources || resolved->sources->isEmpty()) {
+      QMessageBox::information(this, tr("Rules"), resolved->sources ? tr("Source address: no such address!")
+          : tr("Source address could not be resolved. Try again."));
+    } else if (!resolved->destinations || resolved->destinations->isEmpty()) {
+      QMessageBox::information(this, tr("Rules"), resolved->destinations ? tr("Dst address: no such address!")
+          : tr("Destination address could not be resolved. Try again."));
     } else {
-      if (srcIsName) {
-        foreach (const QHostAddress &src_address, src_adrs) {
-          rule = new Rule{};
-
-          rule->action = action;
-          rule->in_out = in_out;
-          rule->ip_dest = ip_dest;
-          rule->ip_src = src_address.toString();
-          rule->port_dest = port_dest;
-          rule->port_src = port_src;
-          rule->proto = proto;
-          rule->host_name_src = ip_src;
-          rule->host_name_dest = "-";
-
-          rList->append(rule);
-        }
-      } else {
-        if (destIsName) {
-          foreach (const QHostAddress &dest_address, dest_adrs) {
-            rule = new Rule{};
-
-            rule->action = action;
-            rule->in_out = in_out;
-            rule->ip_dest = dest_address.toString();
-            rule->ip_src = ip_src;
-            rule->port_dest = port_dest;
-            rule->port_src = port_src;
-            rule->proto = proto;
-            rule->host_name_dest = ip_dest;
-            rule->host_name_src = "-";
-
-            rList->append(rule);
-          }
-        } else {
-          rule = new Rule{};
-
-          rule->action = action;
-          rule->in_out = in_out;
-          rule->ip_dest = ip_dest;
-          rule->ip_src = ip_src;
-          rule->port_dest = port_dest;
-          rule->port_src = port_src;
-          rule->proto = proto;
-          rule->host_name_src = "-";
-          rule->host_name_dest = "-";
-
-          rList->append(rule);
-        }
-      }
+      acceptRule(candidate, *resolved->sources, *resolved->destinations);
     }
-  }
-
-  this->setResult(1);
-  this->accept();
-  okay_flag = true;
-  this->close();
+  }, Qt::QueuedConnection);
+  connect(lookup, &QThread::finished, lookup, &QObject::deleteLater);
+  lookup->start();
 }
 
 void AddRuleForm::on_pushButtonCancel_clicked() {
-  this->setResult(0);
-  this->reject();
   okay_flag = false;
-  this->close();
+  reject();
 }
 
 void AddRuleForm::on_checkBoxSrcAdrAny_clicked() {

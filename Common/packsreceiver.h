@@ -10,6 +10,7 @@
 #include <QDebug>
 #include <QList>
 #include <QObject>
+#include <QStringList>
 #include <QThread>
 
 #include "../config.h"
@@ -41,6 +42,7 @@
 #include <condition_variable>
 #include <iostream>
 #include <mutex>
+#include <optional>
 #include <map>
 #include <set>
 #include <chrono>
@@ -78,11 +80,8 @@
 
 using namespace std;
 
-struct TrainingParameters {
+struct TrainingParameters : SomTrainingParameters {
   double tcpFeedback = 2.;
-  int somIterations = 150;
-  int somRadius = 4;
-  double somRate = .1;
 };
 
 std::unique_ptr<SampleSom> makeFlowSample(const AnomalyNodeFlow &flow);
@@ -120,16 +119,22 @@ public:
   void setFlowPacksMaxCount(int max);
   void setCurFlowAnomaly(double anomaly);
 
-  TrainingParameters trainingParameters() const { return training; }
+  TrainingParameters trainingParameters() const;
   void applySettings(int depth, int window, const TrainingParameters &parameters);
-  void correctFlowSample(SampleSom &sample);
-  int sampleReferenceWindow() const { return referenceWindow; }
+  void reloadFlowModel();
+  quint64 currentFlowModelVersion();
+  int sampleReferenceWindow() const;
   QString captureError();
-  QString flowModelError() const { return trainingError; }
-  bool retrainPredictor(const QByteArray &sequence, int predictor);
+  QString flowModelError() const;
+  bool retrainPredictor(const QByteArray &sequence, int predictor, const QByteArray &context = {});
+  QString tcpModelError() const { return tcpModelErrors.join(", "); }
   SelfOrganizedMap *getSOM() { return som.get(); }
+  std::shared_ptr<const SelfOrganizedMap> flowModel() const;
   static constexpr size_t anomalyQueueLimit = 1024;
+  static constexpr int minimumFlowWindow = 20;
+  static constexpr int minimumTcpThreshold = 6;
   quint64 droppedAnomalyCount();
+  quint64 droppedCaptureCount() const { return droppedCapture.load(); }
 
 signals:
   void captureFailed(const QString &message);
@@ -144,21 +149,24 @@ private:
     QByteArray states;
     QByteArray learningString;
     Clock::time_point lastSeen{};
-    __be32 initialSequence = 0;
-    bool sawSyn = false;
-    bool originIsFirst = false;
+    bool recordCurrentSession = false;
+    bool established = false;
+    std::array<std::optional<__u32>, 2> openings;
+    std::array<std::optional<__u32>, 2> finEnd;
+    std::array<bool, 2> finAcknowledged{};
+    std::array<std::optional<__u32>, 2> peerAcknowledgements;
     struct SynAck {
       __be32 sequence;
       __be32 acknowledgement;
       bool seen;
     };
     std::array<SynAck, 2> synAcks{};
-    unsigned finMask = 0;
   };
   struct CapturedPacket {
-    std::vector<char> bytes;
-    AdsCaptureInfo info;
-    __u64 sequence;
+    std::array<char, ADS_CAPTURE_BYTES> bytes;
+    int length = 0;
+    AdsCaptureInfo info{};
+    __u64 sequence = 0;
   };
 
   class OutputThread : public StdThread {
@@ -187,17 +195,23 @@ private:
       bool mixed = false;
       void observe(const FlowRuleTarget &packet);
     };
-    std::array<Attribution, 4> attribution{};
+    Attribution attribution{};
+    Clock::time_point firstFlowPacket{};
+    Clock::time_point lastFlowPacket{};
     Clock::time_point nextExpiry{};
+    __u64 lastCaptureSequence = 0;
+    __u64 lastProducerLosses = 0;
     quint64 flowGeneration = 0;
 
     void processTcp(const iphdr &ip, const tcphdr &tcp, const ConnectionKey &key,
-                    unsigned direction, Clock::time_point now, bool observeFlow, std::ostringstream &trace);
+                    unsigned direction, Clock::time_point now, bool observeFlow,
+                    __u64 capturedSequence, unsigned payloadBytes, std::ostringstream &trace);
 
     void processing_packet(const char *data, int len, AdsCaptureInfo info = {},
                            Clock::time_point now = Clock::now(), __u64 capturedSequence = 0);
     void finishFlowWindow();
     void resetFlowWindow();
+    void expireConnections(Clock::time_point now, bool observeFlow);
   };
 
   class KernelDataReaderThread : public StdThread {
@@ -210,11 +224,15 @@ private:
   };
 
   std::array<PstPredictor, 6> predictors;
-  std::unique_ptr<SelfOrganizedMap> som;
+  std::array<QString, 6> feedbackEpochs;
+  QStringList tcpModelErrors;
+  std::shared_ptr<SelfOrganizedMap> som;
 
   // Owns connection state and serializes training with packet processing.
-  std::mutex processingMutex;
+  mutable std::mutex processingMutex;
   bool isLearnTcp = false;
+  __u64 tcpAfterSequence = 0;
+  size_t tcpLearningBytes = 0;
   bool isLearnFlow = false;
   quint64 flowGeneration = 1;
   __u64 flowAfterSequence = 0;
@@ -223,10 +241,12 @@ private:
   int states_count = 4;
   int tcp_anomaly_limit = 40;
   int tcp_drop_ports = TCP_DROP_ALL_PORTS;
-  bool tcp_generate_rules = true;
+  bool tcp_generate_rules = false;
   TrainingParameters training;
   QString trainingError;
   int referenceWindow = 0;
+  int flowDimension = 8;
+  quint64 flowModelVersion = 0;
   QString captureFailure;
   void reportCaptureFailure(const QString &message);
   void archive(Connection &connection);
@@ -236,13 +256,11 @@ private:
   int flow_anomaly_limit = 30;
   bool flow_generate_rules = false;
   double flow_cur_anomaly = 0.;
-  static constexpr int flow_som_dimension = 8;
   QList<SampleSom *> flow_learning_samples;
   std::map<ConnectionKey, Connection> connections_tcp;
   QList<QByteArray> completedSequences;
 
   int bufferLength = 0;
-  long mmapBufSize = 0;
   int delay = 0;
   std::unique_ptr<Logger> ownedLogger;
   Logger *logger = nullptr;
@@ -253,9 +271,11 @@ private:
   std::mutex outputMutex;
   std::condition_variable outputReady;
   std::condition_variable stopRequested;
-  std::queue<CapturedPacket> outputQueue;
+  std::vector<CapturedPacket> outputQueue;
   const PacketRingReader *captureRing = nullptr; // guarded by outputMutex
-  size_t queuedBytes = 0;
+  size_t outputHead = 0;
+  size_t queuedPackets = 0;
+  std::atomic<quint64> droppedCapture{0};
 
   std::mutex anomalyMutex;
   std::queue<AnomalyNodeTCP> anomalyQueueTcp;
@@ -265,7 +285,14 @@ private:
   const char *protocol_from_number(int n);
   void loadSettings();
   void initPredictors();
-  void initSOM();
+  struct FlowModel {
+    std::unique_ptr<SelfOrganizedMap> map;
+    QString error;
+    int referenceWindow;
+    int dimension;
+  };
+  static FlowModel buildFlowModel(int window, const TrainingParameters &parameters);
+  void installFlowModel(FlowModel model);
 };
 
 #endif // PACKSRECEIVER_H

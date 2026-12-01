@@ -1,7 +1,9 @@
 #include <QApplication>
 #include <QMainWindow>
+#include <QPushButton>
 #include <QTableWidget>
 #include <QThread>
+#include <QScrollArea>
 
 #ifdef KOHMAR_ADS_STARTUP
 #include "Common/ads_paths.h"
@@ -15,6 +17,7 @@
 #include <QAction>
 #include <QCheckBox>
 #include <QDialogButtonBox>
+#include <QElapsedTimer>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QRadioButton>
@@ -84,6 +87,14 @@ bool exerciseAdsWindow(QMainWindow &window, QTableWidget &som) {
         });
     if (!saved || !readFile(settingsFile).contains("tcp_anomaly_depth=5\n"))
         return false;
+    QElapsedTimer applying;
+    applying.start();
+    while (!settings->isEnabled() && applying.elapsed() < 2000) {
+        QApplication::processEvents();
+        QThread::msleep(1);
+    }
+    if (!settings->isEnabled())
+        return false;
 
     if (!visitModal<LearningTcpDialog>([&] { tcp->trigger(); }, [](LearningTcpDialog &dialog) {
             auto *close = dialog.findChild<QPushButton *>("pushButton_3");
@@ -133,8 +144,15 @@ extern "C" int __wrap__ZN12QApplication4execEv() {
         if (!table || table->rowCount() != 15 || table->columnCount() != 15)
             continue;
 #ifdef KOHMAR_ADS_STARTUP
-        if (window->windowFlags().testFlag(Qt::WindowMaximizeButtonHint)
-            || !exerciseAdsWindow(*window, *table))
+        window->resize(580, 420);
+        QApplication::processEvents();
+        auto *scroll = qobject_cast<QScrollArea *>(window->centralWidget());
+        if (!scroll || !scroll->widget() || scroll->viewport()->width() >= scroll->widget()->width() ||
+            !exerciseAdsWindow(*window, *table))
+            continue;
+#else
+        auto *train = window->findChild<QPushButton *>("pushButton");
+        if (!train || !train->isEnabled())
             continue;
 #endif
         std::puts("visible main window with 15x15 SOM grid");

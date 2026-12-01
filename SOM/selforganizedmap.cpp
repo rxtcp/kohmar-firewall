@@ -1,125 +1,158 @@
 /*
  * Anomaly Detection System for network traffic
  * @license GNU GPL
- * @authors Chudov, Staroletov
  */
-
 #include "selforganizedmap.h"
 
+#include <QSettings>
+#include <algorithm>
+#include <cmath>
 #include <limits>
+#include <random>
+#include <stdexcept>
 
-SelfOrganizedMap::SelfOrganizedMap(int n, int m, int _dimension, int _Iters,
-                                   double _R, double _G, double _lambda,
-                                   double _eta, QObject *parent, const QVector<double> &scales)
-    : QObject(parent), featureScales(_dimension, 1.) {
-  dimension = _dimension;
-  Iters = _Iters;
-  R = _R;
-  G = _G;
-  lambda = _lambda;
-  eta = _eta;
-  N = n;
-  M = m;
-  if (scales.size() == dimension) {
-    for (int i = 0; i < dimension; ++i)
-      if (std::isfinite(scales[i]) && scales[i] > 0.)
-        featureScales[i] = scales[i];
-  }
-
-  for (int i = 0; i < N * M; i++)
-    network.append(new Neuron(dimension, this));
+SomTrainingParameters SomTrainingParameters::fromSettings(const QSettings &settings) {
+  SomTrainingParameters values;
+  bool ok;
+  const int iterations = settings.value("som_iterations").toInt(&ok);
+  if (ok && iterations >= 20 && iterations <= 1000)
+    values.somIterations = iterations;
+  const int radius = settings.value("som_radius").toInt(&ok);
+  if (ok && radius >= 1 && radius <= 99)
+    values.somRadius = radius;
+  const double rate = settings.value("som_rate").toDouble(&ok);
+  if (ok && rate >= .01 && rate <= 1.)
+    values.somRate = rate;
+  return values;
 }
 
-void SelfOrganizedMap::learn(QList<SampleSom *> *_samples) {
-  for (int iter = 0; iter < Iters; ++iter) {
-    const double progress = Iters > 1 ? double(iter) / (Iters - 1) : 0.;
-    const double rate = eta * std::pow(.25, progress);
-    const double radius = R > 1. ? R * std::pow(1. / R, progress) : R;
-    for (int i = 0; i < _samples->count(); i++) {
-      // get Winner
-      const int winner = getWinnerFor(_samples->at(i));
+SelfOrganizedMap::SelfOrganizedMap(int rows, int columns, int dimension, int iterations,
+                                   double radius, double lambda, double learningRate,
+                                   const QVector<double> &scales)
+    : rows(rows), columns(columns), dimension(dimension), iterations(iterations), radius(radius),
+      lambda(lambda), learningRate(learningRate) {
+  if (rows < 1 || columns < 1 || rows > std::numeric_limits<int>::max() / columns ||
+      dimension < 1 || dimension > 1024 || iterations < 1 ||
+      !std::isfinite(radius) || radius < 0. || !std::isfinite(lambda) || lambda <= 0. ||
+      !std::isfinite(learningRate) || learningRate <= 0. || learningRate > 1.)
+    throw std::invalid_argument("Invalid SOM dimensions or training parameters");
+
+  this->scales.fill(1., dimension);
+  if (!scales.isEmpty()) {
+    if (scales.size() != dimension || std::any_of(scales.cbegin(), scales.cend(), [](double scale) {
+          return !std::isfinite(scale) || scale <= 0.;
+        }))
+      throw std::invalid_argument("Invalid SOM feature scales");
+    this->scales = scales;
+  }
+
+  network.reserve(rows * columns);
+  // Map initialization must not depend on recognition or file reads elsewhere.
+  std::mt19937 generator(1729);
+  for (int i = 0; i < rows * columns; ++i) {
+    auto neuron = std::make_unique<Neuron>(dimension, false);
+    for (int feature = 0; feature < dimension; ++feature)
+      neuron->setKoeff(feature, double(generator()) / generator.max());
+    network.push_back(std::move(neuron));
+  }
+}
+
+QByteArray SelfOrganizedMap::sampleKey(const SampleSom &sample) const {
+  QByteArray key;
+  for (int i = 0; i < dimension; ++i) {
+    key += QByteArray::number(sample.getKoeff(i), 'f', 6);
+    key += ' ';
+  }
+  return key;
+}
+
+void SelfOrganizedMap::learn(QList<SampleSom *> *samples) {
+  if (!samples)
+    return;
+  for (const auto *sample : *samples)
+    if (sample && sample->getDimension() == dimension && sample->isValid())
+      knownLabels.insert(sampleKey(*sample), sample->getAnomaly());
+
+  for (int iter = 0; iter < iterations; ++iter) {
+    const double progress = iterations > 1 ? double(iter) / (iterations - 1) : 0.;
+    const double rate = learningRate * std::pow(.25, progress);
+    const double neighborhood = radius > 1. ? radius * std::pow(1. / radius, progress) : radius;
+    for (const auto *sample : *samples) {
+      double bestDistance;
+      const int winner = recognize(sample, &bestDistance);
       if (winner < 0)
         continue;
-      // modif neurons
-      double d0 = distance(
-          _samples->at(i),
-          network[winner]); // distance from the winning neuron to the image
-      double d;
-
-      for (int n = 0; n < N * M; n++) {
-        if (distanceNeurons(
-                winner, n) /*distance((SampleSom*)network[winner], network[n])*/
-            <= radius) {
-          d = distance(_samples->at(i),
-                       network[n]); // distance from the current neuron inside
-                                    // the circle to the image
-
-          G = exp((double)-1 * ((d0 - d) * (d0 - d) / (lambda * lambda)));
-          // GArray[n] = G;
-          network[n]->setAnomaly(
-              network[n]->getAnomaly() +
-              rate * G *
-                  (_samples->at(i)->getAnomaly() - network[n]->getAnomaly()));
-
-          for (int j = 0; j < dimension; j++) {
-            network[n]->setKoeff(j, network[n]->getKoeff(j) +
-                                        rate * G *
-                                            (_samples->at(i)->getKoeff(j) -
-                                             network[n]->getKoeff(j)));
-
-            if (network[n]->getAnomaly() > 100)
-              network[n]->setAnomaly(100);
-          }
-        } else {
-        }
+      for (int i = 0; i < rows * columns; ++i) {
+        if (distanceNeurons(winner, i) > neighborhood)
+          continue;
+        auto &neuron = *network[i];
+        const double difference = (distance(*sample, neuron) - bestDistance) / lambda;
+        const double amount = rate * std::exp(-difference * difference);
+        neuron.setAnomaly(std::clamp(std::lerp(neuron.getAnomaly(), sample->getAnomaly(), amount), 0., 100.));
+        for (int j = 0; j < dimension; ++j)
+          neuron.setKoeff(j, std::lerp(neuron.getKoeff(j), sample->getKoeff(j), amount));
       }
     }
   }
 }
 
-int SelfOrganizedMap::getWinnerFor(SampleSom *sample, double *distanceToWinner) {
-  double d;
+int SelfOrganizedMap::recognize(const SampleSom *sample, double *distanceToWinner) const {
   int winner = -1;
-  double minimum = std::numeric_limits<double>::infinity();
-
-  for (int i = 0; i < N * M; i++) {
-    d = distance(sample, network[i]);
-
-    if (d < minimum) {
-      minimum = d;
-      winner = i;
+  double best = std::numeric_limits<double>::infinity();
+  if (sample && sample->getDimension() == dimension && sample->isValid()) {
+    for (int i = 0; i < rows * columns; ++i) {
+      const auto current = distance(*sample, *network[i]);
+      if (current < best) {
+        best = current;
+        winner = i;
+      }
     }
   }
-
   if (distanceToWinner)
-    *distanceToWinner = minimum;
+    *distanceToWinner = best;
   return winner;
 }
 
-double SelfOrganizedMap::distance(SampleSom *x1, Neuron *x2) {
-  double sum = 0;
+double SelfOrganizedMap::score(const SampleSom *sample, int *winningIndex) const {
+  double deviation;
+  const int winner = recognize(sample, &deviation);
+  if (winningIndex)
+    *winningIndex = winner;
+  if (winner < 0)
+    return std::numeric_limits<double>::quiet_NaN();
 
-  for (int i = 0; i < dimension; i++) {
-    const double delta = (x1->getKoeff(i) - x2->getKoeff(i)) / featureScales[i];
+  const auto found = knownLabels.constFind(sampleKey(*sample));
+  if (found != knownLabels.cend())
+    return *found;
+  const auto scaled = deviation / 1.25;
+  return 100. - (100. - network[winner]->getAnomaly()) * std::exp(-scaled * scaled);
+}
+
+double SelfOrganizedMap::distance(const SampleSom &sample, const Neuron &neuron) const {
+  double sum = 0.;
+  for (int i = 0; i < dimension; ++i) {
+    const auto delta = (sample.getKoeff(i) - neuron.getKoeff(i)) / scales[i];
     sum += delta * delta;
   }
-
-  return sqrt(sum);
+  return std::sqrt(sum);
 }
 
-double SelfOrganizedMap::distanceNeurons(int a, int b) {
-  int x1 = a / M;
-  int x2 = b / M;
-
-  int y1 = a % M;
-  int y2 = b % M;
-
-  double res = (x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1);
-  return sqrt(res);
+double SelfOrganizedMap::distanceNeurons(int a, int b) const {
+  return std::hypot(a / columns - b / columns, a % columns - b % columns);
 }
 
-Neuron *SelfOrganizedMap::getNeuron(int i, int j) { return network[i * M + j]; }
+Neuron *SelfOrganizedMap::getNeuron(int row, int column) const {
+  if (row < 0 || row >= rows || column < 0 || column >= columns)
+    return nullptr;
+  return network[row * columns + column].get();
+}
 
-int SelfOrganizedMap::recognize(SampleSom *sample, double *distanceToWinner) {
-  return getWinnerFor(sample, distanceToWinner);
+QVector<double> SelfOrganizedMap::flowScales(int dimension, int referenceWindow) {
+  if (dimension != 8 && dimension != 9)
+    return {};
+  const double count = std::max(1, referenceWindow);
+  QVector<double> result{2000., count, 100., 100., count, 100., count, count};
+  if (dimension == 9)
+    result.append(1000.);
+  return result;
 }

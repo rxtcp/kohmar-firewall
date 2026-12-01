@@ -4,95 +4,63 @@
  * @authors Chudov, Staroletov
  */
 
-#ifndef ADS_QT
-#define ADS_QT
-#endif
-
 #include "../Common/ads_paths.h"
+#include "../Common/dbmanager.h"
 #include "../Common/netlinkmanager.h"
 #include "../Common/packsreceiver.h"
-#include "../PST/pst_predictor.h"
 #include "mainwindow.h"
 #include <QApplication>
-#include <QDebug>
-#include <QMessageBox>
-#include <pthread.h>
+#include <QDir>
+#include <QFileInfo>
+#include <QIcon>
+#include <QStandardPaths>
+#include <cstdlib>
+#include <cstring>
 
-bool checkModLoaded();
-
-
-int main(int argc, char *argv[]) {
-  // pthread_t thread1;
-  // int  iret1;
-  // Rule * r = new Rule;
-
-  QApplication a(argc, argv);
+namespace {
+int loadPolicy(int argc, char **argv) {
+  QCoreApplication app(argc, argv);
   QCoreApplication::setApplicationName("ADS");
+  if (argc > 3) {
+    qCritical("Usage: ADS --load-policy [database]");
+    return EXIT_FAILURE;
+  }
+  auto path = argc == 3 ? QString::fromLocal8Bit(argv[2]) : AdsPaths::database();
+  if (argc == 2 && !QFileInfo::exists(path))
+    path = QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
+               .filePath("db_firewall.sqlite");
+
+  QList<Rule> rules;
+  if (!DbManager::loadBootPolicy(path, rules))
+    return EXIT_FAILURE;
+  NetLinkManager kernel;
+  if (kernel.replaceSavedRules(rules) != NetLinkManager::PolicyResult::Applied) {
+    qCritical("The kernel did not confirm the saved firewall policy.");
+    return EXIT_FAILURE;
+  }
+  return EXIT_SUCCESS;
+}
+}
+
+int main(int argc, char **argv) {
+  if (argc > 1 && std::strcmp(argv[1], "--load-policy") == 0)
+    return loadPolicy(argc, argv);
+
+  QApplication app(argc, argv);
+  QCoreApplication::setApplicationName("ADS");
+  if (argc == 3 && std::strcmp(argv[1], "--database") == 0)
+    AdsPaths::setDatabase(QFileInfo(QString::fromLocal8Bit(argv[2])).absoluteFilePath());
   QString dataError;
   if (!AdsPaths::initialize(dataError)) {
     qCritical().noquote() << dataError;
     return EXIT_FAILURE;
   }
+  app.setWindowIcon(QIcon(AdsPaths::file("icon.png")));
 
-  /*
-      if(checkModLoaded())
-      {
-          qDebug() << "Module is already loaded!";
-      }
-      else
-      {
-
-          qDebug() << "Module is not loaded! Loading...";//printf ("module is
-  not loaded! Loading...\n"); QMessageBox msgBox; msgBox.setText("Module is not
-  loaded! Loading..."); msgBox.show();
-
-          //system("insmod ../Common/netfilter.ko");
-
-          if(checkModLoaded())
-              qDebug() << "Module loaded!";//printf ("module loaded!\n");
-          else {
-              qDebug() << "Error! Module not loaded!";
-              msgBox.close();
-              msgBox.setText("Ошибка! Сетевой экран не запущен!");
-              msgBox.exec();
-              return 0;
-          }
-          msgBox.close();
-          //qDebug() << "Module is not loaded!";
-
-          return 0;
-      }
-  */
-
-  qDebug() << "starting pack rcv";
-  PacksReceiver packs_receiver;
-  packs_receiver.start();
-
-  qDebug() << "starting netlink man";
-
-  NetLinkManager nl_mngr;
-
-  qDebug() << "start ui";
-
-  MainWindow w(nullptr, &nl_mngr, &packs_receiver);
-  w.setWindowFlags(((w.windowFlags() | Qt::CustomizeWindowHint) &
-                     ~Qt::WindowMaximizeButtonHint));
-  // w->setFixedSize(w->size());
-  w.show();
-
-  return a.exec();
-}
-
-bool checkModLoaded() {
-  FILE *fd = popen("lsmod | grep ads_netfilter", "r");
-
-  char buf[16];
-
-  if (fread(buf, 1, sizeof(buf), fd) >
-      0) // if there is some result the module must be loaded
-    return true;
-  else
-    return false;
-
-  return false;
+  PacksReceiver receiver;
+  receiver.start();
+  NetLinkManager kernel;
+  MainWindow window(nullptr, &kernel, &receiver);
+  window.show();
+  return app.exec();
 }

@@ -1,8 +1,8 @@
 #ifndef STDTHREAD_H
 #define STDTHREAD_H
 
-#include "Thread.h"
 #include <QObject>
+#include <atomic>
 #include <thread>
 
 /*
@@ -14,26 +14,17 @@ public:
   StdThread();
   virtual ~StdThread();
 
-  inline void start() {
-    is_stopped = false;
-    threadik.reset(new std::thread(StdThread::exec, this));
-  }
-
-  inline void wait() {
-    if (threadik != nullptr) {
-      threadik->join();
-      threadik = nullptr;
-    }
-  }
-  inline void terminate() { is_stopped = true; }
+  // Start and join are called by the owner. Stop is cooperative.
+  void start();
+  void wait();
+  void terminate() { is_stopped = true; }
 
 protected:
   virtual void run() = 0;
-  bool is_stopped;
+  std::atomic<bool> is_stopped{true};
 
 private:
-  std::unique_ptr<std::thread> threadik = nullptr;
-  static void exec(StdThread *stdThread) { stdThread->run(); }
+  std::thread worker;
 };
 
 #endif // STDTHREAD_H

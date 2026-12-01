@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <string>
+#include <string_view>
 #include <memory>
 #include <vector>
 
@@ -29,17 +30,20 @@ public:
   PstNode();
   PstNode(int abSize);
   PstNode(std::string idStr, const double *_nextSymProbability, int alphabetSize);
-  PstNode *get(const std::string &str);
+  PstNode *get(std::string_view str);
   PstNode *get(char symbol);
   PstNode *get(Context *context);
-  std::string getString();
+  const std::string &getString() const;
   void insert(char symbol, const double *_nextSymProbability);
-  QString printMe();
-  void printRecursively(int parent, double prob);
+  QString printMe() const;
   void predict(double *pArr);
   int getAlphabetSize();
   int subTreeHeight();
-  void retrainProbs(double weight, int index, double floor);
+  double probability(unsigned symbol) const { return nextSymProbability[symbol]; }
+  void retrainProbs(double weight, const std::vector<size_t> &observations, double floor);
+
+private:
+  void printRecursively(QString &dot, int &nextId, int parent, double probability) const;
 };
 
 #endif // PSTNODE_H

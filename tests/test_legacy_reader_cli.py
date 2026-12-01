@@ -1,8 +1,10 @@
 import pathlib
-import signal
+import os
+import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 BINARY = pathlib.Path(sys.argv.pop(1)).resolve()
@@ -10,9 +12,10 @@ CONFIG = "sniffer_memory_map_size=8192\nmax_buffer_memory=8192\nbuffer_delay=5\n
 
 
 class LegacyReaderCliTest(unittest.TestCase):
-    def invoke(self, argument, directory):
+    def invoke(self, argument, directory, **environment):
         return subprocess.run([BINARY, "--legacy-run", argument], cwd=directory,
-                              capture_output=True, text=True, timeout=5)
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              env=os.environ | environment, timeout=5)
 
     def test_missing_config_exits_before_opening_the_device(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -27,30 +30,46 @@ class LegacyReaderCliTest(unittest.TestCase):
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, text=True) as process:
                 try:
-                    self.assertEqual(process.wait(timeout=5), 255)
+                    self.assertEqual(process.wait(timeout=5), 1)
                 finally:
                     if process.poll() is None:
                         process.kill()
                 _, stderr = process.communicate()
                 self.assertIn("open:", stderr)
 
-    def test_daemon_modes_report_missing_worker_or_send_requested_signal(self):
+    def test_daemon_keeps_draining_the_ring_after_detaching_from_stdin(self):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory)
-            (path / "readerd.conf").write_text(CONFIG)
-            for action, expected_signal, failure in [
-                ("stop", signal.SIGTERM, "Stop exception"),
-                ("reconfig", signal.SIGUSR1, "send signal exception"),
-            ]:
-                with self.subTest(action=action):
-                    (path / "worker.pid").write_text("")
-                    missing = self.invoke(action, directory)
-                    self.assertEqual(missing.returncode, 1, missing.stderr)
-                    self.assertIn(failure, missing.stdout)
-                    (path / "worker.pid").write_text("926")
-                    running = self.invoke(action, directory)
-                    self.assertEqual(running.returncode, 0, running.stderr)
-                    self.assertIn(f"signal {int(expected_signal)} to 926", running.stdout)
+            (path / "readerd.conf").write_text(CONFIG + "logging=off\n")
+            ring = path / "legacy-ring.fixture"
+            frames = bytearray(8192)
+            struct.pack_into("=IIQQ", frames, 0, 0, 3, 0, 0)
+            ring.write_bytes(frames)
+            started = self.invoke("daemon", directory, KOHMAR_TEST_REAL_DAEMON="1")
+            self.assertEqual(started.returncode, 0, started.stderr)
+            try:
+                # Publish a small synthetic observation after the parent has reported readiness.
+                struct.pack_into("=IIQQ", frames, 0, 1, 3, 1, 0)
+                struct.pack_into("=ii", frames, 2048, 1, 20)
+                frames[2056] = 0x45
+                struct.pack_into("=Q", frames, 4096 - 32, 1)
+                with ring.open("r+b") as output:
+                    output.seek(2048)
+                    output.write(frames[2048:4096])
+                    output.seek(0)
+                    output.write(frames[:24])
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline:
+                    if struct.unpack_from("=i", ring.read_bytes(), 2048)[0] == 0:
+                        break
+                    time.sleep(0.01)
+                else:
+                    self.fail("Detached reader did not consume the observation")
+                reloaded = self.invoke("reconfig", directory)
+                self.assertEqual(reloaded.returncode, 0, reloaded.stdout + reloaded.stderr)
+            finally:
+                stopped = self.invoke("stop", directory)
+            self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
 
     def test_daemon_mode_stops_if_fork_fails(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -58,6 +77,15 @@ class LegacyReaderCliTest(unittest.TestCase):
             result = self.invoke("daemon", directory)
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn("Config reading...", result.stdout)
+
+    def test_control_commands_do_not_need_the_working_directory_config(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for action in ("stop", "reconfig"):
+                with self.subTest(action=action):
+                    result = self.invoke(action, directory)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("not running", result.stdout)
+                    self.assertNotIn("find config path", result.stderr)
 
 
 if __name__ == "__main__":

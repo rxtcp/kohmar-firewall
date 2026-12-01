@@ -8,13 +8,18 @@ namespace {
 constexpr int ruleRole = Qt::UserRole + 1;
 constexpr size_t pendingLimit = 128;
 
+struct ObservedRules {
+  bool loaded = false;
+  QList<Rule> rules;
+};
+
 bool samePolicy(const Rule &a, const Rule &b) {
   return a.in_out == b.in_out && a.ip_src == b.ip_src && a.ip_dest == b.ip_dest &&
          a.port_src == b.port_src && a.port_dest == b.port_dest && a.proto == b.proto &&
          a.action == b.action;
 }
 
-void addRow(QTableWidget &table, const Rule &rule) {
+void addRow(QTableWidget &table, const Rule &rule, bool pending) {
   const auto port = [](int value) {
     return value == -1 ? QStringLiteral("Any") : QString::number(value);
   };
@@ -23,8 +28,15 @@ void addRow(QTableWidget &table, const Rule &rule) {
                            port(rule.port_src), rule.ip_dest, port(rule.port_dest)};
   const int row = table.rowCount();
   table.insertRow(row);
-  for (int column = 0; column < values.size(); ++column)
-    table.setItem(row, column, new QTableWidgetItem(values.at(column)));
+  for (int column = 0; column < values.size(); ++column) {
+    auto *item = new QTableWidgetItem(values.at(column));
+    item->setFlags(item->flags() & ~Qt::ItemIsEditable);
+    if (pending)
+      item->setToolTip(QObject::tr("Waiting for confirmation from the kernel"));
+    if (column == 0)
+      item->setData(Qt::UserRole, rule.id_rule);
+    table.setItem(row, column, item);
+  }
 }
 }
 
@@ -36,11 +48,30 @@ AutomaticRules::~AutomaticRules() { stop(); }
 void AutomaticRules::enqueue(Rule rule, QTableWidgetItem &alert, QTableWidget &table) {
   if (!kernel)
     return;
-  if ((active && samePolicy(active->rule, rule)) ||
-      std::any_of(pending.cbegin(), pending.cend(), [&](const Request &r) { return samePolicy(r.rule, rule); }) ||
-      std::any_of(rules.cbegin(), rules.cend(), [&](const Rule *r) { return samePolicy(*r, rule); }))
+  const Rule *existing = active && samePolicy(active->rule, rule) ? &active->rule : nullptr;
+  if (!existing) {
+    const auto waiting = std::find_if(unconfirmed.cbegin(), unconfirmed.cend(),
+        [&](const Request &request) { return samePolicy(request.rule, rule); });
+    if (waiting != unconfirmed.cend())
+      existing = &waiting->rule;
+  }
+  if (!existing) {
+    const auto waiting = std::find_if(pending.cbegin(), pending.cend(),
+        [&](const Request &request) { return samePolicy(request.rule, rule); });
+    if (waiting != pending.cend())
+      existing = &waiting->rule;
+  }
+  if (!existing) {
+    const auto installed = std::find_if(rules.cbegin(), rules.cend(),
+        [&](const Rule *current) { return samePolicy(*current, rule); });
+    if (installed != rules.cend())
+      existing = *installed;
+  }
+  if (existing) {
+    alert.setData(ruleRole, QVariant::fromValue(*existing));
     return;
-  if (pending.size() >= pendingLimit || nextId == std::numeric_limits<int>::min()) {
+  }
+  if (pending.size() + unconfirmed.size() >= pendingLimit || nextId == std::numeric_limits<int>::min()) {
     emit error(tr("Automatic rule queue or ID limit reached."));
     return;
   }
@@ -51,15 +82,16 @@ void AutomaticRules::enqueue(Rule rule, QTableWidgetItem &alert, QTableWidget &t
 }
 
 void AutomaticRules::startNext() {
-  if (active || pending.empty())
+  if (active || pending.empty() || revoking || refreshTask.running())
     return;
   active.reset(new Request(std::move(pending.front())));
   pending.pop_front();
+  submitted = true;
   worker.reset(QThread::create([link = kernel, request = active.get()] {
-    request->confirmed = link->sendRuleToKernel(&request->rule);
+    request->result = link->addAutomaticRule(request->rule);
   }));
   connect(worker.get(), &QThread::finished, this, [this, id = active->rule.id_rule] {
-    if (active && active->rule.id_rule == id) {
+    if (!revoking && active && active->rule.id_rule == id) {
       finishActive();
       startNext();
     }
@@ -71,53 +103,152 @@ void AutomaticRules::finishActive() {
   worker->wait();
   worker.reset();
   auto finished = std::move(active);
-  if (!finished->confirmed) {
+  using Result = NetLinkManager::PolicyResult;
+  if (finished->result != Result::Applied)
     emit error(tr("The kernel did not confirm automatic rule %1.").arg(-qint64(finished->rule.id_rule)));
+  if (finished->result == Result::Rejected)
     return;
+  const bool pending = finished->result == Result::Pending;
+  if (finished->table) {
+    addRow(*finished->table, finished->rule, pending);
+    displayedRules.insert(finished->rule.id_rule, finished->table);
   }
-  rules.append(new Rule(finished->rule));
-  if (finished->table)
-    addRow(*finished->table, finished->rule);
-  emit changed();
+  if (pending) {
+    unconfirmed.append(*finished);
+  } else {
+    rules.append(new Rule(finished->rule));
+    emit changed();
+  }
 }
 
-bool AutomaticRules::revoke(const QTableWidgetItem &alert, QTableWidget &table) {
+void AutomaticRules::removeDisplay(int id) {
+  auto table = displayedRules.take(id);
+  if (table) {
+    for (int row = 0; row < table->rowCount(); ++row) {
+      if (table->item(row, 0)->data(Qt::UserRole).toInt() == id) {
+        table->removeRow(row);
+        break;
+      }
+    }
+  }
+}
+
+void AutomaticRules::refresh() {
+  if (!kernel || revoking || active || refreshTask.running())
+    return;
+  refreshTask.start(this, [link = kernel] {
+    QList<Rule *> observed;
+    ObservedRules result;
+    result.loaded = link->getDynamicRulesFromKernel(&observed);
+    for (const auto *entry : observed)
+      result.rules.append(*entry);
+    qDeleteAll(observed);
+    return result;
+  }, [this, version = rulesVersion](const std::optional<ObservedRules> &result) {
+    if (result && result->loaded && version == rulesVersion) {
+      const auto isPresent = [&](const Rule &candidate) {
+        return std::any_of(result->rules.cbegin(), result->rules.cend(), [&](const Rule &installed) {
+          return installed.id_rule == candidate.id_rule && samePolicy(installed, candidate);
+        });
+      };
+      for (const auto *current : rules)
+        if (!isPresent(*current))
+          removeDisplay(current->id_rule);
+      for (const auto &request : unconfirmed) {
+        removeDisplay(request.rule.id_rule);
+        if (request.table && isPresent(request.rule)) {
+          addRow(*request.table, request.rule, false);
+          displayedRules.insert(request.rule.id_rule, request.table);
+        }
+      }
+      unconfirmed.clear();
+      qDeleteAll(rules);
+      rules.clear();
+      for (const auto &rule : result->rules) {
+        rules.append(new Rule(rule));
+        if (rule.id_rule > std::numeric_limits<int>::min())
+          nextId = std::min(nextId, rule.id_rule - 1);
+      }
+      emit changed();
+    }
+    startNext();
+  });
+}
+
+void AutomaticRules::forgetRemovedRule(int id) {
+  ++rulesVersion;
+  removeDisplay(id);
+}
+
+bool AutomaticRules::revoke(const QTableWidgetItem &alert, QTableWidget &) {
+  QEventLoop loop;
+  std::optional<bool> result;
+  revokeAsync(alert, [&](bool removed) {
+    result = removed;
+    loop.quit();
+  });
+  if (!result)
+    loop.exec(QEventLoop::ExcludeUserInputEvents);
+  return result.value_or(false);
+}
+
+void AutomaticRules::revokeAsync(const QTableWidgetItem &alert, std::function<void(bool)> finished) {
   const auto associated = alert.data(ruleRole);
-  if (!associated.isValid())
-    return true;
+  if (!associated.isValid()) {
+    finished(true);
+    return;
+  }
+  if (revoking) {
+    finished(false);
+    return;
+  }
   const auto rule = associated.value<Rule>();
   const auto queued = std::find_if(pending.begin(), pending.end(), [&](const Request &r) {
     return r.rule.id_rule == rule.id_rule;
   });
   if (queued != pending.end()) {
     pending.erase(queued);
-    return true;
+    finished(true);
+    return;
   }
-  if (active && active->rule.id_rule == rule.id_rule)
-    finishActive();
-  const bool removed = kernel->deleteMatchingRuleFromKernel(rule);
-  startNext();
-  if (!removed)
-    return false;
-
-  for (int i = 0; i < rules.size(); ++i) {
-    if (rules.at(i)->id_rule == rule.id_rule && samePolicy(*rules.at(i), rule)) {
-      delete rules.takeAt(i);
-      emit changed();
-      break;
+  revoking = true;
+  ++rulesVersion;
+  revocationTask.start(this, [link = kernel, running = worker.get(), rule] {
+    if (running)
+      running->wait();
+    return link->deleteMatchingRuleFromKernel(rule);
+  }, [this, rule, finished = std::move(finished)](std::optional<bool> removed) {
+    if (active)
+      finishActive();
+    revoking = false;
+    if (removed.value_or(false)) {
+      for (int i = 0; i < rules.size(); ++i) {
+        if (rules.at(i)->id_rule == rule.id_rule && samePolicy(*rules.at(i), rule)) {
+          delete rules.takeAt(i);
+          emit changed();
+          break;
+        }
+      }
+      for (int i = unconfirmed.size() - 1; i >= 0; --i)
+        if (unconfirmed.at(i).rule.id_rule == rule.id_rule)
+          unconfirmed.removeAt(i);
+      removeDisplay(rule.id_rule);
+      emit revoked(rule.id_rule);
     }
-  }
-  for (int row = 0; row < table.rowCount(); ++row) {
-    if (table.item(row, 0)->text().toLongLong() == -qint64(rule.id_rule)) {
-      table.removeRow(row);
-      break;
-    }
-  }
-  return true;
+    finished(removed.value_or(false));
+    startNext();
+  });
 }
 
 void AutomaticRules::stop() {
+  refreshTask.wait();
+  revocationTask.wait();
   pending.clear();
   if (active)
     finishActive();
+}
+
+void AutomaticRules::clearKernelRules() {
+  if (submitted && kernel && !kernel->sendCommand(Command{CLEAR_AUTOMATIC_RULES_COMMAND}))
+    qWarning("Could not confirm removal of automatic rules.");
 }

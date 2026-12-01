@@ -42,7 +42,7 @@ Installation and running:
 7. run sudo ads_drvctl start in ./drvctl and check if no errors
 8. Run the built ADS with access to the capture device and the required network capability.
 9. ping the specified interface, debug output should scroll. Run youtube/etc to test. Anomaly graph should paint points.
-10. To apply confirmed rules, enable packet filtering with `drop_packets=on` in the module configuration.
+10. To apply saved rules, set `drop_packets=on` and point `policy_database` at the ADS database.
 11. it comes with very simple training sets. Record your training sets using a menu (especially for SOM). 
 
 
@@ -51,23 +51,27 @@ Installation and running:
 
 ### Installed ADS
 
-Build ADS with `cmake -S ADS -B build/ads` and `cmake --build build/ads`. Run `cmake --install build/ads --prefix /your/prefix` to install the executable and its default settings, samples and SQLite database. ADS seeds missing files in its per-user data directory, normally `$XDG_DATA_HOME/ADS` or `~/.local/share/ADS`. It can start from any working directory. Running from a directory containing `ads.settings` or `readerd.conf` keeps the editable working-directory setup, including the legacy database location `../Common/db_firewall.sqlite`.
+Build ADS with `cmake -S ADS -B build/ads` and `cmake --build build/ads`. Run `cmake --install build/ads --prefix /your/prefix` to install the executable and its default settings, samples and SQLite database. ADS seeds missing files in its per-user data directory, normally `$XDG_DATA_HOME/ADS` or `~/.local/share/ADS`. ADS can start from any working directory. When running with local overrides, a local `db_firewall.sqlite` takes precedence over `../Common/db_firewall.sqlite`. Use `ADS --database /path/to/db_firewall.sqlite` to select an explicit database.
 
 ### Detection and rule configuration
 
 ADS expresses TCP surprise on a 0–100 scale. A full window of states at the PST probability floor scores 100. During startup of a connection, only observed states contribute to the score. The supplied window has three states and its alert threshold is 40. An explicit reset, a completed two-sided close, a new opening sequence, or five minutes of inactivity starts a fresh session.
 
-Repeated SYN and SYN-ACK segments for the same handshake leave the PST sequence unchanged. Confirmed TCP false alarms are replayed from the predictor's `.feedback` file on startup. Replacing or extending a TCP training sample uses an atomic file update.
+Repeated SYN and SYN-ACK segments for the same handshake leave the PST sequence unchanged. Confirmed TCP false alarms are replayed from the predictor's `.feedback` file on startup. Training from scratch starts a new feedback epoch. The TCP model uses capture time for inactivity and starts a fresh sequence after a gap in observations.
 
-The supplied ADS flow model contains six synthetic profiles for a 20-packet window. Its eight features are mean IPv4 packet length, distinct sources, ICMP percentage, percentage of low-activity connections, observed opening TCP SYNs, UDP percentage, packets shorter than 80 bytes, and packets longer than 2000 bytes. The last feature uses the original IPv4 length even when capture stores only a 2000-byte prefix. The default low-activity cutoff is two packets per connection within the window. Starting or stopping a labeled recording starts a new flow window.
+The receiver keeps state for up to 100,000 concurrent TCP sessions. Recording has a separate 16 MiB budget for sequences and record overhead.
 
-An optional `#window N` line follows the dimension in `flow.samples`. ADS scales count features to that reference window when the configured window changes. Existing numeric-only files retain their original raw-count interpretation. ADS measures SOM distances in comparable units using 2000 bytes, the reference packet count and 100 percentage points. The flow score combines the winning neuron's label and the distance to it. A false-alarm correction appends a normal example and updates the winning neuron immediately.
+The supplied ADS flow model contains seven synthetic profiles. The features are mean IPv4 packet length, distinct sources, ICMP percentage, percentage of low-activity connections, observed opening TCP SYNs, UDP percentage, packets shorter than 80 bytes, packets longer than 2000 bytes, and observed packets per second. A window ends when it reaches its configured packet count or its two-second time limit. IPv4 protocols outside TCP, UDP, and ICMP still contribute to the window totals. A window can produce an automatic rule when its evidence identifies one address pair, direction, and protocol.
 
-The kernel option `target=local_both` captures incoming and outgoing local IPv4 traffic. Single-hook options are `pre_routing`, `local_in`, `forward`, `local_out`, and `post_routing`. Existing configurations using `targert` are accepted. At `pre_routing` and `local_out` ADS runs after IPv4 defragmentation. `drvctl start` loads `nf_defrag_ipv4` and verifies that the named interface exists before capture starts. Run the module and ADS from the same revision for the versioned capture ring and Generic Netlink protocol. The device nodes default to mode `0600`. Capture and rule management require `CAP_NET_ADMIN`. With `drop_packets=off`, the default, the module captures traffic and passes packets.
+The optional `#window N` metadata gives the reference count for scaling the TCP opening, small-packet, and large-packet counts. Distinct sources remain a cardinality. Eight-feature sample files remain supported. ADS uses the same SOM scoring and settings as the demonstrator. A false-alarm correction persists a normal example and rebuilds the model with the same procedure used at startup.
 
-User rules are evaluated in ascending SQLite ID order, followed by automatic rules. ADS checks the rule by ID after an inconclusive acknowledgement. A false alarm removes the automatic deny rule created by that alert. At startup ADS reconciles the module’s positive rule IDs with the saved database. DNS rules keep their selectors even when a refresh produces no eligible address pair. An offline lookup falls back to saved addresses. Editing an individual DNS row pins its numeric endpoints and removing a row excludes that pair from subsequent DNS refreshes.
+`drvctl start` loads the defragmentation dependency and resolves the configured interface to its kernel identity. `target=local_both` covers local input and output and records one observation per loopback traversal. The single-hook options are `pre_routing`, `local_in`, `forward`, `local_out`, and `post_routing`. The legacy spelling `targert` is accepted. `active_priority` and `active_output_priority` expose the effective priorities in `local_both`. The capture ring keeps the original IPv4 length alongside the stored prefix and observes traffic before verdicts change what is delivered. The driver reports filter counters in `/proc/ads_drv`. Capture uses one reader, and the receiver obtains its ring geometry from the device. Both device nodes default to mode `0600`. Capture and policy operations require `CAP_NET_ADMIN`.
 
-Each detection queue holds the latest 1024 results, with a discard counter in the status bar. Each alert table keeps 512 rows and releases the feedback data when a row is removed. Automatic rules use a background request queue.
+With `drop_packets=on`, `drvctl start` loads the saved policy through `ADS --load-policy` before activating the filter hooks. Set `policy_database` to the database used by ADS and use `policy_loader` when the ADS executable is outside `PATH`. `sniffer=off` keeps filtering active and creates no capture node. The default configuration keeps `drop_packets=off`.
+
+Saved rules are published as one ordered kernel snapshot. All addresses of a DNS selector share its priority. ADS refreshes DNS while running, retains cached addresses through temporary resolver errors, and exposes selectors with no addresses in the rules window. Editing one resolved row pins that address pair, and removing one excludes the pair from future updates. The rules window shows the filter state, rule coverage by earlier rules, and match counts for the active snapshot. Automatic rules expire and are cleared when their owning Netlink client closes. A false alarm saves feedback before attempting to withdraw its automatic rule.
+
+Each detection queue holds the latest 1024 results, separate from the capture-loss and filter counters. Each alert table keeps 512 rows. The SOM queue is cleared when a new map replaces the previous model. Manual rule writes, firewall status, DNS refreshes, settings rebuilds, and automatic rule requests use background work.
 
 ### Characterization tests
 

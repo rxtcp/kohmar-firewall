@@ -8,11 +8,54 @@
 #include <QSaveFile>
 #include <QLockFile>
 #include <QLocale>
+#include <charconv>
 #include <fstream>
 #include <cmath>
+#include <limits>
 #include <memory>
 
-SampleSom::SampleSom(int _dimension) : Neuron(_dimension) {}
+SampleSom::SampleSom(int dimension) : Neuron(dimension, false) {}
+
+bool SampleSom::isValid() const {
+  const int dimension = getDimension();
+  if (dimension < 1 || dimension > 1024 || !std::isfinite(getAnomaly()) ||
+      getAnomaly() < 0. || getAnomaly() > 100.)
+    return false;
+  for (int i = 0; i < dimension; ++i)
+    if (!std::isfinite(getKoeff(i)))
+      return false;
+  return true;
+}
+
+bool SampleSom::isValidFlow(int referenceWindow) const {
+  const int dimension = getDimension();
+  if ((dimension != 8 && dimension != 9) || !isValid())
+    return false;
+  for (int i = 0; i < dimension; ++i)
+    if (getKoeff(i) < 0.)
+      return false;
+
+  constexpr double rounding = .000001;
+  const auto count = referenceWindow > 0 ? referenceWindow : maximumWindow;
+  // Eight-feature recordings can include the length of a legacy aggregate.
+  return (dimension == 8 || getKoeff(0) <= 65535.) && getKoeff(1) <= maximumWindow &&
+         getKoeff(2) <= 100. && getKoeff(3) <= 100. && getKoeff(5) <= 100. &&
+         getKoeff(2) + getKoeff(5) <= 100. + rounding &&
+         getKoeff(4) <= count + rounding &&
+         getKoeff(6) + getKoeff(7) <= count + rounding &&
+         (dimension != 9 || getKoeff(8) <= 10000.);
+}
+
+namespace {
+bool readInteger(std::istream &file, int &value) {
+  std::string token;
+  if (!(file >> token))
+    return false;
+  const auto end = token.data() + token.size();
+  const auto result = std::from_chars(token.data(), end, value);
+  return result.ec == std::errc{} && result.ptr == end;
+}
+}
 
 QList<SampleSom *> SampleSom::loadFromFile(const QString &fileName, QString *error, int *referenceWindow) {
   QList<SampleSom *> samples;
@@ -31,17 +74,16 @@ QList<SampleSom *> SampleSom::loadFromFile(const QString &fileName, QString *err
   if (!file)
     return fail("Cannot open training sample");
   file.imbue(std::locale::classic());
-  int dimension = 0;
-  if (!(file >> dimension) || dimension < 1 || dimension > 1024)
+  int dimension = 0, window = 0;
+  if (!readInteger(file, dimension) || dimension < 1 || dimension > 1024)
     return fail("Invalid training dimension");
 
   file >> std::ws;
   if (file.peek() == '#') {
     std::string tag;
-    int window = 0;
-    if (!(file >> tag >> window) || tag != "#window" || window < 1 || window > 200)
+    if (!(file >> tag) || tag != "#window" || !readInteger(file, window) ||
+        window < 1 || window > maximumWindow)
       return fail("Invalid reference window");
-    if (referenceWindow) *referenceWindow = window;
   }
 
   while ((file >> std::ws) && !file.eof()) {
@@ -56,18 +98,35 @@ QList<SampleSom *> SampleSom::loadFromFile(const QString &fileName, QString *err
         return fail("Incomplete or invalid training vector");
       sample->setKoeff(i, value);
     }
+    if ((dimension == 8 || dimension == 9) && !sample->isValidFlow(window))
+      return fail("Invalid traffic features");
     samples.append(sample.release());
   }
   if (file.bad() || samples.isEmpty())
     return fail("Empty or unreadable training sample");
+  if (referenceWindow)
+    *referenceWindow = window;
   return samples;
 }
 
 bool SampleSom::save(const QString &path, const QList<SampleSom *> &samples, int referenceWindow,
                      bool append, bool normalLabel, QString &error) {
+  error.clear();
   if (samples.isEmpty()) {
     error = "Null training set!";
     return false;
+  }
+  if (referenceWindow < 0 || referenceWindow > maximumWindow || !samples.first()) {
+    error = "Invalid training file header";
+    return false;
+  }
+  const int dimension = samples.first()->getDimension();
+  for (const auto *sample : samples) {
+    if (!sample || sample->getDimension() != dimension || !sample->isValid() ||
+        ((dimension == 8 || dimension == 9) && !sample->isValidFlow(referenceWindow))) {
+      error = "Invalid training vector";
+      return false;
+    }
   }
   QLockFile lock(path + ".lock");
   if (!lock.tryLock(0)) {
@@ -79,7 +138,6 @@ bool SampleSom::save(const QString &path, const QList<SampleSom *> &samples, int
     error = file.errorString();
     return false;
   }
-  const int dimension = samples.first()->getDimension();
   QFile existing(path);
   bool writeHeader = true;
   if (append && existing.exists() && existing.size() > 0) {
@@ -103,8 +161,8 @@ bool SampleSom::save(const QString &path, const QList<SampleSom *> &samples, int
   }
   QTextStream out(&file);
   out.setLocale(QLocale::c());
-  out.setRealNumberNotation(QTextStream::FixedNotation);
-  out.setRealNumberPrecision(6);
+  out.setRealNumberNotation(QTextStream::SmartNotation);
+  out.setRealNumberPrecision(std::numeric_limits<double>::max_digits10);
   if (writeHeader) {
     out << dimension << '\n';
     if (referenceWindow > 0)
@@ -114,10 +172,6 @@ bool SampleSom::save(const QString &path, const QList<SampleSom *> &samples, int
     out << '\n';
   }
   for (auto *sample : samples) {
-    if (sample->getDimension() != dimension) {
-      error = "Inconsistent training dimensions";
-      return false;
-    }
     out << (normalLabel ? 0. : sample->getAnomaly()) << '\n';
     for (int i = 0; i < dimension; ++i)
       out << sample->getKoeff(i) << '\n';

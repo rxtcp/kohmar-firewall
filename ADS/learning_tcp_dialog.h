@@ -34,6 +34,7 @@ private slots:
 
 private:
   void cancelRecording();
+  void setProtocolSelectionEnabled(bool enabled);
   Ui::LearningTcpDialog *ui;
   int learned_protocol;
   bool isLearn;

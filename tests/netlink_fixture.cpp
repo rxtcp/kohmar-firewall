@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 #include <cerrno>
+#include <utility>
 #include <linux/genetlink.h>
 #include <QHostAddress>
 
@@ -33,11 +34,26 @@ void applyRule(NetlinkFixture &fixture, const Command &command) {
         return rule.id_rule == command.id_rule;
     });
     const auto expected = wireRule(command);
+    if (command.action == ADD_RULE_COMMAND || command.action == UPDATE_RULE_COMMAND) {
+        const auto duplicate = [&](DynamicRuleFromKernel rule) {
+            if (rule.id_rule == expected.id_rule)
+                return false;
+            rule.id_rule = expected.id_rule;
+            return std::memcmp(&rule, &expected, sizeof(rule)) == 0;
+        };
+        if (std::any_of(fixture.savedRules.cbegin(), fixture.savedRules.cend(), duplicate) ||
+            std::any_of(fixture.dynamicRules.cbegin(), fixture.dynamicRules.cend(), duplicate)) {
+            fixture.refused = true;
+            return;
+        }
+    }
     switch (command.action) {
     case ADD_RULE_COMMAND:
-        if (existing == list.end())
+        if (existing == list.end()) {
             list.append(expected);
-        else if (std::memcmp(&*existing, &expected, sizeof(expected)))
+            if (command.id_rule < 0)
+                fixture.ownedAutomaticRules.insert(command.id_rule);
+        } else if (std::memcmp(&*existing, &expected, sizeof(expected)))
             fixture.refused = true;
         break;
     case UPDATE_RULE_COMMAND:
@@ -51,14 +67,16 @@ void applyRule(NetlinkFixture &fixture, const Command &command) {
             break;
         [[fallthrough]];
     case DELETE_RULE_COMMAND:
-        if (existing != list.end())
+        if (existing != list.end()) {
             list.erase(existing);
+            fixture.ownedAutomaticRules.remove(command.id_rule);
+        }
         break;
     }
 }
 }
 
-NetlinkFixture::NetlinkFixture() {
+NetlinkFixture::NetlinkFixture(SocketFailure failure) : socketFailure(failure) {
     Q_ASSERT(active == nullptr);
     active = this;
     link.reset(new NetLinkManager());
@@ -78,8 +96,15 @@ int __real_close(int);
 int __real_setsockopt(int, int, int, const void *, socklen_t);
 
 int __wrap_setsockopt(int fd, int level, int name, const void *value, socklen_t length) {
-    if (active && fd == fixtureSocket)
+    if (active && fd == fixtureSocket) {
+        using Failure = NetlinkFixture::SocketFailure;
+        if ((name == SO_RCVTIMEO && active->socketFailure == Failure::ReceiveTimeout) ||
+            (name == SO_SNDTIMEO && active->socketFailure == Failure::SendTimeout)) {
+            errno = ENOPROTOOPT;
+            return -1;
+        }
         return 0;
+    }
     return __real_setsockopt(fd, level, name, value, length);
 }
 
@@ -90,8 +115,13 @@ int __wrap_socket(int domain, int type, int protocol) {
 }
 
 int __wrap_bind(int fd, const sockaddr *address, socklen_t length) {
-    if (active && fd == fixtureSocket)
+    if (active && fd == fixtureSocket) {
+        if (active->socketFailure == NetlinkFixture::SocketFailure::Bind) {
+            errno = EADDRINUSE;
+            return -1;
+        }
         return 0;
+    }
     return __real_bind(fd, address, length);
 }
 
@@ -113,20 +143,48 @@ ssize_t __wrap_sendmsg(int fd, const msghdr *message, int flags) {
 
     if (active->discovering && generic->cmd == CTRL_CMD_GETFAMILY &&
         attr->nla_type == CTRL_ATTR_FAMILY_NAME && attr->nla_len == NLA_HDRLEN + sizeof(ADS_GENL_NAME) &&
-        std::memcmp(payload, ADS_GENL_NAME, sizeof(ADS_GENL_NAME)) == 0)
+        std::memcmp(payload, ADS_GENL_NAME, sizeof(ADS_GENL_NAME)) == 0) {
+        ++active->discoveries;
         return message->msg_iov[0].iov_len;
+    }
 
+    const auto commandEnd = NLMSG_HDRLEN + GENL_HDRLEN + NLA_ALIGN(attr->nla_len);
     if (header->nlmsg_type != fixtureFamily || generic->cmd != ADS_GENL_REQUEST ||
         generic->version != ADS_GENL_VERSION || attr->nla_type != ADS_GENL_ATTR_COMMAND ||
         attr->nla_len != NLA_HDRLEN + sizeof(Command) ||
-        header->nlmsg_len != NLMSG_HDRLEN + GENL_HDRLEN + NLA_ALIGN(attr->nla_len) ||
+        header->nlmsg_len < commandEnd ||
         message->msg_iov[0].iov_len != header->nlmsg_len) {
         errno = EINVAL;
         return -1;
     }
     Command command{};
     std::memcpy(&command, payload, sizeof(command));
+    QList<DynamicRuleFromKernel> replacement;
+    if (command.action == REPLACE_SAVED_RULES_COMMAND) {
+        if (header->nlmsg_len < commandEnd + NLA_HDRLEN) {
+            errno = EINVAL;
+            return -1;
+        }
+        const auto *extra = reinterpret_cast<const nlattr *>(reinterpret_cast<const char *>(header) + commandEnd);
+        const auto bytes = extra->nla_len - NLA_HDRLEN;
+        if (extra->nla_type != ADS_GENL_ATTR_RULES || bytes < 0 ||
+            bytes % sizeof(DynamicRuleFromKernel) ||
+            header->nlmsg_len != commandEnd + NLA_ALIGN(extra->nla_len)) {
+            errno = EINVAL;
+            return -1;
+        }
+        for (int offset = 0; offset < bytes; offset += sizeof(DynamicRuleFromKernel)) {
+            DynamicRuleFromKernel rule{};
+            std::memcpy(&rule, reinterpret_cast<const char *>(extra) + NLA_HDRLEN + offset, sizeof(rule));
+            replacement.append(rule);
+        }
+    } else if (header->nlmsg_len != commandEnd) {
+        errno = EINVAL;
+        return -1;
+    }
     active->request = command;
+    if (active->familyError)
+        return message->msg_iov[0].iov_len;
     SentNetlinkCommand snapshot{};
     snapshot.action = command.action;
     snapshot.ruleId = command.id_rule;
@@ -146,8 +204,24 @@ ssize_t __wrap_sendmsg(int fd, const msghdr *message, int flags) {
     snapshot.listOffset = command.list_offset;
     active->sent.append(snapshot);
     active->refused = !active->acknowledgement || active->sent.size() == active->refuseRequest;
-    if (active->trackRules && changesRule(command.action) && !active->refused)
-        applyRule(*active, command);
+    if (!active->refused) {
+        if (command.action == REPLACE_SAVED_RULES_COMMAND && !active->discardReplacement) {
+            if (active->observeReplacement)
+                active->observeReplacement();
+            active->savedRules = replacement;
+            active->firewall.policy_ready = true;
+            ++active->listGeneration;
+        } else if (command.action == PAUSE_COMMAND || command.action == START_COMMAND) {
+            active->firewall.enabled = command.action == START_COMMAND;
+        } else if (command.action == CLEAR_AUTOMATIC_RULES_COMMAND) {
+            for (int i = active->dynamicRules.size() - 1; i >= 0; --i)
+                if (active->ownedAutomaticRules.contains(active->dynamicRules.at(i).id_rule))
+                    active->dynamicRules.removeAt(i);
+            active->ownedAutomaticRules.clear();
+        } else if (active->trackRules && changesRule(command.action)) {
+            applyRule(*active, command);
+        }
+    }
     return message->msg_iov[0].iov_len;
 }
 
@@ -170,6 +244,21 @@ ssize_t __wrap_recvmsg(int fd, msghdr *message, int flags) {
     if (active->discovering) {
         size = sizeof(fixtureFamily);
         std::memcpy(payload, &fixtureFamily, size);
+    } else if (active->familyError) {
+        nlmsgerr error{};
+        error.error = -std::exchange(active->familyError, 0);
+        std::memcpy(generic, &error, sizeof(error));
+        header->nlmsg_len = NLMSG_LENGTH(sizeof(error));
+        header->nlmsg_type = NLMSG_ERROR;
+        header->nlmsg_seq = active->sequence;
+        return header->nlmsg_len;
+    } else if (command.action == GET_FIREWALL_STATE_COMMAND) {
+        if (active->waitForFirewallReply) {
+            active->awaitingReply.release();
+            active->continueReply.tryAcquire(1, 2000);
+        }
+        size = sizeof(active->firewall);
+        std::memcpy(payload, &active->firewall, size);
     } else if (command.action == GET_RULE_COMMAND) {
         if (active->lookupUnreachable) {
             errno = EAGAIN;
@@ -186,12 +275,14 @@ ssize_t __wrap_recvmsg(int fd, msghdr *message, int flags) {
         std::memcpy(payload, &lookup, size);
     } else if (command.action == GET_DYNAMIC_RULES_COMMAND || command.action == GET_SAVED_RULES_COMMAND) {
         const auto fault = command.list_offset ? active->pageFault : NetlinkFixture::PageFault::None;
-        if (fault == NetlinkFixture::PageFault::Missing) {
+        if (fault == NetlinkFixture::PageFault::Missing ||
+            (command.action == GET_SAVED_RULES_COMMAND && active->savedListUnreachable) ||
+            (command.action == GET_DYNAMIC_RULES_COMMAND && active->dynamicListUnreachable)) {
             errno = EAGAIN;
             return -1;
         }
         AdsRulePage page{};
-        if (command.list_offset && active->invalidatePageOnce) {
+        if (command.list_offset && (active->invalidatePageOnce || active->invalidateEveryPage)) {
             active->invalidatePageOnce = false;
             ++active->listGeneration;
         } else {
@@ -201,7 +292,7 @@ ssize_t __wrap_recvmsg(int fd, msghdr *message, int flags) {
                     page.next_offset = i;
                     break;
                 }
-                page.rules[page.count++] = rules.at(i);
+                page.rules[page.count++] = {rules.at(i), active->packetsMatched.value(rules.at(i).id_rule), 0};
             }
         }
         size = offsetof(AdsRulePage, rules) + page.count * sizeof(page.rules[0]);
@@ -214,7 +305,8 @@ ssize_t __wrap_recvmsg(int fd, msghdr *message, int flags) {
         }
         std::memcpy(payload, &page, size);
     } else {
-        if (command.action == ADD_RULE_COMMAND && active->waitForRuleReply) {
+        if ((command.action == ADD_RULE_COMMAND && active->waitForRuleReply) ||
+            (command.action == REPLACE_SAVED_RULES_COMMAND && active->waitForReplacementReply)) {
             active->awaitingReply.release();
             active->continueReply.tryAcquire(1, 2000);
         }

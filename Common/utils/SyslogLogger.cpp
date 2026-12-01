@@ -16,7 +16,7 @@ void SyslogLogger::setName(std::string name) {
 
 /* relization of log string to syslog */
 void SyslogLogger::log(std::string logMessage) {
-  syslog(LOG_INFO, logMessage.c_str());
+  syslog(LOG_INFO, "%s", logMessage.c_str());
 }
 
 SyslogLogger::~SyslogLogger() {}

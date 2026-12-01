@@ -1,101 +1,61 @@
-# Qt 5 userspace build baseline
+# Building and testing on Linux
 
-This baseline builds the legacy Linux userspace programs without running them.
-The kernel module remains a separate C/kbuild project. A successful userspace
-build does not establish runtime correctness or make the firewall safe to deploy.
+The Qt userspace targets use Qt 5.15 or Qt 6. The ADS CMake build needs CMake 3.20 or newer, a C++23 compiler, and the Qt Core, Gui, Widgets, Network, and Sql development packages. Running ADS or loading a saved firewall policy also requires the Qt SQLite driver. The tests use Qt Test and Python 3.9 or newer. The kernel module uses kbuild and the matching target kernel headers.
 
-## Dependencies
+## Build and install ADS
 
-- Linux, a C/C++ toolchain and POSIX threads.
-- Qt 5.15 development files for Core, Gui, Widgets, Network and Sql, including
-  moc and uic. Use the Qt 5 qmake executable explicitly: the system's default
-  `qmake` may select Qt 6, whose GUI API is not yet supported here.
-- CMake 3.20 or newer and Ninja for the ADS CMake build.
-- Make and Qt 5 qmake for the three legacy qmake projects.
-
-The SQLite Qt driver is needed to use the application's database at runtime;
-it is not needed to link the programs. No dependencies are downloaded by these
-build commands.
-
-## Build without running the firewall
-
-Start in the repository root. All output goes into a fresh temporary directory;
-do not reuse the checked-in, machine-specific Makefiles.
+From the repository root, build ADS in a separate directory.
 
 ```sh
-set -eu
-repo_root="$PWD"
-build_root="$(mktemp -d /tmp/kohmar-build.XXXXXX)"
-
-for compiler in g++ clang++; do
-    cmake -S "$repo_root/ADS" -B "$build_root/cmake-$compiler" -G Ninja \
-        -DCMAKE_BUILD_TYPE=Debug \
-        -DCMAKE_CXX_COMPILER="$compiler" \
-        -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-    cmake --build "$build_root/cmake-$compiler" --parallel 2
-done
-
-for compiler in g++ clang++; do
-    for component in ADS drvctl SOM; do
-        case "$component" in
-            ADS) project=ADS.pro ;;
-            drvctl) project=ads_drvctl.pro ;;
-            SOM) project=SOM.pro ;;
-        esac
-        build_dir="$build_root/qmake-$component-$compiler"
-        mkdir -p "$build_dir"
-        (
-            cd "$build_dir" || exit 1
-            qmake-qt5 "$repo_root/$component/$project" \
-                "QMAKE_CXX=$compiler" "QMAKE_LINK=$compiler"
-            make -j2
-        )
-    done
-done
+cmake -S ADS -B build/ads -DBUILD_TESTING=ON
+cmake --build build/ads
+QT_QPA_PLATFORM=offscreen ctest --test-dir build/ads --output-on-failure
 ```
 
-On distributions using a different Qt 5 executable name, substitute the command
-whose `-v` output identifies Qt 5.15. The generated programs are `ADS`,
-`ads_drvctl` and `SOM` in their respective build directories. These commands
-do not execute any of them, install anything, load a module or alter firewall
-state. In particular, do not run `ads_drvctl start` as a build check.
+The build prepares `ads-data` next to the executable. Install ADS and its assets into a prefix with the following command.
 
-## Verified scope
+```sh
+cmake --install build/ads --prefix /your/prefix
+```
 
-The baseline audit and repair use x86_64 Linux, GCC 14.3.1, Clang 19.1.7 with
-libstdc++, Qt 5.15.17, CMake 3.30.8, Ninja and GNU Make. These are observed
-versions, not a supported-platform matrix or a recommendation to retain the
-audit host's obsolete Fedora 41 installation. Repeat the matrix on a supported
-Linux release before pinning a CI image. ARM64 and i386 builds and signal
-handling at runtime still need separate verification.
+The first run seeds the per-user state directory with the bundled settings, icon, training files, and an empty rules database. ADS uses an existing local database before the legacy `../Common/db_firewall.sqlite` in a working-directory setup. Set an explicit database with `ADS --database /path/to/db_firewall.sqlite`.
 
-Both build systems request C++23. The ADS CMake target deliberately retains
-GNU extensions because `PST/pst_builder.cpp` contains a variable-length array.
-The qmake builds also rely on the compilers accepting that extension. Do not
-claim strict ISO C++23 conformance or add a global `-Werror` gate until the
-legacy warnings have been characterized. No detection algorithm is rewritten
-as part of this baseline repair.
+## Build with qmake
 
-The daemon's signal context selection uses the x86_64 instruction-pointer
-register for the x86_64 build. The existing AArch64 and i386 register accesses
-are retained under explicit architecture guards; other architectures fail
-compilation rather than assuming that every 64-bit CPU has ARM registers.
-The legacy signal handler still performs operations that are not
-async-signal-safe; compiling it does not validate its crash-reporting behavior.
+Point qmake at the project file from a fresh directory. On systems with multiple Qt versions, choose the executable reported by `qmake -v` for the intended version.
 
-## Tests, coverage and known gaps
+```sh
+repo_root="$PWD"
+build_root="$(mktemp -d)"
+mkdir -p "$build_root/ads" "$build_root/som" "$build_root/drvctl"
+(cd "$build_root/ads" && qmake "$repo_root/ADS/ADS.pro" && make)
+(cd "$build_root/som" && qmake "$repo_root/SOM/SOM.pro" && make)
+(cd "$build_root/drvctl" && qmake "$repo_root/drvctl/ads_drvctl.pro" && make)
+```
 
-There is no automated test suite, CTest registration or project-wide line/branch
-coverage baseline in this revision. This build repair does not introduce them;
-the next infrastructure change should add characterization tests and publish
-both coverage metrics before setting numerical thresholds. The initial
-configure/compile failures are build-regression evidence, not functional TDD
-tests. No application startup, privileged network check or kernel runtime test
-is part of this baseline.
+The ADS Makefile checked into the repository contains machine-specific Qt paths. The SOM build copies `flow.samples` and `toRecognize.dat` next to the executable. The demonstrator uses those copies when its working directory contains no replacement files.
 
-Existing warnings include deprecated Qt APIs, deprecated standard-library
-adapters, a C++ variable-length array, uninitialized-pointer diagnostics and
-tautological range checks. They remain visible; warning suppression is not a
-build fix. Known packet-parsing, memory, thread-lifetime and kernel/control-plane
-defects require independent tests and fixes before deployment. Qt 6 migration,
-kernel build repair, sanitizers and isolated-VM integration are separate work.
+## Build the driver and controller
+
+```sh
+make -C drvctl
+make -C netfilter
+```
+
+Use `make -C netfilter KDIR=/path/to/kernel/build` to build against another kernel's headers. Build the Qt userspace side and module from the same revision so the Generic Netlink and capture ring versions match. The ring geometry follows the target kernel page size.
+
+## Run the regression suites
+
+Use the CTest command above for userspace. For coverage and the disposable VM setup, see [the test instructions](../tests/README.md).
+
+AddressSanitizer and UndefinedBehaviorSanitizer are available through a separate userspace build.
+
+```sh
+cmake -S ADS -B build/sanitized -DBUILD_TESTING=ON \
+  -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_CXX_FLAGS='-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer'
+cmake --build build/sanitized
+QT_QPA_PLATFORM=offscreen ctest --test-dir build/sanitized --output-on-failure
+```
+
+The packet and signal tests use local fixtures. `test_common` uses local Unix and TCP sockets. Run it in the test VM if the surrounding sandbox restricts socket sends. The kernel scenarios exercise live hooks and module load and unload, so run those in the disposable VM. The detector suites include held-out synthetic state sequences and packet windows.

@@ -1,105 +1,96 @@
 #include "ConfigReader.h"
 
 #include <algorithm>
+#include <charconv>
+#include <cctype>
 #include <fstream>
 #include <iostream>
 #include <sstream>
-#include <stdlib.h>
 
-// trim from start
-static inline std::string &ltrim(std::string &s) {
-  s.erase(s.begin(),
-          std::find_if(s.begin(), s.end(),
-                       std::not1(std::ptr_fun<int, int>(std::isspace))));
-  return s;
+namespace {
+std::string trim(std::string text) {
+  const auto content = [](unsigned char ch) { return !std::isspace(ch); };
+  text.erase(std::find_if(text.rbegin(), text.rend(), content).base(), text.end());
+  text.erase(text.begin(), std::find_if(text.begin(), text.end(), content));
+  return text;
 }
-
-// trim from end
-static inline std::string &rtrim(std::string &s) {
-  s.erase(std::find_if(s.rbegin(), s.rend(),
-                       std::not1(std::ptr_fun<int, int>(std::isspace)))
-              .base(),
-          s.end());
-  return s;
 }
-
-// trim from both ends
-static inline std::string &trim(std::string &s) { return ltrim(rtrim(s)); }
 
 bool ConfigReader::readConfig(bool show) {
-
-  string activeSection = "_global";
-
-  try {
-    ifstream f;
-    f.open(filename.c_str(), ifstream::in);
-    if (!f.good())
-      throw exception();
-    string key, value;
-    while (!f.eof()) {
-      char c = 0;
-      f.get(c);
-      if (c == '#') {
-        getline(f, key, '\n');
-        continue;
-      }
-      if (c == '\r' || c == '\n')
-        continue;
-
-      if (c == '<') {
-        // open or close tag
-        f.get(c); // next char
-
-        if (c != '/') {
-          // it is an open tag
-          getline(f, key, ' '); // it is the name of a tag, skip
-          key = c + key;
-
-          getline(f, activeSection, '>');
-          getline(f, key, '\n'); // skip to eol
-          continue;
-        } else {
-          // it is closed tag
-          getline(f, key, '>'); // it is name of end tag, skip
-
-          activeSection = "_global";
-          // getline(f, key, '\n');//skip to eol
-          continue;
-        }
-      }
-
-      if (f.eof())
-        break;
-      std::getline(f, key, '=');
-      if (c != '<')
-        key = c + key;
-      key = trim(key);
-      std::getline(f, value, '\n');
-      value = trim(value);
-
-      if (show)
-        cout << activeSection << ": '" + key + "'='" + value + "'" << endl;
-
-      confMap[activeSection][key] = value;
-
-      // confMap.insert(std::pair<string, string>(key, value));
-    }
-    f.close();
-  } catch (...) {
-    cerr << "Error reading config file " << filename << ". Exiting." << endl;
+  std::ifstream input(filename);
+  int lineNumber = 0;
+  auto fail = [&](const char *reason) {
+    std::cerr << filename;
+    if (lineNumber)
+      std::cerr << ':' << lineNumber;
+    std::cerr << ": " << reason << '\n';
+    ok = false;
     return false;
+  };
+  if (!input)
+    return fail("cannot open configuration");
+
+  stringMap parsed;
+  std::string section = "_global", tag, line;
+  while (std::getline(input, line)) {
+    ++lineNumber;
+    line = trim(std::move(line));
+    if (line.empty() || line.front() == '#')
+      continue;
+
+    if (line.front() == '<') {
+      if (line.back() != '>')
+        return fail("unterminated section");
+      const auto declaration = trim(line.substr(1, line.size() - 2));
+      if (!declaration.empty() && declaration.front() == '/') {
+        if (tag.empty() || declaration.substr(1) != tag)
+          return fail("unmatched closing section");
+        tag.clear();
+        section = "_global";
+      } else {
+        if (!tag.empty())
+          return fail("nested sections are unsupported");
+        std::istringstream fields(declaration);
+        std::string extra;
+        if (!(fields >> tag >> section) || fields >> extra || section == "_global")
+          return fail("expected a section type and name");
+      }
+      continue;
+    }
+
+    const auto separator = line.find('=');
+    if (separator == std::string::npos)
+      return fail("expected key=value");
+    const auto key = trim(line.substr(0, separator));
+    if (key.empty())
+      return fail("empty key");
+    auto value = line.substr(separator + 1);
+    for (size_t pos = 1; pos < value.size(); ++pos) {
+      if (value[pos] == '#' && std::isspace(static_cast<unsigned char>(value[pos - 1]))) {
+        value.resize(pos);
+        break;
+      }
+    }
+    value = trim(std::move(value));
+    if (show)
+      std::cout << section << ": '" << key << "'='" << value << "'\n";
+    parsed[section][key] = value;
   }
+
+  if (input.bad() || !input.eof())
+    return fail("could not read configuration");
+  if (!tag.empty())
+    return fail("unclosed section");
+  confMap = std::move(parsed);
+  ok = true;
   return true;
 }
 
-ConfigReader::ConfigReader(string filename, bool show) {
-  this->filename = filename;
-  this->ok = readConfig(show);
+ConfigReader::ConfigReader(std::string filename, bool show) : filename(std::move(filename)) {
+  readConfig(show);
 }
 
-ConfigReader::~ConfigReader() {
-  // TODO Auto-generated destructor stub
-}
+ConfigReader::~ConfigReader() = default;
 
 string ConfigReader::getGlobalProperty(string propName, string defaultVal) {
 
@@ -143,22 +134,23 @@ string ConfigReader::getProperty(string section, string propName) {
   return sect[propName];
 }
 
-int ConfigReader::getGlobalProperty(string propName, int defaultVal) {
-
-  map<string, string>::iterator it;
-  map<string, string> global = confMap["_global"];
-
-  it = global.find(propName);
-
-  if (it == global.end())
-    return defaultVal;
-
-  else {
-    istringstream stream(global[propName]);
-    int number = 0;
-    stream >> number;
-    return number;
+int ConfigReader::getGlobalProperty(std::string name, int fallback) {
+  const auto value = getGlobalProperty(std::move(name), std::string());
+  auto first = value.data();
+  auto last = first + value.size();
+  if (first != last && *first == '+') {
+    ++first;
+    if (first == last || *first == '-')
+      return fallback;
   }
+  int number = 0;
+  const auto result = std::from_chars(first, last, number);
+  return result.ec == std::errc{} && result.ptr == last ? number : fallback;
+}
+
+void ConfigReader::getPropertiesForSection(std::string section,
+                                           std::map<std::string, std::string> &properties) {
+  getAllSectionProperties(std::move(section), properties);
 }
 
 void ConfigReader::getAllGlobalProperties(map<string, string> &res) {

@@ -17,16 +17,16 @@
 
 class PstPredictor {
 protected:
-  double NEGATIVE_INVERSE_LOG_2;
   constexpr static const double MAX_VAL = 100;
-  int abSize;
-  double pMin;
-  double alpha;
-  double gamma;
-  double r;
-  int vmmOrder;
-  double retrainKoeff;
+  int abSize = 256;
+  double pMin = .0001;
+  double alpha = 0.;
+  double gamma = .0001;
+  double r = 1.05;
+  int vmmOrder = 0;
+  double retrainKoeff = 0.;
   QString fname;
+  PstNode *nodeFor(std::string_view sequence, size_t position) const;
 
 public:
   PstNode *root;
@@ -39,10 +39,9 @@ public:
   void learn(char *trainingSequence);
   void learn(Samples *smps);
   void setRetrainCoefficient(double value) { retrainKoeff = value; }
-  void retrainForSeq(const char *seq);
-  // double predict(int symbol, char *context);
-  double logEval(char *testSequence);
-  double predict(char c, char *str);
+  void retrainForSeq(std::string_view sequence, size_t first = 0);
+  double logEval(std::string_view sequence, size_t first = 0) const;
+  double predict(char symbol, std::string_view context) const;
   void setName(QString fname) { this->fname = fname; }
 };
 

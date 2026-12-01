@@ -40,16 +40,11 @@ protected:
 private:
     Ui::MainWindow *ui;
     QList<SampleSom*> list;
-    SelfOrganizedMap *som = nullptr;
+    std::unique_ptr<SelfOrganizedMap> som;
     SampleSom *toRecognize = nullptr;
     int N;
     int M;
     int dimension;
-    int Iters;
-    double Radius;
-    double G;
-    double lambda;
-    double eta;
 
     //QAction *minimizeAction;
     //QAction *maximizeAction;

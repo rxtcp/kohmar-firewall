@@ -8,37 +8,23 @@
 #define MYFRAME_H
 
 #include <QDateTime>
-#include <QDebug>
 #include <QFrame>
-#include <QMessageBox>
-#include <QPainter>
-#include <QScrollArea>
-#include <QVBoxLayout>
+#include <QList>
 
 class AnomalyTcpFrame : public QFrame {
   Q_OBJECT
 public:
-  explicit AnomalyTcpFrame(QObject *parent = 0, int _anomaly_limit = 40);
+  explicit AnomalyTcpFrame(QObject *parent = nullptr, int limit = 40);
   void paintGraphic();
-  void addPoint(double y);
-  void setLimit(int _limit);
+  void addPoint(double value);
+  void setLimit(int limit);
   void clear();
 
 private:
-  void paintEvent(QPaintEvent *);
-  void drawScale();
-  int whatToDraw;
-  int curX;
-  int anomaly_limit;
-  QList<QPoint> points;
-  QDateTime prevTime;
-
-signals:
-
-public slots:
-
-protected slots:
-  // void draw();
+  void paintEvent(QPaintEvent *) override;
+  int anomalyLimit;
+  QList<double> points;
+  QDateTime previousTime;
 };
 
-#endif // MYFRAME_H
+#endif

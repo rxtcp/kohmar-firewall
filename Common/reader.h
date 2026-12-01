@@ -57,28 +57,40 @@ using namespace std;
 //some global data
 //-------------------------
 const int maxBufferLenConst = 20 * 1024 * 1024 * 2; //20mb/s
-int bufferLength = 0;
-static long mmapBufSize = 0;
-static int delay; //buffer's delay in ms
+std::atomic<int> bufferLength{0};
+static std::atomic<int> delay{100};
+static std::atomic<bool> logging{true};
 static Logger *logger; //logger for logging
 
 string pathToConfig; //need for daemons
 
-static UnixSemaphore sem_pause_kernel_reader;
-std::atomic<bool> needPauseKernelReader{false};
 std::atomic<bool> flagStopOutput{false}, flagStopKernelReader{false};
 
 using PacketBatch = std::vector<std::vector<char>>;
 std::queue<PacketBatch> outputQueue;
 std::mutex outputMutex;
+size_t outputBytes = 0;
+std::atomic<size_t> droppedLegacyPackets{0};
 struct OutputWakeup {
     sem_t ready;
     OutputWakeup() { sem_init(&ready, 0, 0); }
     ~OutputWakeup() { sem_destroy(&ready); }
 } outputWakeup;
 
-pthread_mutex_t mutex_kernel_reader_paused = PTHREAD_MUTEX_INITIALIZER;
-pthread_cond_t cond_kernel_reader_paused = PTHREAD_COND_INITIALIZER;
+pthread_mutex_t captureWaitMutex = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t captureWait = PTHREAD_COND_INITIALIZER;
+
+size_t batchMemory(const PacketBatch &batch) {
+    size_t bytes = sizeof(PacketBatch) + batch.capacity() * sizeof(PacketBatch::value_type);
+    for (const auto &packet : batch)
+        bytes += packet.capacity();
+    return bytes;
+}
+
+void logPacket(const std::string &message) {
+    if (logging && logger)
+        logger->log(message);
+}
 
 //return protocol name from given number
 const char * protocol_from_number(int n) {
@@ -169,7 +181,7 @@ void print_packet(const char* data, int len) {
         os << "ack=" << tcp.ack << " syn=" << tcp.syn << " fin=" << tcp.fin
            << " psh=" << tcp.psh << " urg=" << tcp.urg << " rst=" << tcp.rst << std::endl;
     }
-    logger->log(os.str());
+    logPacket(os.str());
 }
 
 
@@ -191,12 +203,16 @@ public:
                     continue;
                 }
                 batch = std::move(outputQueue.front());
+                outputBytes -= batchMemory(batch);
                 outputQueue.pop();
             }
-            logger->log("got N=" + PrintfLogger::itos(batch.size()));
+            const auto dropped = droppedLegacyPackets.exchange(0);
+            if (dropped)
+                logPacket("Dropped capture packets: " + std::to_string(dropped));
+            logPacket("got N=" + PrintfLogger::itos(batch.size()));
             for (size_t i = 0; i < batch.size(); ++i) {
-                logger->log("Showing packet " + PrintfLogger::itos(i + 1) + " of " + PrintfLogger::itos(batch.size()));
-                logger->log("size=" + PrintfLogger::itos(batch[i].size()));
+                logPacket("Showing packet " + PrintfLogger::itos(i + 1) + " of " + PrintfLogger::itos(batch.size()));
+                logPacket("size=" + PrintfLogger::itos(batch[i].size()));
                 print_packet(batch[i].data(), batch[i].size());
             }
             if (flagStopOutput) {
@@ -209,202 +225,212 @@ public:
 
 class KernelDataReaderThread : public Thread {
 public:
-    void run() override {
-        const long size = mmapBufSize / 4096 * 4096;
-        if (size < 4096 || bufferLength < int(sizeof(iphdr))) {
-            logger->log("Invalid packet buffer configuration");
-            return;
+    bool prepare() {
+        int fd = open(ADS_CAPTURE_DEVICE, O_RDWR | O_CLOEXEC);
+        if (fd < 0) {
+            perror("open");
+            return false;
         }
-        int fd = open(ADS_CAPTURE_DEVICE, O_RDWR | O_SYNC);
-        if (fd < 0) { perror("open"); exit(-1); }
+        size = PacketRingReader::mappingSize(fd);
+        if (!size) {
+            close(fd);
+            logPacket("Invalid packet ring size");
+            return false;
+        }
         char *base = static_cast<char *>(mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
         const int mapError = errno;
         close(fd);
-        if (base == MAP_FAILED) { errno = mapError; perror("mmap"); exit(1); }
-        const auto unmap = [size](char *data) { munmap(data, size); };
-        std::unique_ptr<char, decltype(unmap)> mapping(base, unmap);
-        logger->log(ADS_CAPTURE_DEVICE " opened");
-        PacketRingReader ring(base, size / ADS_FRAME_BYTES);
-        if (!ring.compatible()) {
-            logger->log("Incompatible packet ring");
-            return;
+        if (base == MAP_FAILED) {
+            errno = mapError;
+            perror("mmap");
+            return false;
         }
-        pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
-        pthread_cond_t condition = PTHREAD_COND_INITIALIZER;
+        mapping = base;
+        PacketRingReader ring(mapping, size / ADS_FRAME_BYTES);
+        if (!ring.compatible()) {
+            logPacket("Incompatible packet ring");
+            return false;
+        }
+        logPacket(ADS_CAPTURE_DEVICE " opened");
+        return true;
+    }
+
+    ~KernelDataReaderThread() override {
+        if (mapping)
+            munmap(mapping, size);
+    }
+
+    void run() override {
+        PacketRingReader ring(mapping, size / ADS_FRAME_BYTES);
         while (!flagStopKernelReader) {
-            if (needPauseKernelReader) {
-                pthread_mutex_lock(&mutex_kernel_reader_paused);
-                pthread_cond_signal(&cond_kernel_reader_paused);
-                pthread_mutex_unlock(&mutex_kernel_reader_paused);
-                sem_pause_kernel_reader.wait();
-                sem_pause_kernel_reader.post();
-            }
             PacketBatch batch;
-            size_t bytes = 0;
-            ring.readAvailable(flagStopKernelReader, [&](const char *packet, int length, AdsCaptureInfo, __u64) {
-                if (length >= int(sizeof(iphdr)) && bytes + length <= size_t(bufferLength)) {
+            size_t bytes = sizeof(PacketBatch);
+            size_t lost = 0;
+            const auto budget = size_t(bufferLength.load());
+            const auto skipped = ring.readAvailable(flagStopKernelReader, [&](const char *packet, int length, AdsCaptureInfo, __u64) {
+                if (length >= int(sizeof(iphdr)) && bytes + length + sizeof(PacketBatch::value_type) <= budget) {
                     batch.emplace_back(packet, packet + length);
-                    bytes += length;
+                    bytes += length + sizeof(PacketBatch::value_type);
+                } else {
+                    ++lost;
                 }
             });
+            lost += skipped;
             if (!batch.empty()) {
                 std::lock_guard<std::mutex> lock(outputMutex);
-                if (!flagStopKernelReader) {
+                const auto queued = batchMemory(batch);
+                if (!flagStopKernelReader && outputBytes + queued <= budget) {
+                    outputBytes += queued;
                     outputQueue.push(std::move(batch));
                     sem_post(&outputWakeup.ready);
+                } else {
+                    lost += batch.size();
                 }
             }
+            droppedLegacyPackets += lost;
             timespec deadline{};
             clock_gettime(CLOCK_REALTIME, &deadline);
-            const int ms = std::max(1, delay);
+            const int ms = delay.load();
             deadline.tv_sec += ms / 1000;
             deadline.tv_nsec += (ms % 1000) * 1000000L;
             deadline.tv_sec += deadline.tv_nsec / 1000000000L;
             deadline.tv_nsec %= 1000000000L;
-            pthread_mutex_lock(&mutex);
-            pthread_cond_timedwait(&condition, &mutex, &deadline);
-            pthread_mutex_unlock(&mutex);
+            pthread_mutex_lock(&captureWaitMutex);
+            if (!flagStopKernelReader)
+                pthread_cond_timedwait(&captureWait, &captureWaitMutex, &deadline);
+            pthread_mutex_unlock(&captureWaitMutex);
         }
-        pthread_mutex_destroy(&mutex);
-        pthread_cond_destroy(&condition);
     }
+
+private:
+    char *mapping = nullptr;
+    long size = 0;
 };
 
+std::unique_ptr<OutputThread> outputThread;
+std::unique_ptr<KernelDataReaderThread> kernelThread;
+
 int ReaderDaemonStopWork() {
+    pthread_mutex_lock(&captureWaitMutex);
     flagStopKernelReader = true;
+    pthread_cond_broadcast(&captureWait);
+    pthread_mutex_unlock(&captureWaitMutex);
+    if (kernelThread) {
+        kernelThread->wait();
+        kernelThread.reset();
+    }
     flagStopOutput = true;
     sem_post(&outputWakeup.ready);
+    if (outputThread) {
+        outputThread->wait();
+        outputThread.reset();
+    }
     return 0;
 }
 
 int ReaderDaemonWork() {
     flagStopOutput = false;
     flagStopKernelReader = false;
-    OutputThread output;
-    KernelDataReaderThread kernel;
-    output.start();
-    kernel.start();
-    int input;
-    cin >> input;
-    ReaderDaemonStopWork();
-    kernel.wait();
-    output.wait();
+    auto kernel = std::make_unique<KernelDataReaderThread>();
+    if (!kernel->prepare())
+        return 1;
+    kernelThread = std::move(kernel);
+    outputThread = std::make_unique<OutputThread>();
+    try {
+        outputThread->start();
+        kernelThread->start();
+    } catch (const std::system_error &error) {
+        logPacket(error.what());
+        ReaderDaemonStopWork();
+        return 1;
+    }
     return 0;
 }
 
 int ReaderDaemonRereadConfig() {
-
+    ConfigReader config(pathToConfig, false);
+    if (!config.isOk())
+        return 1;
+    std::map<std::string, std::string> properties;
+    config.getAllGlobalProperties(properties);
+    const auto number = [&](const char *name, int fallback) {
+        return properties.count(name) ? config.getGlobalProperty(name, -1) : fallback;
+    };
+    const auto maximum = number("max_buffer_memory", maxBufferLenConst);
+    const auto interval = number("buffer_delay", 100);
+    const auto logSetting = config.getGlobalProperty("logging", "on");
+    if (maximum < int(sizeof(PacketBatch) + sizeof(iphdr) + sizeof(PacketBatch::value_type)) ||
+        interval < 1 ||
+        (logSetting != "on" && logSetting != "off"))
+        return 1;
+    bufferLength = maximum;
+    logging = logSetting == "on";
+    pthread_mutex_lock(&captureWaitMutex);
+    delay = interval;
+    pthread_cond_broadcast(&captureWait);
+    pthread_mutex_unlock(&captureWaitMutex);
     return 0;
 }
 
 
 
-int reader(int argc, char** argv) {
+int reader(int argc, char **argv) {
+    const std::string action = argc == 2 ? argv[1] : "daemon";
+    if (argc > 2 || (action != "daemon" && action != "console" && action != "stop" && action != "reconfig")) {
+        std::cerr << "Usage: reader [daemon|console|stop|reconfig]\n";
+        return 2;
+    }
 
-    string daemonName = "readerd";
+    DaemonService daemon;
+    daemon.setName("readerd");
+    if (action == "stop" || action == "reconfig") {
+        try {
+            if (action == "stop")
+                daemon.stop();
+            else
+                daemon.sendUserSignalToWorker();
+        } catch (const ServiceException &error) {
+            std::cout << error.what() << '\n';
+            return 1;
+        }
+        std::cout << (action == "stop" ? "Stop requested" : "Reload requested") << '\n';
+        return 0;
+    }
 
-    signal(SIGPIPE, SIG_IGN); //ignore SIGPIPE for send() error recovery
-
-    cout << "Backend for send data from sniffer to remote" << endl << endl;
-    cout << "see tcreaderd.conf for setup" << endl;
-
-//know path
-    char pathbuf[PATH_MAX + 1];
-    char *pathres = realpath("./readerd.conf", pathbuf);
-    if (!pathres) {
+    char path[PATH_MAX];
+    if (!realpath("readerd.conf", path)) {
         perror("find config path");
-        exit(1);
-    }
-    pathToConfig = (string) pathbuf;
-
-    bool isDaemon = true;
-
-    if (argc == 2) {
-
-        if (!strcmp(argv[1], "console"))
-            isDaemon = false;
-
-        if (!strcmp(argv[1], "stop")) {
-            cout << "Stopping daemon..." << endl;
-            DaemonService *daemon = (DaemonService *) PlatformFactory::getInstance()->createService();
-            daemon->setName(daemonName);
-            try {
-                daemon->stopWorker();
-            } catch (ServiceException ex) {
-                cout << "Stop exception :" << ex.what() << endl;
-                exit(1);
-            }
-            cout << "Stop ok" << endl;
-            exit(0);
-        }
-        if (!strcmp(argv[1], "reconfig")) {
-
-            cout << "Sending reconfig signal to daemon..." << endl;
-            DaemonService *daemon = (DaemonService *) PlatformFactory::getInstance()->createService();
-            daemon->setName(daemonName);
-            try {
-                daemon->sendUserSignalToWorker();
-            } catch (ServiceException ex) {
-                cout << "send signal exception :" << ex.what() << endl;
-                exit(1);
-            }
-            cout << "Send ok" << endl;
-            exit(0);
-        }
-
-    }
-//-----------------
-    cout << "Config reading..." << endl;
-
-    ConfigReader cfgReader(pathToConfig, true);
-    if (!cfgReader.isOk()) {
-        cout << "Bad config, not started. " << endl;
         return 1;
     }
-
-    bufferLength = cfgReader.getGlobalProperty("max_buffer_memory", maxBufferLenConst);
-  
-    string islog = cfgReader.getGlobalProperty("logging", "on");
-
-    if (islog == "on")
-        logger = new PrintfLogger();
-    else
-        logger = new NullLogger();
-
-    delay = cfgReader.getGlobalProperty("buffer_delay", 100);
-
-    mmapBufSize = cfgReader.getGlobalProperty("sniffer_memory_map_size", 0);
-
-    if (isDaemon) {
-        //demonize
-
-        logger->log("Switch to daemon state now (see syslog for output)...");
-
-        if (islog == "on") {
-            delete logger;
-            logger = new SyslogLogger();
+    pathToConfig = path;
+    std::cout << "Config reading..." << std::endl;
+    if (ReaderDaemonRereadConfig() != 0) {
+        std::cerr << "Invalid readerd.conf\n";
+        return 1;
+    }
+    if (action == "console") {
+        PrintfLogger console;
+        logger = &console;
+        if (ReaderDaemonWork() != 0) {
+            logger = nullptr;
+            return 1;
         }
-
-        DaemonService *daemon = (DaemonService *) PlatformFactory::getInstance()->createService();
-        daemon->setName(daemonName);
-        logger->setName(daemonName);
-        daemon->setLogger(logger);
-        logger->log("Setup daemon...");
-
-        try {
-            daemon->setup();
-        } catch (ServiceException ex) {
-            logger->log(ex.what());
-            exit(1);
-        }
-
-        logger->log("Start with monitoring...");
-        daemon->startWithMonitoring(ReaderDaemonWork, ReaderDaemonStopWork, ReaderDaemonRereadConfig);
-    } else {
-    	//no daemon
-        ReaderDaemonWork();
-
+        int input;
+        std::cin >> input;
+        ReaderDaemonStopWork();
+        logger = nullptr;
+        return 0;
     }
 
-    return 0;
-} 
+    SyslogLogger service;
+    service.setName("readerd");
+    logger = &service;
+    daemon.setLogger(logger);
+    try {
+        daemon.setup();
+        return daemon.startWithMonitoring(ReaderDaemonWork, ReaderDaemonStopWork, ReaderDaemonRereadConfig);
+    } catch (const ServiceException &error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

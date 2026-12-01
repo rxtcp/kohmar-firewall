@@ -1,61 +1,29 @@
 /*
  * Anomaly Detection System for network traffic
  * @license GNU GPL
- * @authors Staroletov, Chudov
  */
-
 #ifndef PROC_FS_H_
 #define PROC_FS_H_
 
-struct proc_dir_entry *Our_Proc_File;
-#define PROC_ENTRY_FILENAME "ads_drv"
+#include <linux/seq_file.h>
 
-/*
- * Put data into the proc fs file.
- */
-ssize_t procfile_read(char *buffer, char **buffer_location, off_t offset,
-                      int buffer_length, int *eof, void *data) {
-  int len; /* The number of bytes actually used */
+static struct proc_dir_entry *ads_proc;
 
-  int p1, p2;
-  static char my_buffer[120];
-
-  if (offset > 0)
-    return 0;
-
-  p1 = atomic_read(&got_p);
-  p2 = atomic_read(&filtered_packets);
-
-  len = sprintf(my_buffer, "grabbed %d packets\nmodule filtered %d packets\n",
-                p1, p2);
-
-  *buffer_location = my_buffer;
-
-  return len;
+static int show_capture_stats(struct seq_file *output, void *unused)
+{
+  seq_printf(output, "grabbed %lld packets\nmodule filtered %lld packets\n",
+             atomic64_read(&got_p), atomic64_read(&filtered_packets));
+  return 0;
 }
 
-void init_procfs(void) {
-
-  /*
-   * * Create our /proc file
-
-  Our_Proc_File = create_proc_entry(PROC_ENTRY_FILENAME, 0644, NULL);
-
-  if (Our_Proc_File == NULL) {
-    printk(KERN_ALERT "Error: Could not initialize /proc/%s\n",
-  PROC_ENTRY_FILENAME); return;
-  }
-
-  Our_Proc_File->read_proc = procfile_read;
-  Our_Proc_File->mode = S_IFREG | S_IRUGO;
-  Our_Proc_File->uid = 0;
-  Our_Proc_File->gid = 0;
-  Our_Proc_File->size = 120;
-*/
+static void init_procfs(void)
+{
+  ads_proc = proc_create_single("ads_drv", 0400, NULL, show_capture_stats);
 }
 
-void remove_proc(void) {
-  // remove_proc_entry(PROC_ENTRY_FILENAME, NULL);
+static void remove_proc(void)
+{
+  proc_remove(ads_proc);
 }
 
 #endif /* PROC_FS_H_ */

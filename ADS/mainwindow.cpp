@@ -6,15 +6,49 @@
 
 #include "mainwindow.h"
 #include "../Common/ads_paths.h"
+#include "background_task.h"
 #include "ui_mainwindow.h"
 
 #include <QFileInfo>
+#include <QApplication>
 #include <QSaveFile>
+#include <QScrollArea>
+#include <QHeaderView>
 #include <QStatusBar>
 #include <QTextStream>
 #include <algorithm>
 #include <limits>
-//
+
+namespace {
+struct PolicyRefresh {
+  bool loaded = false;
+  QList<Rule> rules;
+  NetLinkManager::PolicyResult applied = NetLinkManager::PolicyResult::Pending;
+};
+
+struct FirewallInspection {
+  bool confirmed = false;
+  std::optional<AdsFirewallState> state;
+  std::optional<QList<Rule>> saved;
+};
+
+FirewallInspection inspectFirewall(NetLinkManager &kernel, std::optional<int> action = std::nullopt) {
+  FirewallInspection result;
+  result.confirmed = !action || kernel.sendCommand(Command{*action});
+  AdsFirewallState status{};
+  if (!kernel.getFirewallState(status))
+    return result;
+  result.state = status;
+  QList<Rule *> manual;
+  if (kernel.getSavedRulesFromKernel(&manual)) {
+    result.saved.emplace();
+    for (const auto *rule : manual)
+      result.saved->append(*rule);
+  }
+  qDeleteAll(manual);
+  return result;
+}
+}
 
 MainWindow::MainWindow(QWidget *parent, NetLinkManager *mng,
                        PacksReceiver *_packs_receiver)
@@ -22,6 +56,16 @@ MainWindow::MainWindow(QWidget *parent, NetLinkManager *mng,
   qDebug() << "setup ui";
   // UI
   ui->setupUi(this);
+  auto *contents = takeCentralWidget();
+  const auto contentRect = ui->tabWidgetTCP->geometry();
+  contents->setMinimumSize(contentRect.right() + 10, contentRect.bottom() + 10);
+  auto *scroll = new QScrollArea(this);
+  scroll->setWidget(contents);
+  scroll->setWidgetResizable(true);
+  setCentralWidget(scroll);
+  for (auto *table : {ui->tableWidgetGenRules, ui->tableWidgetGroupRules,
+                     ui->tableWidgetTCPDetAnom, ui->tableWidgetFlowDetAnom, ui->tableWidgetSOM})
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
   ui->tableWidgetGenRules->setColumnWidth(3, 115);
   ui->tableWidgetGenRules->setColumnWidth(5, 115);
   ui->tableWidgetGroupRules->setColumnWidth(3, 115);
@@ -36,8 +80,12 @@ MainWindow::MainWindow(QWidget *parent, NetLinkManager *mng,
 
   // som table
   packs_receiver = _packs_receiver;
-  SelfOrganizedMap *som = packs_receiver->getSOM();
+  const auto som = packs_receiver->flowModel();
   QTableWidget *som_table = ui->tableWidgetSOM;
+  for (auto *header : {som_table->horizontalHeader(), som_table->verticalHeader()}) {
+    header->setMinimumSectionSize(1);
+    header->setSectionResizeMode(QHeaderView::Stretch);
+  }
   int N = som->getN();
   int M = som->getM();
   int sz_one_n = (som_table->height() - 10) / N;
@@ -75,15 +123,19 @@ MainWindow::MainWindow(QWidget *parent, NetLinkManager *mng,
   connect(packs_receiver, &PacksReceiver::captureFailed, captureStatus, &QLabel::setText,
           Qt::QueuedConnection);
   captureStatus->setText(packs_receiver->captureError());
-  if (!packs_receiver->flowModelError().isEmpty())
-    statusBar()->addPermanentWidget(new QLabel(packs_receiver->flowModelError(), this));
+  flowModelStatus = new QLabel(packs_receiver->flowModelError(), this);
+  statusBar()->addPermanentWidget(flowModelStatus);
+  if (!packs_receiver->tcpModelError().isEmpty())
+    statusBar()->addPermanentWidget(
+        new QLabel(tr("Unavailable TCP models: %1").arg(packs_receiver->tcpModelError()), this));
   auto *queueStatus = new QLabel(this);
   statusBar()->addPermanentWidget(queueStatus);
   auto *queueStatusTimer = new QTimer(this);
   connect(queueStatusTimer, &QTimer::timeout, this, [this, queueStatus] {
     const auto dropped = packs_receiver->droppedAnomalyCount();
-    if (dropped)
-      queueStatus->setText(tr("Anomaly results dropped: %1").arg(dropped));
+    const auto lost = packs_receiver->droppedCaptureCount();
+    if (dropped || lost)
+      queueStatus->setText(tr("Capture packets lost: %1, anomaly results dropped: %2").arg(lost).arg(dropped));
   });
   queueStatusTimer->start(1000);
   run_pause = true;
@@ -114,9 +166,9 @@ MainWindow::MainWindow(QWidget *parent, NetLinkManager *mng,
 
   // RULES
   bool databaseLoaded = false;
-  user_rules = QFileInfo::exists(AdsPaths::database())
-                   ? DbManager::getRulesFromDb(&databaseLoaded)
-                   : new QList<Rule *>();
+  user_rules = nlManager || QFileInfo::exists(AdsPaths::database())
+      ? runResponsive([&] { return DbManager::getRulesFromDb(&databaseLoaded, true, true); })
+      : new QList<Rule *>();
   ads_rules = new QList<Rule *>();
 
   connect(ui->menu_2->actions()[0], SIGNAL(triggered()), this,
@@ -132,11 +184,18 @@ MainWindow::MainWindow(QWidget *parent, NetLinkManager *mng,
 
   qDebug() << "main: nl maenagr";
 
+  firewallStatus = new QLabel(this);
+  statusBar()->addPermanentWidget(firewallStatus);
   if (nlManager) {
-    if (!nlManager->getDynamicRulesFromKernel(ads_rules))
-      statusBar()->showMessage(tr("Could not read rules from the kernel."));
-    else if (databaseLoaded)
+    if (databaseLoaded)
       loadRulesToKernel();
+    else
+      statusBar()->showMessage(tr("Could not load the saved firewall policy."));
+
+    if (!runResponsive([&] { return nlManager->getDynamicRulesFromKernel(ads_rules); }))
+      statusBar()->showMessage(tr("Could not read rules from the kernel."));
+    auto inspection = runResponsive([&] { return inspectFirewall(*nlManager); });
+    updateFirewallView(inspection.state, std::move(inspection.saved));
   }
 
   id_rule_dynamic = -1;
@@ -145,11 +204,11 @@ MainWindow::MainWindow(QWidget *parent, NetLinkManager *mng,
       id_rule_dynamic = std::min(id_rule_dynamic, rule->id_rule - 1);
   }
 
-  first_generated_rule_id = id_rule_dynamic;
   automaticRules.reset(new AutomaticRules(*ads_rules, nlManager, id_rule_dynamic));
   connect(automaticRules.get(), &AutomaticRules::error, this, [this](const QString &message) {
     statusBar()->showMessage(message);
   });
+  connect(automaticRules.get(), &AutomaticRules::changed, this, &MainWindow::refreshVisibleRules);
 
   qDebug() << "main: start readers";
 
@@ -166,20 +225,38 @@ MainWindow::MainWindow(QWidget *parent, NetLinkManager *mng,
 
   tcp_anomaly_reader->start();
   flow_anomaly_reader->start();
+  if (nlManager) {
+    auto *retry = new QTimer(this);
+    connect(retry, &QTimer::timeout, this, [this] {
+      if (ruleOperation || (rulesForm && rulesForm->isOperationActive()) || QApplication::activeModalWidget())
+        return;
+      if (policyPending) {
+        synchronizePolicy(false);
+        return;
+      }
+      automaticRules->refresh();
+      refreshFirewallStatus();
+    });
+    retry->start(3000);
+
+    auto *refresh = new QTimer(this);
+    connect(refresh, &QTimer::timeout, this, &MainWindow::refreshSavedPolicy);
+    refresh->start(60000);
+  }
+
 }
 
 MainWindow::~MainWindow() {
   tcp_anomaly_reader->stop();
   flow_anomaly_reader->stop();
+  settingsTask.wait();
   packs_receiver->stop();
   automaticRules->stop();
 
-  if (nlManager) {
-    for (const auto *rule : *ads_rules) {
-      if (rule->id_rule <= first_generated_rule_id && rule->id_rule > id_rule_dynamic)
-        nlManager->deleteMatchingRuleFromKernel(*rule);
-    }
-  }
+  policyRefresh.wait();
+  firewallRefresh.wait();
+  delete rulesForm.data();
+  automaticRules->clearKernelRules();
   qDeleteAll(*user_rules);
   qDeleteAll(*ads_rules);
   delete user_rules;
@@ -190,51 +267,168 @@ MainWindow::~MainWindow() {
 }
 
 void MainWindow::showRulesForm() {
-  RulesForm *form =
-      new RulesForm(this, user_rules, ads_rules, nlManager, sem_dynamic_rules);
+  if (rulesForm) {
+    rulesForm->raise();
+    rulesForm->activateWindow();
+    return;
+  }
+  auto *form = new RulesForm(this, user_rules, ads_rules, nlManager, sem_dynamic_rules);
+  rulesForm = form;
+  form->setPolicyRefreshActive(policyRefresh.running());
+  connect(form, &RulesForm::policySyncPending, this, [this] { policyPending = true; });
   connect(automaticRules.get(), &AutomaticRules::changed, form, &RulesForm::reloadDynamicRules);
-  connect(form, &RulesForm::dynamicRuleRemoved, this, [this](int id) {
-    for (auto *table : {ui->tableWidgetGenRules, ui->tableWidgetGroupRules}) {
-      for (int row = 0; row < table->rowCount(); ++row) {
-        if (table->item(row, 0)->text().toLongLong() == -qint64(id)) {
-          table->removeRow(row);
-          break;
-        }
-      }
-    }
-  });
+  connect(form, &RulesForm::dynamicRuleRemoved, automaticRules.get(), &AutomaticRules::forgetRemovedRule);
   form->setAttribute(Qt::WA_DeleteOnClose);
   form->setWindowFlags(((form->windowFlags() | Qt::Window | Qt::CustomizeWindowHint) &
                         ~Qt::WindowMaximizeButtonHint));
   form->setFixedSize(form->size());
   form->show();
+  if (!policyRefresh.running())
+    refreshVisibleRules();
 }
 
 void MainWindow::on_MainWindow_destroyed() {}
 
+void MainWindow::refreshSavedPolicy() {
+  synchronizePolicy(true);
+}
+
+void MainWindow::synchronizePolicy(bool refreshNames) {
+  if (!nlManager || ruleOperation || (rulesForm && rulesForm->isOperationActive()) ||
+      QApplication::activeModalWidget())
+    return;
+  ruleOperation = true;
+  if (rulesForm)
+    rulesForm->setPolicyRefreshActive(true);
+  policyRefresh.start(this, [kernel = nlManager, refreshNames] {
+    PolicyRefresh result;
+    std::unique_ptr<QList<Rule *>> fromDisk(DbManager::getRulesFromDb(&result.loaded, refreshNames, true));
+    if (result.loaded) {
+      QList<Rule> desired;
+      for (const auto *rule : *fromDisk) {
+        result.rules.append(*rule);
+        if (rule->id_rule > 0)
+          desired.append(*rule);
+      }
+      result.applied = kernel->replaceSavedRules(desired);
+    }
+    qDeleteAll(*fromDisk);
+    return result;
+  }, [this](const std::optional<PolicyRefresh> &result) {
+    if (rulesForm)
+      rulesForm->setPolicyRefreshActive(false);
+    if (!result || !result->loaded) {
+      statusBar()->showMessage(tr("Could not refresh the saved firewall policy."));
+    } else {
+      qDeleteAll(*user_rules);
+      user_rules->clear();
+      for (const auto &rule : result->rules)
+        user_rules->append(new Rule(rule));
+      if (rulesForm)
+        rulesForm->reloadUserRules();
+      policyPending = result->applied != NetLinkManager::PolicyResult::Applied;
+      if (policyPending)
+        statusBar()->showMessage(tr("Saved firewall policy is awaiting synchronization."));
+      else
+        refreshFirewallStatus();
+    }
+    ruleOperation = false;
+    emit savedPolicyRefreshed();
+  });
+}
+
 void MainWindow::loadRulesToKernel() {
-  QList<Rule *> installed;
-  if (!nlManager->getSavedRulesFromKernel(&installed)) {
-    statusBar()->showMessage(tr("Could not read saved rules from the kernel."));
+  QList<Rule> desired;
+  for (const auto *rule : *user_rules)
+    if (rule->id_rule > 0)
+      desired.append(*rule);
+  const auto status = runResponsive([&] { return nlManager->replaceSavedRules(desired); });
+  policyPending = status != NetLinkManager::PolicyResult::Applied;
+  if (policyPending)
+    statusBar()->showMessage(tr("Saved firewall policy is awaiting synchronization."));
+}
+
+void MainWindow::refreshFirewallStatus() {
+  if (!nlManager || firewallRefresh.running())
+    return;
+  const auto action = std::exchange(queuedFirewallAction, std::nullopt);
+  firewallRefresh.start(this, [kernel = nlManager, action] {
+    return inspectFirewall(*kernel, action);
+  }, [this, action](std::optional<FirewallInspection> inspection) {
+    if (queuedFirewallAction) {
+      refreshFirewallStatus();
+      return;
+    }
+    if (action) {
+      ruleOperation = false;
+      if (inspection && inspection->confirmed)
+        statusBar()->clearMessage();
+      else
+        statusBar()->showMessage(tr("The kernel did not confirm the firewall state change."));
+    }
+    if (inspection)
+      updateFirewallView(inspection->state, std::move(inspection->saved));
+    else
+      updateFirewallView(std::nullopt, std::nullopt);
+  });
+}
+
+void MainWindow::updateFirewallView(std::optional<AdsFirewallState> state, std::optional<QList<Rule>> saved) {
+  firewallSnapshot = state;
+  installedSavedRules = std::move(saved);
+  if (!state) {
+    firewallStatus->setText(tr("Firewall state unavailable"));
+    ui->run_stop_action->setEnabled(false);
+    refreshVisibleRules();
     return;
   }
-  QMap<int, Rule *> desired;
-  for (auto *rule : *user_rules) desired.insert(rule->id_rule, rule);
-  bool savedRulesLoaded = true;
-  for (auto *r : installed) {
-    if (!desired.contains(r->id_rule) && !nlManager->deleteRuleFromKernel(r))
-      savedRulesLoaded = false;
+  const auto &status = *state;
+  run_pause = status.enabled;
+  ui->run_stop_action->setText(run_pause ? tr("Pause") : tr("Continue"));
+  ui->run_stop_action->setEnabled(status.configured && status.hooks_active);
+  if (!status.configured)
+    firewallStatus->setText(tr("Filtering disabled in module configuration"));
+  else if (!status.hooks_active)
+    firewallStatus->setText(tr("Firewall hooks inactive"));
+  else if (!run_pause)
+    firewallStatus->setText(tr("Filtering paused"));
+  else if (!status.policy_ready)
+    firewallStatus->setText(tr("Waiting for saved policy"));
+  else
+    firewallStatus->setText(tr("Filtering enabled"));
+  refreshVisibleRules();
+}
+
+void MainWindow::refreshVisibleRules() {
+  if (!rulesForm && ui->tableWidgetGenRules->rowCount() == 0 && ui->tableWidgetGroupRules->rowCount() == 0)
+    return;
+  const auto state = installedSavedRules ? firewallSnapshot : std::nullopt;
+  QList<Rule> installed;
+  if (state) {
+    installed = *installedSavedRules;
+    for (const auto *rule : *ads_rules)
+      installed.append(*rule);
   }
-  qDeleteAll(installed);
-  for (const auto *rule : desired)
-    if (!nlManager->sendRuleToKernel(rule) && !nlManager->updateRuleInKernel(rule))
-      savedRulesLoaded = false;
-  if (!savedRulesLoaded)
-    statusBar()->showMessage(tr("The kernel did not accept some saved rules."));
+  if (rulesForm)
+    rulesForm->setFirewallView(installed, state);
+  for (auto *table : {ui->tableWidgetGenRules, ui->tableWidgetGroupRules}) {
+    for (int row = 0; row < table->rowCount(); ++row) {
+      const int id = table->item(row, 0)->data(Qt::UserRole).toInt();
+      const auto found = std::find_if(ads_rules->cbegin(), ads_rules->cend(),
+                                     [&](const Rule *rule) { return rule->id_rule == id; });
+      if (found != ads_rules->cend()) {
+        const auto status = RulesForm::ruleStatus(**found, installed, state);
+        for (int column = 0; column < table->columnCount(); ++column)
+          table->item(row, column)->setToolTip(status);
+      }
+    }
+  }
 }
 
 void MainWindow::refreshSomColors() {
-  auto *som = packs_receiver->getSOM();
+  if (flowModelStatus)
+    flowModelStatus->setText(packs_receiver->flowModelError());
+  const auto som = packs_receiver->flowModel();
   auto *som_table = ui->tableWidgetSOM;
   const int N = som->getN(), M = som->getM();
   QColor color;
@@ -258,6 +452,8 @@ void MainWindow::learnTcp() {
 }
 
 void MainWindow::learnFlow() {
+  if (settingsTask.running())
+    return;
   LearningFlowDialog dialog(this, packs_receiver);
   auto *form = &dialog;
   form->setWindowFlags(((form->windowFlags() | Qt::CustomizeWindowHint) &
@@ -268,56 +464,78 @@ void MainWindow::learnFlow() {
 }
 
 void MainWindow::showSettings() {
+  if (settingsTask.running())
+    return;
   TrainingParameters parameters = packs_receiver->trainingParameters();
-  AdsSettingsDialog dialog(
-      this, sem_settings_tcp, &tcp_depth, &tcp_anomaly_limit, &tcp_gen_rules,
-      &tcp_drop_ports, &flow_anomaly_limit, &flow_gen_rules,
-      &flow_packs_max_count, &parameters);
-  auto *form = &dialog;
+  int depth = tcp_depth, tcpLimit = tcp_anomaly_limit, ports = tcp_drop_ports;
+  int flowLimit = flow_anomaly_limit, window = flow_packs_max_count;
+  bool tcpRules = tcp_gen_rules, flowRules = flow_gen_rules;
+  AdsSettingsDialog dialog(this, sem_settings_tcp, &depth, &tcpLimit, &tcpRules,
+                           &ports, &flowLimit, &flowRules, &window, &parameters);
+  dialog.setWindowFlags((dialog.windowFlags() | Qt::CustomizeWindowHint) & ~Qt::WindowMaximizeButtonHint);
+  dialog.setFixedSize(dialog.size());
+  if (!dialog.exec())
+    return;
 
-  form->setWindowFlags(((form->windowFlags() | Qt::CustomizeWindowHint) &
-                        ~Qt::WindowMaximizeButtonHint));
-  form->setFixedSize(form->size());
-
-  if (form->exec()) {
-    tcp_anomaly_frame->setLimit(tcp_anomaly_limit);
-    flow_anomaly_frame->setLimit(flow_anomaly_limit);
-    packs_receiver->applySettings(tcp_depth, flow_packs_max_count, parameters);
-    refreshSomColors();
-
-    QSaveFile file(AdsPaths::file("ads.settings"));
-    if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-      QTextStream out(&file);
-      out << "tcp_anomaly_depth=" << tcp_depth << '\n'
-          << "tcp_anomaly_limit=" << tcp_anomaly_limit << '\n'
-          << "tcp_generate_rules=" << (tcp_gen_rules ? "true" : "false") << '\n'
-          << "tcp_drop_ports=" << tcp_drop_ports << '\n'
-          << "flow_packs_max_count=" << flow_packs_max_count << '\n'
-          << "flow_min_count_packs_in_conn=" << flow_min_count_packs_in_conn << '\n'
-          << "flow_anomaly_limit=" << flow_anomaly_limit << '\n'
-          << "flow_generate_rules=" << (flow_gen_rules ? "true" : "false") << '\n'
-          << "tcp_feedback=" << parameters.tcpFeedback << '\n'
-          << "som_iterations=" << parameters.somIterations << '\n'
-          << "som_rate=" << parameters.somRate << '\n'
-          << "som_radius=" << parameters.somRadius << '\n';
-      out.flush();
-      if (out.status() == QTextStream::Ok && file.commit())
-        return;
-    }
-    qWarning() << "Could not save ADS settings:" << file.errorString();
+  QSaveFile file(AdsPaths::file("ads.settings"));
+  bool saved = false;
+  if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+    QTextStream out(&file);
+    out << "tcp_anomaly_depth=" << depth << '\n'
+        << "tcp_anomaly_limit=" << tcpLimit << '\n'
+        << "tcp_generate_rules=" << (tcpRules ? "true" : "false") << '\n'
+        << "tcp_drop_ports=" << ports << '\n'
+        << "flow_packs_max_count=" << window << '\n'
+        << "flow_min_count_packs_in_conn=" << flow_min_count_packs_in_conn << '\n'
+        << "flow_anomaly_limit=" << flowLimit << '\n'
+        << "flow_generate_rules=" << (flowRules ? "true" : "false") << '\n'
+        << "tcp_feedback=" << parameters.tcpFeedback << '\n'
+        << "som_iterations=" << parameters.somIterations << '\n'
+        << "som_rate=" << parameters.somRate << '\n'
+        << "som_radius=" << parameters.somRadius << '\n';
+    out.flush();
+    saved = out.status() == QTextStream::Ok && file.commit();
   }
+  if (!saved) {
+    statusBar()->showMessage(tr("Could not save ADS settings: %1").arg(file.errorString()));
+    return;
+  }
+
+  ui->actionSettings->setEnabled(false);
+  ui->actionFlow->setEnabled(false);
+  statusBar()->showMessage(tr("Applying ADS settings."));
+  settingsTask.start(this, [receiver = packs_receiver, depth, window, parameters] {
+    receiver->applySettings(depth, window, parameters);
+    return true;
+  }, [this, depth, tcpLimit, ports, flowLimit, window, tcpRules, flowRules](std::optional<bool> applied) {
+    ui->actionSettings->setEnabled(true);
+    ui->actionFlow->setEnabled(true);
+    if (applied.value_or(false)) {
+      tcp_depth = depth;
+      tcp_anomaly_limit = tcpLimit;
+      tcp_gen_rules = tcpRules;
+      tcp_drop_ports = ports;
+      flow_packs_max_count = window;
+      flow_anomaly_limit = flowLimit;
+      flow_gen_rules = flowRules;
+      tcp_anomaly_frame->setLimit(tcpLimit);
+      flow_anomaly_frame->setLimit(flowLimit);
+      refreshSomColors();
+      statusBar()->clearMessage();
+    } else {
+      statusBar()->showMessage(tr("Could not apply the saved ADS settings."));
+    }
+    emit settingsApplied();
+  });
 }
 
 void MainWindow::run_pause_firewall() {
-  Command command{};
-  command.action = run_pause ? PAUSE_COMMAND : START_COMMAND;
-  if (!nlManager || !nlManager->sendCommand(command)) {
-    statusBar()->showMessage(tr("The kernel did not confirm the firewall state change."));
+  if (!nlManager || ruleOperation)
     return;
-  }
-  run_pause = !run_pause;
-  ui->run_stop_action->setText(run_pause ? tr("Pause") : tr("Continue"));
-  statusBar()->clearMessage();
+  ruleOperation = true;
+  queuedFirewallAction = run_pause ? PAUSE_COMMAND : START_COMMAND;
+  ui->run_stop_action->setEnabled(false);
+  refreshFirewallStatus();
 }
 
 void MainWindow::showAbout() {
@@ -330,44 +548,76 @@ void MainWindow::showAbout() {
 }
 
 void MainWindow::on_pushButtonFalseAlarm_clicked() {
-  int cur_row = ui->tableWidgetTCPDetAnom->currentRow();
-  if (cur_row >= 0) {
-    if (!automaticRules->revoke(*ui->tableWidgetTCPDetAnom->item(cur_row, 0), *ui->tableWidgetGenRules)) {
-      statusBar()->showMessage(tr("Could not remove the automatic rule for this alert."));
-      return;
-    }
-    const auto states = ui->tableWidgetTCPDetAnom->item(cur_row, 6)->text().toLatin1();
-    int predictor = ui->tableWidgetTCPDetAnom->item(cur_row, 7)->text().toInt();
-    if (!packs_receiver->retrainPredictor(states, predictor)) {
+  if (feedbackInProgress)
+    return;
+  auto *table = ui->tableWidgetTCPDetAnom;
+  const int row = table->currentRow();
+  if (row < 0)
+    return;
+  auto *alert = table->item(row, 0);
+  constexpr int persisted = Qt::UserRole + 2;
+  if (!alert->data(persisted).toBool()) {
+    const auto *evidence = table->item(row, 6);
+    const auto states = evidence->text().toLatin1();
+    const int predictor = table->item(row, 7)->text().toInt();
+    if (!packs_receiver->retrainPredictor(states, predictor, evidence->data(Qt::UserRole).toByteArray())) {
       statusBar()->showMessage(tr("Could not save the TCP false alarm correction."));
       return;
     }
-    ui->tableWidgetTCPDetAnom->removeRow(cur_row);
-    statusBar()->clearMessage();
+    alert->setData(persisted, true);
   }
+  tcp_anomaly_reader->stop();
+  retireAlert(*table, *alert, tcp_anomaly_reader, nullptr);
 }
 
 void MainWindow::on_pushButtonFalseAlarmFlow_clicked() {
-  int cur_row = ui->tableWidgetFlowDetAnom->currentRow();
-  if (cur_row >= 0) {
-    auto smp = flow_anomaly_reader->getSample(cur_row);
-    if (!smp)
-      return;
-    if (!automaticRules->revoke(*ui->tableWidgetFlowDetAnom->item(cur_row, 0), *ui->tableWidgetGroupRules)) {
-      statusBar()->showMessage(tr("Could not remove the automatic rule for this alert."));
+  if (feedbackInProgress || settingsTask.running())
+    return;
+  auto *table = ui->tableWidgetFlowDetAnom;
+  const int row = table->currentRow();
+  if (row < 0)
+    return;
+  auto *alert = table->item(row, 0);
+  constexpr int persisted = Qt::UserRole + 2;
+  flow_anomaly_reader->stop();
+  if (!alert->data(persisted).toBool()) {
+    const auto version = flow_anomaly_reader->modelVersionForRow(row);
+    auto sample = flow_anomaly_reader->getSample(row);
+    if (!sample || (version && version != packs_receiver->currentFlowModelVersion())) {
+      flow_anomaly_reader->start();
+      statusBar()->showMessage(tr("This alert belongs to a previous flow model."));
       return;
     }
     QString error;
-    if (!SampleSom::save(AdsPaths::file("flow.samples"), {smp.get()}, packs_receiver->sampleReferenceWindow(),
+    if (!SampleSom::save(AdsPaths::file("flow.samples"), {sample.get()}, packs_receiver->sampleReferenceWindow(),
                          true, true, error)) {
-      QMessageBox::warning(this, tr("Flow training"), error);
+      flow_anomaly_reader->start();
+      statusBar()->showMessage(error);
       return;
     }
-    packs_receiver->correctFlowSample(*smp);
+    alert->setData(persisted, true);
+    runResponsive([&] { packs_receiver->reloadFlowModel(); });
     refreshSomColors();
-    ui->tableWidgetFlowDetAnom->removeRow(cur_row);
-    statusBar()->clearMessage();
   }
+  retireAlert(*table, *alert, nullptr, flow_anomaly_reader);
+}
+
+void MainWindow::retireAlert(QTableWidget &table, QTableWidgetItem &alert, AnomalyReaderTcp *tcpReader,
+                             AnomalyReaderFlow *flowReader) {
+  feedbackInProgress = true;
+  automaticRules->revokeAsync(alert, [this, &table, &alert, tcpReader, flowReader](bool revoked) {
+    feedbackInProgress = false;
+    if (tcpReader)
+      tcpReader->start();
+    if (flowReader)
+      flowReader->start();
+    if (!revoked) {
+      statusBar()->showMessage(tr("Correction saved. Removal of the automatic rule can be retried."));
+      return;
+    }
+    table.removeRow(table.row(&alert));
+    statusBar()->clearMessage();
+  });
 }
 
 void MainWindow::on_tableWidgetSOM_cellClicked(int row, int column) {
@@ -375,7 +625,10 @@ void MainWindow::on_tableWidgetSOM_cellClicked(int row, int column) {
 
   QString txt;
 
-  Neuron *n = this->packs_receiver->getSOM()->getNeuron(row, column);
+  const auto som = packs_receiver->flowModel();
+  const auto *n = som->getNeuron(row, column);
+  if (!n)
+    return;
 
   txt = "Anomaly : " + QString::number(n->getAnomaly()) + "\n\n";
   txt += "Vector blurred: \n";

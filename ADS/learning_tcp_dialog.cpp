@@ -7,6 +7,7 @@
 #include "learning_tcp_dialog.h"
 #include "../Common/ads_paths.h"
 #include "ui_learning_tcp_dialog.h"
+#include <QUuid>
 
 LearningTcpDialog::LearningTcpDialog(QWidget *parent,
                                      PacksReceiver *_packs_receiver)
@@ -50,14 +51,22 @@ void LearningTcpDialog::on_pushButton_clicked() {
   if (ui->radioButton_3->isChecked())
     learned_protocol = LEARN_SSH;
 
+  if (ui->learnHttps->isChecked())
+    learned_protocol = LEARN_HTTPS;
+  if (ui->learnTelnet->isChecked())
+    learned_protocol = LEARN_TELNET;
   if (ui->radioButton_4->isChecked())
-    learned_protocol = LEARN_ALL;
+    learned_protocol = LEARN_OTHER;
 
-  if (isLearn == false) {
-    isLearn = true;
-    packs_receiver->setIsLearnTcp(true, learned_protocol);
-  } else {
-  }
+  setProtocolSelectionEnabled(false);
+  isLearn = true;
+  packs_receiver->setIsLearnTcp(true, learned_protocol);
+}
+
+void LearningTcpDialog::setProtocolSelectionEnabled(bool enabled) {
+  for (auto *button : {ui->radioButton, ui->radioButton_2, ui->radioButton_3,
+                       ui->radioButton_4, ui->learnHttps, ui->learnTelnet})
+    button->setEnabled(enabled);
 }
 
 void LearningTcpDialog::on_pushButton_2_clicked() {
@@ -68,18 +77,24 @@ void LearningTcpDialog::on_pushButton_2_clicked() {
   if (!max_len) {
     ui->pushButton_2->setEnabled(false);
     ui->pushButton->setEnabled(true);
+    setProtocolSelectionEnabled(true);
     QMessageBox::warning(this, tr("TCP training"), tr("The training sample was not formed!"));
     return;
   }
 
   const QString name = learned_protocol == LEARN_HTTP ? "http.samples" :
                        learned_protocol == LEARN_FTP ? "ftp.samples" :
-                       learned_protocol == LEARN_SSH ? "ssh.samples" : "common.samples";
+                       learned_protocol == LEARN_SSH ? "ssh.samples" :
+                       learned_protocol == LEARN_HTTPS ? "https.samples" :
+                       learned_protocol == LEARN_TELNET ? "telnet.samples" : "common.samples";
   QString error;
-  if (!Samples::save(AdsPaths::file(name), strings, !ui->radioButton_5->isChecked(), error)) {
+  const bool append = !ui->radioButton_5->isChecked();
+  const auto epoch = append ? QString() : QUuid::createUuid().toString(QUuid::WithoutBraces);
+  if (!Samples::save(AdsPaths::file(name), strings, append, error, epoch)) {
     QMessageBox::warning(this, tr("TCP training"), error);
     return;
   }
+  packs_receiver->clearLearningStrings();
   QMessageBox::information(this, tr("TCP training"),
       tr("The training sample has been saved. Restart ADS to load it."));
   close();

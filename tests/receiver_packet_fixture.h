@@ -18,7 +18,7 @@ public:
 
     void publishUpTo(__u64 sequence) {
         std::lock_guard<std::mutex> lock(output.receiver->outputMutex);
-        control.sequence = sequence;
+        control.sequence = {__u32(sequence), __u32(sequence >> 32)};
         output.receiver->captureRing = &publication;
     }
 
@@ -26,9 +26,14 @@ public:
         return receiver.protocol_from_number(number);
     }
 
+    static std::unique_lock<std::mutex> holdProcessing(PacksReceiver &receiver) {
+        return std::unique_lock<std::mutex>(receiver.processingMutex);
+    }
+
     void tcp(unsigned port, bool syn, bool ack, bool inbound = true, bool reset = false, bool fin = false,
              unsigned sequence = 0, const char *remote = "10.0.0.8",
-             const char *local = "192.168.64.3") {
+             const char *local = "192.168.64.3", __u64 capturedSequence = 0,
+             unsigned acknowledgement = 0, __u64 droppedBefore = 0, unsigned localPort = 51000) {
         struct {
             iphdr ip{};
             tcphdr tcp{};
@@ -38,19 +43,20 @@ public:
         packet.ip.daddr = inet_addr(inbound ? local : remote);
         packet.ip.tot_len = htons(sizeof(packet));
         packet.tcp.doff = 5;
-        packet.tcp.source = htons(inbound ? port : 51000);
-        packet.tcp.dest = htons(inbound ? 51000 : port);
+        packet.tcp.source = htons(inbound ? port : localPort);
+        packet.tcp.dest = htons(inbound ? localPort : port);
         packet.tcp.syn = syn;
         packet.tcp.ack = ack;
         packet.tcp.rst = reset;
         packet.tcp.fin = fin;
         packet.tcp.seq = htonl(sequence);
+        packet.tcp.ack_seq = htonl(acknowledgement);
         output.processing_packet(reinterpret_cast<const char *>(&packet), sizeof(packet),
-                                 {sizeof(packet), inbound ? 1u : 2u}, now);
+                                 {sizeof(packet), inbound ? 1u : 2u, 0, droppedBefore}, now, capturedSequence);
     }
 
     void udp(const char *source = "10.0.0.8", const char *destination = "192.168.64.3",
-             __u64 capturedSequence = 0) {
+             __u64 capturedSequence = 0, unsigned udpLength = sizeof(udphdr)) {
         struct {
             iphdr ip{};
             udphdr udp{};
@@ -59,7 +65,7 @@ public:
         packet.ip.saddr = inet_addr(source);
         packet.ip.daddr = inet_addr(destination);
         packet.ip.tot_len = htons(sizeof(packet));
-        packet.udp.len = htons(sizeof(udphdr));
+        packet.udp.len = htons(udpLength);
         packet.udp.source = htons(53);
         packet.udp.dest = htons(51000);
         output.processing_packet(reinterpret_cast<const char *>(&packet), sizeof(packet),
@@ -92,6 +98,10 @@ public:
         output.processing_packet(reinterpret_cast<const char *>(&packet), sizeof(packet), {sizeof(packet), 1}, now);
     }
 
+    void observeRecord(const QByteArray &bytes, AdsCaptureInfo info) {
+        output.processing_packet(bytes.constData(), bytes.size(), info, now);
+    }
+
     void icmpEcho() {
         struct { iphdr ip{}; unsigned char echo[64]{}; } packet;
         setIp(packet.ip, IPPROTO_ICMP, true);
@@ -101,7 +111,7 @@ public:
                                  {sizeof(packet), 1}, now);
     }
 
-    void advance(std::chrono::minutes interval) { now += interval; }
+    void advance(std::chrono::steady_clock::duration interval) { now += interval; }
 
     void datagram(int wireLength, const char *source = "10.0.0.8") {
         QByteArray bytes(std::min(2000, wireLength), '\0');

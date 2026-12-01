@@ -13,10 +13,12 @@
 class PstArithPredictor {
 private:
   PstNode *pst;
-  Context *context;
+  Context context;
 
 public:
   PstArithPredictor(PstNode *node);
+  PstArithPredictor(const PstArithPredictor &) = delete;
+  PstArithPredictor &operator=(const PstArithPredictor &) = delete;
   virtual ~PstArithPredictor();
 
   int alphabetSize();

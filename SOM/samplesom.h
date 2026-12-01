@@ -19,19 +19,17 @@
 #include "neuron.h"
 
 class SampleSom : public Neuron {
-  Q_OBJECT
 
 public:
+  static constexpr int maximumWindow = 300;
   explicit SampleSom(int _dimension);
   static QList<SampleSom *> loadFromFile(const QString &fileName, QString *error = nullptr,
                                           int *referenceWindow = nullptr);
 
   static bool save(const QString &path, const QList<SampleSom *> &samples, int referenceWindow,
                    bool append, bool normalLabel, QString &error);
-
-signals:
-
-public slots:
+  bool isValid() const;
+  bool isValidFlow(int referenceWindow = 0) const;
 };
 
 #endif // SAMPLESOM_H

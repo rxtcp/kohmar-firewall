@@ -28,6 +28,7 @@ public:
   void stop();
   void processPending();
   std::unique_ptr<SampleSom> getSample(int row) const;
+  quint64 modelVersionForRow(int row) const;
 
 private:
   QTableWidget *somTable;

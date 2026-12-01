@@ -3,6 +3,18 @@
 
 #include <cmath>
 #include <memory>
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
+#include <QSettings>
+
+namespace {
+QString dataFile(const QString &name) {
+  if (QFileInfo::exists(name))
+    return name;
+  return QDir(QCoreApplication::applicationDirPath()).filePath(name);
+}
+}
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), ui(new Ui::MainWindow) {
@@ -17,11 +29,6 @@ MainWindow::MainWindow(QWidget *parent)
   trayIcon->show();*/
 
   N = 15, M = 15;
-  Iters = 150;
-  Radius = 4;
-  G = 5;
-  lambda = 15;
-  eta = 0.1;
 
   for (int i = 0; i < N; i++) {
     ui->table->insertRow(i);
@@ -33,7 +40,8 @@ MainWindow::MainWindow(QWidget *parent)
     ui->table->setColumnWidth(i, 30);
   }
   QString error;
-  list = SampleSom::loadFromFile("flow.samples", &error);
+  int referenceWindow = 0;
+  list = SampleSom::loadFromFile(dataFile("flow.samples"), &error, &referenceWindow);
   if (list.isEmpty()) {
     ui->pushButton->setEnabled(false);
     ui->pushButton_2->setEnabled(false);
@@ -44,7 +52,14 @@ MainWindow::MainWindow(QWidget *parent)
   loadToRecognizeVector();
   ui->pushButton_2->setEnabled(false);
 
-  som = new SelfOrganizedMap(N, M, dimension, Iters, Radius, G, lambda, eta, this);
+  const QSettings settings(dataFile("ads.settings"), QSettings::IniFormat);
+  const auto parameters = SomTrainingParameters::fromSettings(settings);
+  const int configured = settings.value("flow_packs_max_count", 30).toInt();
+  const int count = referenceWindow > 0 ? referenceWindow
+      : configured >= 20 && configured <= SampleSom::maximumWindow ? configured : 30;
+  som = std::make_unique<SelfOrganizedMap>(N, M, dimension, parameters.somIterations,
+      parameters.somRadius, 15., parameters.somRate,
+      SelfOrganizedMap::flowScales(dimension, count));
 
   //------------------------------------------------------------------------------------------
   QTableWidgetItem *item = NULL;
@@ -106,7 +121,7 @@ void MainWindow::on_table_cellClicked(int row, int column) {
 }
 
 void MainWindow::loadToRecognizeVector() {
-  QFile file("toRecognize.dat");
+  QFile file(dataFile("toRecognize.dat"));
   if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
     qDebug() << "Couldn't open the file.";
     return;
@@ -136,7 +151,8 @@ void MainWindow::loadToRecognizeVector() {
 
 void MainWindow::on_pushButton_2_clicked() {
   if (!som || !toRecognize || !ui->pushButton_2->isEnabled()) return;
-  int winner = som->recognize(toRecognize);
+  int winner = -1;
+  const auto score = som->score(toRecognize, &winner);
   if (winner < 0) return;
 
   int i, j;
@@ -148,7 +164,7 @@ void MainWindow::on_pushButton_2_clicked() {
 
   ui->listWidget_3->clear();
   ui->listWidget_3->addItem("WINNER:");
-  ui->listWidget_3->addItem("Anomaly = " + QString::number(res->getAnomaly()));
+  ui->listWidget_3->addItem("Anomaly = " + QString::number(score));
   ui->listWidget_3->addItem("Koeffs:");
 
   for (int k = 0; k < dimension; k++)

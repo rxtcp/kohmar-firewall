@@ -10,6 +10,7 @@
 #include <QGridLayout>
 #include <QMainWindow>
 #include <QMessageBox>
+#include <QPointer>
 
 #include <stdio.h>
 #include <string.h>
@@ -42,12 +43,18 @@ public:
                       PacksReceiver *_packs_receiver = 0);
   ~MainWindow();
 
+signals:
+  void savedPolicyRefreshed();
+  void settingsApplied();
+
 private slots:
   void showRulesForm();
   void learnTcp();
   void learnFlow();
   void showSettings();
   void run_pause_firewall();
+  void refreshSavedPolicy();
+  void refreshFirewallStatus();
   void showAbout();
   void on_MainWindow_destroyed();
   void on_pushButtonFalseAlarm_clicked();
@@ -63,6 +70,23 @@ private:
   PacksReceiver *packs_receiver;
   void refreshSomColors();
   void loadRulesToKernel();
+  void synchronizePolicy(bool refreshNames);
+  void updateFirewallView(std::optional<AdsFirewallState> status, std::optional<QList<Rule>> saved);
+  void refreshVisibleRules();
+  void retireAlert(QTableWidget &table, QTableWidgetItem &alert, AnomalyReaderTcp *tcpReader,
+                   AnomalyReaderFlow *flowReader);
+  std::optional<AdsFirewallState> firewallSnapshot;
+  std::optional<QList<Rule>> installedSavedRules;
+  std::optional<int> queuedFirewallAction;
+  QLabel *firewallStatus = nullptr;
+  QLabel *flowModelStatus = nullptr;
+  QPointer<RulesForm> rulesForm;
+  BackgroundTask policyRefresh;
+  BackgroundTask firewallRefresh;
+  BackgroundTask settingsTask;
+  bool policyPending = false;
+  bool ruleOperation = false;
+  bool feedbackInProgress = false;
   bool isLearnTcp;
   bool run_pause;
 
@@ -87,7 +111,6 @@ private:
   bool flow_gen_rules;
 
   int id_rule_dynamic;
-  int first_generated_rule_id;
   std::unique_ptr<AutomaticRules> automaticRules;
 };
 

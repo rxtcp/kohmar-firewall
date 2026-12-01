@@ -5,118 +5,70 @@
  */
 
 #include "anomaly_frame.h"
+#include <QPainter>
+#include <algorithm>
+#include <cmath>
 
-AnomalyTcpFrame::AnomalyTcpFrame(QObject *parent, int _anomaly_limit)
-    : QFrame((QWidget *)parent) {
-  whatToDraw = 0;
-  curX = 5;
-  anomaly_limit = _anomaly_limit;
-
-  QPalette palette = this->palette();
-  palette.setColor(backgroundRole(), Qt::white);
-  this->setPalette(palette);
-  this->setAutoFillBackground(true);
-
-  prevTime = QDateTime::currentDateTime();
-
-  /*
-  QScrollArea *scroll = new QScrollArea;
-
-  QVBoxLayout *layout = new QVBoxLayout;
-  layout->addWidget(scroll);
-
-  this->setLayout(layout);
-  */
+AnomalyTcpFrame::AnomalyTcpFrame(QObject *parent, int limit)
+    : QFrame(qobject_cast<QWidget *>(parent)), anomalyLimit(limit) {
+  auto colors = palette();
+  colors.setColor(backgroundRole(), Qt::white);
+  setPalette(colors);
+  setAutoFillBackground(true);
 }
 
-void AnomalyTcpFrame::paintEvent(QPaintEvent *e) {
-  switch (whatToDraw) {
-  case 0: {
-    QPainter p;    // our painter
-    p.begin(this); // start painting the widget
-    p.setPen(QPen(Qt::black, 1));
-    p.drawLine(0, 0, this->width(), 0);
-    p.drawLine(0, 0, 0, this->height());
-    p.drawLine(this->width() - 1, 0, this->width() - 1, this->height() - 1);
-    p.drawLine(0, this->height() - 1, this->width() - 1, this->height() - 1);
-    p.setPen(QPen(Qt::red, 1));
-    p.drawLine(0, this->height() - anomaly_limit * this->height() / 100,
-               this->width() - 1,
-               this->height() - anomaly_limit * this->height() / 100);
-    p.end(); // painting done
+void AnomalyTcpFrame::paintEvent(QPaintEvent *) {
+  QPainter painter(this);
+  painter.setPen(Qt::black);
+  painter.drawRect(rect().adjusted(0, 0, -1, -1));
+  const auto plot = rect().adjusted(20, 4, -4, -5);
+  if (!plot.isValid())
+    return;
+  const auto height = [&](double value) { return plot.bottom() - qRound(value * (plot.height() - 1) / 100.); };
+  painter.setFont(QFont("Arial", 7));
+  for (int tick = 0; tick <= 100; tick += 10)
+    painter.drawText(2, std::clamp(height(tick) + 3, plot.top(), plot.bottom()), QString::number(tick));
 
-    drawScale();
-  } break;
+  painter.setPen(Qt::red);
+  painter.drawLine(plot.left(), height(anomalyLimit), plot.right(), height(anomalyLimit));
 
-  case 1: {
-    QPainter p;    // our painter
-    p.begin(this); // start painting the widget
-    p.setPen(QPen(Qt::red, 1));
-    p.drawLine(0, this->height() - anomaly_limit * this->height() / 100,
-               this->width() - 1,
-               this->height() - anomaly_limit * this->height() / 100);
-    p.setPen(QPen(Qt::black, 1));
-    p.drawLine(0, 0, this->width(), 0);
-    p.drawLine(0, 0, 0, this->height());
-    p.drawLine(this->width() - 1, 0, this->width() - 1, this->height() - 1);
-    p.drawLine(0, this->height() - 1, this->width() - 1, this->height() - 1);
-
-    // int width = this->width();
-    // int height = this->height();
-
-    p.setPen(QPen(Qt::blue, 1));
-    for (int i = 1; i < points.size(); ++i)
-      p.drawLine(points.at(i - 1), points.at(i));
-
-    p.end(); // painting done
-
-    drawScale();
-  } break;
-  }
+  constexpr int spacing = 4;
+  const int count = std::min(int(points.size()), (plot.width() - 1) / spacing + 1);
+  QPolygon line;
+  for (int i = 0; i < count; ++i)
+    line << QPoint(plot.left() + i * spacing, height(points.at(points.size() - count + i)));
+  painter.setPen(Qt::blue);
+  if (line.size() == 1)
+    painter.drawPoint(line.first());
+  else if (!line.isEmpty())
+    painter.drawPolyline(line);
 }
 
-void AnomalyTcpFrame::paintGraphic() {
-  whatToDraw = 1;
-  update();
-}
+void AnomalyTcpFrame::paintGraphic() { update(); }
 
-void AnomalyTcpFrame::addPoint(double y) {
+void AnomalyTcpFrame::addPoint(double value) {
+  if (!std::isfinite(value))
+    return;
+  value = std::clamp(value, 0., 100.);
   const auto now = QDateTime::currentDateTime();
-  const auto elapsed = prevTime.msecsTo(now);
-  if (elapsed >= 0 && elapsed < 100) return;
-  if (!points.isEmpty() && 4 * points.size() >= width()) {
-    points.removeFirst();
-    curX -= 4;
-    for (auto &point : points) point.rx() -= 4;
+  const auto elapsed = previousTime.msecsTo(now);
+  if (!points.isEmpty() && elapsed >= 0 && elapsed < 100) {
+    points.last() = std::max(value, points.last());
+    return;
   }
-  const int pixels = static_cast<int>(y * height() / 100.);
-  points.append(QPoint(curX, pixels >= height() ? 4 : height() - pixels));
-  curX += 4;
-  prevTime = now;
+  if (points.size() == 1024)
+    points.removeFirst();
+  points.append(value);
+  previousTime = now;
 }
 
 void AnomalyTcpFrame::clear() {
-  whatToDraw = 0;
+  points.clear();
+  previousTime = {};
   update();
 }
 
-void AnomalyTcpFrame::setLimit(int _limit) {
-  anomaly_limit = _limit;
+void AnomalyTcpFrame::setLimit(int limit) {
+  anomalyLimit = std::clamp(limit, 0, 100);
   update();
-}
-
-void AnomalyTcpFrame::drawScale() {
-  QPainter p;    // our painter
-  p.begin(this); // start painting the widget
-  p.setPen(QPen(Qt::black, 1));
-  p.setFont(QFont("Arial", 7, -1, false));
-
-  for (int i = 0; i <= 90; i += 10) {
-    p.drawText(2, this->height() - i * this->height() / 100,
-               QString::number(i));
-  }
-
-  p.drawText(2, 8, QString::number(100));
-
-  p.end(); // painting done
 }

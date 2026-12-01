@@ -6,6 +6,7 @@
 #include <cstdarg>
 #include <condition_variable>
 #include <cstring>
+#include <filesystem>
 
 namespace {
 constexpr int frameBytes = 2048;
@@ -14,11 +15,14 @@ char *mapped = nullptr;
 int ringFd = -1;
 int polls = 0;
 bool driveRing = false;
+std::string legacyRoot;
 
 std::mutex waitMutex;
 std::condition_variable waitChanged;
 int waitCalls = 0;
 bool trackWaits = false;
+bool trackCaptureWait = false;
+bool captureWaiting = false;
 
 void setFrame(char *memory, int slot, int protocol) {
     iphdr ip{};
@@ -37,7 +41,7 @@ void setFrame(char *memory, int slot, int protocol) {
 }
 
 void setCursor(char *memory, int cursor) {
-    const AdsRingControl control{unsigned(cursor), ADS_RING_VERSION, cursor == 1 ? 4u : 3u};
+    const AdsRingControl control{unsigned(cursor), ADS_RING_VERSION, {cursor == 1 ? 4u : 3u, 0}};
     std::memcpy(memory, &control, sizeof(control));
 }
 
@@ -78,12 +82,18 @@ void *__real_mmap(void *, size_t, int, int, int, off_t);
 int __real_pthread_cond_timedwait(pthread_cond_t *, pthread_mutex_t *, const timespec *);
 
 int __wrap_open(const char *path, int flags, ...) {
+    std::string redirected;
     if (std::strcmp(path, ADS_CAPTURE_DEVICE) == 0) {
-        ringFd = __real_open("legacy-ring.fixture", flags);
+        const auto ringPath = legacyRoot.empty() ? "legacy-ring.fixture" : legacyRoot + "/legacy-ring.fixture";
+        ringFd = __real_open(ringPath.c_str(), flags);
         return ringFd;
     }
     if (std::strcmp(path, "/var/run/readerd_worker.pid") == 0)
-        path = "worker.pid";
+        redirected = legacyRoot + "/worker.pid";
+    if (std::strcmp(path, "/var/run/readerd.pid") == 0)
+        redirected = legacyRoot + "/daemon.pid";
+    if (!redirected.empty())
+        path = redirected.c_str();
     if (!(flags & O_CREAT))
         return __real_open(path, flags);
     va_list arguments;
@@ -102,6 +112,13 @@ void *__wrap_mmap(void *address, size_t length, int prot, int flags, int fd, off
 
 int __wrap_pthread_cond_timedwait(pthread_cond_t *condition, pthread_mutex_t *mutex,
                                  const timespec *deadline) {
+    if (condition == &captureWait) {
+        std::lock_guard<std::mutex> lock(waitMutex);
+        if (trackCaptureWait) {
+            captureWaiting = true;
+            waitChanged.notify_all();
+        }
+    }
     if (driveRing && mapped) {
         if (polls == 0 && !ready(2) && !ready(3)) {
             setFrame(mapped, 1, IPPROTO_TCP);
@@ -115,14 +132,12 @@ int __wrap_pthread_cond_timedwait(pthread_cond_t *condition, pthread_mutex_t *mu
     return __real_pthread_cond_timedwait(condition, mutex, deadline);
 }
 
+pid_t __real_fork();
 pid_t __wrap_fork() {
+    if (std::getenv("KOHMAR_TEST_REAL_DAEMON"))
+        return __real_fork();
     errno = EAGAIN;
     return -1;
-}
-
-int __wrap_kill(pid_t pid, int signal) {
-    std::cout << "signal " << signal << " to " << pid << std::endl;
-    return 0;
 }
 }
 
@@ -171,15 +186,13 @@ private slots:
         CaptureLogger capture;
         logger = &capture;
         bufferLength = mappingBytes;
-        mmapBufSize = mappingBytes;
         delay = 3;
         driveRing = true;
         flagStopKernelReader = false;
-        needPauseKernelReader = true;
         KernelDataReaderThread kernel;
+        QVERIFY(kernel.prepare());
         kernel.run();
         driveRing = false;
-        needPauseKernelReader = false;
 
         const QByteArray contents = readFile("legacy-ring.fixture");
         QCOMPARE(contents.size(), mappingBytes);
@@ -204,17 +217,79 @@ private slots:
         logger = nullptr;
     }
 
-    void rereadReportsSuccess() {
+    void queuedBatchesShareOneMemoryBudgetEvenWhenNoOutputThreadRuns() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QByteArray frames(mappingBytes, '\0');
+        setCursor(frames.data(), 3);
+        setFrame(frames.data(), 2, IPPROTO_TCP);
+        setFrame(frames.data(), 3, IPPROTO_UDP);
+        QVERIFY(writeFile("legacy-ring.fixture", frames));
+        bufferLength = 180;
+        delay = 1;
+        driveRing = true;
+        polls = 0;
+        droppedLegacyPackets = 0;
+        flagStopKernelReader = false;
+        KernelDataReaderThread kernel;
+        QVERIFY(kernel.prepare());
+        kernel.run();
+        driveRing = false;
+        mapped = nullptr;
+        ringFd = -1;
+        QCOMPARE(outputQueue.size(), size_t(1));
+        QCOMPARE(droppedLegacyPackets.load(), size_t(2));
+        outputQueue.pop();
+        outputBytes = 0;
+        sem_trywait(&outputWakeup.ready);
+    }
+
+    void stoppingCaptureWakesItBeforeALongPollingDelay() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QByteArray frames(mappingBytes, '\0');
+        const AdsRingControl control{0, ADS_RING_VERSION, {}};
+        std::memcpy(frames.data(), &control, sizeof(control));
+        QVERIFY(writeFile("legacy-ring.fixture", frames));
+        bufferLength = mappingBytes;
+        delay = 5000;
+        {
+            std::lock_guard<std::mutex> lock(waitMutex);
+            captureWaiting = false;
+            trackCaptureWait = true;
+        }
+        QCOMPARE(ReaderDaemonWork(), 0);
+        std::unique_lock<std::mutex> lock(waitMutex);
+        const bool waiting = waitChanged.wait_for(lock, std::chrono::seconds(2), [] { return captureWaiting; });
+        trackCaptureWait = false;
+        lock.unlock();
+        QElapsedTimer elapsed;
+        elapsed.start();
+        QCOMPARE(ReaderDaemonStopWork(), 0);
+        QVERIFY(waiting);
+        QVERIFY(elapsed.elapsed() < 500);
+    }
+
+    void reloadAppliesAValidConfigurationAndKeepsItAfterAnInvalidFile() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        pathToConfig = "readerd.conf";
+        const auto config = "sniffer_memory_map_size=8192\nmax_buffer_memory=12000\n"
+                            "buffer_delay=75\nlogging=off\n";
+        QVERIFY(writeFile(pathToConfig.c_str(), config));
         QCOMPARE(ReaderDaemonRereadConfig(), 0);
+        QCOMPARE(int(delay), 75);
+        QCOMPARE(int(bufferLength), 12000);
+        QVERIFY(writeFile(pathToConfig.c_str(), "buffer_delay=wrong\n"));
+        QVERIFY(ReaderDaemonRereadConfig() != 0);
+        QCOMPARE(int(delay), 75);
+        QCOMPARE(int(bufferLength), 12000);
     }
 };
 
 int main(int argc, char **argv) {
     if (argc > 1 && std::strcmp(argv[1], "--legacy-run") == 0) {
-        // Worker exit must be able to flush output while console input is blocked.
-        std::ios::sync_with_stdio(false);
-        PrintfLogger serviceLogger;
-        DaemonService::sysLogger = &serviceLogger;
+        legacyRoot = std::filesystem::current_path();
         return reader(argc - 1, argv + 1);
     }
     QCoreApplication app(argc, argv);

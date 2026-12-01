@@ -47,7 +47,6 @@ void AnomalyReaderFlow::processPending() {
       old_j = wj;
 
       somTable->selectionModel()->select(index, QItemSelectionModel::Select);
-      somTable->setFocus();
       somTable->update(index);
 
       prevTime = QDateTime::currentDateTime();
@@ -86,4 +85,9 @@ std::unique_ptr<SampleSom> AnomalyReaderFlow::getSample(int row) const {
     return nullptr;
   const auto sample = item->data(Qt::UserRole);
   return sample.isValid() ? makeFlowSample(sample.value<AnomalyNodeFlow>()) : nullptr;
+}
+
+quint64 AnomalyReaderFlow::modelVersionForRow(int row) const {
+  const auto *item = anomalies->item(row, 2);
+  return item ? item->data(Qt::UserRole).value<AnomalyNodeFlow>().modelVersion : 0;
 }

@@ -13,23 +13,27 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path, help="built CMake tree with Clang coverage enabled")
     parser.add_argument("--min-branches", type=float, default=80.0)
+    parser.add_argument("--config", help="configuration for a multi-config build")
     args = parser.parse_args()
     build = args.build.resolve()
-    manifest = build / "llvm-coverage-objects.txt"
+    manifest_name = f"llvm-coverage-objects-{args.config}.txt" if args.config else "llvm-coverage-objects.txt"
+    manifest = build / manifest_name
     if not manifest.is_file():
-        parser.error("configure with Clang, -DKOHMAR_COVERAGE=ON and -DBUILD_TESTING=ON")
+        parser.error("configure with Clang and coverage enabled, and specify --config for a multi-config build")
     binaries = [Path(path) for path in manifest.read_text().splitlines() if path]
     for binary in binaries:
         if not binary.is_file():
             parser.error(f"build all targets before measuring coverage: missing {binary}")
 
-    report = build / "branch-coverage"
+    report = build / (f"branch-coverage-{args.config}" if args.config else "branch-coverage")
     report.mkdir(exist_ok=True)
     profile = report / "coverage.profdata"
     with tempfile.TemporaryDirectory(prefix="llvm-profile-", dir=build) as raw:
         env = os.environ | {"LLVM_PROFILE_FILE": str(Path(raw) / "%p.profraw")}
-        subprocess.run(["ctest", "--test-dir", build, "--output-on-failure", "-LE", "^kernel$"],
-                       env=env, check=True)
+        command = ["ctest", "--test-dir", build, "--output-on-failure", "-LE", "^kernel$"]
+        if args.config:
+            command.extend(["-C", args.config])
+        subprocess.run(command, env=env, check=True)
         subprocess.run(["llvm-profdata", "merge", raw, "-o", profile], check=True)
 
     root = Path(__file__).resolve().parents[1]

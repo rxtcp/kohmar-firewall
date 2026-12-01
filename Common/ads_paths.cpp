@@ -13,18 +13,20 @@
 
 namespace {
 QString dataDirectory;
+QString databasePath;
+bool editableWorkingDirectory = false;
 }
 
 bool AdsPaths::initialize(QString &error) {
-  // Keep the established workflow for editable source trees and custom working directories.
-  if (QFileInfo::exists("ads.settings") || QFileInfo::exists("readerd.conf"))
-    return true;
+  editableWorkingDirectory = QFileInfo::exists("ads.settings") || QFileInfo::exists("readerd.conf");
 
   const QDir binary(QCoreApplication::applicationDirPath());
   QDir defaults(binary.filePath("ads-data"));
   if (!defaults.exists())
     defaults = QDir(binary.filePath(QStringLiteral(ADS_INSTALLED_DATA)));
   if (!defaults.exists()) {
+    if (editableWorkingDirectory && QFileInfo::exists("ads.settings") && QFileInfo::exists("readerd.conf"))
+      return true;
     error = "Cannot find the ADS runtime data directory";
     return false;
   }
@@ -41,8 +43,11 @@ bool AdsPaths::initialize(QString &error) {
   }
   const QStringList assets{"ads.settings", "readerd.conf", "db_firewall.sqlite", "flow.samples",
                            "http.samples", "https.samples", "ftp.samples", "ssh.samples",
-                           "telnet.samples", "common.samples"};
+                           "telnet.samples", "common.samples", "icon.png"};
   for (const auto &name : assets) {
+    if (editableWorkingDirectory && (QFileInfo::exists(name) ||
+        (name == "db_firewall.sqlite" && QFileInfo::exists("../Common/db_firewall.sqlite"))))
+      continue;
     const auto target = state.filePath(name);
     if (QFileInfo::exists(target))
       continue;
@@ -61,13 +66,28 @@ bool AdsPaths::initialize(QString &error) {
 }
 
 QString AdsPaths::file(const QString &name) {
+  if (editableWorkingDirectory) {
+    if (QFileInfo::exists(name))
+      return name;
+    if ((name.endsWith(".feedback") || name.endsWith(".dot")) &&
+        QFileInfo::exists(name.left(name.lastIndexOf('.')) + ".samples"))
+      return name;
+  }
   return dataDirectory.isEmpty() ? name : QDir(dataDirectory).filePath(name);
 }
 
 QString AdsPaths::database() {
-  const QString local = file("db_firewall.sqlite");
-  if (!dataDirectory.isEmpty())
-    return local;
+  if (!databasePath.isEmpty())
+    return databasePath;
+  const QString name = QStringLiteral("db_firewall.sqlite");
+  if (!editableWorkingDirectory && !dataDirectory.isEmpty())
+    return file(name);
+  if (QFileInfo::exists(name))
+    return name;
   const QString legacy = "../Common/db_firewall.sqlite";
-  return QFileInfo::exists(legacy) || !QFileInfo::exists(local) ? legacy : local;
+  return QFileInfo::exists(legacy) ? legacy : file(name);
+}
+
+void AdsPaths::setDatabase(const QString &path) {
+  databasePath = path;
 }

@@ -50,6 +50,7 @@ void AnomalyReaderTcp::processPending() {
     anomalies->insertRow(row);
     for (int column = 0; column < values.size(); ++column)
       anomalies->setItem(row, column, new QTableWidgetItem(values.at(column)));
+    anomalies->item(row, 6)->setData(Qt::UserRole, node.context);
 
     if (generate && automaticRules && node.direction) {
       const int sourcePort = ports == TCP_DROP_SRC_PORT_ONLY ? node.src_port : -1;

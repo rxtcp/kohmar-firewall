@@ -35,9 +35,11 @@ AdsSettingsDialog::AdsSettingsDialog(QWidget *parent,
   sem_settings_tcp = _sem_settings_tcp;
 
   ui->spinBoxDepth->setValue(*tcp_depth);
+  ui->spinBoxAnomalyThr->setMinimum(PacksReceiver::minimumTcpThreshold);
   ui->spinBoxAnomalyThr->setValue(*tcp_limit);
   ui->checkBoxTCPGenRule->setChecked(*tcp_gen_rules);
 
+  ui->spinBoxStreamSize->setRange(PacksReceiver::minimumFlowWindow, SampleSom::maximumWindow);
   ui->spinBoxStreamSize->setValue(*flow_max_packs);
   ui->spinBoxFlowAnomTh->setValue(*flow_limit);
   ui->checkBoxGenRuleFlow->setChecked(*flow_gen_rules);

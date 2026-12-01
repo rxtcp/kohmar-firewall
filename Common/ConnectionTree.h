@@ -4,52 +4,57 @@
  * @authors Chudov, Staroletov
  */
 
-#include "../Common/utils/UnixSemaphore.h"
-#include <QDebug>
-#include <QString>
-#include <stdio.h>
-#include <vector>
+#ifndef CONNECTION_TREE_H
+#define CONNECTION_TREE_H
+
+#include <cstdint>
+
+class UnixSemaphore;
 
 struct ConnectionTreeNode {
-  // int key;
-  unsigned int ip_src;
-  unsigned int ip_dest;
-  unsigned int port_src;
-  unsigned int port_dest;
-  ConnectionTreeNode *left;
-  ConnectionTreeNode *right;
-
-  char *states;
-  char *learning_string;
-
-  UnixSemaphore *sem;
-
-  int bal;
-  int id;
+  unsigned int ip_src = 0;
+  unsigned int ip_dest = 0;
+  unsigned int port_src = 0;
+  unsigned int port_dest = 0;
+  ConnectionTreeNode *left = nullptr;
+  ConnectionTreeNode *right = nullptr;
+  char *states = nullptr;
+  char *learning_string = nullptr;
+  UnixSemaphore *sem = nullptr;
+  long packs_transmitted = 0;
+  int bal = 0;
+  int id = 0;
+  int subtreeHeight = 1;
 };
 
 class ConnectionTree {
 public:
-protected:
-  int count;
-  ConnectionTreeNode *root;
+  ConnectionTree() = default;
+  ConnectionTree(const ConnectionTree &) = delete;
+  ConnectionTree &operator=(const ConnectionTree &) = delete;
+  virtual ~ConnectionTree();
 
-public:
-  ConnectionTree(void);
-  // ConnetctionTree(FILE* file);
-  void insertLeaf(unsigned int _ip_src, unsigned int _ip_dest,
-                  unsigned int _port_src, unsigned int _port_dest);
+  void insertLeaf(unsigned int ip_src, unsigned int ip_dest,
+                  unsigned int port_src, unsigned int port_dest);
   ConnectionTreeNode *traverse(bool deleteall);
-  ConnectionTreeNode *find(unsigned int _ip_src, unsigned int _ip_dest,
-                           unsigned int _port_src, unsigned int _port_dest);
-  void del(unsigned int _ip_src, unsigned int _ip_dest, unsigned int _port_src,
-           unsigned int _port_dest);
-  void leftRootRight(void);
-  void print(void);
-  void move(bool right, ConnectionTreeNode *tn, ConnectionTreeNode *father);
-  int height(ConnectionTreeNode *_root);
-  int balanceCount(ConnectionTreeNode *_root);
-  bool isEqual(ConnectionTreeNode *n1, ConnectionTreeNode *n2);
-  bool isGreather(ConnectionTreeNode *n1, ConnectionTreeNode *n2);
-  virtual ~ConnectionTree(void);
+  ConnectionTreeNode *find(unsigned int ip_src, unsigned int ip_dest,
+                           unsigned int port_src, unsigned int port_dest);
+  void del(unsigned int ip_src, unsigned int ip_dest,
+           unsigned int port_src, unsigned int port_dest);
+  void leftRootRight();
+  void print();
+  void move(bool right, ConnectionTreeNode *node, ConnectionTreeNode *parent);
+  int height(ConnectionTreeNode *node);
+  int balanceCount(ConnectionTreeNode *node);
+  bool isEqual(ConnectionTreeNode *a, ConnectionTreeNode *b);
+  bool isGreather(ConnectionTreeNode *a, ConnectionTreeNode *b);
+
+protected:
+  int count = 0;
+  ConnectionTreeNode *root = nullptr;
+
+private:
+  std::uint64_t nextId = 0;
 };
+
+#endif

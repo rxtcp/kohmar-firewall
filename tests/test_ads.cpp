@@ -19,10 +19,15 @@
 #include <QDialogButtonBox>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSpinBox>
 #include <QStatusBar>
+#include <QLockFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QScopedValueRollback>
 #include <QTableWidget>
 #include <QSlider>
 #include <QTimer>
@@ -33,15 +38,29 @@
 // Keep these cases independent of DNS and let the existing numeric-address cases
 // continue through the production resolver.
 static QList<QHostAddress> rotatingAddresses;
-extern "C" QList<QHostAddress> __real__ZN14AdressResolver7resolveE7QString(QString);
-extern "C" QList<QHostAddress> __wrap__ZN14AdressResolver7resolveE7QString(QString host) {
-    if (host == "rotating.test") return rotatingAddresses;
+static QList<QHostAddress> secondHostAddresses;
+static bool temporaryDnsFailure = false;
+static std::function<void()> observeRotatingLookup;
+extern "C" std::optional<QList<QHostAddress>> __real__ZN14AdressResolver7resolveE7QString(QString);
+extern "C" std::optional<QList<QHostAddress>> __wrap__ZN14AdressResolver7resolveE7QString(QString host) {
+    if (host == "rotating.test") {
+        if (observeRotatingLookup)
+            observeRotatingLookup();
+        if (temporaryDnsFailure)
+            return std::nullopt;
+        return rotatingAddresses;
+    }
+    if (host == "second.test") return secondHostAddresses;
+    if (host == "alias.test")
+        return QList<QHostAddress>{QHostAddress("192.0.2.90"), QHostAddress("192.0.2.92")};
     if (host == "source.test")
-        return {QHostAddress("192.0.2.90"), QHostAddress("192.0.2.91")};
+        return QList<QHostAddress>{QHostAddress("192.0.2.90"), QHostAddress("192.0.2.91")};
     if (host == "destination.test")
-        return {QHostAddress("198.51.100.90"), QHostAddress("198.51.100.91")};
-    if (host == "unresolved.test" || host == "ya.ru")
-        return {};
+        return QList<QHostAddress>{QHostAddress("198.51.100.90"), QHostAddress("198.51.100.91")};
+    if (host == "unresolved.test")
+        return QList<QHostAddress>{};
+    if (host == "temporary.test" || host == "ya.ru")
+        return std::nullopt;
     return __real__ZN14AdressResolver7resolveE7QString(host);
 }
 
@@ -54,6 +73,21 @@ bool copyDatabaseFixture() {
     return QDir().mkpath("../Common") &&
            QFile::copy(QStringLiteral(KOHMAR_SOURCE_DIR "/Common/db_firewall.sqlite"),
                        "../Common/db_firewall.sqlite");
+}
+
+bool executeSql(const QString &path, const QStringList &statements) {
+    const QString name = "test-database-setup";
+    bool ok;
+    {
+        auto db = QSqlDatabase::addDatabase("QSQLITE", name);
+        db.setDatabaseName(path);
+        db.setConnectOptions("QSQLITE_BUSY_TIMEOUT=0");
+        ok = db.open();
+        for (const auto &statement : statements)
+            ok = ok && QSqlQuery(db).exec(statement);
+    }
+    QSqlDatabase::removeDatabase(name);
+    return ok;
 }
 
 void answerMessageBox(int response = QMessageBox::Ok, QString *text = nullptr) {
@@ -97,9 +131,19 @@ void answerRuleEditor(Action action) {
     });
 }
 
+bool refreshAndWait(MainWindow &window) {
+    QSignalSpy finished(&window, &MainWindow::savedPolicyRefreshed);
+    return QMetaObject::invokeMethod(&window, "refreshSavedPolicy") && finished.wait(2000);
+}
+
+bool applySettingsAndWait(MainWindow &window) {
+    QSignalSpy finished(&window, &MainWindow::settingsApplied);
+    return QMetaObject::invokeMethod(&window, "showSettings") && finished.wait(2000);
+}
+
 QStringList rowText(const QTableWidget &table, int row) {
     QStringList result;
-    for (int column = 0; column < table.columnCount(); ++column)
+    for (int column = 0; column < std::min(10, table.columnCount()); ++column)
         result << (table.item(row, column) ? table.item(row, column)->text() : QString());
     return result;
 }
@@ -174,6 +218,17 @@ private slots:
         QCOMPARE(appended.first().toDouble(), 0.);
         sendWindow();
         QVERIFY(alerts->rowCount() == 0 || alerts->item(0, 1)->text().toDouble() < previous);
+        PacksReceiver restarted;
+        PacksReceiverPacketFixture replay(restarted);
+        for (int i = 0; i < 20; ++i) {
+            packets.udp();
+            replay.udp();
+        }
+        AnomalyNodeFlow live{}, fromDisk{};
+        QVERIFY(receiver.getFlowAnomalyFromQueue(&live));
+        QVERIFY(restarted.getFlowAnomalyFromQueue(&fromDisk));
+        QCOMPARE(live.anomaly, 0.);
+        QCOMPARE(fromDisk.anomaly, live.anomaly);
     }
 
     void rejectedManualRuleDoesNotEnterTheDatabaseOrGrid() {
@@ -191,6 +246,7 @@ private slots:
             setRuleEditor(editor, exampleRule());
         });
         form.findChild<QPushButton *>("pushButton")->click();
+        QTRY_VERIFY(!form.isOperationActive());
         QVERIFY(dialog.isNull());
         QCOMPARE(users.size(), 0);
         QCOMPARE(form.findChild<QTableWidget *>("tableWidget")->rowCount(), 0);
@@ -199,12 +255,12 @@ private slots:
         qDeleteAll(*saved);
     }
 
-    void refusedSecondAddressRollsBackTheWholeDnsRule() {
+    void rejectedSnapshotKeepsEveryAddressOfTheDnsRuleOutOfBothStores() {
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter("ADS"));
         QVERIFY(copyDatabaseFixture());
         NetlinkFixture link;
-        link.refuseRequest = 2;
+        link.refuseRequest = 1;
         QList<Rule *> users, automatic;
         UnixSemaphore lock;
         RulesForm form(nullptr, &users, &automatic, &link.manager(), &lock);
@@ -212,10 +268,11 @@ private slots:
         rule.ip_src = "source.test";
         answerRuleEditor([&](AddRuleForm &editor) { setRuleEditor(editor, rule); });
         form.findChild<QPushButton *>("pushButton")->click();
+        QTRY_VERIFY(!form.isOperationActive());
         QVERIFY(users.isEmpty());
-        QCOMPARE(link.sent.size(), 3);
-        QCOMPARE(link.sent.last().action, DELETE_RULE_COMMAND);
-        QCOMPARE(link.sent.last().ruleId, link.sent.first().ruleId);
+        QCOMPARE(link.sent.size(), 1);
+        QCOMPARE(link.sent.first().action, REPLACE_SAVED_RULES_COMMAND);
+        QVERIFY(link.savedRules.isEmpty());
         std::unique_ptr<QList<Rule *>> stored(DbManager::getRulesFromDb());
         for (auto *r : *stored) QVERIFY(r->host_name_src != "source.test");
         qDeleteAll(*stored);
@@ -230,17 +287,22 @@ private slots:
         MainWindow window(nullptr, &link.manager(), &receiver);
         auto *action = window.findChild<QAction *>("run_stop_action");
         QVERIFY(action);
+        QVERIFY(window.findChild<QMenu *>("menu_3")->actions().contains(action));
+        link.sent.clear();
         link.acknowledgement = false;
         action->trigger();
+        QTRY_VERIFY(action->isEnabled());
         QCOMPARE(action->text(), QString("Pause"));
-        QCOMPARE(link.sent.last().action, PAUSE_COMMAND);
+        QCOMPARE(link.sent.first().action, PAUSE_COMMAND);
+        link.sent.clear();
         link.acknowledgement = true;
         action->trigger();
-        QCOMPARE(action->text(), QString("Continue"));
-        QCOMPARE(link.sent.last().action, PAUSE_COMMAND);
+        QTRY_COMPARE(action->text(), QString("Continue"));
+        QCOMPARE(link.sent.first().action, PAUSE_COMMAND);
+        link.sent.clear();
         action->trigger();
-        QCOMPARE(action->text(), QString("Pause"));
-        QCOMPARE(link.sent.last().action, START_COMMAND);
+        QTRY_COMPARE(action->text(), QString("Pause"));
+        QCOMPARE(link.sent.first().action, START_COMMAND);
     }
 
     void lostAcknowledgementRetriesTheSameRuleId() {
@@ -251,6 +313,106 @@ private slots:
         QVERIFY(link.manager().sendRuleToKernel(&r));
         QCOMPARE(link.sent.size(), 2);
         for (const auto &command : link.sent) QCOMPARE(command.ruleId, r.id_rule);
+    }
+
+    void pauseReadsInitialAndUnacknowledgedKernelStateAndReportsInactiveHooks() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        NetlinkFixture link;
+        link.firewall.enabled = 0;
+        PacksReceiver receiver;
+        MainWindow window(nullptr, &link.manager(), &receiver);
+        auto *action = window.findChild<QAction *>("run_stop_action");
+        QCOMPARE(action->text(), QString("Continue"));
+        link.lostReplies = 1;
+        action->trigger();
+        QTRY_COMPARE(action->text(), QString("Pause"));
+        QCOMPARE(link.firewall.enabled, 1u);
+        link.firewall.hooks_active = 0;
+        QVERIFY(QMetaObject::invokeMethod(&window, "refreshFirewallStatus"));
+        QTRY_VERIFY(!action->isEnabled());
+    }
+
+    void ruleStatusShowsMatchesShadowingAndDisabledFiltering() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        Rule allow = exampleRule();
+        allow.ip_src = "-";
+        allow.port_src = -1;
+        allow.action = _ACCEPT;
+        QVERIFY(DbManager::addToDb(&allow));
+        NetlinkFixture link;
+        link.dynamicRules.append({-2, 1, 0xc0000201, 80, 0, -1, 1, _DROP, ADS_RULE_ANY_DESTINATION});
+        link.packetsMatched[allow.id_rule] = 18;
+        PacksReceiver receiver;
+        MainWindow window(nullptr, &link.manager(), &receiver);
+        window.findChild<QAction *>("rules")->trigger();
+        auto *form = window.findChild<RulesForm *>();
+        auto *saved = form->findChild<QTableWidget *>("tableWidget");
+        auto *dynamic = form->findChild<QTableWidget *>("tableWidget_2");
+        QCOMPARE(saved->item(0, 10)->text(), QString("18 packets matched"));
+        QCOMPARE(dynamic->item(0, 10)->text(), QString("Covered by rule %1").arg(allow.id_rule));
+        QVERIFY(!dynamic->item(0, 0)->flags().testFlag(Qt::ItemIsEditable));
+        const QList<QPair<AdsFirewallState, QString>> states{
+            {{0, 1, 1, 0, 1}, "Filtering disabled"},
+            {{1, 1, 1, 0, 0}, "Firewall hooks inactive"},
+            {{1, 0, 1, 0, 1}, "Filtering paused"},
+            {{1, 1, 0, 0, 1}, "Waiting for saved policy"},
+        };
+        for (const auto &[state, expected] : states) {
+            link.firewall = state;
+            QVERIFY(QMetaObject::invokeMethod(&window, "refreshFirewallStatus"));
+            QTRY_COMPARE(dynamic->item(0, 10)->text(), expected);
+        }
+        link.firewall = {1, 1, 1, 0, 1};
+        link.savedListUnreachable = true;
+        QVERIFY(QMetaObject::invokeMethod(&window, "refreshFirewallStatus"));
+        QTRY_COMPARE(dynamic->item(0, 10)->text(), QString("Kernel status unavailable"));
+        link.savedListUnreachable = false;
+        link.savedRules.clear();
+        QVERIFY(QMetaObject::invokeMethod(&window, "refreshFirewallStatus"));
+        QTRY_COMPARE(saved->item(0, 10)->text(), QString("Awaiting kernel synchronization"));
+        QCOMPARE(dynamic->item(0, 10)->text(), QString("0 packets matched"));
+    }
+
+    void firewallStatusReturnsToTheEventLoopBeforeTheKernelResponds() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        NetlinkFixture link;
+        PacksReceiver receiver;
+        MainWindow window(nullptr, &link.manager(), &receiver);
+        auto *action = window.findChild<QAction *>("run_stop_action");
+        QVERIFY(action->isEnabled());
+        link.firewall.hooks_active = 0;
+        link.waitForFirewallReply = true;
+        QVERIFY(QMetaObject::invokeMethod(&window, "refreshFirewallStatus"));
+        QVERIFY(link.awaitingReply.tryAcquire(1, 1000));
+        const bool stillUsable = action->isEnabled();
+        link.continueReply.release();
+        QVERIFY(stillUsable);
+        QTRY_VERIFY(!action->isEnabled());
+    }
+
+    void pauseRequestedDuringAStatusReadIsAppliedAfterThatRead() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        NetlinkFixture link;
+        PacksReceiver receiver;
+        MainWindow window(nullptr, &link.manager(), &receiver);
+        auto *action = window.findChild<QAction *>("run_stop_action");
+        QCOMPARE(action->text(), QString("Pause"));
+        link.waitForFirewallReply = true;
+        QVERIFY(QMetaObject::invokeMethod(&window, "refreshFirewallStatus"));
+        QVERIFY(link.awaitingReply.tryAcquire(1, 1000));
+        action->trigger();
+        link.continueReply.release(2);
+        QTRY_COMPARE(action->text(), QString("Continue"));
+        QCOMPARE(link.firewall.enabled, 0u);
+        QVERIFY(action->isEnabled());
     }
 
     void lostRepliesReconcileAddEditAndDeleteAcrossTheGridDatabaseAndKernel() {
@@ -267,23 +429,24 @@ private slots:
         link.lostReplies = 2;
         answerRuleEditor([&](AddRuleForm &editor) { setRuleEditor(editor, expected); });
         form.findChild<QPushButton *>("pushButton")->click();
+        QTRY_VERIFY(!form.isOperationActive());
         QCOMPARE(table->rowCount(), 1);
         const int id = table->item(0, 0)->text().toInt();
         QVERIFY(id > 0);
         QCOMPARE(link.savedRules.size(), 1);
         QCOMPARE(link.savedRules.first().id_rule, id);
-        QCOMPARE(link.sent.last().action, GET_RULE_COMMAND);
-        QCOMPARE(link.sent.last().ruleId, id);
+        QCOMPARE(link.sent.last().action, GET_SAVED_RULES_COMMAND);
 
         table->setCurrentCell(0, 1);
         expected.port_dest = 443;
         link.lostReplies = 2;
         answerRuleEditor([&](AddRuleForm &editor) { setRuleEditor(editor, expected); });
         form.findChild<QPushButton *>("pushButton_2")->click();
+        QTRY_VERIFY(!form.isOperationActive());
         QCOMPARE(table->item(0, 0)->text().toInt(), id);
         QCOMPARE(table->item(0, 5)->text(), QString("443"));
         QCOMPARE(link.savedRules.first().dest_port, 443);
-        QCOMPARE(link.sent.last().action, GET_RULE_COMMAND);
+        QCOMPARE(link.sent.last().action, GET_SAVED_RULES_COMMAND);
         std::unique_ptr<QList<Rule *>> edited(DbManager::getRulesFromDb());
         const auto row = std::find_if(edited->cbegin(), edited->cend(), [id](const Rule *r) { return r->id_rule == id; });
         const int savedPort = row == edited->cend() ? -1 : (*row)->port_dest;
@@ -294,17 +457,18 @@ private slots:
         link.lostReplies = 2;
         answerMessageBox();
         form.findChild<QPushButton *>("pushButton_3")->click();
+        QTRY_VERIFY(!form.isOperationActive());
         QCOMPARE(table->rowCount(), 0);
         QVERIFY(users.isEmpty());
         QVERIFY(link.savedRules.isEmpty());
-        QCOMPARE(link.sent.last().action, GET_RULE_COMMAND);
+        QCOMPARE(link.sent.last().action, GET_SAVED_RULES_COMMAND);
         std::unique_ptr<QList<Rule *>> after(DbManager::getRulesFromDb());
         const bool persisted = std::any_of(after->cbegin(), after->cend(), [id](const Rule *r) { return r->id_rule == id; });
         qDeleteAll(*after);
         QVERIFY(!persisted);
     }
 
-    void lookupAfterLostRepliesChecksTheRuleFieldsAsWellAsTheId() {
+    void staleSnapshotAfterLostRepliesLeavesDesiredPolicyPending() {
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter("ADS"));
         QVERIFY(copyDatabaseFixture());
@@ -315,11 +479,12 @@ private slots:
         QVERIFY(DbManager::addRules({&saved}, &link.manager()));
         Rule updated = saved;
         updated.ip_dest = "-";
-        link.acknowledgement = false;
+        link.discardReplacement = true;
         link.lostReplies = 2;
-        QVERIFY(!DbManager::updateInDb(&updated, &link.manager()));
-        QCOMPARE(link.sent.last().action, GET_RULE_COMMAND);
-        QCOMPARE(link.sent.last().ruleId, saved.id_rule);
+        bool pending = false;
+        QVERIFY(DbManager::updateInDb(&updated, &link.manager(), &pending));
+        QVERIFY(pending);
+        QCOMPARE(link.sent.last().action, GET_SAVED_RULES_COMMAND);
         QCOMPARE(link.savedRules.first().dest_ip, 0u);
         QCOMPARE(link.savedRules.first().address_flags & ADS_RULE_ANY_DESTINATION, 0u);
 
@@ -329,7 +494,71 @@ private slots:
             if (r->id_rule == saved.id_rule)
                 destination = r->ip_dest;
         qDeleteAll(*loaded);
-        QCOMPARE(destination, QString("0.0.0.0"));
+        QCOMPARE(destination, QString("-"));
+        link.discardReplacement = false;
+        QCOMPARE(link.manager().replaceSavedRules({updated}), NetLinkManager::PolicyResult::Applied);
+        QCOMPARE(link.savedRules.first().address_flags & ADS_RULE_ANY_DESTINATION, ADS_RULE_ANY_DESTINATION);
+    }
+
+    void missingAcknowledgementsAndReadbackKeepAnAppliedChangeInSqlite() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        NetlinkFixture link;
+        Rule rule = exampleRule();
+        bool pending = false;
+        link.lostReplies = 2;
+        link.savedListUnreachable = true;
+        QVERIFY(DbManager::addRules({&rule}, &link.manager(), &pending));
+        QVERIFY(pending);
+        QCOMPARE(link.savedRules.first().id_rule, rule.id_rule);
+        std::unique_ptr<QList<Rule *>> loaded(DbManager::getRulesFromDb());
+        QCOMPARE(loaded->size(), 1);
+        QCOMPARE(loaded->first()->id_rule, rule.id_rule);
+        qDeleteAll(*loaded);
+
+        link.lostReplies = 2;
+        QVERIFY(DbManager::removeFromDb(rule.id_rule, &link.manager(), &pending));
+        QVERIFY(pending);
+        QVERIFY(link.savedRules.isEmpty());
+        loaded.reset(DbManager::getRulesFromDb());
+        QVERIFY(loaded->isEmpty());
+    }
+
+    void kernelReceivesTheSnapshotOnlyAfterTheDesiredPolicyIsDurable() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        NetlinkFixture link;
+        bool durable = false;
+        link.observeReplacement = [&] {
+            QList<Rule> saved;
+            durable = DbManager::loadBootPolicy("db_firewall.sqlite", saved) && saved.size() == 1;
+        };
+        Rule rule = exampleRule();
+        QVERIFY(DbManager::addRules({&rule}, &link.manager()));
+        QVERIFY(durable);
+    }
+
+    void manualRuleWriteLeavesTheWindowInteractiveWhileWaitingForNetlink() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        NetlinkFixture link;
+        link.waitForReplacementReply = true;
+        QList<Rule *> users, automatic;
+        UnixSemaphore lock;
+        RulesForm form(nullptr, &users, &automatic, &link.manager(), &lock);
+        answerRuleEditor([&](AddRuleForm &editor) { setRuleEditor(editor, exampleRule()); });
+        form.findChild<QPushButton *>("pushButton")->click();
+        const bool sent = link.awaitingReply.tryAcquire(1, 2000);
+        const bool stillWorking = form.isOperationActive();
+        auto *tabs = form.findChild<QTabWidget *>("tabWidget");
+        tabs->setCurrentIndex(1);
+        link.continueReply.release();
+        QVERIFY(sent);
+        QVERIFY(stillWorking);
+        QCOMPARE(tabs->currentIndex(), 1);
+        QTRY_VERIFY(!form.isOperationActive());
+        QCOMPARE(users.size(), 1);
+        qDeleteAll(users);
     }
 
     void failedEditAndDeleteKeepConfirmedRuleInBothStores() {
@@ -350,9 +579,11 @@ private slots:
         edited.port_dest = 443;
         answerRuleEditor([&](AddRuleForm &editor) { setRuleEditor(editor, edited); });
         form.findChild<QPushButton *>("pushButton_2")->click();
+        QTRY_VERIFY(!form.isOperationActive());
         QCOMPARE(rowText(*table, 0), row);
         answerMessageBox();
         form.findChild<QPushButton *>("pushButton_3")->click();
+        QTRY_VERIFY(!form.isOperationActive());
         QCOMPARE(users.size(), 1);
         QCOMPARE(rowText(*table, 0), row);
         std::unique_ptr<QList<Rule *>> stored(DbManager::getRulesFromDb());
@@ -374,20 +605,21 @@ private slots:
         PacksReceiver receiver;
         MainWindow window(nullptr, &link.manager(), &receiver);
         QList<int> ids;
-        for (const auto &command : link.sent)
-            if (command.action == ADD_RULE_COMMAND && (command.ruleId == deny.id_rule || command.ruleId == allow.id_rule))
-                ids << command.ruleId;
+        for (const auto &rule : link.savedRules)
+            ids << rule.id_rule;
         QCOMPARE(ids, (QList<int>{deny.id_rule, allow.id_rule}));
+        QCOMPARE(link.sent.first().action, REPLACE_SAVED_RULES_COMMAND);
     }
 
     void shippedFlowSamplesDescribeReproducibleDefaultWindows() {
         QDir shipped(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS"));
         auto reference = SampleSom::loadFromFile(shipped.filePath("flow.samples"));
-        QCOMPARE(reference.size(), 6);
+        QCOMPARE(reference.size(), 7);
         for (int profile = 0; profile < reference.size(); ++profile) {
             TemporaryWorkingDirectory directory;
             QVERIFY(directory.enter());
             QVERIFY(writeReceiverFiles(readFile(shipped.filePath("ads.settings"))));
+            QVERIFY(writeFile("flow.samples", readFile(shipped.filePath("flow.samples"))));
             PacksReceiver receiver;
             PacksReceiverPacketFixture packet(receiver);
             receiver.setIsLearnFlow(true);
@@ -399,15 +631,18 @@ private slots:
                     if (i % 2) packet.datagram(512);
                     else packet.tcp(80, i == 0, i != 0);
                     break;
-                case 3: packet.icmpEcho(); break;
-                case 4: packet.tcp(8000 + i, true, false); break;
-                case 5: packet.datagram(52, ("10.0.0." + std::to_string(i + 1)).c_str()); break;
+                case 3:
+                case 4: packet.icmpEcho(); break;
+                case 5: packet.tcp(8000 + i, true, false); break;
+                case 6: packet.datagram(52, ("10.0.0." + std::to_string(i + 1)).c_str()); break;
                 }
+                packet.advance(std::chrono::milliseconds(profile == 3 ? 100 : 1));
             }
             auto samples = receiver.getFlowLearningSamplesFromQueue();
             QCOMPARE(samples.size(), 1);
-            for (int j = 0; j < 8; ++j)
-                QCOMPARE(samples.first()->getKoeff(j), reference[profile]->getKoeff(j));
+            QCOMPARE(samples.first()->getDimension(), 9);
+            for (int j = 0; j < 9; ++j)
+                QVERIFY(std::abs(samples.first()->getKoeff(j) - reference[profile]->getKoeff(j)) < 1e-9);
             qDeleteAll(samples);
         }
         qDeleteAll(reference);
@@ -431,7 +666,7 @@ private slots:
         qDeleteAll(samples);
     }
 
-    void shippedSomScoresPreviouslyUnseenUdpWindowSizesByTheirDistance() {
+    void shippedSomSeparatesHeldOutNormalAndLargeUdpWindows() {
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         std::srand(1729);
@@ -440,19 +675,25 @@ private slots:
         QVERIFY(writeFile("flow.samples", readFile(shipped.filePath("flow.samples"))));
         PacksReceiver receiver;
         PacksReceiverPacketFixture packets(receiver);
-        QList<double> scores;
-        for (const int wireLength : {512, 1500, 4000}) {
-            for (int i = 0; i < receiver.getFlowPacksMaxCount(); ++i)
+        int falseAlarms = 0, missed = 0;
+        double previousScore = 0.;
+        for (const int wireLength : {640, 900, 1500, 3500, 4000, 5500}) {
+            for (int i = 0; i < receiver.getFlowPacksMaxCount(); ++i) {
                 packets.datagram(wireLength);
+                packets.advance(std::chrono::milliseconds(1));
+            }
             AnomalyNodeFlow result{};
             QVERIFY(receiver.getFlowAnomalyFromQueue(&result));
             QCOMPARE(result.flow_size_average, double(wireLength));
-            scores << result.anomaly;
+            const bool anomalous = wireLength > 2000;
+            const bool alarm = result.anomaly >= receiver.getFlowAnomalyLimit();
+            falseAlarms += alarm && !anomalous;
+            missed += anomalous && !alarm;
+            QVERIFY(result.anomaly >= previousScore && result.anomaly <= 100.);
+            previousScore = result.anomaly;
         }
-        QVERIFY(scores[0] < scores[1]);
-        QVERIFY(scores[1] < receiver.getFlowAnomalyLimit());
-        QVERIFY(scores[2] >= receiver.getFlowAnomalyLimit());
-        QVERIFY(scores[2] <= 100.);
+        QCOMPARE(falseAlarms, 0);
+        QCOMPARE(missed, 0);
     }
 
     void settingsApplyToLiveModelsAndSurviveRestart() {
@@ -471,7 +712,7 @@ private slots:
             d->findChild<QDoubleSpinBox *>("doubleSpinBoxInitTrainCoeff")->setValue(.3);
             d->findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Ok)->click();
         });
-        QVERIFY(QMetaObject::invokeMethod(&window, "showSettings"));
+        QVERIFY(applySettingsAndWait(window));
         PacksReceiver restarted;
         for (auto *r : {&receiver, &restarted}) {
             QCOMPARE(r->getTcpDepth(), 5);
@@ -488,6 +729,75 @@ private slots:
             }
             QCOMPARE(node.states.size(), 5);
         }
+    }
+
+    void settingsUseTheSameLimitsInTheDialogAndAfterRestart() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        PacksReceiver live;
+        MainWindow window(nullptr, nullptr, &live);
+        QTimer::singleShot(0, [] {
+            auto *dialog = qobject_cast<AdsSettingsDialog *>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            dialog->findChild<QSpinBox *>("spinBoxStreamSize")->setValue(250);
+            dialog->findChild<QSpinBox *>("spinBoxAnomalyThr")->setValue(6);
+            dialog->findChild<QSpinBox *>("spinBoxFlowAnomTh")->setValue(100);
+            dialog->findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Ok)->click();
+        });
+        QVERIFY(applySettingsAndWait(window));
+        PacksReceiver restarted;
+        QCOMPARE(live.getFlowPacksMaxCount(), 250);
+        QCOMPARE(restarted.getFlowPacksMaxCount(), live.getFlowPacksMaxCount());
+        QCOMPARE(restarted.getTcpAnomalyLimit(), 6);
+        QCOMPARE(restarted.getFlowAnomalyLimit(), 100);
+        PacksReceiverPacketFixture packet(live);
+        packet.tcp(80, true, false);
+        window.findChild<AnomalyReaderTcp *>()->processPending();
+        QCOMPARE(window.findChild<QTableWidget *>("tableWidgetTCPDetAnom")->rowCount(), 1);
+    }
+
+    void settingsWriteFailureLeavesTheLiveReceiverUnchanged() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        PacksReceiver live;
+        MainWindow window(nullptr, nullptr, &live);
+        QVERIFY(QFile::remove("ads.settings"));
+        QVERIFY(QDir().mkdir("ads.settings"));
+        QTimer::singleShot(0, [] {
+            auto *dialog = qobject_cast<AdsSettingsDialog *>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            dialog->findChild<QSpinBox *>("spinBoxStreamSize")->setValue(250);
+            dialog->findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Ok)->click();
+        });
+        QVERIFY(QMetaObject::invokeMethod(&window, "showSettings"));
+        QCOMPARE(live.getFlowPacksMaxCount(), 20);
+        QVERIFY(window.statusBar()->currentMessage().contains("Could not save"));
+    }
+
+    void somStatusRecoversAfterReplacingAnInvalidSampleFile() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        QVERIFY(writeFile("flow.samples", "invalid dimension"));
+        PacksReceiver receiver;
+        MainWindow window(nullptr, nullptr, &receiver);
+        const auto labels = window.statusBar()->findChildren<QLabel *>();
+        const auto error = std::find_if(labels.cbegin(), labels.cend(), [](const QLabel *label) {
+            return label->text().contains("Invalid training dimension");
+        });
+        QVERIFY(error != labels.cend());
+        QVERIFY(writeFile("flow.samples", "8\n25 28 1 0 0 0 100 20 0\n"));
+        QTimer::singleShot(0, [] {
+            auto *dialog = qobject_cast<AdsSettingsDialog *>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            dialog->findChild<QSpinBox *>("spinBoxTrainingIt")->setValue(35);
+            dialog->findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Ok)->click();
+        });
+        QVERIFY(applySettingsAndWait(window));
+        QVERIFY(receiver.flowModelError().isEmpty());
+        QVERIFY((*error)->text().isEmpty());
     }
 
     void captureStartupFailureIsVisibleEvenIfItPredatesTheWindow() {
@@ -553,6 +863,7 @@ private slots:
         form.findChild<QLineEdit *>("lineEditSrcAddr")->setText(source);
         form.findChild<QLineEdit *>("lineEditDstAddr")->setText(destination);
         form.findChild<QPushButton *>("pushButtonOk")->click();
+        QTRY_COMPARE(form.result(), int(QDialog::Accepted));
 
         QStringList actual;
         for (const Rule *rule : rules) {
@@ -588,8 +899,16 @@ private slots:
         form.findChild<QLineEdit *>("lineEditSrcAddr")->setText(source);
         form.findChild<QLineEdit *>("lineEditDstAddr")->setText(destination);
         QString message;
-        answerMessageBox(QMessageBox::Ok, &message);
+        QTimer answer;
+        connect(&answer, &QTimer::timeout, &form, [&message] {
+            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                message = box->text();
+                box->accept();
+            }
+        });
+        answer.start(1);
         form.findChild<QPushButton *>("pushButtonOk")->click();
+        QTRY_COMPARE(message, expectedMessage);
         QVERIFY(rules.isEmpty());
         QVERIFY(!form.okay_flag);
         QCOMPARE(message, expectedMessage);
@@ -671,7 +990,7 @@ private slots:
         QVERIFY(directory.enter("ADS"));
         QVERIFY(copyDatabaseFixture());
         std::unique_ptr<QList<Rule *>> shipped(DbManager::getRulesFromDb());
-        QVERIFY(!shipped->isEmpty());
+        QVERIFY(shipped->isEmpty());
         qDeleteAll(*shipped);
 
         Rule first = exampleRule();
@@ -708,9 +1027,51 @@ private slots:
         qDeleteAll(*result);
     }
 
+    void localDatabaseTakesPrecedenceAndDeletedRuleIdsAreNeverReused() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter("ADS"));
+        QVERIFY(copyDatabaseFixture());
+        QVERIFY(QFile::copy("../Common/db_firewall.sqlite", "db_firewall.sqlite"));
+        Rule first = exampleRule();
+        QVERIFY(DbManager::addToDb(&first));
+        QList<Rule> local, legacy;
+        QVERIFY(DbManager::loadBootPolicy("db_firewall.sqlite", local));
+        QVERIFY(DbManager::loadBootPolicy("../Common/db_firewall.sqlite", legacy));
+        QCOMPARE(local.size(), 1);
+        QVERIFY(legacy.isEmpty());
+        QVERIFY(DbManager::removeFromDb(first.id_rule));
+        Rule second = exampleRule();
+        QVERIFY(DbManager::addToDb(&second));
+        QVERIFY(second.id_rule > first.id_rule);
+        QVERIFY(!DbManager::removeFromDb(first.id_rule));
+    }
+
+    void overlappingAddressListsKeepIndependentDnsSelectors() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QList<Rule *> users, automatic;
+        NetlinkFixture link;
+        UnixSemaphore lock;
+        RulesForm form(nullptr, &users, &automatic, &link.manager(), &lock);
+        for (const QString &source : {QStringLiteral("192.0.2.90"), QStringLiteral("source.test"),
+                                      QStringLiteral("alias.test")}) {
+            Rule rule = exampleRule();
+            rule.ip_src = source;
+            answerRuleEditor([&](AddRuleForm &editor) { setRuleEditor(editor, rule); });
+            form.findChild<QPushButton *>("pushButton")->click();
+            QTRY_VERIFY(!form.isOperationActive());
+        }
+        QCOMPARE(users.size(), 5);
+        QCOMPARE(link.savedRules.size(), 5);
+        QCOMPARE(std::count_if(users.cbegin(), users.cend(), [](const Rule *r) {
+            return r->ip_src == "192.0.2.90";
+        }), 3);
+        qDeleteAll(users);
+    }
+
     void databaseExpandsHostsAndFallsBackToStoredAddresses_data() {
         const QString source = "source.test", destination = "destination.test";
-        const QString unresolved = "unresolved.test", unset = "-";
+        const QString unresolved = "temporary.test", unset = "-";
         const QStringList both{"192.0.2.90 / 198.51.100.90", "192.0.2.90 / 198.51.100.91",
                                "192.0.2.91 / 198.51.100.90", "192.0.2.91 / 198.51.100.91"};
         const QStringList onlySource{"192.0.2.90 / 198.51.100.10", "192.0.2.91 / 198.51.100.10"};
@@ -797,14 +1158,8 @@ private slots:
         link.savedRules.append({ids["192.0.2.10"], 1, 0, -1, 0, -1, 1, _DROP});
         PacksReceiver receiver;
         MainWindow window(nullptr, &link.manager(), &receiver);
-        QList<int> added, removed;
-        for (const auto &command : link.sent) {
-            if (command.action == ADD_RULE_COMMAND && command.source.startsWith("192.0.2."))
-                added.append(command.ruleId);
-            if (command.action == DELETE_RULE_COMMAND) removed.append(command.ruleId);
-        }
-        QCOMPARE(added, (QList<int>{ids["192.0.2.11"]}));
-        QCOMPARE(removed, (QList<int>{ids["192.0.2.10"]}));
+        QCOMPARE(link.savedRules.size(), 1);
+        QCOMPARE(link.savedRules.first().id_rule, ids["192.0.2.11"]);
     }
 
     void dnsRuleRecoversAfterARefreshWithOnlyExcludedAddresses() {
@@ -835,35 +1190,372 @@ private slots:
         QCOMPARE(dnsSources(), QStringList{"192.0.2.40"});
     }
 
-    void databaseReportsWriteFailuresAtOpenAndQueryStages() {
+    void savedPolicyRestoresEvenWhenReadingAutomaticRulesFails() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        Rule saved = exampleRule();
+        QVERIFY(DbManager::addToDb(&saved));
+        NetlinkFixture link;
+        link.dynamicListUnreachable = true;
+        PacksReceiver receiver;
+        MainWindow window(nullptr, &link.manager(), &receiver);
+        QCOMPARE(link.savedRules.size(), 1);
+        QCOMPARE(link.savedRules.first().id_rule, saved.id_rule);
+        QCOMPARE(link.sent.first().action, REPLACE_SAVED_RULES_COMMAND);
+    }
+
+    void refreshReplacesSwappedDnsAddressesInOneSnapshot() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        Rule first = exampleRule(), second = first;
+        second.ip_src = "192.0.2.13";
+        first.host_name_src = "rotating.test";
+        second.host_name_src = "second.test";
+        rotatingAddresses = {QHostAddress(first.ip_src)};
+        secondHostAddresses = {QHostAddress(second.ip_src)};
+        QVERIFY(DbManager::addRules({&first, &second}, nullptr));
+        NetlinkFixture link;
+        PacksReceiver receiver;
+        MainWindow window(nullptr, &link.manager(), &receiver);
+        std::swap(rotatingAddresses, secondHostAddresses);
+        link.sent.clear();
+        QVERIFY(refreshAndWait(window));
+        QCOMPARE(std::count_if(link.sent.cbegin(), link.sent.cend(), [](const auto &command) {
+            return command.action == REPLACE_SAVED_RULES_COMMAND;
+        }), 1);
+        QCOMPARE(link.savedRules.size(), 2);
+        QCOMPARE(link.savedRules.first().id_rule, first.id_rule);
+        QCOMPARE(link.savedRules.first().src_ip, QHostAddress(second.ip_src).toIPv4Address());
+        QCOMPARE(link.savedRules.last().src_ip, QHostAddress(first.ip_src).toIPv4Address());
+    }
+
+    void dnsRefreshLeavesTheDatabaseWritableWhileResolvingNames() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        Rule named = exampleRule(), literal = named;
+        named.host_name_src = "rotating.test";
+        literal.ip_src = "-";
+        rotatingAddresses = {QHostAddress(named.ip_src)};
+        QVERIFY(DbManager::addRules({&named, &literal}, nullptr));
+        QSemaphore resolving, continueLookup;
+        NetlinkFixture link;
+        PacksReceiver receiver;
+        const QScopedValueRollback resetLookup(observeRotatingLookup);
+        MainWindow window(nullptr, &link.manager(), &receiver);
+        observeRotatingLookup = [&] {
+            resolving.release();
+            continueLookup.tryAcquire(1, 2000);
+        };
+        QSignalSpy completed(&window, &MainWindow::savedPolicyRefreshed);
+        const bool started = QMetaObject::invokeMethod(&window, "refreshSavedPolicy");
+        const bool reachedDns = resolving.tryAcquire(1, 1000);
+        const bool written = executeSql("db_firewall.sqlite", {
+            QString("UPDATE rule SET port_dest=443 WHERE id_rule=%1").arg(literal.id_rule)
+        });
+        continueLookup.release();
+        const bool finished = !completed.isEmpty() || completed.wait(3000);
+        QVERIFY(started);
+        QVERIFY(reachedDns);
+        QVERIFY(finished);
+        QVERIFY(written);
+        QCOMPARE(link.savedRules.size(), 2);
+        QCOMPARE(link.savedRules.last().id_rule, literal.id_rule);
+        QCOMPARE(link.savedRules.last().dest_port, 443);
+    }
+
+    void newDnsAddressKeepsTheSelectorsPriorityOverALaterAllow() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        Rule deny = exampleRule(), allow = deny;
+        deny.host_name_src = "rotating.test";
+        allow.ip_src = "-";
+        allow.action = _ACCEPT;
+        rotatingAddresses = {QHostAddress(deny.ip_src)};
+        QVERIFY(DbManager::addRules({&deny, &allow}, nullptr));
+        NetlinkFixture link;
+        PacksReceiver receiver;
+        MainWindow window(nullptr, &link.manager(), &receiver);
+        rotatingAddresses.append(QHostAddress("192.0.2.13"));
+        QVERIFY(refreshAndWait(window));
+        QCOMPARE(link.savedRules.size(), 3);
+        QCOMPARE(link.savedRules.at(0).id_rule, deny.id_rule);
+        QVERIFY(link.savedRules.at(1).id_rule > allow.id_rule);
+        QCOMPARE(link.savedRules.at(1).action, unsigned(_DROP));
+        QCOMPARE(link.savedRules.at(2).id_rule, allow.id_rule);
+    }
+
+    void authoritativeEmptyDnsAnswerRemovesAddressesAndTheSelectorCanBeDeleted() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        Rule saved = exampleRule();
+        saved.host_name_src = "rotating.test";
+        rotatingAddresses = {QHostAddress(saved.ip_src)};
+        QVERIFY(DbManager::addToDb(&saved));
+        NetlinkFixture link;
+        PacksReceiver receiver;
+        MainWindow window(nullptr, &link.manager(), &receiver);
+        window.findChild<QAction *>("rules")->trigger();
+        auto *form = window.findChild<RulesForm *>();
+        auto *grid = form->findChild<QTableWidget *>("tableWidget");
+        temporaryDnsFailure = true;
+        QVERIFY(refreshAndWait(window));
+        temporaryDnsFailure = false;
+        QCOMPARE(link.savedRules.size(), 1);
+        rotatingAddresses.clear();
+        QVERIFY(refreshAndWait(window));
+        QVERIFY(link.savedRules.isEmpty());
+        QCOMPARE(grid->rowCount(), 1);
+        QCOMPARE(grid->item(0, 2)->text(), QString("Unresolved"));
+        grid->setCurrentCell(0, 2);
+        answerMessageBox();
+        form->findChild<QPushButton *>("pushButton_3")->click();
+        QTRY_VERIFY(!form->isOperationActive());
+        QCOMPARE(grid->rowCount(), 0);
+        rotatingAddresses = {QHostAddress(saved.ip_src)};
+        QVERIFY(refreshAndWait(window));
+        QVERIFY(link.savedRules.isEmpty());
+        QCOMPARE(grid->rowCount(), 0);
+    }
+
+    void corruptedPolicyIsRejectedWithoutReplacingTheActiveSnapshot_data() {
+        QTest::addColumn<QString>("assignment");
+        QTest::newRow("non-positive-id") << QString("id_rule=0");
+        QTest::newRow("unknown-direction") << QString("in_out=3");
+        QTest::newRow("empty-source-port") << QString("port_src=''");
+        QTest::newRow("negative-destination-port") << QString("port_dest=-2");
+        QTest::newRow("oversized-destination-port") << QString("port_dest=65536");
+        QTest::newRow("unknown-protocol") << QString("proto=4");
+        QTest::newRow("text-verdict") << QString("action='invalid'");
+        QTest::newRow("unknown-numeric-verdict") << QString("action=2");
+        QTest::newRow("ipv6-source") << QString("ip_src='2001:db8::1'");
+        QTest::newRow("empty-destination") << QString("ip_dest=''");
+        QTest::newRow("invalid-priority") << QString("priority=-1");
+        QTest::newRow("icmp-source-port") << QString("proto=3, port_src=1, port_dest=-1");
+        QTest::newRow("icmp-destination-port") << QString("proto=3, port_src=-1, port_dest=1");
+    }
+
+    void corruptedPolicyIsRejectedWithoutReplacingTheActiveSnapshot() {
+        QFETCH(QString, assignment);
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter("ADS"));
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        NetlinkFixture link;
         Rule rule = exampleRule();
-        rule.id_rule = 7;
+        QVERIFY(DbManager::addRules({&rule}, &link.manager()));
+        QCOMPARE(link.savedRules.size(), 1);
+        QVERIFY(executeSql("db_firewall.sqlite", {"UPDATE rule SET " + assignment}));
+        bool ok = true;
+        std::unique_ptr<QList<Rule *>> loaded(DbManager::getRulesFromDb(&ok));
+        const auto count = loaded->size();
+        qDeleteAll(*loaded);
+        QVERIFY(!ok);
+        QCOMPARE(count, 0);
 
-        QString message;
-        answerMessageBox(QMessageBox::Ok, &message);
-        DbManager::addToDb(&rule);
-        QCOMPARE(message, QString("Error connecting to database!"));
-        QCOMPARE(rule.id_rule, 7);
-        answerMessageBox(QMessageBox::Ok, &message);
-        DbManager::updateInDb(&rule);
-        QCOMPARE(message, QString("Error connecting to database!"));
-        answerMessageBox(QMessageBox::Ok, &message);
-        DbManager::removeFromDb(rule.id_rule);
-        QCOMPARE(message, QString("Error connecting to database"));
+        QList<Rule> previous{rule};
+        const auto corruptedDb = readFile("db_firewall.sqlite");
+        QVERIFY(!DbManager::loadBootPolicy("db_firewall.sqlite", previous));
+        QCOMPARE(previous.size(), 1);
+        QCOMPARE(previous.first().id_rule, rule.id_rule);
+        QCOMPARE(readFile("db_firewall.sqlite"), corruptedDb);
 
-        QVERIFY(QDir().mkpath("../Common")); // SQLite creates an empty database here.
-        answerMessageBox(QMessageBox::Ok, &message);
-        DbManager::addToDb(&rule);
-        QCOMPARE(message, QString("DB insert error!"));
-        QCOMPARE(rule.id_rule, 7);
-        answerMessageBox(QMessageBox::Ok, &message);
-        DbManager::updateInDb(&rule);
-        QCOMPARE(message, QString("Database update error!"));
-        answerMessageBox(QMessageBox::Ok, &message);
-        DbManager::removeFromDb(rule.id_rule);
-        QCOMPARE(message, QString("Deletion error from database!"));
+        link.sent.clear();
+        PacksReceiver receiver;
+        MainWindow window(nullptr, &link.manager(), &receiver);
+        QVERIFY(window.statusBar()->currentMessage().contains("Could not load"));
+        QVERIFY(std::none_of(link.sent.cbegin(), link.sent.cend(), [](const auto &command) {
+            return command.action == REPLACE_SAVED_RULES_COMMAND;
+        }));
+        QCOMPARE(link.savedRules.size(), 1);
+        QCOMPARE(link.savedRules.first().id_rule, rule.id_rule);
+    }
+
+    void bootPolicyLoadsLegacyRowsWithoutChangingTheDatabase() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        const QString file = "db_firewall.sqlite";
+        QVERIFY(executeSql(file, {
+            "CREATE TABLE rule (id_rule INTEGER PRIMARY KEY, in_out INTEGER, ip_src TEXT, ip_dest TEXT, "
+            "port_src INTEGER, port_dest INTEGER, proto INTEGER, action INTEGER, dest_name TEXT, src_name TEXT)",
+            "INSERT INTO rule VALUES (2,1,'192.0.2.12','-',-1,80,1,0,'-','legacy.test')",
+            "INSERT INTO rule VALUES (4,1,'-','-',-1,80,1,1,'-','-')",
+            "INSERT INTO rule VALUES (6,1,'192.0.2.13','-',-1,80,1,0,'-','legacy.test')",
+        }));
+        const auto before = readFile(file);
+        QList<Rule> rules;
+        QVERIFY(DbManager::loadBootPolicy(file, rules));
+        QCOMPARE(rules.size(), 3);
+        QCOMPARE(readFile(file), before);
+        NetlinkFixture link;
+        QCOMPARE(link.manager().replaceSavedRules(rules), NetLinkManager::PolicyResult::Applied);
+        QCOMPARE(link.savedRules.at(0).id_rule, 2);
+        QCOMPARE(link.savedRules.at(1).id_rule, 6);
+        QCOMPARE(link.savedRules.at(2).id_rule, 4);
+        QVERIFY(!DbManager::loadBootPolicy("missing.sqlite", rules));
+        QVERIFY(!QFileInfo::exists("missing.sqlite"));
+        bool ok = false;
+        std::unique_ptr<QList<Rule *>> migrated(DbManager::getRulesFromDb(&ok, false, false));
+        const auto migratedCount = migrated->size();
+        qDeleteAll(*migrated);
+        QVERIFY(ok);
+        QCOMPARE(migratedCount, 3);
+    }
+
+    void tooManySavedRulesAreRejectedAsOnePolicy() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        Rule existing = exampleRule();
+        QVERIFY(DbManager::addToDb(&existing));
+        const auto limit = QString::number(ADS_MAX_SAVED_RULES);
+        QVERIFY(executeSql("db_firewall.sqlite", {
+            "WITH RECURSIVE ids(id) AS (SELECT 2 UNION ALL SELECT id+1 FROM ids WHERE id <= " + limit +
+            ") INSERT INTO rule SELECT id,1,'-','-',-1,id,1,0,'-','-',id FROM ids"
+        }));
+        QList<Rule> previous{existing};
+        QVERIFY(!DbManager::loadBootPolicy("db_firewall.sqlite", previous));
+        QCOMPARE(previous.size(), 1);
+        QCOMPARE(previous.first().id_rule, existing.id_rule);
+        bool ok = true;
+        std::unique_ptr<QList<Rule *>> loaded(DbManager::getRulesFromDb(&ok, false, false));
+        const auto count = loaded->size();
+        qDeleteAll(*loaded);
+        QVERIFY(!ok);
+        QCOMPARE(count, 0);
+    }
+
+    void damagedDnsSelectorDoesNotBecomeAnInactiveRule_data() {
+        QTest::addColumn<QString>("key");
+        QTest::addColumn<QString>("priority");
+        const QJsonArray fields{"hostname.test", "", "-", "-", 1, -1, 80, 1, 0};
+        const auto json = [](const QJsonArray &value) {
+            return QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Compact));
+        };
+        const auto badField = [&](const char *name, int index, const QJsonValue &value) {
+            auto invalid = fields;
+            invalid[index] = value;
+            QTest::newRow(name) << json(invalid) << QString("1");
+        };
+        badField("zero-direction", 4, 0);
+        badField("unknown-direction", 4, 3);
+        badField("negative-source-port", 5, -2);
+        badField("excessive-source-port", 5, 65536);
+        badField("negative-destination-port", 6, -2);
+        badField("excessive-destination-port", 6, 65536);
+        badField("invalid-protocol", 7, -1);
+        badField("unknown-protocol", 7, 4);
+        badField("invalid-verdict", 8, -1);
+        badField("unknown-verdict", 8, 2);
+        badField("icmp-with-port", 7, 3);
+        badField("missing-names", 0, "-");
+        badField("invalid-destination", 3, "2001:db8::1");
+        QTest::newRow("invalid-json") << QString("[]") << QString("1");
+        QTest::newRow("negative-priority") << json(fields) << QString("-1");
+        QTest::newRow("noninteger-priority") << json(fields) << QString("'invalid'");
+        QTest::newRow("excessive-priority") << json(fields) << QString("2147483648");
+    }
+
+    void damagedDnsSelectorDoesNotBecomeAnInactiveRule() {
+        QFETCH(QString, key);
+        QFETCH(QString, priority);
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        Rule existing = exampleRule();
+        QVERIFY(DbManager::addToDb(&existing));
+        QVERIFY(executeSql("db_firewall.sqlite", {
+            QString("INSERT INTO dns_group VALUES ('%1',%2)").arg(key, priority)
+        }));
+        const auto before = readFile("db_firewall.sqlite");
+        bool ok = true;
+        std::unique_ptr<QList<Rule *>> loaded(DbManager::getRulesFromDb(&ok, false, true));
+        const auto count = loaded->size();
+        qDeleteAll(*loaded);
+        QVERIFY(!ok);
+        QCOMPARE(count, 0);
+        QCOMPARE(readFile("db_firewall.sqlite"), before);
+    }
+
+    void legacyUnresolvedSelectorGetsOnePriorityBeforeItAcquiresAddresses() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        Rule earlier = exampleRule();
+        QVERIFY(DbManager::addToDb(&earlier));
+        QVERIFY(executeSql("db_firewall.sqlite", {
+            "DROP TABLE dns_group",
+            "CREATE TABLE dns_group (group_key TEXT PRIMARY KEY)",
+            "INSERT INTO dns_group VALUES ('[\"rotating.test\",\"\",\"-\",\"-\",1,80,-1,1,0]')",
+        }));
+        const auto read = [](bool refresh) {
+            bool ok = false;
+            std::unique_ptr<QList<Rule *>> loaded(DbManager::getRulesFromDb(&ok, refresh, true));
+            QList<Rule> snapshot;
+            if (ok)
+                for (const auto *row : *loaded)
+                    snapshot.append(*row);
+            qDeleteAll(*loaded);
+            return snapshot;
+        };
+        const auto unresolved = read(false);
+        QCOMPARE(unresolved.size(), 2);
+        QCOMPARE(unresolved.last().id_rule, 0);
+        const auto priority = unresolved.last().priority;
+        QVERIFY(priority > earlier.priority);
+        Rule later = exampleRule();
+        later.action = _ACCEPT;
+        later.ip_src = "-";
+        QVERIFY(DbManager::addToDb(&later));
+        rotatingAddresses = {QHostAddress("192.0.2.15"), QHostAddress("192.0.2.16")};
+        const auto resolved = read(true);
+        QCOMPARE(resolved.size(), 4);
+        QCOMPARE(resolved.at(0).priority, priority);
+        QCOMPARE(resolved.at(1).priority, priority);
+        QVERIFY(later.priority > priority);
+    }
+
+    void concurrentPolicyWriterPreventsReadingOrReplacingTheSnapshot() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        NetlinkFixture link;
+        Rule saved = exampleRule();
+        QVERIFY(DbManager::addRules({&saved}, &link.manager()));
+        link.sent.clear();
+        QLockFile writer("db_firewall.sqlite.policy.lock");
+        QVERIFY(writer.tryLock(0));
+        bool ok = true;
+        std::unique_ptr<QList<Rule *>> loaded(DbManager::getRulesFromDb(&ok, true, true));
+        const auto count = loaded->size();
+        qDeleteAll(*loaded);
+        QVERIFY(!ok);
+        QCOMPARE(count, 0);
+        QVERIFY(!DbManager::removeFromDb(saved.id_rule, &link.manager()));
+        QVERIFY(link.sent.isEmpty());
+        QCOMPARE(link.savedRules.size(), 1);
+        writer.unlock();
+        QVERIFY(DbManager::removeFromDb(saved.id_rule, &link.manager()));
+        QVERIFY(link.savedRules.isEmpty());
+    }
+
+    void savedPolicyIsRetriedAfterTheKernelBecomesAvailable() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        Rule rule = exampleRule();
+        QVERIFY(DbManager::addToDb(&rule));
+        NetlinkFixture link;
+        link.failSend = true;
+        PacksReceiver receiver;
+        MainWindow window(nullptr, &link.manager(), &receiver);
+        QVERIFY(link.savedRules.isEmpty());
+        QVERIFY(!window.findChild<QAction *>("run_stop_action")->isEnabled());
+        link.failSend = false;
+        QSignalSpy synchronization(&window, &MainWindow::savedPolicyRefreshed);
+        QVERIFY(synchronization.wait(5000));
+        QCOMPARE(link.savedRules.size(), 1);
+        QCOMPARE(link.savedRules.first().id_rule, rule.id_rule);
+        QTRY_VERIFY(window.findChild<QAction *>("run_stop_action")->isEnabled());
     }
 
     void netlinkSerializesCommandsAndDecodesDynamicRules() {
@@ -998,6 +1690,122 @@ private slots:
         QCOMPARE(fixture.sent.last().listOffset, unsigned(ADS_RULES_PER_PAGE));
     }
 
+    void continuallyChangingPolicyNeverPublishesACollectionOfMixedPages() {
+        NetlinkFixture fixture;
+        fixture.invalidateEveryPage = true;
+        for (int i = 1; i <= ADS_RULES_PER_PAGE + 1; ++i)
+            fixture.savedRules.append({i, 1, 0xc0000201, -1, 0, i, 2, _DROP, ADS_RULE_ANY_DESTINATION});
+        QList<Rule *> visible;
+        const bool read = fixture.manager().getSavedRulesFromKernel(&visible);
+        const auto count = visible.size();
+        qDeleteAll(visible);
+        QVERIFY(!read);
+        QCOMPARE(count, 0);
+        QCOMPARE(fixture.sent.size(), 6);
+        fixture.invalidateEveryPage = false;
+        const bool recovered = fixture.manager().getSavedRulesFromKernel(&visible);
+        const auto recoveredCount = visible.size();
+        qDeleteAll(visible);
+        QVERIFY(recovered);
+        QCOMPARE(recoveredCount, ADS_RULES_PER_PAGE + 1);
+    }
+
+    void discardedNetlinkFamilyIsDiscoveredAgain_data() {
+        QTest::addColumn<int>("error");
+        QTest::addColumn<int>("discoveries");
+        QTest::newRow("unregistered-family") << ENOENT << 2;
+        QTest::newRow("changed-family") << EOPNOTSUPP << 2;
+        QTest::newRow("denied-request") << EACCES << 1;
+    }
+
+    void discardedNetlinkFamilyIsDiscoveredAgain() {
+        QFETCH(int, error);
+        QFETCH(int, discoveries);
+        NetlinkFixture fixture;
+        AdsFirewallState status{};
+        QVERIFY(fixture.manager().getFirewallState(status));
+        QCOMPARE(fixture.discoveries, 1);
+        fixture.familyError = error;
+        QVERIFY(!fixture.manager().getFirewallState(status));
+        QVERIFY(fixture.manager().getFirewallState(status));
+        QCOMPARE(fixture.discoveries, discoveries);
+    }
+
+    void netlinkRejectsNonBooleanFirewallStates() {
+        NetlinkFixture fixture;
+        const auto initial = fixture.firewall;
+        for (auto field : {&AdsFirewallState::enabled, &AdsFirewallState::configured,
+                           &AdsFirewallState::policy_ready, &AdsFirewallState::hooks_active}) {
+            fixture.firewall = initial;
+            fixture.firewall.*field = 2;
+            AdsFirewallState status{};
+            QVERIFY(!fixture.manager().getFirewallState(status));
+        }
+        fixture.firewall = initial;
+        AdsFirewallState status{};
+        QVERIFY(fixture.manager().getFirewallState(status));
+        QCOMPARE(status.hooks_active, initial.hooks_active);
+    }
+
+    void failedNetlinkSocketInitializationClosesTheDescriptor_data() {
+        QTest::addColumn<int>("failure");
+        using Failure = NetlinkFixture::SocketFailure;
+        QTest::newRow("bind") << int(Failure::Bind);
+        QTest::newRow("receive-timeout") << int(Failure::ReceiveTimeout);
+        QTest::newRow("send-timeout") << int(Failure::SendTimeout);
+    }
+
+    void failedNetlinkSocketInitializationClosesTheDescriptor() {
+        QFETCH(int, failure);
+        NetlinkFixture fixture(static_cast<NetlinkFixture::SocketFailure>(failure));
+        QVERIFY(fixture.closed);
+        QList<Rule *> saved;
+        const bool read = fixture.manager().getSavedRulesFromKernel(&saved);
+        qDeleteAll(saved);
+        QVERIFY(!read);
+        QVERIFY(fixture.sent.isEmpty());
+    }
+
+    void netlinkRejectsInvalidRulesBeforeReplacingAnInstalledPolicy() {
+        NetlinkFixture fixture;
+        auto valid = exampleRule();
+        valid.id_rule = 1;
+        QCOMPARE(fixture.manager().replaceSavedRules({valid}), NetLinkManager::PolicyResult::Applied);
+        fixture.sent.clear();
+        QList<Rule> invalid;
+        const auto add = [&](auto field, auto value) {
+            auto candidate = valid;
+            candidate.*field = value;
+            invalid.append(std::move(candidate));
+        };
+        add(&Rule::id_rule, 0);
+        add(&Rule::in_out, 3u);
+        add(&Rule::proto, 4u);
+        add(&Rule::action, 2u);
+        add(&Rule::port_src, -2);
+        add(&Rule::port_src, 65536);
+        add(&Rule::port_dest, -2);
+        add(&Rule::port_dest, 65536);
+        add(&Rule::ip_src, QString("192.0.2.invalid"));
+        add(&Rule::ip_dest, QString("2001:db8::1"));
+        add(&Rule::proto, 3u); // The UDP/TCP port constraint is invalid for ICMP.
+        auto icmp = valid;
+        icmp.proto = 3;
+        icmp.port_src = -1;
+        icmp.port_dest = 80;
+        invalid.append(icmp);
+        for (const auto &candidate : invalid)
+            QCOMPARE(fixture.manager().replaceSavedRules({candidate}), NetLinkManager::PolicyResult::Rejected);
+        QList<Rule> tooMany;
+        for (int i = 0; i <= ADS_MAX_SAVED_RULES; ++i)
+            tooMany.append(valid);
+        QCOMPARE(fixture.manager().replaceSavedRules(tooMany),
+                 NetLinkManager::PolicyResult::Rejected);
+        QVERIFY(fixture.sent.isEmpty());
+        QCOMPARE(fixture.savedRules.size(), 1);
+        QCOMPARE(fixture.savedRules.first().id_rule, valid.id_rule);
+    }
+
     void netlinkReturnsFailureWhenSendOrReplyFails() {
         NetlinkFixture fixture;
         fixture.failSend = true;
@@ -1022,13 +1830,13 @@ private slots:
         PacksReceiver receiver;
         MainWindow window(nullptr, &fixture.manager(), &receiver);
         QVERIFY(!fixture.sent.isEmpty());
-        QCOMPARE(fixture.sent.first().action, GET_DYNAMIC_RULES_COMMAND);
-        QVERIFY(std::any_of(fixture.sent.cbegin(), fixture.sent.cend(), [&](const auto &command) {
-            return command.action == ADD_RULE_COMMAND && command.ruleId == persisted.id_rule;
-        }));
+        QCOMPARE(fixture.sent.first().action, REPLACE_SAVED_RULES_COMMAND);
+        QCOMPARE(fixture.savedRules.first().id_rule, persisted.id_rule);
         window.findChild<QAction *>("rules")->trigger();
         auto *form = window.findChild<RulesForm *>();
         QVERIFY(form);
+        window.findChild<QAction *>("rules")->trigger();
+        QCOMPARE(window.findChildren<RulesForm *>().size(), 1);
         auto *table = form->findChild<QTableWidget *>("tableWidget");
         QVERIFY(!table->findItems(QString::number(persisted.id_rule), Qt::MatchExactly).isEmpty());
 
@@ -1036,8 +1844,9 @@ private slots:
         newRule.port_dest = 8443;
         answerRuleEditor([&](AddRuleForm &editor) { setRuleEditor(editor, newRule); });
         form->findChild<QPushButton *>("pushButton")->click();
-        QCOMPARE(fixture.sent.last().action, ADD_RULE_COMMAND);
-        QCOMPARE(fixture.sent.last().destinationPort, 8443);
+        QTRY_VERIFY(!form->isOperationActive());
+        QCOMPARE(fixture.sent.last().action, REPLACE_SAVED_RULES_COMMAND);
+        QCOMPARE(fixture.savedRules.last().dest_port, 8443);
     }
 
     void markingTcpAnomalyAsFalseAlarmRetrainsItsPredictor() {
@@ -1056,13 +1865,13 @@ private slots:
 
         packet.tcp(80, true, true, true, false, false, 1);
         packet.tcp(80, true, true, true, false, false, 2);
-        QTRY_COMPARE(anomalies->rowCount(), 1);
-        QCOMPARE(anomalies->item(0, 6)->text(), QString("33"));
-        QCOMPARE(anomalies->item(0, 7)->text(), QString("1"));
-        const double before = anomalies->item(0, 1)->text().toDouble();
-        anomalies->setCurrentCell(0, 1);
+        QTRY_COMPARE(anomalies->rowCount(), 2);
+        QCOMPARE(anomalies->item(1, 6)->text(), QString("33"));
+        QCOMPARE(anomalies->item(1, 7)->text(), QString("1"));
+        const double before = anomalies->item(1, 1)->text().toDouble();
+        anomalies->setCurrentCell(1, 1);
         falseAlarm->click();
-        QCOMPARE(anomalies->rowCount(), 0);
+        QCOMPARE(anomalies->rowCount(), 1);
 
         // A separate connection uses the same HTTP predictor and packet states.
         packet.tcp(8080, true, true, true, false, false, 1);
@@ -1114,7 +1923,6 @@ private slots:
             window.findChild<AnomalyReaderFlow *>()->processPending();
         } else {
             packets.tcp(22, false, false);
-            packets.tcp(22, false, false);
             window.findChild<AnomalyReaderTcp *>()->processPending();
         }
         QCOMPARE(alerts->rowCount(), 1);
@@ -1129,17 +1937,63 @@ private slots:
         falseAlarm->click();
         QCOMPARE(alerts->rowCount(), 1);
         QCOMPARE(generated->rowCount(), 1);
-        QVERIFY(window.statusBar()->currentMessage().contains("automatic rule"));
+        QTRY_VERIFY(window.statusBar()->currentMessage().contains("automatic rule"));
 
         link.acknowledgement = true;
         link.lostReplies = 2;
         falseAlarm->click();
-        QCOMPARE(alerts->rowCount(), 0);
+        QTRY_COMPARE(alerts->rowCount(), 0);
         QCOMPARE(generated->rowCount(), 0);
         QCOMPARE(link.dynamicRules.size(), 1);
         QCOMPARE(link.dynamicRules.first().id_rule, -10);
         QCOMPARE(link.sent.last().action, GET_RULE_COMMAND);
         QCOMPARE(link.sent.last().ruleId, generatedId);
+    }
+
+    void failedFalseAlarmWriteKeepsTheAlertAndItsAutomaticRule() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        auto settings = receiverSettings;
+        settings.replace("tcp_generate_rules=false", "tcp_generate_rules=true");
+        QVERIFY(writeReceiverFiles(settings));
+        QVERIFY(QDir().mkdir("ssh.feedback"));
+        NetlinkFixture link;
+        link.trackRules = true;
+        PacksReceiver receiver;
+        PacksReceiverPacketFixture packet(receiver);
+        MainWindow window(nullptr, &link.manager(), &receiver);
+        auto *alerts = window.findChild<QTableWidget *>("tableWidgetTCPDetAnom");
+        packet.tcp(22, false, false);
+        window.findChild<AnomalyReaderTcp *>()->processPending();
+        QCOMPARE(alerts->rowCount(), 1);
+        QTRY_COMPARE(window.findChild<QTableWidget *>("tableWidgetGenRules")->rowCount(), 1);
+        alerts->setCurrentCell(0, 1);
+        window.findChild<QPushButton *>("pushButtonFalseAlarm")->click();
+        QCOMPARE(alerts->rowCount(), 1);
+        QCOMPARE(link.dynamicRules.size(), 1);
+        QVERIFY(window.statusBar()->currentMessage().contains("Could not save"));
+    }
+
+    void alertFromAnEarlierSomIsNotAppendedToTheNewSampleFile() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        QVERIFY(writeFile("flow.samples", "8\n75 28 1 0 0 0 100 20 0\n"));
+        PacksReceiver receiver;
+        PacksReceiverPacketFixture packet(receiver);
+        MainWindow window(nullptr, nullptr, &receiver);
+        auto *alerts = window.findChild<QTableWidget *>("tableWidgetFlowDetAnom");
+        for (int i = 0; i < 20; ++i)
+            packet.udp();
+        window.findChild<AnomalyReaderFlow *>()->processPending();
+        QCOMPARE(alerts->rowCount(), 1);
+        const QByteArray replacement("9\n#window 30\n0 28 1 0 0 0 100 30 0 1000\n");
+        QVERIFY(writeFile("flow.samples", replacement));
+        receiver.reloadFlowModel();
+        alerts->setCurrentCell(0, 1);
+        window.findChild<QPushButton *>("pushButtonFalseAlarmFlow")->click();
+        QCOMPARE(readFile("flow.samples"), replacement);
+        QVERIFY(window.statusBar()->currentMessage().contains("previous flow model"));
     }
 
     void retransmittedHttpsHandshakeSegmentsDoNotAddPstStates() {
@@ -1195,14 +2049,16 @@ private slots:
         auto *remove = form.findChild<QPushButton *>("pushButton_6");
         answerMessageBox(QMessageBox::Cancel);
         remove->click();
+        QTRY_VERIFY(!form.isOperationActive());
         QCOMPARE(dynamicTable->rowCount(), 1);
         QVERIFY(fixture.sent.isEmpty());
         answerMessageBox();
         remove->click();
+        QTRY_VERIFY(!form.isOperationActive());
         QCOMPARE(dynamicTable->rowCount(), 0);
         QVERIFY(automaticRules.isEmpty());
         QCOMPARE(fixture.sent.size(), 1);
-        QCOMPARE(fixture.sent.first().action, DELETE_RULE_COMMAND);
+        QCOMPARE(fixture.sent.first().action, DELETE_MATCHING_RULE_COMMAND);
         QCOMPARE(fixture.sent.first().ruleId, -13);
     }
 
@@ -1226,13 +2082,14 @@ private slots:
             }
         });
         form.findChild<QPushButton *>("pushButton")->click();
+        QTRY_VERIFY(!form.isOperationActive());
         QCOMPARE(users.size(), 1);
         const int createdId = users.first()->id_rule;
         QVERIFY(createdId > 0);
         QCOMPARE(table->rowCount(), 1);
         QCOMPARE(table->item(0, 5)->text(), QString("443"));
         QCOMPARE(fixture.sent.size(), 1);
-        QCOMPARE(fixture.sent.first().action, ADD_RULE_COMMAND);
+        QCOMPARE(fixture.sent.first().action, REPLACE_SAVED_RULES_COMMAND);
 
         table->setCurrentCell(0, 5);
         QTimer::singleShot(0, [] {
@@ -1242,10 +2099,11 @@ private slots:
             }
         });
         form.findChild<QPushButton *>("pushButton_2")->click();
+        QTRY_VERIFY(!form.isOperationActive());
         QCOMPARE(table->item(0, 5)->text(), QString("8443"));
         QCOMPARE(fixture.sent.size(), 2);
-        QCOMPARE(fixture.sent.at(1).action, UPDATE_RULE_COMMAND);
-        QCOMPARE(fixture.sent.at(1).destinationPort, 8443);
+        QCOMPARE(fixture.sent.at(1).action, REPLACE_SAVED_RULES_COMMAND);
+        QCOMPARE(fixture.savedRules.first().dest_port, 8443);
         std::unique_ptr<QList<Rule *>> reloaded(DbManager::getRulesFromDb());
         QCOMPARE(reloaded->first()->id_rule, createdId);
         QCOMPARE(reloaded->first()->port_dest, 8443);
@@ -1254,10 +2112,12 @@ private slots:
         table->setCurrentCell(0, 5);
         answerMessageBox();
         form.findChild<QPushButton *>("pushButton_3")->click();
+        QTRY_VERIFY(!form.isOperationActive());
         QCOMPARE(table->rowCount(), 0);
         QVERIFY(users.isEmpty());
         QCOMPARE(fixture.sent.size(), 3);
-        QCOMPARE(fixture.sent.last().action, DELETE_RULE_COMMAND);
+        QCOMPARE(fixture.sent.last().action, REPLACE_SAVED_RULES_COMMAND);
+        QVERIFY(fixture.savedRules.isEmpty());
         reloaded.reset(DbManager::getRulesFromDb());
         for (const Rule *rule : *reloaded)
             QVERIFY(rule->id_rule != createdId);
@@ -1303,6 +2163,7 @@ private slots:
         RulesForm first(nullptr, &users, &dynamic, &fixture.manager(), &lock);
         answerRuleEditor([&](AddRuleForm &editor) { setRuleEditor(editor, initial); });
         first.findChild<QPushButton *>("pushButton")->click();
+        QTRY_VERIFY(!first.isOperationActive());
         QCOMPARE(users.size(), 1);
         std::unique_ptr<Rule> stored(users.first());
         auto *table = first.findChild<QTableWidget *>("tableWidget");
@@ -1315,6 +2176,7 @@ private slots:
         table->setCurrentCell(0, 5);
         answerRuleEditor([&](AddRuleForm &editor) { setRuleEditor(editor, modified); });
         reloaded.findChild<QPushButton *>("pushButton_2")->click();
+        QTRY_VERIFY(!reloaded.isOperationActive());
         QCOMPARE(rowText(*table, 0), expected(modified, stored->id_rule));
         QCOMPARE(fixture.sent.size(), 2);
     }
@@ -1340,6 +2202,7 @@ private slots:
         edited.port_dest = 443;
         answerRuleEditor([&](AddRuleForm &editor) { setRuleEditor(editor, edited); });
         form.findChild<QPushButton *>("pushButton_2")->click();
+        QTRY_VERIFY(!form.isOperationActive());
         QCOMPARE(table->item(0, 0)->text().toInt(), second.id_rule);
         QCOMPARE(table->item(0, 5)->text().toInt(), 100);
         QCOMPARE(table->item(1, 0)->text().toInt(), first.id_rule);
@@ -1356,7 +2219,9 @@ private slots:
         auto *table = form.findChild<QTableWidget *>("tableWidget");
         const auto before = rowText(*table, 0);
         form.findChild<QPushButton *>("pushButton_2")->click();
+        QTRY_VERIFY(!form.isOperationActive());
         form.findChild<QPushButton *>("pushButton_3")->click();
+        QTRY_VERIFY(!form.isOperationActive());
         form.findChild<QPushButton *>("pushButton_6")->click();
 
         const auto cancel = [](AddRuleForm &editor) {
@@ -1364,11 +2229,14 @@ private slots:
         };
         answerRuleEditor(cancel);
         form.findChild<QPushButton *>("pushButton")->click();
+        QTRY_VERIFY(!form.isOperationActive());
         table->setCurrentCell(0, 5);
         answerRuleEditor(cancel);
         form.findChild<QPushButton *>("pushButton_2")->click();
+        QTRY_VERIFY(!form.isOperationActive());
         answerMessageBox(QMessageBox::Cancel);
         form.findChild<QPushButton *>("pushButton_3")->click();
+        QTRY_VERIFY(!form.isOperationActive());
         QCOMPARE(table->rowCount(), 1);
         QCOMPARE(rowText(*table, 0), before);
         QVERIFY(fixture.sent.isEmpty());
@@ -1407,6 +2275,7 @@ private slots:
         });
         response.start(0);
         form.findChild<QPushButton *>("pushButton_2")->click();
+        QTRY_VERIFY(!form.isOperationActive());
         QCOMPARE(warning, QString("The rule already exists!"));
         QCOMPARE(rowText(*table, row), before);
         QVERIFY(fixture.sent.isEmpty());
@@ -1455,6 +2324,8 @@ private slots:
         dialog.findChild<QRadioButton *>("radioButton_3")->click();
         start->click();
         QVERIFY(receiver.getIsLearnTcp());
+        QVERIFY(!dialog.findChild<QRadioButton *>("radioButton")->isEnabled());
+        QVERIFY(!dialog.findChild<QRadioButton *>("learnHttps")->isEnabled());
         QVERIFY(receiver.packCanLearned(22, 50000));
         QVERIFY(!receiver.packCanLearned(80, 50000));
         QVERIFY(!start->isEnabled());
@@ -1479,14 +2350,14 @@ private slots:
         dialog.findChild<QSlider *>("horizontalSlider")->setValue(42);
         dialog.findChild<QRadioButton *>("radioButton_5")->setChecked(true);
         dialog.findChild<QPushButton *>("pushButton")->click();
+        QVERIFY(!dialog.findChild<QSlider *>("horizontalSlider")->isEnabled());
         packet.udp();
-        packet.ipOnly(IPPROTO_ICMP);
+        packet.icmpEcho();
         dialog.findChild<QPushButton *>("pushButton_2")->click();
         answerMessageBox();
         dialog.findChild<QPushButton *>("pushButton_3")->click();
-        QCOMPARE(readFile("flow.samples"), QByteArray(
-            "8\n\n42.000000\n24.000000\n1.000000\n50.000000\n0.000000\n"
-            "0.000000\n50.000000\n2.000000\n0.000000\n\n"));
+        const auto tokens = readFile("flow.samples").simplified().split(' ');
+        QCOMPARE(tokens, (QList<QByteArray>{"8", "42", "56", "1", "50", "0", "0", "50", "1", "0"}));
     }
 
     void tcpLearningAppendsRecordedStateToProtocolFile() {
@@ -1518,7 +2389,8 @@ private slots:
         dialog.findChild<QRadioButton *>("radioButton_5")->setChecked(true);
         const auto original = readFile("http.samples");
         dialog.findChild<QPushButton *>("pushButton")->click();
-        for (int i = 0; i < 12; ++i)
+        packet.tcp(80, true, false);
+        for (int i = 0; i < 11; ++i)
             packet.tcp(80, false, true);
 
         rlimit previous{};
@@ -1540,19 +2412,62 @@ private slots:
         QVERIFY(save->isEnabled());
         answerMessageBox();
         save->click();
-        QCOMPARE(readFile("http.samples"), QByteArray("222222222222\n"));
+        Samples saved;
+        QString epoch;
+        QCOMPARE(saved.loadFromFile("http.samples", &epoch), 1);
+        QVERIFY(!epoch.isEmpty());
+        QCOMPARE(QByteArray(saved.getSample(0)), QByteArray("122222222222"));
+        int length = -1;
+        QVERIFY(receiver.getLearningStrings(LEARN_HTTP, &length).isEmpty());
+        QCOMPARE(length, 0);
+    }
+
+    void trainingFromScratchPreventsOldFeedbackFromBeingReplayed() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        PacksReceiver receiver;
+        QVERIFY(receiver.retrainPredictor("0", 1));
+        const auto oldFeedback = readFile("http.feedback");
+        QVERIFY(!oldFeedback.isEmpty());
+        PacksReceiverPacketFixture packets(receiver);
+        LearningTcpDialog dialog(nullptr, &receiver);
+        dialog.findChild<QRadioButton *>("radioButton")->setChecked(true);
+        dialog.findChild<QRadioButton *>("radioButton_5")->setChecked(true);
+        dialog.findChild<QPushButton *>("pushButton")->click();
+        packets.tcp(80, true, false);
+        for (int i = 0; i < 10; ++i)
+            packets.tcp(80, false, true);
+        answerMessageBox();
+        dialog.findChild<QPushButton *>("pushButton_2")->click();
+        QCOMPARE(readFile("http.feedback"), oldFeedback);
+        PacksReceiver withOldFeedback;
+        QVERIFY(QFile::remove("http.feedback"));
+        PacksReceiver withoutFeedback;
+        auto score = [](PacksReceiver &model) {
+            PacksReceiverPacketFixture incoming(model);
+            incoming.tcp(80, false, false);
+            AnomalyNodeTCP event{};
+            return model.getTcpAnomalyFromQueue(&event) ? event.anomaly : -1.;
+        };
+        const double withOld = score(withOldFeedback);
+        QVERIFY(withOld > 40.);
+        QCOMPARE(withOld, score(withoutFeedback));
     }
 
     void anomalyGraphPaintsThresholdAtCurrentLimit() {
         AnomalyTcpFrame frame(nullptr, 25);
         frame.resize(200, 100);
         frame.show();
-        QCOMPARE(frame.grab().toImage().pixelColor(100, 75), QColor(Qt::red));
+        QCOMPARE(frame.grab().toImage().pixelColor(100, 71), QColor(Qt::red));
         frame.setLimit(60);
         frame.paintGraphic();
         QCOMPARE(frame.grab().toImage().pixelColor(100, 40), QColor(Qt::red));
         frame.clear();
         QCOMPARE(frame.grab().toImage().pixelColor(100, 40), QColor(Qt::red));
+        frame.setLimit(100);
+        QCOMPARE(frame.grab().toImage().pixelColor(100, 4), QColor(Qt::red));
+        QCOMPARE(frame.grab().toImage().pixelColor(100, 0), QColor(Qt::black));
     }
 };
 

@@ -10,8 +10,8 @@
  */
 class Signal {
 public:
-  static const bool ROLE_WAITER = false; // we are waiting for a signal
-  static const bool ROLE_SENDER = true;  // we are sending the signal
+  static constexpr bool ROLE_WAITER = false;
+  static constexpr bool ROLE_SENDER = true;
 
   Signal(std::string name, bool role) {
     this->name = name;

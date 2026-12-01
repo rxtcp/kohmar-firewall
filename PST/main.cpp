@@ -1,58 +1,30 @@
-#include <string.h>
-#include <stdio.h>
 #include "pst_predictor.h"
 #include "pst_samples.h"
 
-using namespace std;
+#include <cstdlib>
+#include <iomanip>
+#include <iostream>
 
-int main()
-{
-	PstPredictor * predictor = new PstPredictor();
-	Samples * samples = new Samples();
-	int maxlen;
+int main() {
+  Samples samples;
+  if (samples.loadFromFile("http.samples", nullptr, '0', '0' + 63) <= 0) {
+    std::cerr << "No valid training records in http.samples\n";
+    return EXIT_FAILURE;
+  }
 
-	maxlen = samples->loadFromFile("http.samples");
+  PstPredictor predictor;
+  constexpr int modelOrder = 6;
+  predictor.init(256, .0001, 2., .000001, 2., modelOrder, 1.);
+  predictor.learn(&samples);
+  if (!predictor.root) {
+    std::cerr << "The training records did not produce a PST model\n";
+    return EXIT_FAILURE;
+  }
 
-	if(maxlen == -1)
-		return 0;
-
-	/*
-	char * s1 = new char[20];
-	char * s2 = new char[20];
-	char * s3 = new char[20];
-	strcpy(s1, "1326262662R2R2");
-	strcpy(s2, "13232RR2");
-	strcpy(s3, "1326262662662662RR2");
-
-	samples->add(s1);
-	samples->add(s2);
-	samples->add(s3);
-	*/
-
-	//printf("%d", samples->numOfSamples());
-
-	char * toPredict = new char[20];
-	strcpy(toPredict, "13R");
-
-	//char * seq = new char[20];
-	//strcpy(seq, "bra");
-
-	//predictor->init(256, 0.0001, 0, 0.0001, 1.05, 20);
-	predictor->init(256, 0.0001, 2, 0.000001, 2, maxlen, 1);
-	predictor->learn(samples);
-
-	printf("\nLearned!");
-
-	//predictor->root->printRecursively();
-
-	double loge = predictor->logEval(toPredict);
-	printf("\nlogEval = %f", loge);
-
-	predictor->retrainForSeq(toPredict);
-	loge = predictor->logEval(toPredict);
-	printf("\nafter_retrain_logEval = %f", loge);
-
-	//printf("\nP(%c|%s) = %f", ch, seq, predictor->predict(ch, seq));
-
-	return 1;
+  const std::string_view sequence = "13R";
+  std::cout << std::fixed << std::setprecision(6);
+  std::cout << "Learned!\nlogEval = " << predictor.logEval(sequence) << '\n';
+  predictor.retrainForSeq(sequence);
+  std::cout << "after_retrain_logEval = " << predictor.logEval(sequence) << '\n';
+  return EXIT_SUCCESS;
 }

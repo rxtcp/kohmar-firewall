@@ -7,11 +7,9 @@
 #ifndef NEURON_H
 #define NEURON_H
 
-#include <QObject>
 #include <memory>
 
-class Neuron : public QObject {
-  Q_OBJECT
+class Neuron {
 
 private:
   int dimension;
@@ -19,7 +17,7 @@ private:
   double anomaly;
 
 public:
-  explicit Neuron(int _dimension, QObject *parent = 0);
+  explicit Neuron(int dimension, bool randomize = true);
   bool setKoeffs(const double *values, size_t count);
   // Legacy pointer callers supply an array of getDimension() elements.
   bool setKoeffs(double *values) { return setKoeffs(values, dimension); }
@@ -30,9 +28,6 @@ public:
   void setAnomaly(double _anomaly);
   double getAnomaly() const;
 
-signals:
-
-public slots:
 };
 
 #endif // NEURON_H

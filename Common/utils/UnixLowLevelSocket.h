@@ -10,6 +10,8 @@
 class UnixLowLevelSocket : public LowLevelSocket {
 public:
   UnixLowLevelSocket();
+  UnixLowLevelSocket(const UnixLowLevelSocket &) = delete;
+  UnixLowLevelSocket &operator=(const UnixLowLevelSocket &) = delete;
   UnixLowLevelSocket(int descriptor, std::string addr) {
     this->sd = descriptor;
     this->addr = addr;
@@ -34,6 +36,8 @@ public:
   void close();
 
   std::string &getAddress() { return addr; }
+  bool peerIsSameUser() const;
+  void setReceiveTimeout(int milliseconds);
 
   virtual ~UnixLowLevelSocket();
 

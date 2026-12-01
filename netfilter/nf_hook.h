@@ -8,14 +8,64 @@
 #define NF_HOOK_H_
 
 #include "ipv4_packet.h"
+#if __has_include(<net/gso.h>)
+#include <net/gso.h>
+#endif
+
+static void capture_frame(struct sk_buff *skb, unsigned int direction)
+{
+  const int offset = skb_network_offset(skb);
+  struct iphdr ip_buffer;
+  const struct iphdr *ip;
+  unsigned int bytes;
+
+  if (offset < 0 || offset > skb->len)
+    return;
+  ip = skb_header_pointer(skb, offset, sizeof(ip_buffer), &ip_buffer);
+  if (!ip)
+    return;
+  bytes = ads_ipv4_length(skb, ip, offset);
+  if (bytes < ip->ihl * 4 || bytes > skb->len - offset)
+    return;
+  if (bytes >= READ_ONCE(min_packet_size) &&
+      mmap_capture_packet(mmap_rx, skb, offset, bytes, direction))
+    atomic64_inc(&got_p);
+}
+
+static void capture_frames(struct sk_buff *skb, unsigned int direction)
+{
+  struct sk_buff *clone, *segments, *segment;
+
+  if (!skb_is_gso(skb)) {
+    capture_frame(skb, direction);
+    return;
+  }
+
+  /* Segment a copy for observation while preserving the original skb. */
+  clone = skb_clone(skb, GFP_ATOMIC);
+  if (!clone) {
+    report_capture_loss(mmap_rx);
+    return;
+  }
+  segments = skb_gso_segment(clone, 0);
+  if (IS_ERR_OR_NULL(segments)) {
+    report_capture_loss(mmap_rx);
+  } else {
+    for (segment = segments; segment; segment = segment->next)
+      capture_frame(segment, direction);
+    kfree_skb_list(segments);
+  }
+  kfree_skb(clone);
+}
 
 static unsigned int capture_and_filter(struct sk_buff *skb,
                                        const struct net_device *device,
-                                       unsigned int direction)
+                                       unsigned int direction,
+                                       unsigned int second_direction,
+                                       bool observe)
 {
   struct iphdr ip_buffer;
   const struct iphdr *ip;
-  struct RuleListItem *rule;
   struct {
     __be16 source;
     __be16 destination;
@@ -28,7 +78,7 @@ static unsigned int capture_and_filter(struct sk_buff *skb,
   int src_port = -1, dest_port = -1;
   unsigned int verdict = NF_ACCEPT;
 
-  if (!skb || !device || strcmp(device->name, ifdev))
+  if (!skb || !device || device->ifindex != READ_ONCE(active_ifindex))
     return NF_ACCEPT;
 
   network_offset = skb_network_offset(skb);
@@ -69,26 +119,53 @@ static unsigned int capture_and_filter(struct sk_buff *skb,
   }
 
   if (READ_ONCE(drop) && READ_ONCE(run_pause)) {
-    spin_lock_bh(&policy_lock);
-    list_for_each_entry(rule, &policy_list.list, list) {
-      if (rule->in_out != direction ||
+    struct ads_policy_snapshot *snapshot;
+    unsigned int i;
+
+    rcu_read_lock();
+    snapshot = rcu_dereference(active_policy);
+    if (!snapshot || !snapshot->ready) {
+      verdict = NF_DROP;
+      goto unlock_policy;
+    }
+    for (i = 0; i < snapshot->count; ++i) {
+      struct ads_policy_entry *entry = &snapshot->entries[i];
+      const struct DynamicRuleFromKernel *rule = &entry->rule;
+
+      if (rule->id_rule < 0 && (snapshot->automatic_epoch != READ_ONCE(automatic_epoch) ||
+                              time_after_eq(jiffies, entry->expires)))
+        continue;
+      if ((rule->in_out != direction && rule->in_out != second_direction) ||
           (rule->proto && rule->proto != protocol) ||
           (!(rule->address_flags & ADS_RULE_ANY_SOURCE) && rule->src_ip != ntohl(ip->saddr)) ||
-          (!(rule->address_flags & ADS_RULE_ANY_DESTINATION) && rule->dest_ip != ntohl(ip->daddr)) ||
-          (rule->src_port != -1 && rule->src_port != src_port) ||
+          (!(rule->address_flags & ADS_RULE_ANY_DESTINATION) && rule->dest_ip != ntohl(ip->daddr)))
+        continue;
+      if ((protocol == 1 || protocol == 2) && ip_is_fragment(ip) &&
+          (rule->src_port != -1 || rule->dest_port != -1)) {
+        /* A port-based verdict requires a reassembled datagram. */
+        verdict = NF_DROP;
+        break;
+      }
+      if ((rule->src_port != -1 && rule->src_port != src_port) ||
           (rule->dest_port != -1 && rule->dest_port != dest_port))
         continue;
 
       verdict = rule->action == _DROP ? NF_DROP : NF_ACCEPT;
+      atomic64_inc(&entry->packets_matched);
       break;
     }
-    spin_unlock_bh(&policy_lock);
+unlock_policy:
+    rcu_read_unlock();
   }
 
-  if (verdict == NF_ACCEPT &&
-      packet_length >= READ_ONCE(min_packet_size) &&
-      mmap_capture_packet(mmap_rx, skb, network_offset, packet_length, direction))
-    atomic_inc(&got_p);
+  if (verdict == NF_DROP)
+    atomic64_inc(&filtered_packets);
+  if (mmap_rx && observe) {
+    if (ip_is_fragment(ip))
+      report_capture_loss(mmap_rx);
+    else
+      capture_frames(skb, direction);
+  }
 
   return verdict;
 }
@@ -98,14 +175,22 @@ static unsigned int capture_hook(void *priv, struct sk_buff *skb,
 {
   switch (state->hook) {
   case NF_INET_PRE_ROUTING:
+    return capture_and_filter(skb, state->in, 1, 0, true);
   case NF_INET_LOCAL_IN:
-    return capture_and_filter(skb, state->in, 1);
-  case NF_INET_FORWARD:
-    if (state->in && !strcmp(state->in->name, ifdev))
-      return capture_and_filter(skb, state->in, 1);
-    fallthrough;
+    return capture_and_filter(skb, state->in, 1, 0,
+                             hook_count != 2 || !state->in || !(state->in->flags & IFF_LOOPBACK));
+  case NF_INET_FORWARD: {
+    const unsigned int directions = ads_forward_directions(READ_ONCE(active_ifindex),
+          state->in ? state->in->ifindex : 0, state->out ? state->out->ifindex : 0);
+
+    if (directions & 1)
+      return capture_and_filter(skb, state->in, 1, directions & 2, true);
+    if (directions & 2)
+      return capture_and_filter(skb, state->out, 2, 0, true);
+    return NF_ACCEPT;
+  }
   default:
-    return capture_and_filter(skb, state->out, 2);
+    return capture_and_filter(skb, state->out, 2, 0, true);
   }
 }
 

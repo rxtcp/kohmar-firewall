@@ -1,4 +1,5 @@
 #include "SOM/mainwindow.h"
+#include "Common/packsreceiver.h"
 #include "temporary_files.h"
 
 #include <QtTest>
@@ -66,7 +67,27 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(&window, "on_table_cellClicked",
                                           Q_ARG(int, winner->row()),
                                           Q_ARG(int, winner->column())));
-        QCOMPARE(result->item(1)->text(), "Anomaly = " + details);
+        QCOMPARE(result->item(1)->text(), QString("Anomaly = 25"));
+        QVERIFY(std::abs(details.toDouble() - 25.) < .01);
+    }
+
+    void demonstratorAndAdsScoreTheSameHeldOutVectorWithWindowMetadata() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeFile("flow.samples", "8\n#window 40\n0 28 1 0 0 0 100 40 0\n"
+                                             "80 40 10 0 100 3 0 40 0\n"));
+        QVERIFY(writeFile("ads.settings", "som_iterations=40\nsom_radius=3\nsom_rate=.3\n"));
+        QVERIFY(writeFile("toRecognize.dat", "1500 1 0 0 0 100 0 0\n"));
+        SampleSom input(8);
+        const double values[]{1500, 1, 0, 0, 0, 100, 0, 0};
+        QVERIFY(input.setKoeffs(values, 8));
+        PacksReceiver ads;
+        const auto expected = ads.getSOM()->score(&input);
+        MainWindow demo;
+        demo.findChild<QPushButton *>("pushButton")->click();
+        demo.findChild<QPushButton *>("pushButton_2")->click();
+        auto *result = demo.findChild<QListWidget *>("listWidget_3");
+        QCOMPARE(result->item(1)->text(), "Anomaly = " + QString::number(expected));
     }
 };
 

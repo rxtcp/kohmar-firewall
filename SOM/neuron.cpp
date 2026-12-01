@@ -7,14 +7,15 @@
 #include "neuron.h"
 
 #include <algorithm>
+#include <cstdlib>
 
-Neuron::Neuron(int _dimension, QObject *parent) : QObject(parent) {
+Neuron::Neuron(int _dimension, bool randomize) {
   dimension = _dimension;
   koeffs.reset(new double[dimension]);
   anomaly = 0;
 
   for (int i = 0; i < dimension; i++)
-    koeffs[i] = (double)rand() / (double)RAND_MAX;
+    koeffs[i] = randomize ? double(std::rand()) / RAND_MAX : 0.;
 }
 
 bool Neuron::setKoeff(int index, double value) {

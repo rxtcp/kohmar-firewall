@@ -103,6 +103,7 @@ HEADERS  += mainwindow.h \
     ads_settings_dialog.h \
     anomaly_reader_tcp.h \
     automatic_rules.h \
+    background_task.h \
     learning_tcp_dialog.h \
     learning_flow_dialog.h \
     anomaly_reader_flow.h
@@ -118,7 +119,7 @@ QMAKE_CXXFLAGS = -g
 QMAKE_CXXFLAGS += -std=c++23
 QMAKE_CFLAGS = -g
 
-ads_data.files = $$PWD/ads.settings $$PWD/readerd.conf $$files($$PWD/*.samples) $$PWD/../Common/db_firewall.sqlite
+ads_data.files = $$PWD/ads.settings $$PWD/readerd.conf $$PWD/icon.png $$files($$PWD/*.samples) $$PWD/../Common/db_firewall.sqlite
 ads_data.path = $$OUT_PWD/ads-data
 COPIES += ads_data
 

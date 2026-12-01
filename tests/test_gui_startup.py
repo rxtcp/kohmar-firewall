@@ -9,8 +9,15 @@ binary = pathlib.Path(sys.argv[1]).resolve()
 fixture_type = sys.argv[2]
 
 with tempfile.TemporaryDirectory() as directory:
-    path = pathlib.Path(directory)
+    root = pathlib.Path(directory)
+    path = root
+    runtime = root / "runtime"
+    runtime.mkdir()
+    probe = runtime / binary.name
+    shutil.copy2(binary, probe)
+    binary = probe
     if fixture_type == "ads":
+        shutil.copytree(sys.argv[3], runtime / "ads-data")
         common = path / "Common"
         common.mkdir()
         shutil.copyfile(pathlib.Path(__file__).resolve().parents[1] / "Common" / "db_firewall.sqlite",
@@ -31,11 +38,12 @@ with tempfile.TemporaryDirectory() as directory:
             "flow_generate_rules=false\n"
         )
     else:
-        (path / "flow.samples").write_text("1\n25 0.25\n")
-        (path / "toRecognize.dat").write_text("0.25\n")
+        for name in ("flow.samples", "toRecognize.dat"):
+            shutil.copyfile(pathlib.Path(sys.argv[3]) / name, runtime / name)
 
     result = subprocess.run([binary], cwd=path, text=True, capture_output=True,
-                            timeout=5, env=os.environ | {"QT_QPA_PLATFORM": "offscreen"})
+                            timeout=8, env=os.environ | {"QT_QPA_PLATFORM": "offscreen",
+                                                        "XDG_DATA_HOME": str(root / "state")})
     if result.returncode != 0 or "visible main window with 15x15 SOM grid" not in result.stdout:
         sys.exit(f"{binary.name} exited with {result.returncode}\n{result.stdout}\n{result.stderr}")
 

@@ -1,363 +1,252 @@
 #include "DaemonService.h"
-#include "SyslogLogger.h"
-
-#include "Logger.h"
 #include "PlatformFactory.h"
-#include "PrintfLogger.h"
 
-#include <errno.h>
-#include <execinfo.h>
+#include <cerrno>
+#include <climits>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <sys/resource.h>
-#include <sys/stat.h>
-#include <syslog.h>
-#include <ucontext.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
 #include <unistd.h>
-#include <wait.h>
 
-using namespace std;
+namespace {
+sigset_t controlSignals(bool includeChild) {
+  sigset_t signals;
+  sigemptyset(&signals);
+  sigaddset(&signals, SIGINT);
+  sigaddset(&signals, SIGQUIT);
+  sigaddset(&signals, SIGTERM);
+  sigaddset(&signals, SIGUSR1);
+  if (includeChild)
+    sigaddset(&signals, SIGCHLD);
+  return signals;
+}
 
-#include "DaemonService.h"
+class BlockSignals {
+public:
+  explicit BlockSignals(const sigset_t &signals) {
+    const int error = pthread_sigmask(SIG_BLOCK, &signals, &previous);
+    if (error)
+      throw ServiceException("Cannot block daemon signals: " + std::string(strerror(error)));
+  }
+  ~BlockSignals() { pthread_sigmask(SIG_SETMASK, &previous, nullptr); }
+private:
+  sigset_t previous{};
+};
 
-int (*DaemonService::startFunc)() = NULL;
-int (*DaemonService::stopFunc)() = NULL;
-int (*DaemonService::rereadCfgFun)() = NULL;
-Logger *DaemonService::logger = NULL;
-Logger *DaemonService::sysLogger = NULL;
+pid_t waitForChild(pid_t child, int &status, int flags) {
+  pid_t result;
+  do {
+    result = waitpid(child, &status, flags);
+  } while (result < 0 && errno == EINTR);
+  return result;
+}
 
-void DaemonService::signal_handler(int sig, siginfo_t *si, void *ptr) {
-  void *ErrorAddr;
-  void *Trace[16];
-  int x;
-  int TraceSize;
-  char **Messages;
-  (void)si;
-
-  sysLogger->log("Caught signal:" + string(strsignal(sig)));
-
-  if (sig == SIGUSR1) {
-    sysLogger->log("Received user signal.");
-    if (rereadCfgFun != NULL)
-      (*rereadCfgFun)();
-
+void closeInheritedDescriptors(int keep) {
+#ifdef SYS_close_range
+  if ((keep <= 3 || syscall(SYS_close_range, 3u, unsigned(keep - 1), 0u) == 0) &&
+      syscall(SYS_close_range, unsigned(keep + 1), UINT_MAX, 0u) == 0)
     return;
-  }
-
-  if (sig == SIGTERM) {
-    sysLogger->log("Received sigterm signal. Stopping...");
-    if (stopFunc != NULL)
-      (*stopFunc)();
-    exit(CHILD_NEED_TERMINATE);
-  }
-
-  // found error address
-#if defined(__x86_64__)
-  ErrorAddr = (void *)((ucontext_t *)ptr)->uc_mcontext.gregs[REG_RIP];
-#elif defined(__aarch64__)
-  ErrorAddr = (void *)((ucontext_t *)ptr)->uc_mcontext.regs[0];
-#elif defined(__i386__)
-  ErrorAddr = (void *)((ucontext_t *)ptr)->uc_mcontext.gregs[REG_EIP];
-#else
-#error "DaemonService requires an audited signal context for this architecture"
 #endif
-  // backtrace
-  TraceSize = backtrace(Trace, 16);
-  Trace[1] = ErrorAddr;
-  // know more
-  Messages = backtrace_symbols(Trace, TraceSize);
-  if (Messages) {
-    sysLogger->log("== Backtrace ==");
-    for (x = 1; x < TraceSize; x++) {
-      sysLogger->log(Messages[x]);
-    }
-    sysLogger->log("== End Backtrace ==");
-    free(Messages);
-  }
-  sysLogger->log("Stopped");
-
-  if (stopFunc != NULL)
-    (*stopFunc)();
-  // we need a child restart
-  exit(CHILD_NEED_RESTART);
+  struct rlimit limits{};
+  if (getrlimit(RLIMIT_NOFILE, &limits) < 0)
+    throw ServiceException("Cannot read the file descriptor limit");
+  const auto upper = limits.rlim_max == RLIM_INFINITY ? 65536 : limits.rlim_max;
+  for (rlim_t fd = 3; fd < upper; ++fd)
+    if (fd != static_cast<rlim_t>(keep))
+      close(fd);
+}
 }
 
-DaemonService::DaemonService() {
-  // TODO Auto-generated constructor stub
+void DaemonService::log(const std::string &message) {
+  if (logger)
+    logger->log(message);
 }
 
-/*
- * Demonize the current process.
- */
+void DaemonService::notifyStartup(bool started) {
+  if (startupFd < 0)
+    return;
+  const char result = started ? 1 : 0;
+  ssize_t written;
+  do {
+    written = write(startupFd, &result, sizeof(result));
+  } while (written < 0 && errno == EINTR);
+  close(startupFd);
+  startupFd = -1;
+}
+
 void DaemonService::setup() {
-
-  sysLogger = new SyslogLogger();
-  sysLogger->setName(logger->getName());
-
-  sysLogger->log("Configuring daemon...");
-
-  pid_t pid;
-  struct rlimit limits;
-  struct sigaction sa;
-
-  umask(0);
-
-  if (getrlimit(RLIMIT_NOFILE, &limits) < 0) {
-    throw ServiceException("can`t get RLIMIT_NOFILE");
+  int ready[2];
+  if (pipe2(ready, O_CLOEXEC) < 0)
+    throw ServiceException("Cannot create daemon startup pipe");
+  if (ready[1] <= STDERR_FILENO) {
+    const int fd = fcntl(ready[1], F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+    close(ready[1]);
+    if (fd < 0) {
+      close(ready[0]);
+      throw ServiceException("Cannot reserve daemon startup descriptor");
+    }
+    ready[1] = fd;
+  }
+  std::fflush(nullptr);
+  const pid_t child = fork();
+  if (child < 0) {
+    close(ready[0]);
+    close(ready[1]);
+    throw ServiceException("Cannot fork daemon");
+  }
+  if (child > 0) {
+    close(ready[1]);
+    char started = 0;
+    ssize_t size;
+    do {
+      size = read(ready[0], &started, sizeof(started));
+    } while (size < 0 && errno == EINTR);
+    close(ready[0]);
+    int status;
+    if (waitForChild(child, status, 0) != child || size != sizeof(started) || !started)
+      throw ServiceException("Daemon did not start");
+    std::_Exit(EXIT_SUCCESS);
   }
 
-  // fork process and disconnect it from parent
-  if ((pid = fork()) < 0) {
-    throw ServiceException("fork error");
-
-  } else if (0 != pid) {
-    exit(0); // stop parent process
+  close(ready[0]);
+  startupFd = ready[1];
+  try {
+    if (setsid() < 0)
+      throw ServiceException("Cannot create daemon session");
+    const pid_t detached = fork();
+    if (detached < 0)
+      throw ServiceException("Cannot detach daemon");
+    if (detached > 0)
+      std::_Exit(EXIT_SUCCESS);
+    if (chdir("/") < 0)
+      throw ServiceException("Cannot switch daemon to /");
+    closeInheritedDescriptors(startupFd);
+    const int null = open("/dev/null", O_RDWR);
+    if (null < 0)
+      throw ServiceException("Cannot open /dev/null");
+    bool redirected = true;
+    for (int stream = STDIN_FILENO; stream <= STDERR_FILENO; ++stream)
+      if (dup2(null, stream) < 0)
+        redirected = false;
+    if (null > STDERR_FILENO)
+      close(null);
+    if (!redirected)
+      throw ServiceException("Cannot redirect daemon standard streams");
+    if (PlatformFactory::getInstance()->checkRunningAndSavePID(getName()))
+      throw ServiceException("Daemon is already running");
+    ownsMonitorPid = true;
+  } catch (...) {
+    notifyStartup(false);
+    throw;
   }
-
-  // create seance
-  if ((setsid()) == (pid_t)-1) {
-    throw ServiceException("setsig error");
-  }
-  // ignoring sighup
-  sa.sa_handler = SIG_IGN;
-  sigemptyset(&sa.sa_mask);
-  sa.sa_flags = 0;
-  if (sigaction(SIGHUP, &sa, NULL) < 0) {
-    throw ServiceException("can`t ignore SIGHUP");
-  }
-
-  // fork again
-  if ((pid = fork()) < 0) {
-    throw ServiceException("fork error");
-
-  } else if (0 != pid) {
-    exit(0);
-  }
-
-  // chdir to /
-  if (chdir("/") < 0) {
-    throw ServiceException("can`t chdir() to /");
-  }
-  // close all resources
-  if (limits.rlim_max == RLIM_INFINITY)
-    limits.rlim_max = 1024;
-
-  u_int32_t idx;
-  for (idx = 0; idx < limits.rlim_max; ++idx) {
-    close(idx);
-  }
-  // reopen stdout to /dev/null and another strems to it
-  int fd0 = open("/dev/null", O_RDWR);
-  int fd1 = dup(0);
-  int fd2 = dup(0);
-
-  if (fd0 != 0 || fd1 != 1 || fd2 != 2) {
-    throw ServiceException("bad file descriptors");
-  }
-
-  sysLogger->log("Prepare to be daemon ok");
-
-  // check the running - and save new! pid
-  if (PlatformFactory::getInstance()->checkRunningAndSavePID(getName())) {
-    sysLogger->log("Daemon is already running");
-    throw ServiceException("Error. Daemon is already running");
-  }
-
-  // set handler to signal
-  // signal(SIGTERM, signal_handler);
-  sysLogger->log("Daemonize done");
 }
-
-/*
- * stops the daemon service
- */
 
 void DaemonService::stop() {
-
-  // get pid from pid file of running daemon
-  int pid = PlatformFactory::getInstance()->findPID(this->getName());
-  // check running
-  if (pid == -1) {
-    sysLogger->log("Error. Daemon is not running");
-    throw ServiceException("Daemon is not running");
-
-  } else
-    // kill it
-    PlatformFactory::getInstance()->kill(pid);
+  PlatformFactory::getInstance()->signalProcess(getName(), SIGTERM);
 }
 
 void DaemonService::stopWorker() {
-
-  // get pid from pid file of running daemon
-  int pid =
-      PlatformFactory::getInstance()->findPID(this->getName() + "_worker");
-  // check running
-  if (pid == -1) {
-    sysLogger->log("Error. Worker daemon is not running");
-    throw ServiceException("Worker daemon is not running");
-  } else
-    // kill it
-    PlatformFactory::getInstance()->kill(pid);
+  PlatformFactory::getInstance()->signalProcess(getName() + "_worker", SIGTERM);
 }
 
 void DaemonService::sendUserSignalToWorker() {
-
-  // get pid from pid file of running daemon
-  int pid =
-      PlatformFactory::getInstance()->findPID(this->getName() + "_worker");
-  // check running
-  if (pid == -1) {
-    sysLogger->log("Error. Worker daemon is not running");
-    throw ServiceException("Worker daemon is not running");
-
-  } else
-    // kill it
-    PlatformFactory::getInstance()->killWithSignal(pid, SIGUSR1);
+  PlatformFactory::getInstance()->signalProcess(getName() + "_worker", SIGUSR1);
 }
 
 DaemonService::~DaemonService() {
-  // TODO Auto-generated destructor stub
+  notifyStartup(false);
+  if (ownsMonitorPid)
+    PlatformFactory::getInstance()->releasePID(getName());
 }
 
-int DaemonService::workProc() {
-  struct sigaction sigact;
-  sigset_t sigset;
-  int signo;
-  int status;
-  sigact.sa_flags = SA_SIGINFO;
-  sigact.sa_sigaction = signal_handler;
-  sigemptyset(&sigact.sa_mask);
-
-  sigaction(SIGFPE, &sigact, 0);  // FPU
-  sigaction(SIGILL, &sigact, 0);  // wrong instruction
-  sigaction(SIGSEGV, &sigact, 0); // segfault
-  sigaction(SIGBUS, &sigact, 0);  // bus memory error
-  sigaction(SIGTERM, &sigact, 0);
-  sigaction(SIGUSR1, &sigact, 0);
-
-  sigemptyset(&sigset);
-
-  // sigaddset(&sigset, SIGQUIT);
-  // sigaddset(&sigset, SIGINT);
-  // sigaddset(&sigset, SIGTERM);
-  // sigprocmask(SIG_BLOCK, &sigset, NULL);
-
-  struct rlimit lim;
-#define FD_LIMIT 1024 * 10
-
-  lim.rlim_cur = FD_LIMIT;
-  lim.rlim_max = FD_LIMIT;
-  setrlimit(RLIMIT_NOFILE, &lim);
-
-  sysLogger->log("Starting work process...");
-  // start the threads
-  status = (*startFunc)();
-  sysLogger->log("Start work process done");
-
-  if (!status) {
+int DaemonService::runWorker(int (*startWork)(), int (*stopWork)(), int (*reloadConfig)()) {
+  auto &platform = *PlatformFactory::getInstance();
+  platform.releasePID(getName());
+  const auto workerName = getName() + "_worker";
+  int result = EXIT_FAILURE;
+  try {
+    if (platform.checkRunningAndSavePID(workerName))
+      throw ServiceException("Worker is already running");
+    if (!startWork || startWork() != 0)
+      throw ServiceException("Cannot start daemon worker");
+    notifyStartup(true);
+    const auto signals = controlSignals(false);
     for (;;) {
-      sigwait(&sigset, &signo);
-
-      if (signo == SIGUSR1) {
-        // reread config
-        if (rereadCfgFun != NULL)
-          (*rereadCfgFun)();
-      } else {
+      int signal = 0;
+      const int error = sigwait(&signals, &signal);
+      if (error != 0) {
+        log("Cannot wait for worker signals: " + std::string(strerror(error)));
         break;
       }
+      if (signal == SIGUSR1) {
+        if (reloadConfig && reloadConfig() != 0)
+          log("Could not reload the daemon configuration");
+        continue;
+      }
+      result = EXIT_SUCCESS;
+      break;
     }
-
-    // close all
-    //	SenderDaemonStopWork() ;
-  } else {
-    sysLogger->log("Create work thread failed");
+    if (stopWork && stopWork() != 0)
+      result = EXIT_FAILURE;
+  } catch (const std::exception &error) {
+    log(error.what());
   }
-
-  sysLogger->log("[DAEMON] Stopped");
-  return CHILD_NEED_TERMINATE;
+  platform.releasePID(workerName);
+  notifyStartup(false);
+  return result;
 }
 
-void DaemonService::startWithMonitoring(int (*startFunc)(void),
-                                        int (*stopFunc)(void),
-                                        int (*rereadCfgFun)(void)) {
-
-  this->startFunc = startFunc;
-  this->stopFunc = stopFunc;
-  this->rereadCfgFun = rereadCfgFun;
-
-  int pid = 0;
-  int status = 0;
-  int need_start = 1;
-  sigset_t sigset;
-  siginfo_t siginfo;
-  sigemptyset(&sigset);
-  sigaddset(&sigset, SIGQUIT);
-  sigaddset(&sigset, SIGINT);
-  // sigaddset(&sigset, SIGTERM);
-  // sigaddset(&sigset, SIGCHLD);
-  sigaddset(&sigset, SIGCHLD);
-  sigprocmask(SIG_BLOCK, &sigset, NULL);
-
+int DaemonService::startWithMonitoring(int (*startWork)(), int (*stopWork)(), int (*reloadConfig)()) {
+  const auto signals = controlSignals(true);
+  const BlockSignals blocked(signals);
   for (;;) {
-    if (need_start) {
-      pid = fork();
-      if (pid != 0) {
-        sysLogger->log("Fork with pid=" + PrintfLogger::itos(pid));
-
-        if (PlatformFactory::getInstance()->checkRunningAndSavePID(
-                getName() + "_worker", pid)) {
-          sysLogger->log("worker daemon is already running");
-          exit(CHILD_NEED_TERMINATE);
-        }
-      }
+    const pid_t child = fork();
+    if (child < 0) {
+      log("Cannot fork daemon worker: " + std::string(strerror(errno)));
+      notifyStartup(false);
+      return EXIT_FAILURE;
     }
-    need_start = 1;
-    if (pid == -1) {
-      sysLogger->log("Monitor: fork failed with " + string(strerror(errno)));
-    } else if (!pid) {
-      // we are child
-      status = this->workProc();
-      exit(status);
-    } else // parent
-    {
-      sigwaitinfo(&sigset, &siginfo);
-      sysLogger->log("Monitor: wait status...");
-      if (siginfo.si_signo == SIGCHLD) {
+    if (child == 0)
+      std::_Exit(runWorker(startWork, stopWork, reloadConfig));
+    if (startupFd >= 0) {
+      close(startupFd);
+      startupFd = -1;
+    }
 
-        sysLogger->log("Monitor: got child status...");
-        wait(&status);
-
-        sysLogger->log("Monitor: got exit status");
-
-        status = WEXITSTATUS(status);
-        if (status == CHILD_NEED_TERMINATE) {
-          sysLogger->log("Monitor: children stopped");
-          break;
-        } else if (status == CHILD_NEED_RESTART) // restart
-        {
-          sysLogger->log("Monitor: children restart");
-        }
-      } else if (siginfo.si_signo == SIGUSR1) // reread config
-      {
-        sysLogger->log("Monitor: resend signal to pid=" +
-                       PrintfLogger::itos(pid));
-        kill(pid, SIGUSR1); // resend signal
-        need_start = 0;     // don't restart
-      } else {
-        sysLogger->log("Monitor: signal " +
-                       string(strsignal(siginfo.si_signo)));
-        // kill child
-        kill(pid, SIGTERM);
-        status = 0;
+    int status;
+    for (;;) {
+      siginfo_t info{};
+      const int signal = sigwaitinfo(&signals, &info);
+      if (signal < 0 && errno == EINTR)
+        continue;
+      if (signal == SIGCHLD) {
+        const auto exited = waitForChild(child, status, WNOHANG);
+        if (!exited)
+          continue;
+        if (exited < 0)
+          return EXIT_FAILURE;
         break;
       }
+      if (signal == SIGUSR1) {
+        if (kill(child, SIGUSR1) < 0 && errno != ESRCH)
+          log("Could not request a configuration reload");
+        continue;
+      }
+      if (kill(child, SIGTERM) < 0 && errno != ESRCH)
+        return EXIT_FAILURE;
+      if (waitForChild(child, status, 0) != child || signal < 0)
+        return EXIT_FAILURE;
+      return WIFEXITED(status) ? WEXITSTATUS(status) : EXIT_FAILURE;
     }
+
+    if (!WIFSIGNALED(status))
+      return WIFEXITED(status) ? WEXITSTATUS(status) : EXIT_FAILURE;
+    log("Daemon worker terminated by signal " + std::to_string(WTERMSIG(status)) + "; restarting");
   }
-  sysLogger->log("Monitor: stopped");
-  // delete pid file
-  // unlink(PlatformFactory::getInstance()->calculateFilenameToStorePID(this->getName()));
 }

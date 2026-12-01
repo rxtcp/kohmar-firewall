@@ -26,7 +26,8 @@ public:
   virtual ~TaskPool();
 
   void initialize();
-  void stopAllTasks(int maxPollSecs = 0);
+  // Zero waits for the queue to drain. A positive limit permits a later join.
+  bool stopAllTasks(int maxPollSecs = 0);
   // Successful submission transfers the task to the worker or caller of fetchWork.
   bool addTask(Task *task);
   bool fetchWork(Task **task);
@@ -35,8 +36,10 @@ private:
   const size_t capacity;
   std::mutex mutex;
   std::mutex lifecycle;
-  std::condition_variable work, space;
+  std::condition_variable work, space, finished;
   std::queue<Task *> queue;
   std::vector<std::thread> workers;
+  size_t runningWorkers = 0;
+  bool started = false;
   bool stopping = false;
 };

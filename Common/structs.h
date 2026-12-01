@@ -18,15 +18,21 @@
 #define GET_SAVED_RULES_COMMAND 6
 #define GET_RULE_COMMAND 7
 #define DELETE_MATCHING_RULE_COMMAND 8
+#define REPLACE_SAVED_RULES_COMMAND 9
+#define GET_FIREWALL_STATE_COMMAND 10
+#define CLEAR_AUTOMATIC_RULES_COMMAND 11
 
 #define ADS_GENL_NAME "kohmar_firewall"
-#define ADS_GENL_VERSION 1
+#define ADS_GENL_VERSION 3
 #define ADS_GENL_REQUEST 1
 #define ADS_GENL_ATTR_COMMAND 1
 #define ADS_GENL_ATTR_REPLY 2
+#define ADS_GENL_ATTR_RULES 3
 #define ADS_RULE_ANY_SOURCE 1u
 #define ADS_RULE_ANY_DESTINATION 2u
 #define ADS_RULES_PER_PAGE 64
+#define ADS_MAX_SAVED_RULES 1024
+#define ADS_MAX_AUTOMATIC_RULES 256
 
 #define TCP_DROP_ALL_PORTS 1
 #define TCP_DROP_SRC_PORT_ONLY 2
@@ -42,6 +48,7 @@
 #define LEARN_SSH 4
 #define LEARN_TELNET 5
 #define LEARN_ALL 6
+#define LEARN_OTHER 7
 
 #define _DROP 0
 #define _ACCEPT 1
@@ -51,18 +58,33 @@
 #define ADS_FRAME_BYTES 2048
 #define ADS_CAPTURE_BYTES 2000
 #define ADS_CAPTURE_DEVICE "/dev/ads_sniff_mmap"
-#define ADS_RING_VERSION 1
+#define ADS_RING_VERSION 3
+#define ADS_MAX_RING_BYTES (64 * 1024 * 1024)
+struct AdsRingInfo {
+  __u32 version;
+  __u32 bytes;
+};
+
 struct AdsCaptureInfo {
   __u32 wire_length;
   __u32 direction; // 0 for legacy captures, 1 for input, 2 for output
+  __aligned_u64 captured_at_ns;
+  __aligned_u64 dropped_before;
 };
 
 /* Slot zero contains the publication cursor. Each data slot carries the
  * sequence number immediately before its capture trailer. */
+struct AdsRingCounter {
+  __u32 low;
+  __u32 high;
+};
+
 struct AdsRingControl {
   __u32 head;
   __u32 version;
-  __u64 sequence;
+  struct AdsRingCounter sequence;
+  struct AdsRingCounter dropped;
+  __u32 publication;
 };
 #define ADS_FRAME_SEQUENCE_OFFSET (ADS_FRAME_BYTES - sizeof(struct AdsCaptureInfo) - sizeof(__u64))
 
@@ -115,11 +137,25 @@ struct AdsRuleLookup {
   struct DynamicRuleFromKernel rule;
 };
 
+struct AdsListedRule {
+  struct DynamicRuleFromKernel rule;
+  __u32 matched_low;
+  __u32 matched_high;
+};
+
 struct AdsRulePage {
   __u32 generation;  // zero when the requested snapshot changed
   __u32 next_offset; // zero on the last page
   __u32 count;
-  struct DynamicRuleFromKernel rules[ADS_RULES_PER_PAGE];
+  struct AdsListedRule rules[ADS_RULES_PER_PAGE];
+};
+
+struct AdsFirewallState {
+  __u32 configured;
+  __u32 enabled;
+  __u32 policy_ready;
+  __u32 owner_port;
+  __u32 hooks_active;
 };
 
 #ifdef KERNEL_NETFILTER
@@ -137,6 +173,7 @@ struct RuleListItem {
   unsigned int proto;  // 0: all, 1: tcp, 2: udp
   unsigned int action; // 0: for block, 1: for unblock
   unsigned int address_flags;
+  unsigned long expires;
   struct list_head list;
 };
 
@@ -160,6 +197,7 @@ struct CommandToAds {
 
 //#ifdef ADS_QT
 
+#include "ConnectionTree.h"
 #include <QByteArray>
 #include <QMetaType>
 #include <QString>
@@ -175,6 +213,8 @@ struct Rule {
   unsigned int action;
   QString host_name_dest;
   QString host_name_src;
+  int priority = 0;
+  quint64 packetsMatched = 0;
 };
 Q_DECLARE_METATYPE(Rule)
 //#endif
@@ -192,6 +232,7 @@ struct AnomalyNodeTCP {
   int predictor;
   QByteArray states;
   unsigned int direction = 0;
+  QByteArray context;
 };
 
 struct FlowRuleTarget {
@@ -217,32 +258,12 @@ struct AnomalyNodeFlow {
   FlowRuleTarget target{};
   int packetCount = 0;
   int referenceWindow = 0;
+  int dimension = 8;
+  double packetsPerSecond = 0.;
+  quint64 modelVersion = 0;
 };
 Q_DECLARE_METATYPE(AnomalyNodeFlow)
 
-struct ConnectionTreeNode {
-  // int key;
-  unsigned int ip_src;
-  unsigned int ip_dest;
-  unsigned int port_src;
-  unsigned int port_dest;
-  ConnectionTreeNode *left;
-  ConnectionTreeNode *right;
-
-  char *states;
-  // std::vector<char*> learning_strings;
-  char *learning_string;
-  // bool learned;
-  // int last_l_str;
-
-  UnixSemaphore *sem;
-
-  long packs_transmitted;
-
-  int bal;
-
-  int id;
-};
 
 //#endif // ADS_QT
 

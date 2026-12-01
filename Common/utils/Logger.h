@@ -17,9 +17,7 @@ public:
 
   /* static method to convert integer to a std::string*/
   static std::string itos(int data) {
-    char buf[10];
-    sprintf(buf, "%d", data);
-    return buf;
+    return std::to_string(data);
   }
 
 protected:

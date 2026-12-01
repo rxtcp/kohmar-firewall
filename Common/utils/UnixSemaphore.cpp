@@ -5,20 +5,23 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <system_error>
 /*
  * create mutex
  */
 UnixSemaphore::UnixSemaphore() {
-  // TODO Auto-generated constructor stub
-  pthread_mutex_init(&cs_mutex, NULL);
+  const int error = pthread_mutex_init(&cs_mutex, nullptr);
+  if (error)
+    throw std::system_error(error, std::generic_category(), "pthread_mutex_init");
 }
 
 /*
  *  post=mutex unlock
  */
 void UnixSemaphore::post() {
-  if (pthread_mutex_unlock(&cs_mutex) != 0)
-    perror("nutex_unlock");
+  const int error = pthread_mutex_unlock(&cs_mutex);
+  if (error)
+    throw std::system_error(error, std::generic_category(), "pthread_mutex_unlock");
 }
 
 void UnixSemaphore::close() {}
@@ -29,8 +32,9 @@ void UnixSemaphore::open(std::string name) { (void)name; }
  * wait = mutex lock
  */
 void UnixSemaphore::wait() {
-  if (pthread_mutex_lock(&cs_mutex) != 0)
-    perror("mutex_lock");
+  const int error = pthread_mutex_lock(&cs_mutex);
+  if (error)
+    throw std::system_error(error, std::generic_category(), "pthread_mutex_lock");
 }
 
 UnixSemaphore::~UnixSemaphore() {

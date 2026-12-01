@@ -24,9 +24,11 @@ public:
   int sizeSample(int sampleIndex) const;
   int sizeAll() const;
   int numOfSamples() const;
-  int loadFromFile(const char *filename);
+  int loadFromFile(const char *filename, QString *feedbackEpoch = nullptr,
+                   unsigned char firstSymbol = 1, unsigned char lastSymbol = 255);
   const char *getSample(int index) const;
-  static bool save(const QString &path, const QList<QByteArray> &lines, bool append, QString &error);
+  static bool save(const QString &path, const QList<QByteArray> &lines, bool append, QString &error,
+                   const QString &feedbackEpoch = {});
 };
 
 #endif // SAMPLES_H

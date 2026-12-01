@@ -12,11 +12,14 @@
 #include "../Common/structs.h"
 #include "../Common/utils/UnixSemaphore.h"
 #include "addruleform.h"
+#include "background_task.h"
 #include <QDebug>
 #include <QWidget>
 #include <QtSql>
+#include <optional>
 
 class QLabel;
+class QCloseEvent;
 namespace Ui {
 class RulesForm;
 }
@@ -31,9 +34,16 @@ public:
   ~RulesForm();
 
   void reloadDynamicRules();
+  void reloadUserRules();
+  void setFirewallView(QList<Rule> rules, std::optional<AdsFirewallState> state);
+  static QString ruleStatus(const Rule &rule, const QList<Rule> &kernelRules,
+                            const std::optional<AdsFirewallState> &state);
+  bool isOperationActive() const { return operationActive; }
+  void setPolicyRefreshActive(bool active);
 
 signals:
   void dynamicRuleRemoved(int id);
+  void policySyncPending();
 
 private slots:
   void on_pushButton_clicked();
@@ -42,12 +52,21 @@ private slots:
   void on_pushButton_6_clicked();
 
 private:
+  void closeEvent(QCloseEvent *event) override;
+  void setWriteActive(bool active);
+  void updateWriteControls();
   QLabel *status;
+  bool operationActive = false;
+  bool policyRefreshActive = false;
+  BackgroundTask writeTask;
   Ui::RulesForm *ui;
   QList<Rule *> *user_rules;
   QList<Rule *> *dynamic_rules;
   NetLinkManager *nlManager;
   UnixSemaphore *sem_dyn_rules;
+  QList<Rule> kernelRules;
+  std::optional<AdsFirewallState> firewall;
+  void updateStatusCells();
 
   void fillUserGrid();
   void fillDynamicGrid();

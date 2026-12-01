@@ -35,10 +35,14 @@ struct pkt_mmap {
   char **pg_vec;
   /* character device structures */
   dev_t mmap_dev;
-  struct cdev mmap_cdev;
+  struct cdev *mmap_cdev;
   int max_packets;
   int number_packets;
   u64 sequence;
+  u64 dropped;
+  atomic_t reader_open;
+  struct mutex mapping_lock;
+  unsigned int mappings;
   char capture_buffer[ADS_CAPTURE_BYTES];
   spinlock_t writer_lock;
   const struct vm_operations_struct *packet_mmap_ops;
@@ -56,8 +60,26 @@ static const struct vm_operations_struct packet_mmap_ops_tx = {
 };
 
 // RX
-static void packet_mm_open_rx(struct vm_area_struct *vma) {}
-static void packet_mm_close_rx(struct vm_area_struct *vma) {}
+static void recover_reader_slots(struct pkt_mmap *ring);
+
+static void packet_mm_open_rx(struct vm_area_struct *vma)
+{
+  struct pkt_mmap *ring = vma->vm_file->private_data;
+
+  mutex_lock(&ring->mapping_lock);
+  ++ring->mappings;
+  mutex_unlock(&ring->mapping_lock);
+}
+
+static void packet_mm_close_rx(struct vm_area_struct *vma)
+{
+  struct pkt_mmap *ring = vma->vm_file->private_data;
+
+  mutex_lock(&ring->mapping_lock);
+  if (--ring->mappings == 0)
+    recover_reader_slots(ring);
+  mutex_unlock(&ring->mapping_lock);
+}
 
 static const struct vm_operations_struct packet_mmap_ops_rx = {
     .open = packet_mm_open_rx,
@@ -68,31 +90,72 @@ static const struct vm_operations_struct packet_mmap_ops_rx = {
 static int mmap_open_rx(struct inode *inode, struct file *filp);
 static int mmap_release_rx(struct inode *inode, struct file *filp);
 static int mmap_mmap_rx(struct file *filp, struct vm_area_struct *vma);
+static ssize_t mmap_read_rx(struct file *filp, char __user *buffer, size_t count, loff_t *offset);
 
 /* the file operations, i.e. all character device methods */
 static struct file_operations mmap_fops_rx = {
     .open = mmap_open_rx,
     .release = mmap_release_rx,
     .mmap = mmap_mmap_rx,
+    .read = mmap_read_rx,
     .owner = THIS_MODULE,
 };
 
 /* character device open method */
 static int mmap_open_rx(struct inode *inode, struct file *filp)
 {
-  return capable(CAP_NET_ADMIN) ? 0 : -EPERM;
+  struct pkt_mmap *ring;
+  int ret = -ENODEV;
+
+  if (!capable(CAP_NET_ADMIN))
+    return -EPERM;
+  mutex_lock(&sniffer_config_lock);
+  ring = mmap_rx;
+  if (isSniffer && ring) {
+    ret = -EBUSY;
+    if (atomic_cmpxchg(&ring->reader_open, 0, 1) == 0) {
+      filp->private_data = ring;
+      ret = 0;
+    }
+  }
+  mutex_unlock(&sniffer_config_lock);
+  return ret;
 }
 /* character device last close method */
-static int mmap_release_rx(struct inode *inode, struct file *filp) { return 0; }
-/* character device mmap method */
-static int mmap_mmap_rx(struct file *filp, struct vm_area_struct *vma) {
-  int result = -ENODEV;
+static int mmap_release_rx(struct inode *inode, struct file *filp)
+{
+  struct pkt_mmap *ring = filp->private_data;
 
-  mutex_lock(&sniffer_config_lock);
-  if (isSniffer)
-    result = packet_mmap(vma, mmap_rx);
-  mutex_unlock(&sniffer_config_lock);
-  return result;
+  recover_reader_slots(ring);
+  atomic_set(&ring->reader_open, 0);
+  return 0;
+}
+
+static ssize_t mmap_read_rx(struct file *filp, char __user *buffer, size_t count, loff_t *offset)
+{
+  const struct pkt_mmap *ring = filp->private_data;
+  const struct AdsRingInfo info = { ADS_RING_VERSION, ring->req->tp_block_nr * PAGE_SIZE };
+
+  return simple_read_from_buffer(buffer, count, offset, &info, sizeof(info));
+}
+
+/* character device mmap method */
+static int mmap_mmap_rx(struct file *filp, struct vm_area_struct *vma)
+{
+  struct pkt_mmap *ring = filp->private_data;
+  int ret = -EBUSY;
+
+  if (!(vma->vm_flags & VM_SHARED) || !(vma->vm_flags & VM_WRITE))
+    return -EINVAL;
+  mutex_lock(&ring->mapping_lock);
+  if (!ring->mappings) {
+    vm_flags_set(vma, VM_DONTCOPY | VM_DONTDUMP | VM_DONTEXPAND);
+    ret = packet_mmap(vma, ring);
+    if (!ret)
+      ++ring->mappings;
+  }
+  mutex_unlock(&ring->mapping_lock);
+  return ret;
 }
 
 static int packet_mmap(struct vm_area_struct *vma, struct pkt_mmap *p_mmap) {
@@ -154,7 +217,7 @@ static void free_pg_vec(char **pg_vec, unsigned int order, unsigned int len) {
     if (likely(pg_vec[i]))
       free_pages((unsigned long)pg_vec[i], order);
   }
-  kfree(pg_vec);
+  kvfree(pg_vec);
 }
 
 static char **alloc_pg_vec(struct tpacket_req *req, int order) {
@@ -162,7 +225,7 @@ static char **alloc_pg_vec(struct tpacket_req *req, int order) {
   char **pg_vec;
   int i;
 
-  pg_vec = kzalloc(block_nr * sizeof(char *), GFP_KERNEL);
+  pg_vec = kvcalloc(block_nr, sizeof(*pg_vec), GFP_KERNEL);
   if (unlikely(!pg_vec))
     goto out;
 
@@ -196,6 +259,42 @@ inline void *packet_lookup_frame(unsigned int position,
   return hraw;
 }
 
+static void recover_reader_slots(struct pkt_mmap *ring)
+{
+  int position;
+
+  /* The last file reference includes all mappings. No reader can still be
+   * accessing a slot when release runs, and the producer holds writer_lock. */
+  spin_lock_bh(&ring->writer_lock);
+  for (position = 1; position < ring->max_packets; ++position) {
+    struct new_packet_header *frame = packet_lookup_frame(position, ring);
+
+    if (READ_ONCE(frame->flag_ready) == 2)
+      WRITE_ONCE(frame->flag_ready, 0);
+  }
+  spin_unlock_bh(&ring->writer_lock);
+}
+
+static void publish_counter(struct AdsRingControl *control, struct AdsRingCounter *counter, u64 value)
+{
+  const u32 publication = READ_ONCE(control->publication);
+
+  WRITE_ONCE(control->publication, publication + 1);
+  smp_wmb();
+  WRITE_ONCE(counter->low, lower_32_bits(value));
+  WRITE_ONCE(counter->high, upper_32_bits(value));
+  smp_store_release(&control->publication, publication + 2);
+}
+
+static void report_capture_loss(struct pkt_mmap *ring)
+{
+  struct AdsRingControl *control = (struct AdsRingControl *)ring->rb->pg_vec[0];
+
+  spin_lock_bh(&ring->writer_lock);
+  publish_counter(control, &control->dropped, ++ring->dropped);
+  spin_unlock_bh(&ring->writer_lock);
+}
+
 /* Frame zero publishes the last committed sequence. State 2 reserves a frame
  * until the current writer or reader has finished accessing the payload.
  */
@@ -203,7 +302,6 @@ static bool mmap_capture_packet(struct pkt_mmap *ring, struct sk_buff *skb,
                                 int offset, int length, unsigned int direction)
 {
   const int capture_length = min(length, ADS_CAPTURE_BYTES);
-  const struct AdsCaptureInfo info = { length, direction };
   struct AdsRingControl *control = (struct AdsRingControl *)ring->rb->pg_vec[0];
   struct new_packet_header *frame;
   int next, previous;
@@ -222,6 +320,8 @@ static bool mmap_capture_packet(struct pkt_mmap *ring, struct sk_buff *skb,
     previous = READ_ONCE(frame->flag_ready);
     if ((previous == 0 || previous == 1) &&
         cmpxchg(&frame->flag_ready, previous, 2) == previous) {
+      const struct AdsCaptureInfo info = { length, direction, ktime_get_ns(), ring->dropped };
+
       BUILD_BUG_ON(sizeof(*frame) + ADS_CAPTURE_BYTES > ADS_FRAME_SEQUENCE_OFFSET);
       memcpy(frame + 1, ring->capture_buffer, capture_length);
       ring->sequence++;
@@ -231,34 +331,36 @@ static bool mmap_capture_packet(struct pkt_mmap *ring, struct sk_buff *skb,
       smp_store_release(&frame->flag_ready, 1);
       ring->number_packets = next;
       WRITE_ONCE(control->head, next);
-      smp_store_release(&control->sequence, ring->sequence);
+      publish_counter(control, &control->sequence, ring->sequence);
       captured = true;
     }
   }
+  if (!captured)
+    publish_counter(control, &control->dropped, ++ring->dropped);
   spin_unlock_bh(&ring->writer_lock);
   return captured;
 }
 
 /* init mmap */
-int init_mmap_all(int buf_size, char *chardevname, struct pkt_mmap *p_mmap,
-                  const struct vm_operations_struct *packet_mmap_ops,
-                  const struct file_operations *mmap_fops) {
+static int init_mmap_all(long buf_size, struct pkt_mmap *p_mmap,
+                         const struct vm_operations_struct *packet_mmap_ops) {
   int block_count;
   int ret;
 
-  if (buf_size < 4096 || PAGE_SIZE != 4096)
+  BUILD_BUG_ON(PAGE_SIZE < 2 * ADS_FRAME_BYTES || PAGE_SIZE % ADS_FRAME_BYTES != 0);
+  if (buf_size < 2 * ADS_FRAME_BYTES || buf_size > ADS_MAX_RING_BYTES)
     return -EINVAL;
 
-  block_count = buf_size / 4096;
+  block_count = max_t(int, 1, buf_size / PAGE_SIZE);
   p_mmap->packet_mmap_ops = packet_mmap_ops;
 
   p_mmap->req = kzalloc(sizeof(*p_mmap->req), GFP_KERNEL);
   if (!p_mmap->req)
     return -ENOMEM;
-  p_mmap->req->tp_block_size = 4096;
+  p_mmap->req->tp_block_size = PAGE_SIZE;
   p_mmap->req->tp_frame_size = ADS_FRAME_BYTES;
   p_mmap->req->tp_block_nr = block_count;
-  p_mmap->req->tp_frame_nr = block_count * 2;
+  p_mmap->req->tp_frame_nr = block_count * (PAGE_SIZE / ADS_FRAME_BYTES);
   p_mmap->order = get_order(p_mmap->req->tp_block_size);
   ret = -ENOMEM;
   p_mmap->pg_vec = alloc_pg_vec(p_mmap->req, p_mmap->order);
@@ -282,23 +384,10 @@ int init_mmap_all(int buf_size, char *chardevname, struct pkt_mmap *p_mmap,
   p_mmap->max_packets = p_mmap->req->tp_frame_nr;
   ((struct AdsRingControl *)p_mmap->pg_vec[0])->version = ADS_RING_VERSION;
   spin_lock_init(&p_mmap->writer_lock);
-
-  ret = alloc_chrdev_region(&p_mmap->mmap_dev, 0, 1, chardevname);
-  if (ret < 0)
-    goto free_ring;
-
-  cdev_init(&p_mmap->mmap_cdev, mmap_fops);
-  p_mmap->mmap_cdev.owner = THIS_MODULE;
-  ret = cdev_add(&p_mmap->mmap_cdev, p_mmap->mmap_dev, 1);
-  if (ret < 0)
-    goto unregister;
-
+  mutex_init(&p_mmap->mapping_lock);
+  atomic_set(&p_mmap->reader_open, 0);
   return 0;
 
-unregister:
-  unregister_chrdev_region(p_mmap->mmap_dev, 1);
-free_ring:
-  kfree(p_mmap->rb);
 free_pages:
   free_pg_vec(p_mmap->pg_vec, p_mmap->order, p_mmap->req->tp_block_nr);
 free_req:
@@ -306,10 +395,38 @@ free_req:
   return ret;
 }
 
+static int register_capture_device(struct pkt_mmap *ring)
+{
+  int ret = alloc_chrdev_region(&ring->mmap_dev, 0, 1, "ads_sniff_mmap");
+
+  if (ret < 0)
+    return ret;
+  ring->mmap_cdev = cdev_alloc();
+  if (!ring->mmap_cdev) {
+    ret = -ENOMEM;
+    goto unregister;
+  }
+  ring->mmap_cdev->ops = &mmap_fops_rx;
+  ring->mmap_cdev->owner = THIS_MODULE;
+  ret = cdev_add(ring->mmap_cdev, ring->mmap_dev, 1);
+  if (ret < 0)
+    goto put_device;
+  return 0;
+
+put_device:
+  kobject_put(&ring->mmap_cdev->kobj);
+  ring->mmap_cdev = NULL;
+unregister:
+  unregister_chrdev_region(ring->mmap_dev, 1);
+  return ret;
+}
+
 static void mmap_clear_all(struct pkt_mmap *p_mmap)
 {
-  cdev_del(&p_mmap->mmap_cdev);
-  unregister_chrdev_region(p_mmap->mmap_dev, 1);
+  if (p_mmap->mmap_cdev) {
+    cdev_del(p_mmap->mmap_cdev);
+    unregister_chrdev_region(p_mmap->mmap_dev, 1);
+  }
   free_pg_vec(p_mmap->pg_vec, p_mmap->order, p_mmap->req->tp_block_nr);
   kfree(p_mmap->rb);
   kfree(p_mmap->req);

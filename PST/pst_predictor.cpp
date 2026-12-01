@@ -6,12 +6,11 @@
 
 #include "pst_predictor.h"
 #include <QDebug>
+#include <QSaveFile>
 #include <limits>
+#include <unordered_map>
 
-PstPredictor::PstPredictor() {
-  root = NULL;
-  NEGATIVE_INVERSE_LOG_2 = -((double)1 / log(2.0));
-}
+PstPredictor::PstPredictor() : root(nullptr) {}
 
 void PstPredictor::init(int _abSize, double _pMin, double _alpha, double _gamma,
                         double _r, int _vmmOrder, double _retrainKoeff) {
@@ -43,56 +42,49 @@ void PstPredictor::learn(Samples *samples) {
   if (!root)
     return;
 
-  const QByteArray dot = root->printMe().toLocal8Bit();
-  if (FILE *file = fopen((fname + ".dot").toLocal8Bit(), "w")) {
-    fwrite(dot.constData(), 1, dot.size(), file);
-    fclose(file);
-  }
+  const QByteArray dot = root->printMe().toUtf8();
+  QSaveFile file(fname + ".dot");
+  if (!file.open(QIODevice::WriteOnly) || file.write(dot) != dot.size() || !file.commit())
+    qWarning().noquote() << file.fileName() << file.errorString();
 }
 
-double PstPredictor::logEval(char *seq) {
+PstNode *PstPredictor::nodeFor(std::string_view sequence, size_t position) const {
+  const size_t count = std::min(position, static_cast<size_t>(vmmOrder));
+  return root->get(sequence.substr(position - count, count));
+}
+
+double PstPredictor::logEval(std::string_view sequence, size_t first) const {
   if (!root)
     return std::numeric_limits<double>::quiet_NaN();
 
-  std::vector<double> probabilities(abSize);
-  PstArithPredictor predictor(root);
-  double eval = 0.;
-  for (const char *next = seq; *next; ++next) {
-    const auto symbol = static_cast<unsigned char>(*next);
+  double evaluation = 0.;
+  for (size_t position = first; position < sequence.size(); ++position) {
+    const auto symbol = static_cast<unsigned char>(sequence[position]);
     if (symbol >= abSize)
       return MAX_VAL;
-    predictor.predict(probabilities.data());
-    eval -= log(probabilities[symbol]);
-    predictor.increment(symbol);
+    evaluation -= std::log(nodeFor(sequence, position)->probability(symbol));
   }
-  return eval > MAX_VAL ? MAX_VAL : eval;
+  return std::min(evaluation, MAX_VAL);
 }
 
-double PstPredictor::predict(char c, char *seq) {
-  const auto symbol = static_cast<unsigned char>(c);
-  if (!root || symbol >= abSize)
-    return 0.;
-
-  std::vector<double> probabilities(abSize);
-  PstArithPredictor predictor(root);
-  for (const char *next = seq; *next; ++next)
-    predictor.increment(static_cast<unsigned char>(*next));
-  predictor.predict(probabilities.data());
-  return probabilities[symbol];
+double PstPredictor::predict(char symbol, std::string_view context) const {
+  const auto index = static_cast<unsigned char>(symbol);
+  return root && index < abSize ? nodeFor(context, context.size())->probability(index) : 0.;
 }
 
-void PstPredictor::retrainForSeq(const char *seq) {
-  if (!root)
+void PstPredictor::retrainForSeq(std::string_view sequence, size_t first) {
+  if (!root || !std::isfinite(retrainKoeff) || retrainKoeff <= 0.)
     return;
 
-  std::vector<double> probabilities(abSize);
-  PstArithPredictor predictor(root);
-  for (const char *next = seq; *next; ++next) {
-    const auto symbol = static_cast<unsigned char>(*next);
+  std::unordered_map<PstNode *, std::vector<size_t>> observations;
+  for (size_t position = first; position < sequence.size(); ++position) {
+    const auto symbol = static_cast<unsigned char>(sequence[position]);
     if (symbol >= abSize)
       return;
-    PstNode *node = predictor.predict(probabilities.data());
-    node->retrainProbs(retrainKoeff, symbol, gamma);
-    predictor.increment(symbol);
+    auto *node = nodeFor(sequence, position);
+    auto counts = observations.try_emplace(node, abSize);
+    ++counts.first->second[symbol];
   }
+  for (const auto &[node, counts] : observations)
+    node->retrainProbs(retrainKoeff, counts, gamma);
 }

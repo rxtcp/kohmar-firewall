@@ -4,6 +4,9 @@
 #include "Common/netlinkmanager.h"
 
 #include <QSemaphore>
+#include <QHash>
+#include <QSet>
+#include <functional>
 #include <memory>
 
 struct SentNetlinkCommand {
@@ -24,8 +27,9 @@ struct SentNetlinkCommand {
 class NetlinkFixture {
 public:
     enum class PageFault { None, Missing, Truncated, WrongGeneration, InvalidCount, RepeatedOffset };
+    enum class SocketFailure { None, Bind, ReceiveTimeout, SendTimeout };
 
-    NetlinkFixture();
+    explicit NetlinkFixture(SocketFailure failure = SocketFailure::None);
     ~NetlinkFixture();
 
     NetlinkFixture(const NetlinkFixture &) = delete;
@@ -34,6 +38,8 @@ public:
     NetLinkManager &manager() { return *link; }
     QList<SentNetlinkCommand> sent;
     QList<DynamicRuleFromKernel> dynamicRules, savedRules;
+    QSet<int> ownedAutomaticRules;
+    QHash<int, unsigned> packetsMatched;
     bool acknowledgement = true;
     int refuseRequest = 0;
     int lostReplies = 0;
@@ -42,10 +48,21 @@ public:
     bool staleReply = false;
     bool trackRules = false;
     bool lookupUnreachable = false;
+    bool savedListUnreachable = false;
+    bool dynamicListUnreachable = false;
+    bool discardReplacement = false;
+    SocketFailure socketFailure;
+    int familyError = 0;
+    int discoveries = 0;
+    AdsFirewallState firewall{1, 1, 0, 0, 1};
     bool invalidatePageOnce = false;
+    bool invalidateEveryPage = false;
     PageFault pageFault = PageFault::None;
     unsigned int listGeneration = 1;
     bool waitForRuleReply = false;
+    bool waitForReplacementReply = false;
+    bool waitForFirewallReply = false;
+    std::function<void()> observeReplacement;
     QSemaphore awaitingReply, continueReply;
     unsigned int sequence = 0;
     Command request{};

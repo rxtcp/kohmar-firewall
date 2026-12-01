@@ -7,13 +7,8 @@
 #ifndef ADDRULEFORM_H
 #define ADDRULEFORM_H
 
-#include "../Common/adressresolver.h"
 #include "../Common/structs.h"
 #include <QDialog>
-#include <QHostInfo>
-#include <QMessageBox>
-#include <QUrl>
-#include <arpa/inet.h>
 
 namespace Ui {
 class AddRuleForm;
@@ -25,9 +20,9 @@ class AddRuleForm : public QDialog {
 public:
   explicit AddRuleForm(QWidget *parent = 0, QList<Rule *> *_list = NULL,
                        Rule *_rule = NULL);
-  ~AddRuleForm();
+  ~AddRuleForm() override;
 
-  bool okay_flag;
+  bool okay_flag = false;
 
 private slots:
   void on_pushButtonOk_clicked();
@@ -39,9 +34,10 @@ private slots:
 
 private:
   Ui::AddRuleForm *ui;
-  bool flag_add_edit;
   Rule *rule;
   QList<Rule *> *rList;
+  void setLookupPending(bool pending);
+  void acceptRule(const Rule &candidate, const QStringList &sources, const QStringList &destinations);
 };
 
 #endif // ADDRULEFORM_H

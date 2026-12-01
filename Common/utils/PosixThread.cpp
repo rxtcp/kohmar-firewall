@@ -1,45 +1,32 @@
 #include "PosixThread.h"
+#include <stdexcept>
+#include <system_error>
 
-
-/*
-void pthread_sleep(int ms) {
-	struct timespec timetoexpire;
-	struct timeval today;
-	int sec = ms / 1000;
-	int msec = ms % 1000;
-	gettimeofday(&today, NULL);
-	timetoexpire.tv_sec = today.tv_sec + sec;
-	long nano = (long) today.tv_usec * 1000 + (long) msec * 1000000;
-	if (nano > 999999999) {
-		timetoexpire.tv_sec += 1;
-		timetoexpire.tv_nsec = nano - 999999999;
-	} else {
-		timetoexpire.tv_nsec = nano;
-	}
-	pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
-	pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
-	//(void) pthread_mutex_lock(&mutex);
-	do {
-		pthread_cond_timedwait(&cond, &mutex, &timetoexpire);
-		gettimeofday(&today, NULL);
-		if (today.tv_sec > timetoexpire.tv_sec)
-			break;
-		else {
-			if (today.tv_sec == timetoexpire.tv_sec)
-				if (today.tv_usec * 1000000 > timetoexpire.tv_nsec)
-					break;
-		}
-	} while (true);
-	//(void) pthread_mutex_unlock(&mutex);
+void PosixThread::create(void *(*threadFunc)(void *), void *param) {
+  if (joinable)
+    return;
+  if (!threadFunc)
+    throw std::invalid_argument("No POSIX thread entry function");
+  const int error = pthread_create(&thread, nullptr, threadFunc, param);
+  if (error != 0)
+    throw std::system_error(error, std::generic_category(), "pthread_create");
+  joinable = true;
 }
-*/
 
-
-PosixThread::PosixThread() {
-	// TODO Auto-generated constructor stub
-
+void PosixThread::join() {
+  if (!joinable || pthread_equal(thread, pthread_self()))
+    return;
+  const int error = pthread_join(thread, nullptr);
+  if (error != 0)
+    throw std::system_error(error, std::generic_category(), "pthread_join");
+  joinable = false;
 }
 
 PosixThread::~PosixThread() {
-	// TODO Auto-generated destructor stub
+  if (!joinable)
+    return;
+  if (pthread_equal(thread, pthread_self()))
+    pthread_detach(thread);
+  else
+    pthread_join(thread, nullptr);
 }

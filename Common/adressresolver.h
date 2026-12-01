@@ -7,15 +7,17 @@
 #ifndef ADRESSRESOLVER_H
 #define ADRESSRESOLVER_H
 
-#include <QHostInfo>
+#include <QHostAddress>
 #include <QList>
 #include <QString>
 #include <QStringList>
+#include <optional>
 
 class AdressResolver {
 public:
   AdressResolver();
-  static QList<QHostAddress> resolve(QString hostName);
+  // An empty answer is authoritative. A resolver failure leaves the result unset.
+  static std::optional<QList<QHostAddress>> resolve(QString hostName);
 };
 
 #endif // ADRESSRESOLVER_H

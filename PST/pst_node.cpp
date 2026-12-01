@@ -5,11 +5,9 @@
  */
 
 #include "pst_node.h"
-#include <QDebug>
+#include <algorithm>
+#include <numeric>
 using namespace std;
-
-static int node_id = 0;
-static QString treeDot;
 
 PstNode::PstNode() : PstNode(256) {}
 
@@ -23,7 +21,7 @@ PstNode::PstNode(string id, const double *probabilities, int alphabetSize)
       childrens(alphabetSize), isLeaf(true), absize(alphabetSize),
       idStr(std::move(id)) {}
 
-PstNode *PstNode::get(const string &str) {
+PstNode *PstNode::get(std::string_view str) {
   auto *node = this;
   for (auto it = str.rbegin(); it != str.rend(); ++it) {
     auto *child = node->get(*it);
@@ -48,7 +46,7 @@ PstNode *PstNode::get(Context *context) {
   }
 }
 
-string PstNode::getString() { return idStr; }
+const string &PstNode::getString() const { return idStr; }
 
 void PstNode::insert(char symbol, const double *probabilities) {
   const auto index = static_cast<unsigned char>(symbol);
@@ -84,45 +82,46 @@ QString str2flags(string str) {
   return rez;
 }
 
-QString PstNode::printMe() {
-  qDebug() << "Printing PST = \n\n" << idStr.c_str() << "\n";
-  node_id = 0;
-  treeDot = "digraph g {\n";
-  this->printRecursively(0, 0);
-  treeDot += "}";
-  return treeDot;
+
+namespace {
+QString escapeContext(std::string_view context) {
+  QString result;
+  for (unsigned char ch : context) {
+    if (ch < 32 || ch > 126) {
+      result += QStringLiteral("\\x%1").arg(ch, 2, 16, QLatin1Char('0'));
+      continue;
+    }
+    if (ch == '\\' || ch == '"')
+      result += QLatin1Char('\\');
+    result += QLatin1Char(ch);
+  }
+  return result;
+}
 }
 
-void PstNode::printRecursively(int parent, double prob) {
+QString PstNode::printMe() const {
+  int nextId = 0;
+  QString dot = "digraph g {\n";
+  printRecursively(dot, nextId, 0, 0.);
+  dot += '}';
+  return dot;
+}
 
-  node_id++;
-  int my_node = node_id;
-
-  if (idStr != "") {
-
-    treeDot += "node" + QString::number(node_id) + "[label =\"[" +
-               QString::fromStdString(idStr) + "]" + "\n" + str2flags(idStr) +
-               "\"];\n";
-  } else {
-    treeDot += "node" + QString::number(node_id) + "[label =\"[-]\"];\n";
-  }
-  if (parent != 0) {
-    treeDot += "node" + QString::number(parent) + "->" + "node" +
-               QString::number(node_id) + " [label = \"" +
-               QString::number(prob) + "\"];" + "\n";
-  }
-
-  for (int i = 0; i < absize; i++) {
-    if (childrens[i]) {
-      childrens[i]->printRecursively(my_node, nextSymProbability[i]);
-    }
-  }
-
-  // for (int i = 0; i < absize; i++) {
-  //  if (childrens[i]) {
-  // childrens[i]->printRecursively();
-  //  }
-  // }
+void PstNode::printRecursively(QString &dot, int &nextId, int parent, double probability) const {
+  const int id = ++nextId;
+  const auto name = QStringLiteral("node%1").arg(id);
+  const auto label = idStr.empty() ? QStringLiteral("-") : escapeContext(idStr);
+  const bool tcpStates = !idStr.empty() && std::all_of(idStr.begin(), idStr.end(), [](unsigned char ch) {
+    return ch >= '0' && ch <= '0' + 63;
+  });
+  const auto flags = tcpStates ? QStringLiteral("\\n") + str2flags(idStr) : QString();
+  dot += name + "[label =\"[" + label + "]" + flags + "\"];\n";
+  if (parent)
+    dot += QStringLiteral("node%1->%2 [label = \"%3\"];\n")
+        .arg(parent).arg(name).arg(probability);
+  for (int symbol = 0; symbol < absize; ++symbol)
+    if (childrens[symbol])
+      childrens[symbol]->printRecursively(dot, nextId, id, nextSymProbability[symbol]);
 }
 
 int PstNode::getAlphabetSize() { return absize; }
@@ -150,13 +149,30 @@ void PstNode::predict(double *pArr) {
     pArr[i] = nextSymProbability[i];
 }
 
-void PstNode::retrainProbs(double weight, int index, double floor) {
-  if (weight <= 0.)
+void PstNode::retrainProbs(double weight, const std::vector<size_t> &observations, double floor) {
+  auto total = std::accumulate(observations.begin(), observations.end(), size_t{0});
+  if (!total || weight <= 0.)
     return;
-  // Mix the current distribution with one smoothed observation.
-  const double step = weight / (1. + weight);
-  for (int i = 0; i < absize; ++i) {
-    const double observed = i == index ? 1. - (absize - 1) * floor : floor;
-    nextSymProbability[i] += step * (observed - nextSymProbability[i]);
+
+  // Fit all observations at this node together. Symbols below the probability
+  // floor are fixed first, then the remaining probability follows their counts.
+  std::vector<unsigned> symbols(observations.size());
+  std::iota(symbols.begin(), symbols.end(), 0);
+  std::sort(symbols.begin(), symbols.end(), [&](unsigned a, unsigned b) {
+    return observations[a] < observations[b];
+  });
+  double available = 1.;
+  auto current = symbols.begin();
+  while (current != symbols.end() && available * observations[*current] < floor * total) {
+    available -= floor;
+    total -= observations[*current];
+    ++current;
   }
+
+  std::vector<double> target(observations.size(), floor);
+  for (; current != symbols.end(); ++current)
+    target[*current] = available * observations[*current] / total;
+  const double step = weight / (1. + weight);
+  for (int i = 0; i < absize; ++i)
+    nextSymProbability[i] += step * (target[i] - nextSymProbability[i]);
 }

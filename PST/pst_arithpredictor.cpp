@@ -6,19 +6,17 @@
 
 #include "pst_arithpredictor.h"
 
-PstArithPredictor::PstArithPredictor(PstNode *node) {
-  pst = node;
-  context = new Context(pst->subTreeHeight());
-}
+PstArithPredictor::PstArithPredictor(PstNode *node)
+    : pst(node), context(pst->subTreeHeight()) {}
 
-PstArithPredictor::~PstArithPredictor() { delete context; }
+PstArithPredictor::~PstArithPredictor() = default;
 
 PstNode *PstArithPredictor::predict(double *prediction) {
-  PstNode *contextNode = pst->get(context->getIterator());
+  PstNode *contextNode = pst->get(context.getIterator());
   contextNode->predict(prediction);
   return contextNode;
 }
 
-void PstArithPredictor::increment(int symbol) { context->add(symbol); }
+void PstArithPredictor::increment(int symbol) { context.add(symbol); }
 
 int PstArithPredictor::alphabetSize() { return pst->getAlphabetSize(); }

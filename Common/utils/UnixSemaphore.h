@@ -13,6 +13,8 @@
 class UnixSemaphore : public Semaphore {
 public:
   UnixSemaphore();
+  UnixSemaphore(const UnixSemaphore &) = delete;
+  UnixSemaphore &operator=(const UnixSemaphore &) = delete;
   void open(std::string name);
   void open() {}
 
@@ -22,7 +24,6 @@ public:
   virtual ~UnixSemaphore();
 
 private:
-  sem_t *sem;
   pthread_mutex_t cs_mutex;
 };
 

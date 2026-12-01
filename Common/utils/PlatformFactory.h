@@ -1,6 +1,7 @@
 #ifndef PLATFORMFACTORY_H_
 #define PLATFORMFACTORY_H_
 
+#include <map>
 #include <string>
 
 #include "LowLevelSocket.h"
@@ -22,19 +23,14 @@ public:
 
   // singleton with lazy init
   static PlatformFactory *getInstance() {
-    if (instance == NULL)
-      return instance = new PlatformFactory();
-    return instance;
+    static PlatformFactory instance;
+    return &instance;
   }
   // checks if the process is already running
   bool checkRunningAndSavePID(std::string processName);
-  bool checkRunningAndSavePID(std::string processName, int pid);
-  // finds pid in a pid file by given process
+  void releasePID(const std::string &processName);
   int findPID(std::string processName);
-
-  // kills process by a pid
-  void kill(int pid);
-  void killWithSignal(int pid, int sig);
+  void signalProcess(const std::string &processName, int signal);
 
   // factory for creating a service
   Service *createService();
@@ -42,10 +38,10 @@ public:
   Semaphore *createSemaphore();
 
 private:
-  static PlatformFactory *instance;
   PlatformFactory();
 
   std::string calculateFilenameToStorePID(std::string processName);
+  std::map<std::string, int> pidLocks;
 
   virtual ~PlatformFactory();
 };

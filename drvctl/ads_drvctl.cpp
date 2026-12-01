@@ -108,7 +108,7 @@ bool configure(ConfigReader &config, std::vector<const char *> &created) {
     const auto target = config.getGlobalProperty("target", config.getGlobalProperty("targert", "local_both"));
     ok = send("pr " + config.getGlobalProperty("priority", "first")) &&
          send("tt " + target) && send("if " + config.getGlobalProperty("iface", "eth0")) &&
-         send(config.getGlobalProperty("drop_packets", "on") == "on" ? "drop_packets" : "pass_packets") &&
+         send(config.getGlobalProperty("drop_packets", "off") == "on" ? "drop_packets" : "pass_packets") &&
          send("bf " + std::to_string(config.getGlobalProperty("sniffer_memory_map_size", 41943040))) &&
          send("mf 0") && send("mg 0") &&
          send("ms " + std::to_string(config.getGlobalProperty("min_packet_size", 0))) &&
@@ -129,6 +129,10 @@ bool configure(ConfigReader &config, std::vector<const char *> &created) {
 
 bool start() {
   ConfigReader config("module.conf");
+  if (!runModuleTool("modprobe", "nf_defrag_ipv4")) {
+    std::cerr << "Unable to load IPv4 defragmentation support.\n";
+    return false;
+  }
   if (!runModuleTool("insmod", config.getGlobalProperty("path_to_ads_drv", ".") + "/ads_netfilter.ko")) {
     std::cout << "Unable to install module!\n";
     return false;

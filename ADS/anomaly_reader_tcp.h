@@ -7,60 +7,37 @@
 #ifndef ANOMALYREADER_H
 #define ANOMALYREADER_H
 
-#include <QDebug>
-#include <QListWidget>
 #include <QTableWidget>
-#include <QTimer>
 #include <QTime>
+#include <QTimer>
 
 #include "anomaly_frame.h"
-
-#include "../Common/netlinkmanager.h"
 #include "../Common/packsreceiver.h"
-#include "../Common/structs.h"
-#include "../Common/utils/UnixSemaphore.h"
+
+class AutomaticRules;
 
 class AnomalyReaderTcp : public QObject {
   Q_OBJECT
 public:
-  explicit AnomalyReaderTcp(
-      QObject *parent = 0, QTableWidget *_anomalies_table = 0,
-      QTableWidget *_rules_table = 0, PacksReceiver *_receiver = 0,
-      AnomalyTcpFrame *_painter = 0, QList<Rule *> *_rules = 0,
-      NetLinkManager *_nlMngr = 0, int *_limit_tcp = 0,
-      UnixSemaphore *_sem_dynamic_rules = 0, bool *_gen_rules = 0,
-      UnixSemaphore *_sem_settings = 0, int *_tcp_drop_ports = 0,
-      int *_id_rules_dyn = 0);
+  AnomalyReaderTcp(QObject *parent, QTableWidget *anomalies, QTableWidget *generatedRules,
+                   PacksReceiver *receiver, AnomalyTcpFrame *painter, AutomaticRules *automaticRules,
+                   int *limit, bool *generateRules, UnixSemaphore *settings, int *dropPorts);
 
   void start();
   void stop();
   void processPending();
 
 private:
-  QListWidget *alist;
-  QTableWidget *anomalies_table;
-  QTableWidget *rules_table;
+  QTableWidget *anomalies;
+  QTableWidget *generatedRules;
   PacksReceiver *receiver;
   AnomalyTcpFrame *painter;
-  QList<Rule *> *rules;
-  NetLinkManager *nlManager;
-  int *limit_tcp;
-  bool *gen_rules;
-  int *tcp_drop_ports;
-
-  int *id_rule;
-  int __id;
+  AutomaticRules *automaticRules;
+  int *limit;
+  bool *generateRules;
+  UnixSemaphore *settings;
+  int *dropPorts;
   QTimer timer;
-
-  UnixSemaphore *sem_rules;
-  UnixSemaphore *sem_settings;
-
-  QString getStrIp(unsigned int ip);
-  bool isRuleExist(Rule *rule_to_check);
-
-signals:
-
-public slots:
 };
 
-#endif // ANOMALYREADER_H
+#endif

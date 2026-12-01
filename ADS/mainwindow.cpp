@@ -5,6 +5,7 @@
  */
 
 #include "mainwindow.h"
+#include "../Common/ads_paths.h"
 #include "ui_mainwindow.h"
 
 #include <QFileInfo>
@@ -76,6 +77,15 @@ MainWindow::MainWindow(QWidget *parent, NetLinkManager *mng,
   captureStatus->setText(packs_receiver->captureError());
   if (!packs_receiver->flowModelError().isEmpty())
     statusBar()->addPermanentWidget(new QLabel(packs_receiver->flowModelError(), this));
+  auto *queueStatus = new QLabel(this);
+  statusBar()->addPermanentWidget(queueStatus);
+  auto *queueStatusTimer = new QTimer(this);
+  connect(queueStatusTimer, &QTimer::timeout, this, [this, queueStatus] {
+    const auto dropped = packs_receiver->droppedAnomalyCount();
+    if (dropped)
+      queueStatus->setText(tr("Anomaly results dropped: %1").arg(dropped));
+  });
+  queueStatusTimer->start(1000);
   run_pause = true;
 
   isLearnTcp = packs_receiver->getIsLearnTcp();
@@ -88,7 +98,6 @@ MainWindow::MainWindow(QWidget *parent, NetLinkManager *mng,
   flow_min_count_packs_in_conn = packs_receiver->getFlowMinCountPacksInConn();
   flow_anomaly_limit = packs_receiver->getFlowAnomalyLimit();
   flow_gen_rules = packs_receiver->getFlowGenerateRules();
-  flow_drop_ports = 0;
 
   // FRAMES
   tcp_anomaly_frame =
@@ -105,7 +114,7 @@ MainWindow::MainWindow(QWidget *parent, NetLinkManager *mng,
 
   // RULES
   bool databaseLoaded = false;
-  user_rules = QFileInfo::exists("../Common/db_firewall.sqlite")
+  user_rules = QFileInfo::exists(AdsPaths::database())
                    ? DbManager::getRulesFromDb(&databaseLoaded)
                    : new QList<Rule *>();
   ads_rules = new QList<Rule *>();
@@ -137,21 +146,23 @@ MainWindow::MainWindow(QWidget *parent, NetLinkManager *mng,
   }
 
   first_generated_rule_id = id_rule_dynamic;
+  automaticRules.reset(new AutomaticRules(*ads_rules, nlManager, id_rule_dynamic));
+  connect(automaticRules.get(), &AutomaticRules::error, this, [this](const QString &message) {
+    statusBar()->showMessage(message);
+  });
 
   qDebug() << "main: start readers";
 
   // READERS
   tcp_anomaly_reader = new AnomalyReaderTcp(
       this, ui->tableWidgetTCPDetAnom, ui->tableWidgetGenRules, packs_receiver,
-      tcp_anomaly_frame, ads_rules, nlManager, &tcp_anomaly_limit,
-      sem_dynamic_rules, &tcp_gen_rules, sem_settings_tcp, &tcp_drop_ports,
-      &id_rule_dynamic);
+      tcp_anomaly_frame, automaticRules.get(), &tcp_anomaly_limit,
+      &tcp_gen_rules, sem_settings_tcp, &tcp_drop_ports);
 
   flow_anomaly_reader = new AnomalyReaderFlow(
       this, ui->tableWidgetSOM, ui->tableWidgetFlowDetAnom,
-      ui->tableWidgetGroupRules, packs_receiver, flow_anomaly_frame, ads_rules,
-      nlManager, &flow_anomaly_limit, sem_dynamic_rules, &flow_gen_rules,
-      sem_settings_tcp, &flow_drop_ports, &id_rule_dynamic);
+      ui->tableWidgetGroupRules, packs_receiver, flow_anomaly_frame, automaticRules.get(),
+      &flow_anomaly_limit, &flow_gen_rules, sem_settings_tcp);
 
   tcp_anomaly_reader->start();
   flow_anomaly_reader->start();
@@ -161,11 +172,12 @@ MainWindow::~MainWindow() {
   tcp_anomaly_reader->stop();
   flow_anomaly_reader->stop();
   packs_receiver->stop();
+  automaticRules->stop();
 
   if (nlManager) {
     for (const auto *rule : *ads_rules) {
       if (rule->id_rule <= first_generated_rule_id && rule->id_rule > id_rule_dynamic)
-        nlManager->deleteRuleFromKernel(rule);
+        nlManager->deleteMatchingRuleFromKernel(*rule);
     }
   }
   qDeleteAll(*user_rules);
@@ -180,6 +192,17 @@ MainWindow::~MainWindow() {
 void MainWindow::showRulesForm() {
   RulesForm *form =
       new RulesForm(this, user_rules, ads_rules, nlManager, sem_dynamic_rules);
+  connect(automaticRules.get(), &AutomaticRules::changed, form, &RulesForm::reloadDynamicRules);
+  connect(form, &RulesForm::dynamicRuleRemoved, this, [this](int id) {
+    for (auto *table : {ui->tableWidgetGenRules, ui->tableWidgetGroupRules}) {
+      for (int row = 0; row < table->rowCount(); ++row) {
+        if (table->item(row, 0)->text().toLongLong() == -qint64(id)) {
+          table->removeRow(row);
+          break;
+        }
+      }
+    }
+  });
   form->setAttribute(Qt::WA_DeleteOnClose);
   form->setWindowFlags(((form->windowFlags() | Qt::Window | Qt::CustomizeWindowHint) &
                         ~Qt::WindowMaximizeButtonHint));
@@ -262,7 +285,7 @@ void MainWindow::showSettings() {
     packs_receiver->applySettings(tcp_depth, flow_packs_max_count, parameters);
     refreshSomColors();
 
-    QSaveFile file("ads.settings");
+    QSaveFile file(AdsPaths::file("ads.settings"));
     if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
       QTextStream out(&file);
       out << "tcp_anomaly_depth=" << tcp_depth << '\n'
@@ -309,23 +332,33 @@ void MainWindow::showAbout() {
 void MainWindow::on_pushButtonFalseAlarm_clicked() {
   int cur_row = ui->tableWidgetTCPDetAnom->currentRow();
   if (cur_row >= 0) {
+    if (!automaticRules->revoke(*ui->tableWidgetTCPDetAnom->item(cur_row, 0), *ui->tableWidgetGenRules)) {
+      statusBar()->showMessage(tr("Could not remove the automatic rule for this alert."));
+      return;
+    }
     const auto states = ui->tableWidgetTCPDetAnom->item(cur_row, 6)->text().toLatin1();
     int predictor = ui->tableWidgetTCPDetAnom->item(cur_row, 7)->text().toInt();
-    packs_receiver->retrainPredictor(states, predictor);
+    if (!packs_receiver->retrainPredictor(states, predictor)) {
+      statusBar()->showMessage(tr("Could not save the TCP false alarm correction."));
+      return;
+    }
     ui->tableWidgetTCPDetAnom->removeRow(cur_row);
+    statusBar()->clearMessage();
   }
 }
 
 void MainWindow::on_pushButtonFalseAlarmFlow_clicked() {
   int cur_row = ui->tableWidgetFlowDetAnom->currentRow();
   if (cur_row >= 0) {
-    int numAnomaly =
-        ui->tableWidgetFlowDetAnom->item(cur_row, 2)->text().toInt();
-    SampleSom *smp = flow_anomaly_reader->getSample(numAnomaly);
+    auto smp = flow_anomaly_reader->getSample(cur_row);
     if (!smp)
       return;
+    if (!automaticRules->revoke(*ui->tableWidgetFlowDetAnom->item(cur_row, 0), *ui->tableWidgetGroupRules)) {
+      statusBar()->showMessage(tr("Could not remove the automatic rule for this alert."));
+      return;
+    }
     QString error;
-    if (!SampleSom::save("flow.samples", {smp}, packs_receiver->sampleReferenceWindow(),
+    if (!SampleSom::save(AdsPaths::file("flow.samples"), {smp.get()}, packs_receiver->sampleReferenceWindow(),
                          true, true, error)) {
       QMessageBox::warning(this, tr("Flow training"), error);
       return;
@@ -333,6 +366,7 @@ void MainWindow::on_pushButtonFalseAlarmFlow_clicked() {
     packs_receiver->correctFlowSample(*smp);
     refreshSomColors();
     ui->tableWidgetFlowDetAnom->removeRow(cur_row);
+    statusBar()->clearMessage();
   }
 }
 

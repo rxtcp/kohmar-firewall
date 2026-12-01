@@ -42,10 +42,12 @@ endif()
 find_package(Threads REQUIRED)
 
 add_library(ads_common STATIC
+    ../Common/ads_paths.cpp ../Common/ads_paths.h
     ../Common/ConnectionTree.cpp ../Common/ConnectionTree.h
     ../Common/adressresolver.cpp ../Common/adressresolver.h
     ../Common/dbmanager.cpp ../Common/dbmanager.h
     ../Common/netlinkmanager.cpp ../Common/netlinkmanager.h
+    ../Common/packet_ring.h
     ../Common/packsreceiver.cpp ../Common/packsreceiver.h
     ../Common/rb_connection_tree.h
     ../Common/structs.h
@@ -79,6 +81,18 @@ add_library(ads_common STATIC
     ../SOM/samplesom.cpp ../SOM/samplesom.h
     ../SOM/selforganizedmap.cpp ../SOM/selforganizedmap.h
 )
+set(ads_install_data "${CMAKE_INSTALL_DATADIR}/kohmar-firewall")
+file(RELATIVE_PATH ads_data_from_bin "${CMAKE_INSTALL_FULL_BINDIR}"
+     "${CMAKE_INSTALL_FULL_DATADIR}/kohmar-firewall")
+target_compile_definitions(ads_common PRIVATE ADS_INSTALLED_DATA="${ads_data_from_bin}")
+
+set(ads_data ads.settings readerd.conf flow.samples http.samples https.samples ftp.samples
+    ssh.samples telnet.samples common.samples ../Common/db_firewall.sqlite)
+foreach(asset IN LISTS ads_data)
+    get_filename_component(name "${asset}" NAME)
+    configure_file("${asset}" "ads-data/${name}" COPYONLY)
+endforeach()
+install(FILES ${ads_data} DESTINATION "${ads_install_data}")
 
 add_library(ads_components STATIC
     addruleform.cpp addruleform.h addruleform.ui
@@ -86,6 +100,7 @@ add_library(ads_components STATIC
     anomaly_frame.cpp anomaly_frame.h
     anomaly_reader_flow.cpp anomaly_reader_flow.h
     anomaly_reader_tcp.cpp anomaly_reader_tcp.h
+    automatic_rules.cpp automatic_rules.h
     learning_flow_dialog.cpp learning_flow_dialog.h learning_flow_dialog.ui
     learning_tcp_dialog.cpp learning_tcp_dialog.h learning_tcp_dialog.ui
     mainwindow.cpp mainwindow.h mainwindow.ui

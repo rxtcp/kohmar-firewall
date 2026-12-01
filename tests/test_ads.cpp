@@ -26,6 +26,9 @@
 #include <QTableWidget>
 #include <QSlider>
 #include <QTimer>
+#include <csignal>
+#include <linux/genetlink.h>
+#include <sys/resource.h>
 
 // Keep these cases independent of DNS and let the existing numeric-address cases
 // continue through the production resolver.
@@ -250,6 +253,85 @@ private slots:
         for (const auto &command : link.sent) QCOMPARE(command.ruleId, r.id_rule);
     }
 
+    void lostRepliesReconcileAddEditAndDeleteAcrossTheGridDatabaseAndKernel() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter("ADS"));
+        QVERIFY(copyDatabaseFixture());
+        NetlinkFixture link;
+        link.trackRules = true;
+        QList<Rule *> users, automatic;
+        UnixSemaphore lock;
+        RulesForm form(nullptr, &users, &automatic, &link.manager(), &lock);
+        auto *table = form.findChild<QTableWidget *>("tableWidget");
+        auto expected = exampleRule();
+        link.lostReplies = 2;
+        answerRuleEditor([&](AddRuleForm &editor) { setRuleEditor(editor, expected); });
+        form.findChild<QPushButton *>("pushButton")->click();
+        QCOMPARE(table->rowCount(), 1);
+        const int id = table->item(0, 0)->text().toInt();
+        QVERIFY(id > 0);
+        QCOMPARE(link.savedRules.size(), 1);
+        QCOMPARE(link.savedRules.first().id_rule, id);
+        QCOMPARE(link.sent.last().action, GET_RULE_COMMAND);
+        QCOMPARE(link.sent.last().ruleId, id);
+
+        table->setCurrentCell(0, 1);
+        expected.port_dest = 443;
+        link.lostReplies = 2;
+        answerRuleEditor([&](AddRuleForm &editor) { setRuleEditor(editor, expected); });
+        form.findChild<QPushButton *>("pushButton_2")->click();
+        QCOMPARE(table->item(0, 0)->text().toInt(), id);
+        QCOMPARE(table->item(0, 5)->text(), QString("443"));
+        QCOMPARE(link.savedRules.first().dest_port, 443);
+        QCOMPARE(link.sent.last().action, GET_RULE_COMMAND);
+        std::unique_ptr<QList<Rule *>> edited(DbManager::getRulesFromDb());
+        const auto row = std::find_if(edited->cbegin(), edited->cend(), [id](const Rule *r) { return r->id_rule == id; });
+        const int savedPort = row == edited->cend() ? -1 : (*row)->port_dest;
+        qDeleteAll(*edited);
+        QCOMPARE(savedPort, 443);
+
+        table->setCurrentCell(0, 1);
+        link.lostReplies = 2;
+        answerMessageBox();
+        form.findChild<QPushButton *>("pushButton_3")->click();
+        QCOMPARE(table->rowCount(), 0);
+        QVERIFY(users.isEmpty());
+        QVERIFY(link.savedRules.isEmpty());
+        QCOMPARE(link.sent.last().action, GET_RULE_COMMAND);
+        std::unique_ptr<QList<Rule *>> after(DbManager::getRulesFromDb());
+        const bool persisted = std::any_of(after->cbegin(), after->cend(), [id](const Rule *r) { return r->id_rule == id; });
+        qDeleteAll(*after);
+        QVERIFY(!persisted);
+    }
+
+    void lookupAfterLostRepliesChecksTheRuleFieldsAsWellAsTheId() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter("ADS"));
+        QVERIFY(copyDatabaseFixture());
+        NetlinkFixture link;
+        link.trackRules = true;
+        Rule saved = exampleRule();
+        saved.ip_dest = "0.0.0.0";
+        QVERIFY(DbManager::addRules({&saved}, &link.manager()));
+        Rule updated = saved;
+        updated.ip_dest = "-";
+        link.acknowledgement = false;
+        link.lostReplies = 2;
+        QVERIFY(!DbManager::updateInDb(&updated, &link.manager()));
+        QCOMPARE(link.sent.last().action, GET_RULE_COMMAND);
+        QCOMPARE(link.sent.last().ruleId, saved.id_rule);
+        QCOMPARE(link.savedRules.first().dest_ip, 0u);
+        QCOMPARE(link.savedRules.first().address_flags & ADS_RULE_ANY_DESTINATION, 0u);
+
+        std::unique_ptr<QList<Rule *>> loaded(DbManager::getRulesFromDb());
+        QString destination;
+        for (const Rule *r : *loaded)
+            if (r->id_rule == saved.id_rule)
+                destination = r->ip_dest;
+        qDeleteAll(*loaded);
+        QCOMPARE(destination, QString("0.0.0.0"));
+    }
+
     void failedEditAndDeleteKeepConfirmedRuleInBothStores() {
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter("ADS"));
@@ -347,6 +429,30 @@ private slots:
             QCOMPARE(estimated >= receiver.getFlowAnomalyLimit(), s->getAnomaly() >= receiver.getFlowAnomalyLimit());
         }
         qDeleteAll(samples);
+    }
+
+    void shippedSomScoresPreviouslyUnseenUdpWindowSizesByTheirDistance() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        std::srand(1729);
+        const QDir shipped(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS"));
+        QVERIFY(writeReceiverFiles(readFile(shipped.filePath("ads.settings"))));
+        QVERIFY(writeFile("flow.samples", readFile(shipped.filePath("flow.samples"))));
+        PacksReceiver receiver;
+        PacksReceiverPacketFixture packets(receiver);
+        QList<double> scores;
+        for (const int wireLength : {512, 1500, 4000}) {
+            for (int i = 0; i < receiver.getFlowPacksMaxCount(); ++i)
+                packets.datagram(wireLength);
+            AnomalyNodeFlow result{};
+            QVERIFY(receiver.getFlowAnomalyFromQueue(&result));
+            QCOMPARE(result.flow_size_average, double(wireLength));
+            scores << result.anomaly;
+        }
+        QVERIFY(scores[0] < scores[1]);
+        QVERIFY(scores[1] < receiver.getFlowAnomalyLimit());
+        QVERIFY(scores[2] >= receiver.getFlowAnomalyLimit());
+        QVERIFY(scores[2] <= 100.);
     }
 
     void settingsApplyToLiveModelsAndSurviveRestart() {
@@ -701,6 +807,34 @@ private slots:
         QCOMPARE(removed, (QList<int>{ids["192.0.2.10"]}));
     }
 
+    void dnsRuleRecoversAfterARefreshWithOnlyExcludedAddresses() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter("ADS"));
+        QVERIFY(copyDatabaseFixture());
+        Rule first = exampleRule(), second = first;
+        first.host_name_src = second.host_name_src = "rotating.test";
+        first.ip_src = "192.0.2.10";
+        second.ip_src = "192.0.2.11";
+        rotatingAddresses = {QHostAddress(first.ip_src), QHostAddress(second.ip_src)};
+        QVERIFY(DbManager::addRules({&first, &second}, nullptr));
+        QVERIFY(DbManager::removeFromDb(first.id_rule));
+        const auto dnsSources = [&] {
+            std::unique_ptr<QList<Rule *>> rows(DbManager::getRulesFromDb());
+            QStringList result;
+            for (const auto *row : *rows)
+                if (row->host_name_src == first.host_name_src)
+                    result.append(row->ip_src);
+            qDeleteAll(*rows);
+            return result;
+        };
+        rotatingAddresses = {QHostAddress(first.ip_src)};
+        QVERIFY(dnsSources().isEmpty());
+        rotatingAddresses.clear();
+        QVERIFY(dnsSources().isEmpty());
+        rotatingAddresses = {QHostAddress(first.ip_src), QHostAddress("192.0.2.40")};
+        QCOMPARE(dnsSources(), QStringList{"192.0.2.40"});
+    }
+
     void databaseReportsWriteFailuresAtOpenAndQueryStages() {
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter("ADS"));
@@ -738,7 +872,7 @@ private slots:
         rule.id_rule = 9;
         auto &link = fixture.manager();
         QVERIFY(link.sendRuleToKernel(&rule));
-        QCOMPARE(fixture.sent.last().wireLength, unsigned(NLMSG_HDRLEN + 9 * 4));
+        QCOMPARE(fixture.sent.last().wireLength, unsigned(NLMSG_HDRLEN + GENL_HDRLEN + NLA_HDRLEN + 12 * 4));
         auto command = fixture.sent.last();
         QCOMPARE(command.action, ADD_RULE_COMMAND);
         QCOMPARE(command.ruleId, 9);
@@ -770,6 +904,98 @@ private slots:
         QCOMPARE(loaded->port_src, 53);
         QCOMPARE(loaded->port_dest, -1);
         QCOMPARE(loaded->host_name_src, QString("-"));
+    }
+
+    void literalZeroAndAnyAddressRemainDistinctAcrossTheEditorAndKernel() {
+        QList<Rule *> rules;
+        AddRuleForm editor(nullptr, &rules);
+        auto expected = exampleRule();
+        expected.ip_src = "0.0.0.0";
+        setRuleEditor(editor, expected);
+        QCOMPARE(editor.result(), int(QDialog::Accepted));
+        QCOMPARE(rules.size(), 1);
+        std::unique_ptr<Rule> rule(rules.takeFirst());
+        rule->id_rule = -3;
+        NetlinkFixture fixture;
+        fixture.trackRules = true;
+        QVERIFY(fixture.manager().sendRuleToKernel(rule.get()));
+        QCOMPARE(fixture.sent.last().source, QString("0.0.0.0"));
+        QCOMPARE(fixture.sent.last().addressFlags, ADS_RULE_ANY_DESTINATION);
+        QVERIFY(fixture.manager().getDynamicRulesFromKernel(&rules));
+        QCOMPARE(rules.size(), 1);
+        std::unique_ptr<Rule> loaded(rules.takeFirst());
+        QCOMPARE(loaded->ip_src, QString("0.0.0.0"));
+        QCOMPARE(loaded->ip_dest, QString("-"));
+    }
+
+    void icmpRuleWithPortsIsRejectedBeforeItCanBeSaved() {
+        QList<Rule *> rules;
+        AddRuleForm editor(nullptr, &rules);
+        auto rule = exampleRule();
+        rule.proto = 3;
+        QString message;
+        answerMessageBox(QMessageBox::Ok, &message);
+        setRuleEditor(editor, rule);
+        QVERIFY(rules.isEmpty());
+        QVERIFY(message.contains("both ports"));
+        NetlinkFixture fixture;
+        rule.id_rule = -1;
+        QVERIFY(!fixture.manager().sendRuleToKernel(&rule));
+        QVERIFY(fixture.sent.isEmpty());
+        rule.port_src = -1;
+        setRuleEditor(editor, rule);
+        QCOMPARE(editor.result(), int(QDialog::Accepted));
+        QCOMPARE(rules.size(), 1);
+        qDeleteAll(rules);
+    }
+
+    void ruleListRetriesFromTheStartIfAPageBelongsToAnOlderSnapshot() {
+        NetlinkFixture fixture;
+        fixture.invalidatePageOnce = true;
+        for (int i = 1; i <= 2 * ADS_RULES_PER_PAGE + 3; ++i)
+            fixture.dynamicRules.append({-i, 1, 0xc0000201, -1, 0, i, 2, _DROP, ADS_RULE_ANY_DESTINATION});
+        QList<Rule *> loaded;
+        QVERIFY(fixture.manager().getDynamicRulesFromKernel(&loaded));
+        QList<int> ids;
+        for (const Rule *rule : loaded)
+            ids << rule->id_rule;
+        qDeleteAll(loaded);
+        QCOMPARE(ids.size(), fixture.dynamicRules.size());
+        for (int i = 0; i < ids.size(); ++i)
+            QCOMPARE(ids.at(i), -1 - i);
+        QList<uint> offsets;
+        for (const auto &command : fixture.sent)
+            offsets << command.listOffset;
+        QCOMPARE(offsets, (QList<uint>{0, ADS_RULES_PER_PAGE, 0, ADS_RULES_PER_PAGE, 2 * ADS_RULES_PER_PAGE}));
+    }
+
+    void ruleListLeavesThePreviousViewIntactIfReadingTheNextPageFails_data() {
+        QTest::addColumn<int>("fault");
+        using Fault = NetlinkFixture::PageFault;
+        QTest::newRow("missing-reply") << int(Fault::Missing);
+        QTest::newRow("truncated-reply") << int(Fault::Truncated);
+        QTest::newRow("inconsistent-snapshot") << int(Fault::WrongGeneration);
+        QTest::newRow("invalid-count") << int(Fault::InvalidCount);
+        QTest::newRow("repeated-page") << int(Fault::RepeatedOffset);
+    }
+
+    void ruleListLeavesThePreviousViewIntactIfReadingTheNextPageFails() {
+        QFETCH(int, fault);
+        NetlinkFixture fixture;
+        fixture.pageFault = static_cast<NetlinkFixture::PageFault>(fault);
+        for (int i = 1; i <= 2 * ADS_RULES_PER_PAGE + 1; ++i)
+            fixture.dynamicRules.append({-i, 1, 0xc0000201, -1, 0, i, 2, _DROP, ADS_RULE_ANY_DESTINATION});
+        Rule existing = exampleRule();
+        QList<Rule *> visible{&existing};
+        const bool read = fixture.manager().getDynamicRulesFromKernel(&visible);
+        const bool retained = visible.removeOne(&existing);
+        const bool addedPartialPage = !visible.isEmpty();
+        qDeleteAll(visible);
+        QVERIFY(!read);
+        QVERIFY(retained);
+        QVERIFY(!addedPartialPage);
+        QCOMPARE(fixture.sent.size(), 2);
+        QCOMPARE(fixture.sent.last().listOffset, unsigned(ADS_RULES_PER_PAGE));
     }
 
     void netlinkReturnsFailureWhenSendOrReplyFails() {
@@ -828,8 +1054,8 @@ private slots:
         QVERIFY(anomalies);
         QVERIFY(falseAlarm);
 
-        packet.tcp(80, true, true);
-        packet.tcp(80, true, true);
+        packet.tcp(80, true, true, true, false, false, 1);
+        packet.tcp(80, true, true, true, false, false, 2);
         QTRY_COMPARE(anomalies->rowCount(), 1);
         QCOMPARE(anomalies->item(0, 6)->text(), QString("33"));
         QCOMPARE(anomalies->item(0, 7)->text(), QString("1"));
@@ -839,14 +1065,109 @@ private slots:
         QCOMPARE(anomalies->rowCount(), 0);
 
         // A separate connection uses the same HTTP predictor and packet states.
-        packet.tcp(8080, true, true);
-        packet.tcp(8080, true, true);
+        packet.tcp(8080, true, true, true, false, false, 1);
+        packet.tcp(8080, true, true, true, false, false, 2);
         AnomalyNodeTCP event;
         QVERIFY(receiver.getTcpAnomalyFromQueue(&event));
         QVERIFY(receiver.getTcpAnomalyFromQueue(&event));
         QCOMPARE(event.states, QByteArray("33"));
         QVERIFY(event.anomaly < before);
         QVERIFY(event.anomaly < receiver.getTcpAnomalyLimit());
+        const double corrected = event.anomaly;
+        PacksReceiver restarted;
+        PacksReceiverPacketFixture replay(restarted);
+        replay.tcp(8080, true, true, true, false, false, 1);
+        replay.tcp(8080, true, true, true, false, false, 2);
+        QVERIFY(restarted.getTcpAnomalyFromQueue(&event));
+        QVERIFY(restarted.getTcpAnomalyFromQueue(&event));
+        QCOMPARE(event.states, QByteArray("33"));
+        QVERIFY(std::abs(event.anomaly - corrected) < 1e-10);
+    }
+
+    void falseAlarmRemovesOnlyItsOwnAutomaticRule_data() {
+        QTest::addColumn<bool>("flow");
+        QTest::newRow("PST") << false;
+        QTest::newRow("SOM") << true;
+    }
+
+    void falseAlarmRemovesOnlyItsOwnAutomaticRule() {
+        QFETCH(bool, flow);
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        auto settings = receiverSettings;
+        settings.replace(flow ? "flow_generate_rules=false" : "tcp_generate_rules=false",
+                         flow ? "flow_generate_rules=true" : "tcp_generate_rules=true");
+        QVERIFY(writeReceiverFiles(settings));
+        NetlinkFixture link;
+        link.trackRules = true;
+        link.dynamicRules.append({-10, 1, 0xcb007102, -1, 0, -1, 3, _DROP, ADS_RULE_ANY_DESTINATION});
+        PacksReceiver receiver;
+        PacksReceiverPacketFixture packets(receiver);
+        MainWindow window(nullptr, &link.manager(), &receiver);
+        auto *alerts = window.findChild<QTableWidget *>(flow ? "tableWidgetFlowDetAnom" : "tableWidgetTCPDetAnom");
+        auto *generated = window.findChild<QTableWidget *>(flow ? "tableWidgetGroupRules" : "tableWidgetGenRules");
+        auto *falseAlarm = window.findChild<QPushButton *>(flow ? "pushButtonFalseAlarmFlow" : "pushButtonFalseAlarm");
+        link.lostReplies = 2;
+        if (flow) {
+            for (int i = 0; i < 20; ++i)
+                packets.udp();
+            window.findChild<AnomalyReaderFlow *>()->processPending();
+        } else {
+            packets.tcp(22, false, false);
+            packets.tcp(22, false, false);
+            window.findChild<AnomalyReaderTcp *>()->processPending();
+        }
+        QCOMPARE(alerts->rowCount(), 1);
+        QTRY_COMPARE(generated->rowCount(), 1);
+        QCOMPARE(link.dynamicRules.size(), 2);
+        QCOMPARE(link.sent.last().action, GET_RULE_COMMAND);
+        const auto generatedId = link.dynamicRules.last().id_rule;
+        QCOMPARE(generatedId, -11);
+
+        link.acknowledgement = false;
+        alerts->setCurrentCell(0, 1);
+        falseAlarm->click();
+        QCOMPARE(alerts->rowCount(), 1);
+        QCOMPARE(generated->rowCount(), 1);
+        QVERIFY(window.statusBar()->currentMessage().contains("automatic rule"));
+
+        link.acknowledgement = true;
+        link.lostReplies = 2;
+        falseAlarm->click();
+        QCOMPARE(alerts->rowCount(), 0);
+        QCOMPARE(generated->rowCount(), 0);
+        QCOMPARE(link.dynamicRules.size(), 1);
+        QCOMPARE(link.dynamicRules.first().id_rule, -10);
+        QCOMPARE(link.sent.last().action, GET_RULE_COMMAND);
+        QCOMPARE(link.sent.last().ruleId, generatedId);
+    }
+
+    void retransmittedHttpsHandshakeSegmentsDoNotAddPstStates() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QDir shipped(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS"));
+        for (const auto &file : shipped.entryList({"*.samples", "ads.settings"}, QDir::Files))
+            QVERIFY(QFile::copy(shipped.filePath(file), file));
+        PacksReceiver receiver;
+        PacksReceiverPacketFixture packets(receiver);
+        for (int i = 0; i < 3; ++i)
+            packets.tcp(443, true, false, true, false, false, 100);
+        AnomalyNodeTCP event{};
+        QVERIFY(receiver.getTcpAnomalyFromQueue(&event));
+        QCOMPARE(event.states, QByteArray("1"));
+        QVERIFY(event.anomaly < receiver.getTcpAnomalyLimit());
+        QVERIFY(!receiver.getTcpAnomalyFromQueue(&event));
+        for (int i = 0; i < 2; ++i)
+            packets.tcp(443, true, true, false, false, false, 200);
+        QVERIFY(receiver.getTcpAnomalyFromQueue(&event));
+        QCOMPARE(event.states, QByteArray("13"));
+        QVERIFY(!receiver.getTcpAnomalyFromQueue(&event));
+        packets.tcp(443, false, true);
+        QVERIFY(receiver.getTcpAnomalyFromQueue(&event));
+        QCOMPARE(event.states, QByteArray("132"));
+        packets.tcp(443, true, false, true, false, false, 101);
+        QVERIFY(receiver.getTcpAnomalyFromQueue(&event));
+        QCOMPARE(event.states, QByteArray("1"));
     }
 
     void rulesFormShowsWildcardsAndDeletesConfirmedDynamicRule() {
@@ -962,7 +1283,8 @@ private slots:
         QVERIFY(copyDatabaseFixture());
         NetlinkFixture fixture;
         UnixSemaphore lock;
-        Rule input{0, 1, "192.0.2.12", "198.51.100.12", 80, 443, protocol, _DROP, "-", "-"};
+        Rule input{0, 1, "192.0.2.12", "198.51.100.12", protocol == 3 ? -1 : 80,
+                   protocol == 3 ? -1 : 443, protocol, _DROP, "-", "-"};
         Rule output{0, 2, "-", "-", -1, -1, protocol, _ACCEPT, "-", "-"};
         const Rule initial = wildcards ? output : input;
         const Rule modified = wildcards ? input : output;
@@ -1183,6 +1505,42 @@ private slots:
         dialog.findChild<QPushButton *>("pushButton_2")->click();
         QVERIFY(!receiver.getIsLearnTcp());
         QCOMPARE(readFile("http.samples"), QByteArray("12121212\n21212121\n1\n"));
+    }
+
+    void tcpLearningKeepsThePreviousFileAndAllowsRetryAfterAWriteFailure() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        PacksReceiver receiver;
+        PacksReceiverPacketFixture packet(receiver);
+        LearningTcpDialog dialog(nullptr, &receiver);
+        dialog.findChild<QRadioButton *>("radioButton")->setChecked(true);
+        dialog.findChild<QRadioButton *>("radioButton_5")->setChecked(true);
+        const auto original = readFile("http.samples");
+        dialog.findChild<QPushButton *>("pushButton")->click();
+        for (int i = 0; i < 12; ++i)
+            packet.tcp(80, false, true);
+
+        rlimit previous{};
+        QCOMPARE(getrlimit(RLIMIT_FSIZE, &previous), 0);
+        const rlimit limited{1, previous.rlim_max};
+        const auto previousHandler = std::signal(SIGXFSZ, SIG_IGN);
+        const int limitedOk = setrlimit(RLIMIT_FSIZE, &limited);
+        QString message;
+        answerMessageBox(QMessageBox::Ok, &message);
+        auto *save = dialog.findChild<QPushButton *>("pushButton_2");
+        save->click();
+        const int restored = setrlimit(RLIMIT_FSIZE, &previous);
+        std::signal(SIGXFSZ, previousHandler);
+
+        QCOMPARE(limitedOk, 0);
+        QCOMPARE(restored, 0);
+        QVERIFY(!message.isEmpty());
+        QCOMPARE(readFile("http.samples"), original);
+        QVERIFY(save->isEnabled());
+        answerMessageBox();
+        save->click();
+        QCOMPARE(readFile("http.samples"), QByteArray("222222222222\n"));
     }
 
     void anomalyGraphPaintsThresholdAtCurrentLimit() {

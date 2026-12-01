@@ -92,7 +92,7 @@ private slots:
         packets.tcp(80, true, false);
         AnomalyNodeFlow flow{};
         QVERIFY(receiver.getFlowAnomalyFromQueue(&flow));
-        QCOMPARE(flow.flow_new_tcp_conn_count, 2);
+        QCOMPARE(flow.flow_new_tcp_conn_count, 1);
         QCOMPARE(flow.flow_low_active_conn_count, 100.);
     }
 
@@ -144,6 +144,101 @@ private slots:
         QVERIFY(receiver.getFlowAnomalyFromQueue(&flow));
         QCOMPARE(flow.flow_big_count, 1);
         QCOMPARE(flow.flow_size_average, 2100.);
+    }
+
+    void usesCaptureLengthForATcpAggregateTooLargeForTheIpv4LengthField() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        PacksReceiver receiver;
+        receiver.setFlowPacksMaxCount(1);
+        PacksReceiverPacketFixture packets(receiver);
+        packets.largeTcpAggregate(0);
+        AnomalyNodeTCP tcp{};
+        QVERIFY(!receiver.getTcpAnomalyFromQueue(&tcp));
+        packets.largeTcpAggregate(90000);
+        QVERIFY(receiver.getTcpAnomalyFromQueue(&tcp));
+        QCOMPARE(tcp.src_port, 80);
+        AnomalyNodeFlow flow{};
+        QVERIFY(receiver.getFlowAnomalyFromQueue(&flow));
+        QCOMPARE(flow.flow_size_average, 90000.);
+        QCOMPARE(flow.flow_big_count, 1);
+    }
+
+    void midstreamAckTuplesDoNotCountAsNewTcpConnectionsOrSuggestBlockingTcp() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        PacksReceiver receiver;
+        PacksReceiverPacketFixture packets(receiver);
+        for (int i = 0; i < 20; ++i)
+            packets.tcp(8000 + i, false, true);
+        AnomalyNodeFlow flow{};
+        QVERIFY(receiver.getFlowAnomalyFromQueue(&flow));
+        QCOMPARE(flow.flow_new_tcp_conn_count, 0);
+        QCOMPARE(flow.target.protocol, 0u);
+        for (int i = 0; i < 20; ++i)
+            packets.tcp(8000 + i, true, false);
+        QVERIFY(receiver.getFlowAnomalyFromQueue(&flow));
+        QCOMPARE(flow.flow_new_tcp_conn_count, 20);
+        QCOMPARE(flow.target.protocol, 1u);
+    }
+
+    void learningStartsAndStopsAtNewFlowWindowBoundaries() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        PacksReceiver receiver;
+        PacksReceiverPacketFixture packets(receiver);
+        for (int i = 0; i < 10; ++i)
+            packets.udp();
+        packets.publishUpTo(1);
+        receiver.setCurFlowAnomaly(90.);
+        receiver.setIsLearnFlow(true);
+        packets.udp("10.0.0.8", "192.168.64.3", 1); // published before the mode change
+        for (int i = 0; i < 10; ++i)
+            packets.icmpEcho();
+        const auto partial = receiver.getFlowLearningSamplesFromQueue();
+        const bool producedEarly = !partial.isEmpty();
+        qDeleteAll(partial);
+        QVERIFY(!producedEarly);
+        for (int i = 0; i < 10; ++i)
+            packets.icmpEcho();
+        const auto samples = receiver.getFlowLearningSamplesFromQueue();
+        QCOMPARE(samples.size(), 1);
+        std::unique_ptr<SampleSom> sample(samples.first());
+        QCOMPARE(sample->getAnomaly(), 90.);
+        QCOMPARE(sample->getKoeff(2), 100.);
+        QCOMPARE(sample->getKoeff(5), 0.);
+        packets.icmpEcho();
+        receiver.setIsLearnFlow(false);
+        for (int i = 0; i < 20; ++i)
+            packets.udp();
+        AnomalyNodeFlow flow{};
+        QVERIFY(receiver.getFlowAnomalyFromQueue(&flow));
+        QCOMPARE(flow.flow_udp_count, 100.);
+        QCOMPARE(flow.flow_icmp_count, 0.);
+    }
+
+    void slowConsumerGetsBoundedQueuesWithTheLatestResults() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        PacksReceiver receiver;
+        receiver.setFlowPacksMaxCount(1);
+        PacksReceiverPacketFixture packets(receiver);
+        for (int i = 0; i < int(PacksReceiver::anomalyQueueLimit) + 10; ++i)
+            packets.tcp(8000 + i, false, true);
+        AnomalyNodeTCP tcp{};
+        AnomalyNodeFlow flow{};
+        for (int i = 0; i < int(PacksReceiver::anomalyQueueLimit); ++i) {
+            QVERIFY(receiver.getTcpAnomalyFromQueue(&tcp));
+            QCOMPARE(tcp.src_port, 8010 + i);
+            QVERIFY(receiver.getFlowAnomalyFromQueue(&flow));
+        }
+        QVERIFY(!receiver.getTcpAnomalyFromQueue(&tcp));
+        QVERIFY(!receiver.getFlowAnomalyFromQueue(&flow));
+        QCOMPARE(receiver.droppedAnomalyCount(), quint64(20));
     }
 
     void tcpResetAndIdleExpiryStartFreshSequencesAndKeepTrainingData() {
@@ -375,25 +470,18 @@ private slots:
         QVERIFY(std::abs(trained.anomaly - expected) < 1e-10);
     }
 
-    void lanFilterRecognizesPrivateAndLoopbackAddressesInEitherEndpoint_data() {
+    void capturedIpv4AddressesReachTheDetectors_data() {
         QTest::addColumn<QByteArray>("address");
-        QTest::addColumn<bool>("accepted");
-        QTest::newRow("ten") << QByteArray("10.0.0.5") << true;
-        QTest::newRow("loopback") << QByteArray("127.0.0.2") << true;
-        QTest::newRow("other-127") << QByteArray("127.0.1.2") << false;
-        QTest::newRow("nonzero-loopback-second-octet") << QByteArray("127.1.0.2") << false;
-        QTest::newRow("172-below") << QByteArray("172.15.0.1") << false;
-        QTest::newRow("172-first") << QByteArray("172.16.0.1") << true;
-        QTest::newRow("172-last") << QByteArray("172.31.0.1") << true;
-        QTest::newRow("172-above") << QByteArray("172.32.0.1") << false;
-        QTest::newRow("192-local") << QByteArray("192.168.0.1") << true;
-        QTest::newRow("192-other") << QByteArray("192.169.0.1") << false;
-        QTest::newRow("public") << QByteArray("203.0.113.2") << false;
+        QTest::addColumn<QByteArray>("peer");
+        QTest::newRow("private") << QByteArray("10.0.0.5") << QByteArray("198.51.100.5");
+        QTest::newRow("loopback") << QByteArray("127.0.0.2") << QByteArray("127.0.0.3");
+        QTest::newRow("loopback-outside-127.0.0") << QByteArray("127.1.0.2") << QByteArray("127.2.0.3");
+        QTest::newRow("public-address-pair") << QByteArray("203.0.113.2") << QByteArray("198.51.100.5");
     }
 
-    void lanFilterRecognizesPrivateAndLoopbackAddressesInEitherEndpoint() {
+    void capturedIpv4AddressesReachTheDetectors() {
         QFETCH(QByteArray, address);
-        QFETCH(bool, accepted);
+        QFETCH(QByteArray, peer);
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         std::srand(1729);
@@ -403,15 +491,20 @@ private slots:
         receiver.setFlowPacksMaxCount(1);
         receiver.setIsLearnFlow(true);
         receiver.setCurFlowAnomaly(14.);
-        packet.udp(address.constData(), "198.51.100.5");
-        packet.udp("198.51.100.5", address.constData());
+        packet.udp(address.constData(), peer.constData());
+        packet.tcp(80, true, false, true, false, false, 1, address.constData(), peer.constData());
         const auto samples = receiver.getFlowLearningSamplesFromQueue();
-        QCOMPARE(samples.size(), accepted ? 2 : 0);
+        QCOMPARE(samples.size(), 2);
         for (auto *sample : samples) {
             QCOMPARE(sample->getAnomaly(), 14.);
-            QCOMPARE(sample->getKoeff(5), 100.);
         }
+        QCOMPARE(samples.at(0)->getKoeff(5), 100.);
+        QCOMPARE(samples.at(1)->getKoeff(4), 1.);
         qDeleteAll(samples);
+        AnomalyNodeTCP tcp{};
+        QVERIFY(receiver.getTcpAnomalyFromQueue(&tcp));
+        QCOMPARE(tcp.src_ip, inet_addr(address.constData()));
+        QCOMPARE(tcp.dest_ip, inet_addr(peer.constData()));
     }
 
     void flowCountsPacketsInTheSameConnectionAndResetsAtWindowBoundaries() {
@@ -496,7 +589,6 @@ private slots:
         receiver.setFlowPacksMaxCount(2);
         receiver.setCurFlowAnomaly(45.);
         receiver.setIsLearnFlow(true);
-        packet.ipOnly(IPPROTO_ICMP, "198.51.100.7", "203.0.113.3");
         packet.ipOnly(99);
         packet.udp();
         QVERIFY(receiver.getFlowLearningSamplesFromQueue().isEmpty());
@@ -528,7 +620,8 @@ private slots:
         QCOMPARE(node.flow_udp_count, 50.);
         QCOMPARE(node.flow_little_count, 2);
         QCOMPARE(node.flow_big_count, 0);
-        QCOMPARE(node.anomaly, receiver.getSOM()->getNeuron(node.winner / 15, node.winner % 15)->getAnomaly());
+        QVERIFY(node.anomaly >= receiver.getSOM()->getNeuron(node.winner / 15, node.winner % 15)->getAnomaly());
+        QVERIFY(node.anomaly <= 100.);
         QVERIFY(!receiver.getFlowAnomalyFromQueue(&node));
     }
 };

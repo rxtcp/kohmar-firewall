@@ -69,6 +69,7 @@
 
 //#include "../Common/ConnectionTree.h"
 #include "../Common/structs.h"
+#include "packet_ring.h"
 
 #include "../PST/pst_predictor.h"
 
@@ -76,11 +77,6 @@
 #include "../SOM/selforganizedmap.h"
 
 using namespace std;
-
-struct NewPacketHeader {
-  int flagReady;
-  int size;
-};
 
 struct TrainingParameters {
   double tcpFeedback = 2.;
@@ -130,8 +126,10 @@ public:
   int sampleReferenceWindow() const { return referenceWindow; }
   QString captureError();
   QString flowModelError() const { return trainingError; }
-  void retrainPredictor(const QByteArray &sequence, int predictor);
+  bool retrainPredictor(const QByteArray &sequence, int predictor);
   SelfOrganizedMap *getSOM() { return som.get(); }
+  static constexpr size_t anomalyQueueLimit = 1024;
+  quint64 droppedAnomalyCount();
 
 signals:
   void captureFailed(const QString &message);
@@ -149,11 +147,18 @@ private:
     __be32 initialSequence = 0;
     bool sawSyn = false;
     bool originIsFirst = false;
+    struct SynAck {
+      __be32 sequence;
+      __be32 acknowledgement;
+      bool seen;
+    };
+    std::array<SynAck, 2> synAcks{};
     unsigned finMask = 0;
   };
   struct CapturedPacket {
     std::vector<char> bytes;
     AdsCaptureInfo info;
+    __u64 sequence;
   };
 
   class OutputThread : public StdThread {
@@ -166,7 +171,7 @@ private:
 
     PacksReceiver *receiver;
     int flow_cur_count = 0;
-    int flow_size = 0;
+    quint64 flow_size = 0;
     int flow_little_count = 0;
     int flow_big_count = 0;
     int flow_new_tcp_conn_count = 0;
@@ -184,14 +189,15 @@ private:
     };
     std::array<Attribution, 4> attribution{};
     Clock::time_point nextExpiry{};
+    quint64 flowGeneration = 0;
 
     void processTcp(const iphdr &ip, const tcphdr &tcp, const ConnectionKey &key,
-                    unsigned direction, Clock::time_point now, std::ostringstream &trace);
+                    unsigned direction, Clock::time_point now, bool observeFlow, std::ostringstream &trace);
 
     void processing_packet(const char *data, int len, AdsCaptureInfo info = {},
-                           Clock::time_point now = Clock::now());
+                           Clock::time_point now = Clock::now(), __u64 capturedSequence = 0);
     void finishFlowWindow();
-    static bool isIpFromLAN(unsigned int ip);
+    void resetFlowWindow();
   };
 
   class KernelDataReaderThread : public StdThread {
@@ -210,6 +216,9 @@ private:
   std::mutex processingMutex;
   bool isLearnTcp = false;
   bool isLearnFlow = false;
+  quint64 flowGeneration = 1;
+  __u64 flowAfterSequence = 0;
+  void resetFlowBoundary();
   int learnedProtocol = LEARN_HTTP;
   int states_count = 4;
   int tcp_anomaly_limit = 40;
@@ -245,11 +254,13 @@ private:
   std::condition_variable outputReady;
   std::condition_variable stopRequested;
   std::queue<CapturedPacket> outputQueue;
+  const PacketRingReader *captureRing = nullptr; // guarded by outputMutex
   size_t queuedBytes = 0;
 
   std::mutex anomalyMutex;
   std::queue<AnomalyNodeTCP> anomalyQueueTcp;
   std::queue<AnomalyNodeFlow> anomalyQueueFlow;
+  quint64 droppedAnomalies = 0;
 
   const char *protocol_from_number(int n);
   void loadSettings();

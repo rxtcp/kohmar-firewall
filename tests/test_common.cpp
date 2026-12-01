@@ -248,6 +248,18 @@ private slots:
         QVERIFY(tree.find(10, 20, 30, 41));
     }
 
+    void deletingLeafRebalancesTheRoot() {
+        ConnectionTree tree;
+        for (unsigned port : {2, 1, 3, 0})
+            tree.insertLeaf(1, 2, 3, port);
+        tree.del(1, 2, 3, 3);
+        QVERIFY(!tree.find(1, 2, 3, 3));
+        for (unsigned port : {0, 1, 2})
+            QVERIFY(tree.find(1, 2, 3, port));
+        tree.insertLeaf(1, 2, 3, 3);
+        QVERIFY(tree.find(1, 2, 3, 3));
+    }
+
     void removingRightLeafRotatesAnImbalancedSubtreeBelowTheRoot_data() {
         QTest::addColumn<QList<int>>("rightSubtree");
         QTest::addColumn<int>("newChild");

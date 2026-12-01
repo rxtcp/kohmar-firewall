@@ -81,7 +81,7 @@ double PstPredictor::predict(char c, char *seq) {
   return probabilities[symbol];
 }
 
-void PstPredictor::retrainForSeq(char *seq) {
+void PstPredictor::retrainForSeq(const char *seq) {
   if (!root)
     return;
 

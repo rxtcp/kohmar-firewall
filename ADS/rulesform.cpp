@@ -77,6 +77,11 @@ void RulesForm::fillDynamicGrid() {
   sem_dyn_rules->post();
 }
 
+void RulesForm::reloadDynamicRules() {
+  ui->tableWidget_2->setRowCount(0);
+  fillDynamicGrid();
+}
+
 void RulesForm::on_pushButton_clicked() {
   QList<Rule *> additions;
   AddRuleForm editor(this, &additions, nullptr);
@@ -217,6 +222,7 @@ void RulesForm::on_pushButton_6_clicked() {
   int cur_row = ui->tableWidget_2->currentRow();
 
   if (cur_row >= 0) {
+    const qint64 id = -ui->tableWidget_2->item(cur_row, 0)->text().toLongLong();
     QMessageBox msgBox;
     msgBox.setStandardButtons(QMessageBox::Ok | QMessageBox::Cancel);
     msgBox.setDefaultButton(QMessageBox::Ok);
@@ -229,12 +235,6 @@ void RulesForm::on_pushButton_6_clicked() {
       return;
       break;
     case QMessageBox::Ok: {
-
-      QString id_str = ui->tableWidget_2->item(cur_row, 0)->text();
-      const qint64 id = -id_str.toLongLong();
-
-      // msgBox.setText(id);
-      // msgBox.exec();
 
       Rule *rr, *r = nullptr;
 
@@ -252,12 +252,12 @@ void RulesForm::on_pushButton_6_clicked() {
         }
         status->clear();
 
-        ui->tableWidget_2->removeRow(cur_row);
-
         sem_dyn_rules->wait();
         dynamic_rules->removeOne(r);
         delete r;
         sem_dyn_rules->post();
+        reloadDynamicRules();
+        emit dynamicRuleRemoved(static_cast<int>(id));
       }
     } break;
     default:

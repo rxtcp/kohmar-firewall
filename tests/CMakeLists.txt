@@ -21,6 +21,7 @@ foreach(component IN ITEMS pst som common receiver ads)
 endforeach()
 
 target_link_options(test_common PRIVATE -Wl,--wrap=bind,--wrap=sleep,--wrap=gethostbyname)
+target_link_options(test_pst PRIVATE -Wl,--wrap=strlen)
 
 target_link_libraries(test_ads PRIVATE ads_components)
 target_sources(test_ads PRIVATE netlink_fixture.cpp)
@@ -63,7 +64,12 @@ target_include_directories(test_ads_startup PRIVATE "${REPOSITORY}")
 target_compile_definitions(test_ads_startup PRIVATE
     KOHMAR_ADS_STARTUP KOHMAR_STARTUP_GRID="tableWidgetSOM")
 target_link_options(test_ads_startup PRIVATE
-    -Wl,--wrap=socket)
+    -Wl,--wrap=socket,--wrap=open)
+add_test(NAME test_ads_install
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_ads_install.py"
+            "${CMAKE_COMMAND}" "${PROJECT_BINARY_DIR}" $<TARGET_FILE:test_ads_startup>
+            "${CMAKE_INSTALL_BINDIR}" "${ads_install_data}" "$<CONFIG>")
+set_tests_properties(test_ads_install PROPERTIES LABELS integration TIMEOUT 25)
 
 add_executable(pst_demo ../PST/main.cpp)
 target_link_libraries(pst_demo PRIVATE ads_common)
@@ -90,8 +96,8 @@ set_tests_properties(test_drvctl PROPERTIES TIMEOUT 20)
 add_executable(receiver_ring_test test_receiver_ring.cpp)
 target_include_directories(receiver_ring_test PRIVATE "${REPOSITORY}")
 target_link_libraries(receiver_ring_test PRIVATE ads_common)
-target_link_options(receiver_ring_test PRIVATE -Wl,--wrap=open,--wrap=mmap)
-foreach(mode IN ITEMS fixture missing read-only stop-idle)
+target_link_options(receiver_ring_test PRIVATE -Wl,--wrap=open,--wrap=mmap,--wrap=recvmsg)
+foreach(mode IN ITEMS fixture overrun incompatible missing read-only stop-idle)
     add_test(NAME test_receiver_ring_${mode} COMMAND receiver_ring_test "${mode}")
     set_tests_properties(test_receiver_ring_${mode} PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"

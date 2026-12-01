@@ -11,6 +11,7 @@
 
 namespace {
 constexpr int setupDescriptor = 431;
+const char *lastTool = nullptr;
 bool enabled(const char *name) { return std::getenv(name) != nullptr; }
 }
 
@@ -22,11 +23,14 @@ int __real_close(int);
 int __wrap_posix_spawnp(pid_t *child, const char *tool, const posix_spawn_file_actions_t *,
                         const posix_spawnattr_t *, char *const argv[], char *const []) {
     std::printf("operation system %s %s\n", tool, argv[1]);
+    lastTool = tool;
     *child = 431;
     return 0;
 }
 pid_t __wrap_waitpid(pid_t child, int *status, int) {
-    *status = enabled("DRVCTL_SYSTEM_FAIL") ? (1 << 8) : 0;
+    const bool fail = enabled("DRVCTL_SYSTEM_FAIL") ||
+                      (enabled("DRVCTL_INSMOD_FAIL") && !std::strcmp(lastTool, "insmod"));
+    *status = fail ? (1 << 8) : 0;
     return child;
 }
 

@@ -25,6 +25,7 @@ SHUTDOWN = [
 ]
 
 START_WITHOUT_SNIFFER = [
+    "system modprobe nf_defrag_ipv4",
     "system insmod /test/module/ads_netfilter.ko",
     "mknod /dev/ads_drv_setup 20600 232:0",
     "chmod /dev/ads_drv_setup 600",
@@ -60,7 +61,7 @@ class DriverControlTest(unittest.TestCase):
     def test_start_configures_devices_and_emits_commands_in_order(self):
         result, operations = self.invoke("start")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(operations, START_WITHOUT_SNIFFER[:4] + [
+        self.assertEqual(operations, START_WITHOUT_SNIFFER[:5] + [
             "write 431 pr last",
             "write 431 tt local_out",
             "write 431 if lo",
@@ -72,14 +73,14 @@ class DriverControlTest(unittest.TestCase):
             "write 431 sniffer",
             "mknod /dev/ads_sniff_mmap 20600 241:0",
             "chmod /dev/ads_sniff_mmap 600",
-        ] + START_WITHOUT_SNIFFER[4:])
+        ] + START_WITHOUT_SNIFFER[5:])
 
     def test_missing_config_uses_defaults(self):
         result, operations = self.invoke("start", config=None)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Error reading config file module.conf", result.stderr)
         for expected in ["system insmod ./ads_netfilter.ko", "write 431 if eth0",
-                         "write 431 drop_packets", "write 431 bf 41943040",
+                         "write 431 pass_packets", "write 431 bf 41943040",
                          "write 431 tt local_both", "write 431 pr first",
                          "write 431 ms 0", "write 431 logging"]:
             self.assertIn(expected, operations)
@@ -115,9 +116,15 @@ class DriverControlTest(unittest.TestCase):
         self.assertNotIn("unlink /dev/ads_drv_setup", operations)
 
     def test_failed_module_load_does_not_open_device(self):
-        result, operations = self.invoke("start", DRVCTL_SYSTEM_FAIL="1")
+        result, operations = self.invoke("start", DRVCTL_INSMOD_FAIL="1")
         self.assertEqual(result.returncode, 1)
         self.assertIn("Unable to install module!", result.stdout)
+        self.assertEqual(operations, START_WITHOUT_SNIFFER[:2])
+
+    def test_failed_defrag_dependency_load_prevents_partial_startup(self):
+        result, operations = self.invoke("start", DRVCTL_SYSTEM_FAIL="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("IPv4 defragmentation", result.stderr)
         self.assertEqual(operations, START_WITHOUT_SNIFFER[:1])
 
     def test_failed_setup_open_rolls_back_without_writing(self):

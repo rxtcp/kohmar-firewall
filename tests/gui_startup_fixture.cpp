@@ -4,6 +4,8 @@
 #include <QThread>
 
 #ifdef KOHMAR_ADS_STARTUP
+#include "Common/ads_paths.h"
+#include "Common/structs.h"
 #include "ADS/ads_settings_dialog.h"
 #include "ADS/learning_flow_dialog.h"
 #include "ADS/learning_tcp_dialog.h"
@@ -18,6 +20,8 @@
 #include <QRadioButton>
 #include <QSpinBox>
 #include <QTimer>
+#include <cstdarg>
+#include <fcntl.h>
 #endif
 
 #include <cerrno>
@@ -53,14 +57,15 @@ bool exerciseAdsWindow(QMainWindow &window, QTableWidget &som) {
     if (!settings || !about || !rules || !tcp || !flow)
         return false;
 
-    const auto previousSettings = readFile("ads.settings");
+    const auto settingsFile = AdsPaths::file("ads.settings");
+    const auto previousSettings = readFile(settingsFile);
     const bool cancelled = visitModal<AdsSettingsDialog>([&] { settings->trigger(); },
         [](AdsSettingsDialog &dialog) {
             dialog.findChild<QSpinBox *>("spinBoxDepth")->setValue(5);
             dialog.findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Cancel)->click();
             return true;
         });
-    if (!cancelled || readFile("ads.settings") != previousSettings)
+    if (!cancelled || readFile(settingsFile) != previousSettings)
         return false;
 
     const bool saved = visitModal<AdsSettingsDialog>([&] { settings->trigger(); },
@@ -77,7 +82,7 @@ bool exerciseAdsWindow(QMainWindow &window, QTableWidget &som) {
             dialog.findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Ok)->click();
             return originalValue;
         });
-    if (!saved || !readFile("ads.settings").contains("tcp_anomaly_depth=5\n"))
+    if (!saved || !readFile(settingsFile).contains("tcp_anomaly_depth=5\n"))
         return false;
 
     if (!visitModal<LearningTcpDialog>([&] { tcp->trigger(); }, [](LearningTcpDialog &dialog) {
@@ -141,6 +146,21 @@ extern "C" int __wrap__ZN12QApplication4execEv() {
 }
 
 #ifdef KOHMAR_ADS_STARTUP
+extern "C" int __real_open(const char *, int, ...);
+extern "C" int __wrap_open(const char *path, int flags, ...) {
+    if (std::strcmp(path, ADS_CAPTURE_DEVICE) == 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (!(flags & O_CREAT))
+        return __real_open(path, flags);
+    va_list arguments;
+    va_start(arguments, flags);
+    const auto mode = va_arg(arguments, mode_t);
+    va_end(arguments);
+    return __real_open(path, flags, mode);
+}
+
 extern "C" int __real_socket(int, int, int);
 extern "C" int __wrap_socket(int domain, int type, int protocol) {
     if (domain == AF_NETLINK) {

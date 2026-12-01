@@ -11,6 +11,20 @@ class SomTest : public QObject {
 private slots:
     void init() { std::srand(1729); }
 
+    void protocolPercentageCanOutweighAModerateDifferenceInPacketLength() {
+        SelfOrganizedMap map(1, 2, 2, 1, 1, 1, 1, .1, nullptr, {2000., 100.});
+        const double sameSize[]{512., 0.};
+        const double sameProtocol[]{912., 100.};
+        QVERIFY(map.getNeuron(0, 0)->setKoeffs(sameSize, 2));
+        QVERIFY(map.getNeuron(0, 1)->setKoeffs(sameProtocol, 2));
+        SampleSom input(2);
+        input.setKoeff(0, 512.);
+        input.setKoeff(1, 100.);
+        double distance = 0.;
+        QCOMPARE(map.recognize(&input, &distance), 1);
+        QVERIFY(std::abs(distance - .2) < 1e-12);
+    }
+
     void neuronStartsWithSeededCoefficientsAndZeroAnomaly() {
         const double expected = double(std::rand()) / RAND_MAX;
         std::srand(1729);

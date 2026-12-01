@@ -8,23 +8,25 @@
 #define SAMPLES_H
 
 #include "pst_common.h"
-#include <stdio.h>
-#include <string.h>
+#include <QByteArray>
+#include <QList>
+#include <QString>
+#include <string>
 #include <vector>
 
 class Samples {
 private:
-  std::vector<char *> samples;
+  std::vector<std::string> samples;
 
 public:
-  Samples();
-  void add(char *smp);
-  BYTE getElem(int sampleIndex, int index);
-  int sizeSample(int sampleIndex);
-  int sizeAll();
-  int numOfSamples();
+  void add(const char *smp);
+  BYTE getElem(int sampleIndex, int index) const;
+  int sizeSample(int sampleIndex) const;
+  int sizeAll() const;
+  int numOfSamples() const;
   int loadFromFile(const char *filename);
-  char *getSample(int index);
+  const char *getSample(int index) const;
+  static bool save(const QString &path, const QList<QByteArray> &lines, bool append, QString &error);
 };
 
 #endif // SAMPLES_H

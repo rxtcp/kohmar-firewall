@@ -30,6 +30,11 @@ public:
                      UnixSemaphore *_sem_dyn_rules = 0);
   ~RulesForm();
 
+  void reloadDynamicRules();
+
+signals:
+  void dynamicRuleRemoved(int id);
+
 private slots:
   void on_pushButton_clicked();
   void on_pushButton_2_clicked();

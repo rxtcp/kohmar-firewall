@@ -38,6 +38,8 @@ struct pkt_mmap {
   struct cdev mmap_cdev;
   int max_packets;
   int number_packets;
+  u64 sequence;
+  char capture_buffer[ADS_CAPTURE_BYTES];
   spinlock_t writer_lock;
   const struct vm_operations_struct *packet_mmap_ops;
 };
@@ -194,7 +196,7 @@ inline void *packet_lookup_frame(unsigned int position,
   return hraw;
 }
 
-/* Frame zero publishes the last committed index. State 2 reserves a frame
+/* Frame zero publishes the last committed sequence. State 2 reserves a frame
  * until the current writer or reader has finished accessing the payload.
  */
 static bool mmap_capture_packet(struct pkt_mmap *ring, struct sk_buff *skb,
@@ -202,6 +204,7 @@ static bool mmap_capture_packet(struct pkt_mmap *ring, struct sk_buff *skb,
 {
   const int capture_length = min(length, ADS_CAPTURE_BYTES);
   const struct AdsCaptureInfo info = { length, direction };
+  struct AdsRingControl *control = (struct AdsRingControl *)ring->rb->pg_vec[0];
   struct new_packet_header *frame;
   int next, previous;
   bool captured = false;
@@ -214,17 +217,22 @@ static bool mmap_capture_packet(struct pkt_mmap *ring, struct sk_buff *skb,
   frame = packet_lookup_frame(next, ring);
   previous = READ_ONCE(frame->flag_ready);
   if ((previous == 0 || previous == 1) &&
-      cmpxchg(&frame->flag_ready, previous, 2) == previous) {
-    if (skb_copy_bits(skb, offset, frame + 1, capture_length) == 0) {
-      BUILD_BUG_ON(sizeof(*frame) + ADS_CAPTURE_BYTES + sizeof(info) > ADS_FRAME_BYTES);
+      skb_copy_bits(skb, offset, ring->capture_buffer, capture_length) == 0) {
+    /* A copy failure must leave the previously published frame intact. */
+    previous = READ_ONCE(frame->flag_ready);
+    if ((previous == 0 || previous == 1) &&
+        cmpxchg(&frame->flag_ready, previous, 2) == previous) {
+      BUILD_BUG_ON(sizeof(*frame) + ADS_CAPTURE_BYTES > ADS_FRAME_SEQUENCE_OFFSET);
+      memcpy(frame + 1, ring->capture_buffer, capture_length);
+      ring->sequence++;
+      memcpy((char *)frame + ADS_FRAME_SEQUENCE_OFFSET, &ring->sequence, sizeof(ring->sequence));
       memcpy((char *)frame + ADS_FRAME_BYTES - sizeof(info), &info, sizeof(info));
       frame->size = capture_length;
       smp_store_release(&frame->flag_ready, 1);
       ring->number_packets = next;
-      smp_store_release((int *)ring->rb->pg_vec[0], next);
+      WRITE_ONCE(control->head, next);
+      smp_store_release(&control->sequence, ring->sequence);
       captured = true;
-    } else {
-      smp_store_release(&frame->flag_ready, 0);
     }
   }
   spin_unlock_bh(&ring->writer_lock);
@@ -272,6 +280,7 @@ int init_mmap_all(int buf_size, char *chardevname, struct pkt_mmap *p_mmap,
       p_mmap->req->tp_block_size / p_mmap->req->tp_frame_size;
 
   p_mmap->max_packets = p_mmap->req->tp_frame_nr;
+  ((struct AdsRingControl *)p_mmap->pg_vec[0])->version = ADS_RING_VERSION;
   spin_lock_init(&p_mmap->writer_lock);
 
   ret = alloc_chrdev_region(&p_mmap->mmap_dev, 0, 1, chardevname);

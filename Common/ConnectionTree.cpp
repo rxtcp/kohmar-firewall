@@ -393,50 +393,16 @@ void ConnectionTree::del(unsigned int _ip_src, unsigned int _ip_dest,
         balanceCount(root);
         if (pred == 0 && (t0->bal == -1 || t0->bal == 1))
           flag = false;
-        if (t0->bal == 2) {
-          switch (t0->left->bal) {
-          case 0:
-          case 1: {
-            move(1, t0, par);
-            if (par)
-              t0 = par->right;
-            else
-              t0 = 0; /*flag=false*/
-            break;
-          }
-          case -1: {
-            move(0, t0->left, t0);
-            move(1, t0, par);
-            if (par)
-              t0 = par->right;
-            else
-              t0 = 0; /*flag=false*/
-            ;
-            break;
-          }
-          }
-        }
-        if (t0->bal == -2) {
-          switch (t0->right->bal) {
-          case 0:
-          case -1: {
-            move(0, t0, par); /*flag=false*/
-            if (par)
-              t0 = par->left;
-            else
-              t0 = 0;
-            break;
-          }
-          case 1: {
-            move(1, t0->right, t0);
-            move(0, t0, par); /*flag=false*/
-            if (par)
-              t0 = par->left;
-            else
-              t0 = 0;
-            break;
-          }
-          }
+        // A rotation can replace either child of the parent, or the root.
+        if (t0->bal == 2 || t0->bal == -2) {
+          const bool leftChild = par && par->left == t0;
+          const bool rotateRight = t0->bal == 2;
+          if (rotateRight && t0->left->bal < 0)
+            move(false, t0->left, t0);
+          if (!rotateRight && t0->right->bal > 0)
+            move(true, t0->right, t0);
+          move(rotateRight, t0, par);
+          t0 = par ? (leftChild ? par->left : par->right) : root;
         }
       }
       if (UV == -1)

@@ -101,6 +101,11 @@ void AddRuleForm::on_pushButtonOk_clicked() {
     port_dest = ui->spinBoxDstPort->value();
 
   proto = ui->comboBoxProtocol->currentIndex();
+  if (proto == 3 && (port_src != -1 || port_dest != -1)) {
+    msg.setText(tr("Choose Any for both ports in an ICMP rule."));
+    msg.exec();
+    return;
+  }
 
   action = ui->comboBoxAction->currentIndex();
 

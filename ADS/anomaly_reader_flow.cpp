@@ -4,38 +4,20 @@
  * @authors Chudov, Staroletov
  */
 
-#include <limits>
-#include <QHostAddress>
 #include "anomaly_reader_flow.h"
+#include "automatic_rules.h"
+
+#include <QHostAddress>
 
 AnomalyReaderFlow::AnomalyReaderFlow(
-    QObject *parent, QTableWidget *_som_table, QTableWidget *_anomalies_table,
-    QTableWidget *_rules_table, PacksReceiver *_receiver,
-    AnomalyTcpFrame *_painter, QList<Rule *> *_rules, NetLinkManager *_nlMngr,
-    int *_limit_flow, UnixSemaphore *_sem_dynamic_rules, bool *_gen_rules,
-    UnixSemaphore *_sem_settings, int *_flow_drop_ports, int *_id_rules_dyn)
-    : QObject(parent) {
-
-  som_table = _som_table;
-  anomalies_table = _anomalies_table;
-  rules_table = _rules_table;
-  receiver = _receiver;
-  painter = _painter;
-
-  sem_rules = _sem_dynamic_rules;
-  sem_settings = _sem_settings;
-
-  rules = _rules;
-  nlManager = _nlMngr;
-
-  limit_flow = _limit_flow;
-  gen_rules = _gen_rules;
-  flow_drop_ports = _flow_drop_ports;
-
-  id_rule = _id_rules_dyn;
+    QObject *parent, QTableWidget *somTable, QTableWidget *anomalies, QTableWidget *generatedRules,
+    PacksReceiver *receiver, AnomalyTcpFrame *painter, AutomaticRules *automaticRules,
+    int *limit, bool *generateRules, UnixSemaphore *settings)
+    : QObject(parent), somTable(somTable), anomalies(anomalies), generatedRules(generatedRules),
+      receiver(receiver), painter(painter), automaticRules(automaticRules), limit(limit),
+      generateRules(generateRules), settings(settings), prevTime(QDateTime::currentDateTime()) {
   timer.setInterval(100);
   connect(&timer, &QTimer::timeout, this, &AnomalyReaderFlow::processPending);
-  prevTime = QDateTime::currentDateTime();
 }
 
 void AnomalyReaderFlow::start() { timer.start(); }
@@ -43,143 +25,65 @@ void AnomalyReaderFlow::start() { timer.start(); }
 void AnomalyReaderFlow::stop() { timer.stop(); }
 
 void AnomalyReaderFlow::processPending() {
-  AnomalyNodeFlow anomaly_node;
-  QString ip_src_str, ip_dest_str, port_src_str, port_dest_str;
-  QTableWidgetItem *timeItem, *numItem, *ipSrcItem, *ipDestItem, *portSrcItem,
-      *portDestItem, *valItem, *typeItem;
-
-  for (int pending = 0; pending < 64 &&
-       receiver->getFlowAnomalyFromQueue(&anomaly_node); ++pending) {
-    painter->addPoint(anomaly_node.anomaly);
+  AnomalyNodeFlow node{};
+  for (int pending = 0; pending < 64 && receiver->getFlowAnomalyFromQueue(&node); ++pending) {
+    painter->addPoint(node.anomaly);
     painter->paintGraphic();
 
-    qint64 d = abs(QDateTime::currentDateTime().msecsTo(prevTime));
-    if (d > 500 && som_table->columnCount() > 0 && anomaly_node.winner >= 0 &&
-        anomaly_node.winner < som_table->rowCount() * som_table->columnCount()) {
-      // qDebug() << d << "\n";
-      som_table->clearSelection();
-      int N = som_table->columnCount();
-      int winner = anomaly_node.winner;
+    const auto d = qAbs(QDateTime::currentDateTime().msecsTo(prevTime));
+    if (d > 500 && somTable->columnCount() > 0 && node.winner >= 0 &&
+        node.winner < somTable->rowCount() * somTable->columnCount()) {
+      somTable->clearSelection();
+      int N = somTable->columnCount();
+      int winner = node.winner;
       int wi = winner / N;
       int wj = winner - wi * N;
-      QModelIndex index = som_table->model()->index(wi, wj);
-      if (auto *previous = som_table->item(old_i, old_j))
+      QModelIndex index = somTable->model()->index(wi, wj);
+      if (auto *previous = somTable->item(old_i, old_j))
         previous->setText("");
-      if (auto *winnerItem = som_table->item(wi, wj))
+      if (auto *winnerItem = somTable->item(wi, wj))
         winnerItem->setText("*");
       old_i = wi;
       old_j = wj;
 
-      som_table->selectionModel()->select(index, QItemSelectionModel::Select);
-      som_table->setFocus();
-      som_table->update(index);
+      somTable->selectionModel()->select(index, QItemSelectionModel::Select);
+      somTable->setFocus();
+      somTable->update(index);
 
-      qDebug() << "anomaly_flow=" << QString::number(anomaly_node.anomaly)
-               << "winner = " << winner;
       prevTime = QDateTime::currentDateTime();
     }
 
-    sem_settings->wait();
+    settings->wait();
+    const int threshold = *limit;
+    const bool generate = *generateRules;
+    settings->post();
+    if (node.anomaly < threshold)
+      continue;
 
-    if (anomaly_node.anomaly >= *limit_flow) {
+    if (anomalies->rowCount() >= AutomaticRules::alertHistoryLimit)
+      anomalies->removeRow(0);
+    const int row = anomalies->rowCount();
+    anomalies->insertRow(row);
+    anomalies->setItem(row, 0, new QTableWidgetItem(QTime::currentTime().toString("hh:mm:ss")));
+    anomalies->setItem(row, 1, new QTableWidgetItem(QString::number(node.anomaly)));
+    auto *sample = new QTableWidgetItem;
+    sample->setData(Qt::UserRole, QVariant::fromValue(node));
+    anomalies->setItem(row, 2, sample);
 
-      timeItem = new QTableWidgetItem();
-      valItem = new QTableWidgetItem();
-      typeItem = new QTableWidgetItem();
-
-      timeItem->setText(QTime::currentTime().toString("hh:mm:ss"));
-      valItem->setText(QString::number(anomaly_node.anomaly));
-
-      auto sample = makeFlowSample(anomaly_node);
-      typeItem->setText(QString::number(samples.size()));
-      samples.append(sample.release());
-
-      const int col_anomalies = anomalies_table->rowCount();
-      anomalies_table->insertRow(col_anomalies);
-      anomalies_table->setItem(col_anomalies, 0, timeItem);
-      anomalies_table->setItem(col_anomalies, 1, valItem);
-      anomalies_table->setItem(col_anomalies, 2, typeItem);
-
-      if (*gen_rules && nlManager && anomaly_node.target.direction && *id_rule > std::numeric_limits<int>::min()) {
-        Rule *rule_new = new Rule;
-
-        rule_new->action = _DROP;
-        rule_new->host_name_dest = "-";
-        rule_new->host_name_src = "-";
-
-        rule_new->in_out = anomaly_node.target.direction;
-        rule_new->ip_src = getStrIp(anomaly_node.target.source);
-        rule_new->ip_dest = getStrIp(anomaly_node.target.destination);
-        rule_new->proto = anomaly_node.target.protocol;
-        rule_new->port_dest = -1;
-        rule_new->port_src = -1;
-        port_dest_str = port_src_str = "Any";
-
-        sem_rules->wait();
-
-        rule_new->id_rule = *(id_rule);
-
-        if (!isRuleExist(rule_new) && nlManager->sendRuleToKernel(rule_new)) {
-          rules->append(rule_new);
-
-          timeItem = new QTableWidgetItem();
-          numItem = new QTableWidgetItem();
-          ipSrcItem = new QTableWidgetItem();
-          ipDestItem = new QTableWidgetItem();
-          portDestItem = new QTableWidgetItem();
-          portSrcItem = new QTableWidgetItem();
-
-          timeItem->setText(QTime::currentTime().toString("hh:mm:ss"));
-          numItem->setText(QString::number(-1 * (*id_rule)));
-          ipSrcItem->setText(rule_new->ip_src);
-          ipDestItem->setText(rule_new->ip_dest);
-          portDestItem->setText(port_dest_str);
-          portSrcItem->setText(port_src_str);
-
-          const int col_rules = rules_table->rowCount();
-          rules_table->insertRow(col_rules);
-          rules_table->setItem(col_rules, 0, numItem);
-          rules_table->setItem(col_rules, 1, timeItem);
-          rules_table->setItem(col_rules, 2, ipSrcItem);
-          rules_table->setItem(col_rules, 3, portSrcItem);
-          rules_table->setItem(col_rules, 4, ipDestItem);
-          rules_table->setItem(col_rules, 5, portDestItem);
-
-          (*id_rule)--;
-
-        } else
-          delete rule_new;
-
-        sem_rules->post();
-      }
+    if (generate && automaticRules && node.target.direction) {
+      const auto source = QHostAddress(ntohl(node.target.source)).toString();
+      const auto destination = QHostAddress(ntohl(node.target.destination)).toString();
+      automaticRules->enqueue({0, node.target.direction, source, destination, -1, -1,
+                               node.target.protocol, _DROP, "-", "-"},
+                              *anomalies->item(row, 0), *generatedRules);
     }
-
-    sem_settings->post();
-
   }
 }
 
-QString AnomalyReaderFlow::getStrIp(unsigned int ip) {
-  return QHostAddress(ntohl(ip)).toString();
-}
-
-bool AnomalyReaderFlow::isRuleExist(Rule *rule_to_check) {
-  Rule *r;
-  foreach (r, *rules) {
-    if (r->action == rule_to_check->action &&
-        r->in_out == rule_to_check->in_out && r->proto == rule_to_check->proto &&
-        r->ip_dest == rule_to_check->ip_dest &&
-        r->ip_src == rule_to_check->ip_src &&
-        r->port_dest == rule_to_check->port_dest &&
-        r->port_src == rule_to_check->port_src)
-      return true;
-  }
-
-  return false;
-}
-
-AnomalyReaderFlow::~AnomalyReaderFlow() { qDeleteAll(samples); }
-
-SampleSom *AnomalyReaderFlow::getSample(int ind) {
-  return ind >= 0 && ind < samples.size() ? samples.at(ind) : nullptr;
+std::unique_ptr<SampleSom> AnomalyReaderFlow::getSample(int row) const {
+  const auto *item = anomalies->item(row, 2);
+  if (!item)
+    return nullptr;
+  const auto sample = item->data(Qt::UserRole);
+  return sample.isValid() ? makeFlowSample(sample.value<AnomalyNodeFlow>()) : nullptr;
 }

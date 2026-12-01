@@ -32,10 +32,13 @@ void setFrame(char *memory, int slot, int protocol) {
     std::memcpy(frame, &header, sizeof(header));
     std::memcpy(frame + sizeof(header), &ip, sizeof(ip));
     std::memcpy(frame + sizeof(header) + sizeof(ip), &tcp, sizeof(tcp));
+    const __u64 sequence = slot == 1 ? 4 : slot;
+    std::memcpy(frame + ADS_FRAME_SEQUENCE_OFFSET, &sequence, sizeof(sequence));
 }
 
 void setCursor(char *memory, int cursor) {
-    std::memcpy(memory, &cursor, sizeof(cursor));
+    const AdsRingControl control{unsigned(cursor), ADS_RING_VERSION, cursor == 1 ? 4u : 3u};
+    std::memcpy(memory, &control, sizeof(control));
 }
 
 bool ready(int slot) {
@@ -75,7 +78,7 @@ void *__real_mmap(void *, size_t, int, int, int, off_t);
 int __real_pthread_cond_timedwait(pthread_cond_t *, pthread_mutex_t *, const timespec *);
 
 int __wrap_open(const char *path, int flags, ...) {
-    if (std::strcmp(path, "/dev/sniffer_mmap") == 0) {
+    if (std::strcmp(path, ADS_CAPTURE_DEVICE) == 0) {
         ringFd = __real_open("legacy-ring.fixture", flags);
         return ringFd;
     }

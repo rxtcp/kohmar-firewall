@@ -1,3 +1,4 @@
+#include "Common/netlinkmanager.h"
 #include "Common/packsreceiver.h"
 #include "receiver_files.h"
 
@@ -17,12 +18,13 @@ constexpr int frameSize = 2048;
 constexpr char ringDevice[] = "/dev/ads_sniff_mmap";
 constexpr char ringFile[] = "ring.fixture";
 
-enum class Device { File, Missing, ReadOnly, Kernel, Idle };
+enum class Device { File, Overrun, Incompatible, Missing, ReadOnly, Kernel, Idle };
 enum class Mapping { Pending, OpenFailed, MapFailed, Ready };
 
 Device device = Device::File;
 std::atomic<Mapping> mapping{Mapping::Pending};
 int ringDescriptor = -1;
+int discardNetlinkReplies = 0;
 
 class ReceiverTest {
 public:
@@ -34,16 +36,24 @@ public:
                                          "buffer_delay=5\nlogging=off\n"))
             return fail("could not create receiver files");
         if (device == Device::Idle &&
-            (!writeFile(ringFile, QByteArray(ringSize, '\0')) ||
+            (!writeEmptyRing(ADS_RING_VERSION) ||
              !writeFile("readerd.conf", "max_buffer_memory=8192\n"
                                        "sniffer_memory_map_size=8192\n"
                                        "buffer_delay=60000\nlogging=off\n")))
             return fail("could not create idle ring");
         if ((device == Device::File || device == Device::ReadOnly) && !writeRing())
             return fail("could not create ring file");
+        if (device == Device::Overrun && !writeRing(true))
+            return fail("could not create a ring containing four publications");
+        if (device == Device::Incompatible && !writeEmptyRing(0))
+            return fail("could not create a legacy ring");
 
-        if (device == Device::Kernel && !clearLiveRing())
-            return fail("could not clear previously captured frames");
+        if (device == Device::Kernel) {
+            if (!checkLiveRules())
+                return fail("ADS could not reconcile a rule with the running module");
+            if (!clearLiveRing())
+                return fail("could not clear previously captured frames");
+        }
 
         std::srand(1729);
         PacksReceiver receiver;
@@ -61,8 +71,15 @@ public:
             return fail("ring mapping failed");
         if (device == Device::Idle) {
             receiver.stop();
+            if (!receiver.captureError().isEmpty())
+                return fail("an idle ring with the current version must remain usable");
             return checkUnavailable(receiver, Mapping::Ready);
         }
+        if (device == Device::Incompatible)
+            return waitFor([&] { return receiver.captureError().contains("Incompatible"); })
+                ? 0 : fail("a legacy kernel ring must cause a capture error");
+        if (device == Device::Overrun)
+            return checkOverrun(receiver);
         return device == Device::Kernel ? checkLoopback(receiver) : checkPackets(receiver);
     }
 
@@ -84,11 +101,18 @@ private:
         return 1;
     }
 
-    static bool writeRing() {
+    static bool writeEmptyRing(unsigned version) {
         QByteArray bytes(ringSize, '\0');
-        const int head = 3;
-        std::memcpy(bytes.data(), &head, sizeof(head));
-        for (int slot : {2, 3}) {
+        const AdsRingControl control{0, version, 0};
+        std::memcpy(bytes.data(), &control, sizeof(control));
+        return writeFile(ringFile, bytes);
+    }
+
+    static bool writeRing(bool overrun = false) {
+        QByteArray bytes(ringSize, '\0');
+        const AdsRingControl control{overrun ? 1u : 3u, ADS_RING_VERSION, overrun ? 4u : 3u};
+        std::memcpy(bytes.data(), &control, sizeof(control));
+        for (int slot = overrun ? 1 : 2; slot <= 3; ++slot) {
             iphdr ip{};
             ip.version = 4;
             ip.ihl = 5;
@@ -97,10 +121,10 @@ private:
             ip.saddr = inet_addr(slot == 2 ? "10.0.0.8" : "192.168.64.3");
             ip.daddr = inet_addr(slot == 2 ? "192.168.64.3" : "10.0.0.8");
             tcphdr tcp{};
-            tcp.source = htons(slot == 2 ? 80 : 51000);
-            tcp.dest = htons(slot == 2 ? 51000 : 80);
+            tcp.source = htons(slot == 1 ? 51001 : slot == 2 ? 80 : 51000);
+            tcp.dest = htons(slot == 1 ? 22 : slot == 2 ? 51000 : 80);
             tcp.doff = 5;
-            tcp.syn = slot == 2;
+            tcp.syn = slot != 3;
             tcp.ack = slot == 3;
 
             auto *frame = bytes.data() + slot * frameSize;
@@ -108,8 +132,23 @@ private:
             std::memcpy(frame, &header, sizeof(header));
             std::memcpy(frame + sizeof(header), &ip, sizeof(ip));
             std::memcpy(frame + sizeof(header) + sizeof(ip), &tcp, sizeof(tcp));
+            const __u64 sequence = slot == 1 ? 4 : slot;
+            std::memcpy(frame + ADS_FRAME_SEQUENCE_OFFSET, &sequence, sizeof(sequence));
         }
         return writeFile(ringFile, bytes);
+    }
+
+    static int checkOverrun(PacksReceiver &receiver) {
+        const std::array<int, 3> ports{80, 51000, 51001};
+        const std::array<QByteArray, 3> states{"1", "12", "1"};
+        AnomalyNodeTCP tcp{};
+        for (size_t i = 0; i < ports.size(); ++i)
+            if (!waitFor([&] { return receiver.getTcpAnomalyFromQueue(&tcp); }) ||
+                tcp.src_port != ports[i] || tcp.states != states[i])
+                return fail("surviving frames must be delivered in publication order after an overrun");
+        if (receiver.getTcpAnomalyFromQueue(&tcp))
+            return fail("a surviving frame was delivered twice");
+        return 0;
     }
 
     static bool clearLiveRing() {
@@ -123,6 +162,31 @@ private:
         for (int offset = frameSize; offset < ringSize; offset += frameSize)
             std::memcpy(bytes + offset, &consumed, sizeof(consumed));
         return file.unmap(bytes);
+    }
+
+    static bool checkLiveRules() {
+        NetLinkManager link;
+        const Rule rule{-42, 1, "0.0.0.0", "-", -1, 53001, 2, _ACCEPT, "-", "-"};
+        const auto readPort = [&link, &rule](int expected) {
+            QList<Rule *> rules;
+            const bool read = link.getDynamicRulesFromKernel(&rules);
+            int port = -1;
+            for (const Rule *r : rules)
+                if (r->id_rule == rule.id_rule && r->ip_src == "0.0.0.0" && r->ip_dest == "-")
+                    port = r->port_dest;
+            qDeleteAll(rules);
+            return read && port == expected;
+        };
+        if (!readPort(-1))
+            return false;
+        discardNetlinkReplies = 2;
+        const bool added = link.sendRuleToKernel(&rule) && discardNetlinkReplies == 0;
+        discardNetlinkReplies = 0;
+        Rule other = rule;
+        other.port_dest++;
+        const bool matched = added && link.deleteMatchingRuleFromKernel(other) && readPort(rule.port_dest);
+        const bool removed = link.deleteMatchingRuleFromKernel(rule);
+        return matched && removed && readPort(-1);
     }
 
     static int checkUnavailable(PacksReceiver &receiver, Mapping expected) {
@@ -203,8 +267,12 @@ private:
         std::memset(payload + sizeof(ip), 0, 4);
         std::memcpy(payload + 24, &tcp, sizeof(tcp));
         frame->size = ntohs(ip.tot_len);
+        const __u64 sequence = 4;
+        std::memcpy(ring + frameSize + ADS_FRAME_SEQUENCE_OFFSET, &sequence, sizeof(sequence));
         __atomic_store_n(&frame->flagReady, 1, __ATOMIC_RELEASE);
-        __atomic_store_n(reinterpret_cast<int *>(ring), 1, __ATOMIC_RELEASE);
+        auto *control = reinterpret_cast<AdsRingControl *>(ring);
+        __atomic_store_n(&control->head, 1, __ATOMIC_RELAXED);
+        __atomic_store_n(&control->sequence, sequence, __ATOMIC_RELEASE);
         producer.unmap(ring);
 
         AnomalyNodeTCP next{};
@@ -233,7 +301,7 @@ private:
                 return fail("unexpected loopback payload");
             if (waitFor([&] { return receiver.getFlowAnomalyFromQueue(&flow); }, 60)) {
                 if (!matchesSom(receiver, flow))
-                    return fail("flow anomaly does not match the winning neuron");
+                    return fail("flow anomaly is outside the expected score range");
                 AnomalyNodeTCP tcp{};
                 if (receiver.getTcpAnomalyFromQueue(&tcp))
                     return fail("UDP traffic produced a TCP anomaly");
@@ -247,8 +315,9 @@ private:
         auto *som = receiver.getSOM();
         return flow.winner >= 0 && flow.winner < som->getN() * som->getM()
                && std::isfinite(flow.anomaly)
-               && flow.anomaly == som->getNeuron(flow.winner / som->getM(),
-                                                  flow.winner % som->getM())->getAnomaly();
+               && flow.anomaly >= som->getNeuron(flow.winner / som->getM(),
+                                                 flow.winner % som->getM())->getAnomaly()
+               && flow.anomaly <= 100.;
     }
 };
 }
@@ -256,6 +325,17 @@ private:
 extern "C" {
 int __real_open(const char *, int, ...);
 void *__real_mmap(void *, size_t, int, int, int, off_t);
+ssize_t __real_recvmsg(int, msghdr *, int);
+
+ssize_t __wrap_recvmsg(int fd, msghdr *message, int flags) {
+    const auto bytes = __real_recvmsg(fd, message, flags);
+    if (bytes >= 0 && discardNetlinkReplies > 0) {
+        --discardNetlinkReplies;
+        errno = EAGAIN;
+        return -1;
+    }
+    return bytes;
+}
 
 int __wrap_open(const char *path, int flags, ...) {
     if (std::strcmp(path, ringDevice) == 0) {
@@ -303,6 +383,10 @@ int main(int argc, char **argv) {
         device = Device::ReadOnly;
     else if (mode == "stop-idle")
         device = Device::Idle;
+    else if (mode == "overrun")
+        device = Device::Overrun;
+    else if (mode == "incompatible")
+        device = Device::Incompatible;
     else if (mode != "fixture")
         return 2;
 

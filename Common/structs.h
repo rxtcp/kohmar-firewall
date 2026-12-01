@@ -16,6 +16,17 @@
 #define PAUSE_COMMAND 4
 #define START_COMMAND 5
 #define GET_SAVED_RULES_COMMAND 6
+#define GET_RULE_COMMAND 7
+#define DELETE_MATCHING_RULE_COMMAND 8
+
+#define ADS_GENL_NAME "kohmar_firewall"
+#define ADS_GENL_VERSION 1
+#define ADS_GENL_REQUEST 1
+#define ADS_GENL_ATTR_COMMAND 1
+#define ADS_GENL_ATTR_REPLY 2
+#define ADS_RULE_ANY_SOURCE 1u
+#define ADS_RULE_ANY_DESTINATION 2u
+#define ADS_RULES_PER_PAGE 64
 
 #define TCP_DROP_ALL_PORTS 1
 #define TCP_DROP_SRC_PORT_ONLY 2
@@ -39,10 +50,21 @@
 // previously unused padding describes truncated captures and the observed hook.
 #define ADS_FRAME_BYTES 2048
 #define ADS_CAPTURE_BYTES 2000
+#define ADS_CAPTURE_DEVICE "/dev/ads_sniff_mmap"
+#define ADS_RING_VERSION 1
 struct AdsCaptureInfo {
   __u32 wire_length;
   __u32 direction; // 0 for legacy captures, 1 for input, 2 for output
 };
+
+/* Slot zero contains the publication cursor. Each data slot carries the
+ * sequence number immediately before its capture trailer. */
+struct AdsRingControl {
+  __u32 head;
+  __u32 version;
+  __u64 sequence;
+};
+#define ADS_FRAME_SEQUENCE_OFFSET (ADS_FRAME_BYTES - sizeof(struct AdsCaptureInfo) - sizeof(__u64))
 
 struct MyPacket {
   unsigned int in_out;
@@ -71,17 +93,33 @@ struct Command {
   __s32 port_dest;
   __u32 proto;
   __u32 verdict;
+  __u32 address_flags;
+  __u32 list_offset;
+  __u32 list_generation;
 };
 
 struct DynamicRuleFromKernel {
-  int id_rule;
-  unsigned int in_out;
-  unsigned int src_ip; //
-  int src_port;        // 0~2^32
-  unsigned int dest_ip;
-  int dest_port;
-  unsigned int proto;  // 0: all, 1: tcp, 2: udp
-  unsigned int action; // 0: for block, 1: for unblock
+  __s32 id_rule;
+  __u32 in_out;
+  __u32 src_ip;
+  __s32 src_port;
+  __u32 dest_ip;
+  __s32 dest_port;
+  __u32 proto;
+  __u32 action;
+  __u32 address_flags;
+};
+
+struct AdsRuleLookup {
+  __u32 found;
+  struct DynamicRuleFromKernel rule;
+};
+
+struct AdsRulePage {
+  __u32 generation;  // zero when the requested snapshot changed
+  __u32 next_offset; // zero on the last page
+  __u32 count;
+  struct DynamicRuleFromKernel rules[ADS_RULES_PER_PAGE];
 };
 
 #ifdef KERNEL_NETFILTER
@@ -93,13 +131,12 @@ struct RuleListItem {
   int id_rule;
   unsigned int in_out;
   unsigned int src_ip;      //
-  unsigned int src_netmask; //
   int src_port;             // 0~2^32
   unsigned int dest_ip;
-  unsigned int dest_netmask;
   int dest_port;
   unsigned int proto;  // 0: all, 1: tcp, 2: udp
   unsigned int action; // 0: for block, 1: for unblock
+  unsigned int address_flags;
   struct list_head list;
 };
 
@@ -124,6 +161,7 @@ struct CommandToAds {
 //#ifdef ADS_QT
 
 #include <QByteArray>
+#include <QMetaType>
 #include <QString>
 
 struct Rule {
@@ -138,6 +176,7 @@ struct Rule {
   QString host_name_dest;
   QString host_name_src;
 };
+Q_DECLARE_METATYPE(Rule)
 //#endif
 
 #include "utils/UnixSemaphore.h"
@@ -179,6 +218,7 @@ struct AnomalyNodeFlow {
   int packetCount = 0;
   int referenceWindow = 0;
 };
+Q_DECLARE_METATYPE(AnomalyNodeFlow)
 
 struct ConnectionTreeNode {
   // int key;

@@ -5,6 +5,7 @@
 #include <cstring>
 #include <atomic>
 #include "../config.h"
+#include "packet_ring.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,11 +67,6 @@ string pathToConfig; //need for daemons
 static UnixSemaphore sem_pause_kernel_reader;
 std::atomic<bool> needPauseKernelReader{false};
 std::atomic<bool> flagStopOutput{false}, flagStopKernelReader{false};
-
-struct NewPacketHeader {
-    int flagReady;
-    int size;
-};
 
 using PacketBatch = std::vector<std::vector<char>>;
 std::queue<PacketBatch> outputQueue;
@@ -214,13 +210,12 @@ public:
 class KernelDataReaderThread : public Thread {
 public:
     void run() override {
-        const int frameSize = 2048;
         const long size = mmapBufSize / 4096 * 4096;
         if (size < 4096 || bufferLength < int(sizeof(iphdr))) {
             logger->log("Invalid packet buffer configuration");
             return;
         }
-        int fd = open("/dev/sniffer_mmap", O_RDWR | O_SYNC);
+        int fd = open(ADS_CAPTURE_DEVICE, O_RDWR | O_SYNC);
         if (fd < 0) { perror("open"); exit(-1); }
         char *base = static_cast<char *>(mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
         const int mapError = errno;
@@ -228,9 +223,12 @@ public:
         if (base == MAP_FAILED) { errno = mapError; perror("mmap"); exit(1); }
         const auto unmap = [size](char *data) { munmap(data, size); };
         std::unique_ptr<char, decltype(unmap)> mapping(base, unmap);
-        logger->log("/dev/sniffer_mmap opened");
-        const int slots = size / frameSize;
-        int last = 0;
+        logger->log(ADS_CAPTURE_DEVICE " opened");
+        PacketRingReader ring(base, size / ADS_FRAME_BYTES);
+        if (!ring.compatible()) {
+            logger->log("Incompatible packet ring");
+            return;
+        }
         pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
         pthread_cond_t condition = PTHREAD_COND_INITIALIZER;
         while (!flagStopKernelReader) {
@@ -241,31 +239,14 @@ public:
                 sem_pause_kernel_reader.wait();
                 sem_pause_kernel_reader.post();
             }
-            const int head = __atomic_load_n(reinterpret_cast<int *>(base), __ATOMIC_ACQUIRE);
             PacketBatch batch;
             size_t bytes = 0;
-            if (head > 0 && head < slots) {
-                const auto frameAt = [&](int slot) {
-                    return reinterpret_cast<NewPacketHeader *>(base + slot * frameSize);
-                };
-                if (head != last || __atomic_load_n(&frameAt(head)->flagReady, __ATOMIC_ACQUIRE) == 1) {
-                    do {
-                        last = last + 1 < slots ? last + 1 : 1;
-                        auto *frame = frameAt(last);
-                        int ready = 1;
-                        if (!__atomic_compare_exchange_n(&frame->flagReady, &ready, 2, false,
-                                                         __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) continue;
-                        const int length = frame->size;
-                        if (length >= int(sizeof(iphdr)) && length <= 2000 &&
-                            bytes + length <= size_t(bufferLength)) {
-                            const char *packet = reinterpret_cast<const char *>(frame + 1);
-                            batch.emplace_back(packet, packet + length);
-                            bytes += length;
-                        }
-                        __atomic_store_n(&frame->flagReady, 0, __ATOMIC_RELEASE);
-                    } while (last != head);
+            ring.readAvailable(flagStopKernelReader, [&](const char *packet, int length, AdsCaptureInfo, __u64) {
+                if (length >= int(sizeof(iphdr)) && bytes + length <= size_t(bufferLength)) {
+                    batch.emplace_back(packet, packet + length);
+                    bytes += length;
                 }
-            }
+            });
             if (!batch.empty()) {
                 std::lock_guard<std::mutex> lock(outputMutex);
                 if (!flagStopKernelReader) {

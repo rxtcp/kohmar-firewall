@@ -22,6 +22,7 @@
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/netdevice.h>
+#include <linux/netdevice.h>
 #include <linux/netfilter.h>
 #include <linux/netfilter_ipv4.h>
 #include <linux/netlink.h>
@@ -40,6 +41,8 @@
 //#include <asm/uaccess.h>
 #include <asm/atomic.h>
 #include <net/ip.h>
+#include <net/genetlink.h>
+#include <net/netfilter/ipv4/nf_defrag_ipv4.h>
 #include <net/sock.h>
 
 #if DEBUG
@@ -52,14 +55,6 @@
 #endif
 
 
-
-/* Own family for netlink socket */
-#define NETLINK_USER 31
-
-/* To send true/false */
-#define MSG_SIZE_BOOL sizeof(bool)
-#define MSG_SIZE_INT sizeof(int)
-#define MSG_SIZE_DYN_RULE sizeof(struct DynamicRuleFromKernel)
 
 struct machdr {
   unsigned char dst[6], src[6];
@@ -90,18 +85,18 @@ short isMultiFiltering = 0;
 short isResender = 0;
 short isSniffer = 0;
 
-char ifdev[20];
+char ifdev[IFNAMSIZ];
 
 long buf_size = 3 * 1024 * 1024;
 long resender_buf_size = 3 * 1024 * 1024;
 
-struct sock *netlink_sock;
 static bool run_pause = true;
 
 static struct RuleListItem policy_list;
 static DEFINE_MUTEX(policy_updates);
 static DEFINE_SPINLOCK(policy_lock);
 static DEFINE_MUTEX(sniffer_config_lock);
+static u32 policy_generation[2] = { 1, 1 };
 
 // the structure used to register the function
 static struct nf_hook_ops hooks[2];
@@ -345,7 +340,13 @@ out:
 
 static int init_run_sniffer(void)
 {
+  struct net_device *device;
   int ret;
+
+  device = dev_get_by_name(&init_net, ifdev);
+  if (!device)
+    return -ENODEV;
+  dev_put(device);
 
   mmap_rx = kzalloc(sizeof(*mmap_rx), GFP_KERNEL);
   if (!mmap_rx)
@@ -370,13 +371,25 @@ static int init_run_sniffer(void)
     hooks[1] = hooks[0];
     hooks[1].hooknum = NF_INET_LOCAL_OUT;
   }
-  ret = nf_register_net_hooks(&init_net, hooks, hook_count);
+
+  ret = nf_defrag_ipv4_enable(&init_net);
   if (ret)
     goto clear_mmap;
+  /* At these hooks the reassembler runs at NF_IP_PRI_CONNTRACK_DEFRAG. */
+  if (hooks[0].hooknum == NF_INET_PRE_ROUTING || hooks[0].hooknum == NF_INET_LOCAL_OUT)
+    hooks[0].priority = max(hook_priority, NF_IP_PRI_CONNTRACK_DEFRAG + 1);
+  if (hook_count == 2)
+    hooks[1].priority = max(hook_priority, NF_IP_PRI_CONNTRACK_DEFRAG + 1);
+  ret = nf_register_net_hooks(&init_net, hooks, hook_count);
+  if (ret)
+    goto disable_defrag;
 
   isSniffer = 1;
   return 0;
 
+disable_defrag:
+  synchronize_net();
+  nf_defrag_ipv4_disable(&init_net);
 clear_mmap:
   mmap_clear_all(mmap_rx);
   mmap_rx = NULL;
@@ -388,7 +401,11 @@ static bool valid_rule(const struct Command *command)
   return (command->in_out == 1 || command->in_out == 2) &&
          command->port_src >= -1 && command->port_src <= 65535 &&
          command->port_dest >= -1 && command->port_dest <= 65535 &&
-         command->proto <= 3 && command->verdict <= 1;
+         command->proto <= 3 && command->verdict <= 1 &&
+         (command->proto != 3 || (command->port_src == -1 && command->port_dest == -1)) &&
+         !(command->address_flags & ~(ADS_RULE_ANY_SOURCE | ADS_RULE_ANY_DESTINATION)) &&
+         (!(command->address_flags & ADS_RULE_ANY_SOURCE) || !command->src_ip) &&
+         (!(command->address_flags & ADS_RULE_ANY_DESTINATION) || !command->dest_ip);
 }
 
 static void set_rule(struct RuleListItem *rule, const struct Command *command)
@@ -401,6 +418,7 @@ static void set_rule(struct RuleListItem *rule, const struct Command *command)
   rule->dest_port = command->port_dest;
   rule->proto = command->proto;
   rule->action = command->verdict;
+  rule->address_flags = command->address_flags;
 }
 
 static bool rule_matches(const struct RuleListItem *rule,
@@ -409,7 +427,15 @@ static bool rule_matches(const struct RuleListItem *rule,
   return rule->in_out == command->in_out && rule->src_ip == command->src_ip &&
          rule->dest_ip == command->dest_ip && rule->src_port == command->port_src &&
          rule->dest_port == command->port_dest && rule->proto == command->proto &&
-         rule->action == command->verdict;
+         rule->action == command->verdict && rule->address_flags == command->address_flags;
+}
+
+static void advance_generation(int id)
+{
+  u32 *generation = &policy_generation[id < 0];
+
+  if (++*generation == 0)
+    *generation = 1;
 }
 
 /* The caller serializes policy commands and snapshots with policy_updates.
@@ -419,6 +445,7 @@ static bool change_rule(const struct Command *command)
 {
   struct RuleListItem *rule, *existing = NULL;
   struct list_head *position = &policy_list.list;
+  const bool matching_delete = command->action == DELETE_MATCHING_RULE_COMMAND;
 
   if (command->id_rule == 0 ||
       (command->action != DELETE_RULE_COMMAND && !valid_rule(command)))
@@ -431,7 +458,7 @@ static bool change_rule(const struct Command *command)
       position = &rule->list;
     if (rule->id_rule == command->id_rule)
       existing = rule;
-    else if (command->action != DELETE_RULE_COMMAND && rule_matches(rule, command))
+    else if (command->action != DELETE_RULE_COMMAND && !matching_delete && rule_matches(rule, command))
       return false;
   }
 
@@ -446,20 +473,29 @@ static bool change_rule(const struct Command *command)
     spin_lock_bh(&policy_lock);
     list_add_tail(&rule->list, position);
     spin_unlock_bh(&policy_lock);
+    advance_generation(command->id_rule);
     return true;
   case UPDATE_RULE_COMMAND:
     if (!existing)
       return false;
+    if (rule_matches(existing, command))
+      return true;
     spin_lock_bh(&policy_lock);
     set_rule(existing, command);
     spin_unlock_bh(&policy_lock);
+    advance_generation(command->id_rule);
     return true;
+  case DELETE_MATCHING_RULE_COMMAND:
+    if (existing && !rule_matches(existing, command))
+      return true;
+    fallthrough;
   case DELETE_RULE_COMMAND:
     if (existing) {
       spin_lock_bh(&policy_lock);
       list_del(&existing->list);
       spin_unlock_bh(&policy_lock);
       kfree(existing);
+      advance_generation(command->id_rule);
     }
     return true;
   default:
@@ -467,99 +503,144 @@ static bool change_rule(const struct Command *command)
   }
 }
 
-static int reply(u32 portid, u32 sequence, const void *payload, size_t length)
+static struct genl_family ads_family;
+
+static int reply(struct genl_info *info, const void *payload, size_t length)
 {
-  struct sk_buff *skb = nlmsg_new(length, GFP_KERNEL);
-  struct nlmsghdr *header;
+  struct sk_buff *skb = genlmsg_new(nla_total_size(length), GFP_KERNEL);
+  void *header;
 
   if (!skb)
     return -ENOMEM;
-  header = nlmsg_put(skb, 0, sequence, NLMSG_DONE, length, 0);
-  if (!header) {
-    kfree_skb(skb);
+  header = genlmsg_put_reply(skb, info, &ads_family, 0, ADS_GENL_REQUEST);
+  if (!header || nla_put(skb, ADS_GENL_ATTR_REPLY, length, payload)) {
+    nlmsg_free(skb);
     return -EMSGSIZE;
   }
-  memcpy(nlmsg_data(header), payload, length);
-  return nlmsg_unicast(netlink_sock, skb, portid);
+  genlmsg_end(skb, header);
+  return genlmsg_reply(skb, info);
 }
 
-static void send_rules(u32 portid, u32 sequence, bool dynamic)
+static struct DynamicRuleFromKernel wire_rule(const struct RuleListItem *rule)
+{
+  return (struct DynamicRuleFromKernel) {
+    .id_rule = rule->id_rule, .in_out = rule->in_out,
+    .src_ip = rule->src_ip, .src_port = rule->src_port,
+    .dest_ip = rule->dest_ip, .dest_port = rule->dest_port,
+    .proto = rule->proto, .action = rule->action, .address_flags = rule->address_flags,
+  };
+}
+
+static int send_rule_page(struct genl_info *info, const struct Command *command)
+{
+  const bool dynamic = command->action == GET_DYNAMIC_RULES_COMMAND;
+  const struct RuleListItem *rule;
+  struct AdsRulePage *page;
+  u32 offset = 0;
+  size_t length;
+  int ret;
+
+  page = kzalloc(sizeof(*page), GFP_KERNEL);
+  if (!page)
+    return -ENOMEM;
+  mutex_lock(&policy_updates);
+  if (!command->list_generation || command->list_generation == policy_generation[dynamic]) {
+    page->generation = policy_generation[dynamic];
+    list_for_each_entry(rule, &policy_list.list, list) {
+      if ((rule->id_rule < 0) != dynamic || offset++ < command->list_offset)
+        continue;
+      if (page->count == ADS_RULES_PER_PAGE) {
+        page->next_offset = command->list_offset + page->count;
+        break;
+      }
+      page->rules[page->count++] = wire_rule(rule);
+    }
+  }
+  mutex_unlock(&policy_updates);
+
+  length = offsetof(struct AdsRulePage, rules) + page->count * sizeof(page->rules[0]);
+  ret = reply(info, page, length);
+  kfree(page);
+  return ret;
+}
+
+static int lookup_rule(struct genl_info *info, int id)
 {
   const struct RuleListItem *rule;
+  struct AdsRuleLookup result = {};
 
-  int count = 0;
-  list_for_each_entry(rule, &policy_list.list, list)
-    if ((rule->id_rule < 0) == dynamic)
-      ++count;
-  if (reply(portid, sequence, &count, sizeof(count)) < 0)
-    return;
+  mutex_lock(&policy_updates);
   list_for_each_entry(rule, &policy_list.list, list) {
-    const struct DynamicRuleFromKernel result = {
-      .id_rule = rule->id_rule,
-      .in_out = rule->in_out,
-      .src_ip = rule->src_ip,
-      .src_port = rule->src_port,
-      .dest_ip = rule->dest_ip,
-      .dest_port = rule->dest_port,
-      .proto = rule->proto,
-      .action = rule->action,
-    };
-
-    if ((rule->id_rule < 0) == dynamic && reply(portid, sequence, &result, sizeof(result)) < 0)
+    if (rule->id_rule == id) {
+      result.found = 1;
+      result.rule = wire_rule(rule);
       break;
+    }
   }
+  mutex_unlock(&policy_updates);
+  return reply(info, &result, sizeof(result));
 }
 
-static void netlink_Read_Msg(struct sk_buff *skb)
+static int ads_request(struct sk_buff *skb, struct genl_info *info)
 {
-  const struct nlmsghdr *header = nlmsg_hdr(skb);
-  const u32 portid = NETLINK_CB(skb).portid;
-  struct Command command;
+  const bool can_manage = netlink_capable(skb, CAP_NET_ADMIN);
+  const struct Command *command;
   u8 success = 0;
 
-  if (!nlmsg_ok(header, skb->len))
-    return;
-  if (header->nlmsg_type != NLMSG_MIN_TYPE ||
-      !(header->nlmsg_flags & NLM_F_REQUEST) ||
-      nlmsg_len(header) != sizeof(command) ||
-      header->nlmsg_len != skb->len) {
-    reply(portid, header->nlmsg_seq, &success, sizeof(success));
-    return;
-  }
+  if (!info->attrs[ADS_GENL_ATTR_COMMAND] || info->genlhdr->version != ADS_GENL_VERSION)
+    return -EINVAL;
 
-  memcpy(&command, nlmsg_data(header), sizeof(command));
-  if (command.action == GET_DYNAMIC_RULES_COMMAND ||
-      (command.action == GET_SAVED_RULES_COMMAND && netlink_capable(skb, CAP_NET_ADMIN))) {
-    mutex_lock(&policy_updates);
-    send_rules(portid, header->nlmsg_seq, command.action == GET_DYNAMIC_RULES_COMMAND);
-    mutex_unlock(&policy_updates);
-    return;
+  command = nla_data(info->attrs[ADS_GENL_ATTR_COMMAND]);
+  if (command->action == GET_DYNAMIC_RULES_COMMAND || command->action == GET_SAVED_RULES_COMMAND) {
+    if (command->action == GET_SAVED_RULES_COMMAND && !can_manage)
+      return -EPERM;
+    return send_rule_page(info, command);
   }
-
-  if (netlink_capable(skb, CAP_NET_ADMIN)) {
+  if (command->action == GET_RULE_COMMAND) {
+    if (command->id_rule >= 0 && !can_manage)
+      return -EPERM;
+    return lookup_rule(info, command->id_rule);
+  }
+  if (can_manage) {
     mutex_lock(&policy_updates);
-    switch (command.action) {
+    switch (command->action) {
     case ADD_RULE_COMMAND:
     case UPDATE_RULE_COMMAND:
     case DELETE_RULE_COMMAND:
-      success = change_rule(&command);
+    case DELETE_MATCHING_RULE_COMMAND:
+      success = change_rule(command);
       break;
     case START_COMMAND:
     case PAUSE_COMMAND:
-      WRITE_ONCE(run_pause, command.action == START_COMMAND);
+      WRITE_ONCE(run_pause, command->action == START_COMMAND);
       success = 1;
       break;
     }
     mutex_unlock(&policy_updates);
   }
-  reply(portid, header->nlmsg_seq, &success, sizeof(success));
+  return reply(info, &success, sizeof(success));
 }
 
-/* Initialization routine */
+static const struct nla_policy ads_policy[ADS_GENL_ATTR_COMMAND + 1] = {
+  [ADS_GENL_ATTR_COMMAND] = NLA_POLICY_EXACT_LEN(sizeof(struct Command)),
+};
+
+static const struct genl_ops ads_ops[] = {
+  { .cmd = ADS_GENL_REQUEST, .doit = ads_request },
+};
+
+static struct genl_family ads_family = {
+  .name = ADS_GENL_NAME,
+  .version = ADS_GENL_VERSION,
+  .maxattr = ADS_GENL_ATTR_COMMAND,
+  .policy = ads_policy,
+  .module = THIS_MODULE,
+  .ops = ads_ops,
+  .n_ops = ARRAY_SIZE(ads_ops),
+};
 
 static int __init ads_init(void)
 {
-  struct netlink_kernel_cfg cfg = { .input = netlink_Read_Msg };
   int ret;
 
   INIT_LIST_HEAD(&policy_list.list);
@@ -570,14 +651,12 @@ static int __init ads_init(void)
     goto free_filters;
   }
 
-  netlink_sock = netlink_kernel_create(&init_net, NETLINK_USERSOCK, &cfg);
-  if (!netlink_sock) {
-    ret = -ENOMEM;
+  ret = genl_register_family(&ads_family);
+  if (ret)
     goto free_filters;
-  }
   ret = register_chrdev(232, "ads_sniffer", &dev_fops);
   if (ret < 0) {
-    netlink_kernel_release(netlink_sock);
+    genl_unregister_family(&ads_family);
     goto free_filters;
   }
 
@@ -595,9 +674,11 @@ static void __exit ads_exit(void)
 
   remove_proc();
   unregister_chrdev(232, "ads_sniffer");
-  netlink_kernel_release(netlink_sock);
+  genl_unregister_family(&ads_family);
   if (isSniffer) {
     nf_unregister_net_hooks(&init_net, hooks, hook_count);
+    synchronize_net();
+    nf_defrag_ipv4_disable(&init_net);
     mmap_clear_all(mmap_rx);
   }
 

@@ -14,6 +14,7 @@ TEMPLATE = app
 #INCLUDEPATH += /usr/src/linux-headers-3.5.0-17-generic/include/
 
 SOURCES += main.cpp\
+    ../Common/ads_paths.cpp \
     ../Common/utils/StdThread.cpp \
         mainwindow.cpp \
     rulesform.cpp \
@@ -53,16 +54,19 @@ SOURCES += main.cpp\
     anomaly_frame.cpp \
     ads_settings_dialog.cpp \
     anomaly_reader_tcp.cpp \
+    automatic_rules.cpp \
     learning_tcp_dialog.cpp \
     learning_flow_dialog.cpp \
     anomaly_reader_flow.cpp
 
 HEADERS  += mainwindow.h \
+    ../Common/ads_paths.h \
     ../Common/utils/StdThread.h \
     rulesform.h \
     addruleform.h \
     ../Common/adressresolver.h \
     ../Common/netlinkmanager.h \
+    ../Common/packet_ring.h \
     ../Common/packsreceiver.h \
     ../Common/dbmanager.h \
     ../PST/pst_node.h \
@@ -98,6 +102,7 @@ HEADERS  += mainwindow.h \
     anomaly_frame.h \
     ads_settings_dialog.h \
     anomaly_reader_tcp.h \
+    automatic_rules.h \
     learning_tcp_dialog.h \
     learning_flow_dialog.h \
     anomaly_reader_flow.h
@@ -112,6 +117,10 @@ FORMS    += mainwindow.ui \
 QMAKE_CXXFLAGS = -g
 QMAKE_CXXFLAGS += -std=c++23
 QMAKE_CFLAGS = -g
+
+ads_data.files = $$PWD/ads.settings $$PWD/readerd.conf $$files($$PWD/*.samples) $$PWD/../Common/db_firewall.sqlite
+ads_data.path = $$OUT_PWD/ads-data
+COPIES += ads_data
 
 
 #QMAKE_CXXFLAGS = -I/usr/src/linux-headers-3.5.0-17-generic/include/

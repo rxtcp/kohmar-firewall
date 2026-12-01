@@ -5,6 +5,7 @@
  */
 
 #include "learning_flow_dialog.h"
+#include "../Common/ads_paths.h"
 #include "ui_learning_flow_dialog.h"
 
 LearningFlowDialog::LearningFlowDialog(QWidget *parent,
@@ -67,7 +68,7 @@ void LearningFlowDialog::on_pushButton_2_clicked() {
 void LearningFlowDialog::on_pushButton_3_clicked() {
   QMessageBox msgBox;
   QString error;
-  if (!SampleSom::save("flow.samples", samples, packs_receiver->sampleReferenceWindow(),
+  if (!SampleSom::save(AdsPaths::file("flow.samples"), samples, packs_receiver->sampleReferenceWindow(),
                        !ui->radioButton_5->isChecked(), false, error)) {
     msgBox.setText(error);
     msgBox.exec();

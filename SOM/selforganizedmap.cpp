@@ -10,8 +10,8 @@
 
 SelfOrganizedMap::SelfOrganizedMap(int n, int m, int _dimension, int _Iters,
                                    double _R, double _G, double _lambda,
-                                   double _eta, QObject *parent)
-    : QObject(parent) {
+                                   double _eta, QObject *parent, const QVector<double> &scales)
+    : QObject(parent), featureScales(_dimension, 1.) {
   dimension = _dimension;
   Iters = _Iters;
   R = _R;
@@ -20,6 +20,11 @@ SelfOrganizedMap::SelfOrganizedMap(int n, int m, int _dimension, int _Iters,
   eta = _eta;
   N = n;
   M = m;
+  if (scales.size() == dimension) {
+    for (int i = 0; i < dimension; ++i)
+      if (std::isfinite(scales[i]) && scales[i] > 0.)
+        featureScales[i] = scales[i];
+  }
 
   for (int i = 0; i < N * M; i++)
     network.append(new Neuron(dimension, this));
@@ -72,7 +77,7 @@ void SelfOrganizedMap::learn(QList<SampleSom *> *_samples) {
   }
 }
 
-int SelfOrganizedMap::getWinnerFor(SampleSom *sample) {
+int SelfOrganizedMap::getWinnerFor(SampleSom *sample, double *distanceToWinner) {
   double d;
   int winner = -1;
   double minimum = std::numeric_limits<double>::infinity();
@@ -86,6 +91,8 @@ int SelfOrganizedMap::getWinnerFor(SampleSom *sample) {
     }
   }
 
+  if (distanceToWinner)
+    *distanceToWinner = minimum;
   return winner;
 }
 
@@ -93,8 +100,8 @@ double SelfOrganizedMap::distance(SampleSom *x1, Neuron *x2) {
   double sum = 0;
 
   for (int i = 0; i < dimension; i++) {
-    sum += (x1->getKoeff(i) - x2->getKoeff(i)) *
-           (x1->getKoeff(i) - x2->getKoeff(i));
+    const double delta = (x1->getKoeff(i) - x2->getKoeff(i)) / featureScales[i];
+    sum += delta * delta;
   }
 
   return sqrt(sum);
@@ -113,7 +120,6 @@ double SelfOrganizedMap::distanceNeurons(int a, int b) {
 
 Neuron *SelfOrganizedMap::getNeuron(int i, int j) { return network[i * M + j]; }
 
-int SelfOrganizedMap::recognize(SampleSom *sample) {
-  int winner = getWinnerFor(sample);
-  return winner;
+int SelfOrganizedMap::recognize(SampleSom *sample, double *distanceToWinner) {
+  return getWinnerFor(sample, distanceToWinner);
 }

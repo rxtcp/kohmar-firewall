@@ -2,6 +2,19 @@
 #include "temporary_files.h"
 
 #include <QtTest>
+
+namespace {
+thread_local bool countSampleScans = false;
+thread_local size_t scannedBytes = 0;
+}
+
+extern "C" size_t __real_strlen(const char *);
+extern "C" size_t __wrap_strlen(const char *text) {
+    const auto length = __real_strlen(text);
+    if (countSampleScans && length >= 20000)
+        scannedBytes += length;
+    return length;
+}
 #include <array>
 #include <cmath>
 
@@ -40,8 +53,22 @@ private slots:
         QCOMPARE(samples.getElem(2, 1), '4');
         QCOMPARE(static_cast<unsigned char>(samples.getElem(2, 3)), 255);
         QCOMPARE(samples.sizeSample(4), -1);
-        for (int i = 1; i < samples.numOfSamples(); ++i)
-            delete[] samples.getSample(i);
+    }
+
+    void accessingEverySymbolOfALongRecordingDoesNotRescanTheRecording() {
+        QByteArray recording(80000, '1');
+        recording[recording.size() - 1] = '2';
+        Samples samples;
+        samples.add(recording.data());
+        int ones = 0;
+        scannedBytes = 0;
+        countSampleScans = true;
+        for (int i = 0; i < samples.sizeSample(0); ++i)
+            ones += samples.getElem(0, i) == '1';
+        countSampleScans = false;
+        QCOMPARE(ones, recording.size() - 1);
+        QCOMPARE(samples.getElem(0, recording.size() - 1), BYTE('2'));
+        QVERIFY2(scannedBytes <= size_t(recording.size()), "Access to individual symbols rescanned the entire recording");
     }
 
     void nodesFallBackToTheLongestAvailableContext() {

@@ -5,11 +5,12 @@
  */
 
 #include "learning_tcp_dialog.h"
+#include "../Common/ads_paths.h"
 #include "ui_learning_tcp_dialog.h"
 
 LearningTcpDialog::LearningTcpDialog(QWidget *parent,
                                      PacksReceiver *_packs_receiver)
-    : QDialog(parent), ui(new Ui::LearningTcpDialog) {
+    : QDialog(parent), ui(new Ui::LearningTcpDialog), learned_protocol(LEARN_HTTP) {
   ui->setupUi(this);
   ui->pushButton->setEnabled(true);
   ui->pushButton_2->setEnabled(false);
@@ -60,66 +61,28 @@ void LearningTcpDialog::on_pushButton_clicked() {
 }
 
 void LearningTcpDialog::on_pushButton_2_clicked() {
-  QMessageBox msgBox;
   int max_len = 0;
-  // bool retrain = false;
-  char file_mode[2];
-
   isLearn = false;
   packs_receiver->setIsLearnTcp(false, learned_protocol);
   const auto strings = packs_receiver->getLearningStrings(learned_protocol, &max_len);
-
-  if (ui->radioButton_5->isChecked()) {
-    // retrain = true;
-    file_mode[0] = 'w';
-  } else {
-    // retrain = false;
-    file_mode[0] = 'a';
-  }
-  file_mode[1] = '\0';
-
-  if (max_len) {
-    char file_name[15];
-
-    if (learned_protocol == LEARN_HTTP) {
-      strcpy(file_name, "http.samples");
-    } else if (learned_protocol == LEARN_FTP) {
-      strcpy(file_name, "ftp.samples");
-    } else if (learned_protocol == LEARN_SSH) {
-      strcpy(file_name, "ssh.samples");
-    } else if (learned_protocol == LEARN_ALL) {
-      strcpy(file_name, "common.samples");
-    }
-
-    FILE *file = fopen(file_name, file_mode); //"w"
-
-    if (!file) {
-      qDebug() << "Error! File not opened!";
-      msgBox.setText("The file to save the results is not open!");
-      msgBox.exec();
-      return;
-    }
-
-    // if(retrain)
-    // fprintf(file, "%d\n", max_len+1);
-
-    for (const auto &sequence : strings)
-      fprintf(file, "%s\n", sequence.constData());
-
-    fclose(file);
-  } else {
-    qDebug() << "max_len=0";
-    msgBox.setText("The training sample was not formed!");
-    msgBox.exec();
+  if (!max_len) {
+    ui->pushButton_2->setEnabled(false);
+    ui->pushButton->setEnabled(true);
+    QMessageBox::warning(this, tr("TCP training"), tr("The training sample was not formed!"));
+    return;
   }
 
-  ui->pushButton_2->setEnabled(false);
-  ui->pushButton->setEnabled(true);
-
-  msgBox.setText("The training sample has been formed!\nFor the changes to "
-                 "take effect,\nyou need to restart the program!");
-  msgBox.exec();
-  this->close();
+  const QString name = learned_protocol == LEARN_HTTP ? "http.samples" :
+                       learned_protocol == LEARN_FTP ? "ftp.samples" :
+                       learned_protocol == LEARN_SSH ? "ssh.samples" : "common.samples";
+  QString error;
+  if (!Samples::save(AdsPaths::file(name), strings, !ui->radioButton_5->isChecked(), error)) {
+    QMessageBox::warning(this, tr("TCP training"), error);
+    return;
+  }
+  QMessageBox::information(this, tr("TCP training"),
+      tr("The training sample has been saved. Restart ADS to load it."));
+  close();
 }
 
 void LearningTcpDialog::on_pushButton_3_clicked() {

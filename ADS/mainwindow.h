@@ -22,6 +22,7 @@
 
 #include "anomaly_reader_flow.h"
 #include "anomaly_reader_tcp.h"
+#include "automatic_rules.h"
 
 #include "../Common/netlinkmanager.h"
 #include "../Common/packsreceiver.h"
@@ -83,11 +84,11 @@ private:
   int flow_packs_max_count;
   int flow_min_count_packs_in_conn;
   int flow_anomaly_limit;
-  int flow_drop_ports;
   bool flow_gen_rules;
 
   int id_rule_dynamic;
   int first_generated_rule_id;
+  std::unique_ptr<AutomaticRules> automaticRules;
 };
 
 #endif // MAINWINDOW_H

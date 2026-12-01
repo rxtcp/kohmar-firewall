@@ -8,6 +8,7 @@
 #define ADS_QT
 #endif
 
+#include "../Common/ads_paths.h"
 #include "../Common/netlinkmanager.h"
 #include "../Common/packsreceiver.h"
 #include "../PST/pst_predictor.h"
@@ -26,6 +27,12 @@ int main(int argc, char *argv[]) {
   // Rule * r = new Rule;
 
   QApplication a(argc, argv);
+  QCoreApplication::setApplicationName("ADS");
+  QString dataError;
+  if (!AdsPaths::initialize(dataError)) {
+    qCritical().noquote() << dataError;
+    return EXIT_FAILURE;
+  }
 
   /*
       if(checkModLoaded())
@@ -63,7 +70,7 @@ int main(int argc, char *argv[]) {
 
   qDebug() << "starting netlink man";
 
-  NetLinkManager nl_mngr(NETLINK_USERSOCK);
+  NetLinkManager nl_mngr;
 
   qDebug() << "start ui";
 

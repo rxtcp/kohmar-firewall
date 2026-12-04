@@ -124,6 +124,11 @@ target_link_libraries(ads_components PUBLIC ads_common)
 add_executable(ADS WIN32 MACOSX_BUNDLE main.cpp)
 target_link_libraries(ADS PRIVATE ads_components)
 
+add_library(legacy_reader STATIC ../Common/reader.cpp ../Common/reader.h)
+target_link_libraries(legacy_reader PUBLIC ads_common)
+add_executable(kohmar-reader ../Common/reader_main.cpp)
+target_link_libraries(kohmar-reader PRIVATE legacy_reader)
+
 if(BUILD_TESTING)
     add_subdirectory(../tests ${CMAKE_CURRENT_BINARY_DIR}/tests)
 endif()

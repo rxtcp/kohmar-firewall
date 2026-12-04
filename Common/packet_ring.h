@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cerrno>
 #include <cstring>
+#include <optional>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -18,6 +19,11 @@ static_assert(sizeof(NewPacketHeader) + ADS_CAPTURE_BYTES <= ADS_FRAME_SEQUENCE_
 
 class PacketRingReader {
 public:
+  struct Publication {
+    __u64 sequence = 0;
+    __u64 dropped = 0;
+  };
+
   PacketRingReader(char *memory, int frameCount)
       : memory(memory), control(reinterpret_cast<const AdsRingControl *>(memory)),
         capacity(frameCount > 1 ? frameCount - 1 : 0) {}
@@ -26,10 +32,12 @@ public:
     return capacity != 0 && __atomic_load_n(&control->version, __ATOMIC_ACQUIRE) == ADS_RING_VERSION;
   }
 
-  static size_t mappingSize(int descriptor) {
+  static size_t mappingSize(int descriptor, bool *live = nullptr) {
     struct stat status{};
     if (fstat(descriptor, &status) < 0)
       return 0;
+    if (live)
+      *live = S_ISCHR(status.st_mode);
     if (S_ISREG(status.st_mode) && status.st_size >= ADS_FRAME_BYTES * 2 &&
         status.st_size <= ADS_MAX_RING_BYTES && status.st_size % ADS_FRAME_BYTES == 0)
       return status.st_size; // Recorded rings use the file length.
@@ -50,17 +58,33 @@ public:
     return info.bytes;
   }
 
-  __u64 publishedSequence() const {
-    return readCounter(control->sequence);
+  std::optional<Publication> publication() const {
+    // A writer can be interrupted between the two changes of publication.
+    // Let the caller poll again and honor its stop request in the meantime.
+    for (int attempt = 0; attempt < 32; ++attempt) {
+      const auto version = __atomic_load_n(&control->publication, __ATOMIC_ACQUIRE);
+      if (version & 1)
+        continue;
+      const Publication observed{readCounter(control->sequence), readCounter(control->dropped)};
+      __atomic_thread_fence(__ATOMIC_ACQUIRE);
+      if (version == __atomic_load_n(&control->publication, __ATOMIC_RELAXED))
+        return observed;
+    }
+    return std::nullopt;
   }
 
-  __u64 producerLosses() const {
-    return readCounter(control->dropped);
-  }
+  void skipPublished(Publication observed) { consumed = observed.sequence; }
+  __u64 consumedSequence() const { return consumed; }
 
   template <typename Receive>
   __u64 readAvailable(const std::atomic<bool> &stopping, Receive receive) {
-    const auto published = publishedSequence();
+    const auto observed = publication();
+    return observed ? readAvailable(*observed, stopping, receive) : 0;
+  }
+
+  template <typename Receive>
+  __u64 readAvailable(Publication observed, const std::atomic<bool> &stopping, Receive receive) {
+    const auto published = observed.sequence;
     if (!capacity || published < consumed)
       return 0;
     __u64 skipped = 0;
@@ -103,19 +127,10 @@ public:
   }
 
 private:
-  __u64 readCounter(const AdsRingCounter &counter) const {
-    // The writer serializes publication. Readers can use native-size atomics
-    // even on architectures without a shared lock-free 64-bit load.
-    for (;;) {
-      const auto version = __atomic_load_n(&control->publication, __ATOMIC_ACQUIRE);
-      if (version & 1)
-        continue;
-      const auto low = __atomic_load_n(&counter.low, __ATOMIC_RELAXED);
-      const auto high = __atomic_load_n(&counter.high, __ATOMIC_RELAXED);
-      __atomic_thread_fence(__ATOMIC_ACQUIRE);
-      if (version == __atomic_load_n(&control->publication, __ATOMIC_RELAXED))
-        return (__u64(high) << 32) | low;
-    }
+  static __u64 readCounter(const AdsRingCounter &counter) {
+    const auto low = __atomic_load_n(&counter.low, __ATOMIC_RELAXED);
+    const auto high = __atomic_load_n(&counter.high, __ATOMIC_RELAXED);
+    return (__u64(high) << 32) | low;
   }
 
   char *memory;

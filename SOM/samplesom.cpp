@@ -8,6 +8,8 @@
 #include <QSaveFile>
 #include <QLockFile>
 #include <QLocale>
+#include <QScopeGuard>
+#include <algorithm>
 #include <charconv>
 #include <fstream>
 #include <cmath>
@@ -42,11 +44,15 @@ bool SampleSom::isValidFlow(int referenceWindow) const {
          getKoeff(2) <= 100. && getKoeff(3) <= 100. && getKoeff(5) <= 100. &&
          getKoeff(2) + getKoeff(5) <= 100. + rounding &&
          getKoeff(4) <= count + rounding &&
-         getKoeff(6) + getKoeff(7) <= count + rounding &&
-         (dimension != 9 || getKoeff(8) <= 10000.);
+         getKoeff(6) + getKoeff(7) <= count + rounding;
 }
 
 namespace {
+int recordLimit(int dimension) {
+  constexpr int maximumCoefficients = 2 * 1024 * 1024;
+  return std::min(SampleSom::maximumTrainingRecords, maximumCoefficients / dimension);
+}
+
 bool readInteger(std::istream &file, int &value) {
   std::string token;
   if (!(file >> token))
@@ -87,6 +93,8 @@ QList<SampleSom *> SampleSom::loadFromFile(const QString &fileName, QString *err
   }
 
   while ((file >> std::ws) && !file.eof()) {
+    if (samples.size() >= recordLimit(dimension))
+      return fail("Training sample exceeds the record limit");
     double anomaly;
     if (!(file >> anomaly) || !std::isfinite(anomaly) || anomaly < 0. || anomaly > 100.)
       return fail("Invalid anomaly label");
@@ -121,6 +129,10 @@ bool SampleSom::save(const QString &path, const QList<SampleSom *> &samples, int
     return false;
   }
   const int dimension = samples.first()->getDimension();
+  if (dimension < 1 || dimension > 1024 || samples.size() > recordLimit(dimension)) {
+    error = "Training sample exceeds the record limit or has an invalid dimension";
+    return false;
+  }
   for (const auto *sample : samples) {
     if (!sample || sample->getDimension() != dimension || !sample->isValid() ||
         ((dimension == 8 || dimension == 9) && !sample->isValidFlow(referenceWindow))) {
@@ -140,24 +152,39 @@ bool SampleSom::save(const QString &path, const QList<SampleSom *> &samples, int
   }
   QFile existing(path);
   bool writeHeader = true;
+  QList<SampleSom *> previous;
+  const auto releasePrevious = qScopeGuard([&] { qDeleteAll(previous); });
   if (append && existing.exists() && existing.size() > 0) {
     int storedWindow = 0;
-    auto previous = loadFromFile(path, &error, &storedWindow);
-    const bool compatible = !previous.isEmpty() && previous.first()->getDimension() == dimension &&
-                            storedWindow == referenceWindow;
-    qDeleteAll(previous);
-    if (!compatible || !existing.open(QIODevice::ReadOnly)) {
+    previous = loadFromFile(path, &error, &storedWindow);
+    if (previous.size() > recordLimit(dimension) - samples.size()) {
+      error = "Training sample exceeds the record limit";
+      return false;
+    }
+    const bool adoptWindow = storedWindow == 0 && referenceWindow > 0 &&
+        (dimension == 8 || dimension == 9) &&
+        std::all_of(previous.cbegin(), previous.cend(), [referenceWindow](const SampleSom *sample) {
+          return sample->isValidFlow(referenceWindow);
+        });
+    if (previous.isEmpty() || previous.first()->getDimension() != dimension ||
+        (storedWindow != referenceWindow && !adoptWindow)) {
       if (error.isEmpty()) error = "Incompatible or unreadable training file";
       return false;
     }
-    while (!existing.atEnd()) {
-      const auto bytes = existing.read(65536);
-      if (bytes.isEmpty() || file.write(bytes) != bytes.size()) {
-        error = "Cannot copy existing training file";
+    if (!adoptWindow) {
+      if (!existing.open(QIODevice::ReadOnly)) {
+        error = existing.errorString();
         return false;
       }
+      while (!existing.atEnd()) {
+        const auto bytes = existing.read(65536);
+        if (bytes.isEmpty() || file.write(bytes) != bytes.size()) {
+          error = "Cannot copy existing training file";
+          return false;
+        }
+      }
+      writeHeader = false;
     }
-    writeHeader = false;
   }
   QTextStream out(&file);
   out.setLocale(QLocale::c());
@@ -171,12 +198,17 @@ bool SampleSom::save(const QString &path, const QList<SampleSom *> &samples, int
   } else {
     out << '\n';
   }
-  for (auto *sample : samples) {
-    out << (normalLabel ? 0. : sample->getAnomaly()) << '\n';
+  const auto writeSample = [&](const SampleSom &sample, bool normal) {
+    out << (normal ? 0. : sample.getAnomaly()) << '\n';
     for (int i = 0; i < dimension; ++i)
-      out << sample->getKoeff(i) << '\n';
+      out << sample.getKoeff(i) << '\n';
     out << '\n';
-  }
+  };
+  if (writeHeader)
+    for (const auto *sample : previous)
+      writeSample(*sample, false);
+  for (const auto *sample : samples)
+    writeSample(*sample, normalLabel);
   out.flush();
   if (out.status() != QTextStream::Ok || !file.commit()) {
     error = file.errorString();

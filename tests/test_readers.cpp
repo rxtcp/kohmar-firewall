@@ -107,12 +107,12 @@ private slots:
         QCOMPARE(rules.size(), int(otherRules.size()) + 1);
         std::unique_ptr<Rule> rule(rules.last());
         QCOMPARE(id, -2);
-        QCOMPARE(link.sent.size(), 1);
-        QCOMPARE(link.sent.first().action, ADD_RULE_COMMAND);
-        QCOMPARE(link.sent.first().ruleId, -1);
-        QCOMPARE(link.sent.first().direction, 2u);
-        QCOMPARE(link.sent.first().sourcePort, sourcePort);
-        QCOMPARE(link.sent.first().destinationPort, destinationPort);
+        QCOMPARE(link.sentCommands().size(), 1);
+        QCOMPARE(link.sentCommands().first().action, ADD_RULE_COMMAND);
+        QCOMPARE(link.sentCommands().first().ruleId, -1);
+        QCOMPARE(link.sentCommands().first().direction, 2u);
+        QCOMPARE(link.sentCommands().first().sourcePort, sourcePort);
+        QCOMPARE(link.sentCommands().first().destinationPort, destinationPort);
     }
 
     void flowReaderHighlightsWinnerAndCopiesTheSampleAtThreshold_data() {
@@ -160,19 +160,19 @@ private slots:
             QCOMPARE(sample->getKoeff(i), features[i]);
         if (!protocol) {
             QCOMPARE(generated.rowCount(), 0);
-            QVERIFY(link.sent.isEmpty());
+            QVERIFY(link.sentCommands().isEmpty());
             return;
         }
         QTRY_COMPARE(generated.rowCount(), 1);
-        QCOMPARE(link.sent.first().source, QString("10.0.0.1"));
-        QCOMPARE(link.sent.first().destination, QString("10.0.0.2"));
+        QCOMPARE(link.sentCommands().first().source, QString("10.0.0.1"));
+        QCOMPARE(link.sentCommands().first().destination, QString("10.0.0.2"));
         QCOMPARE(id, -2);
         QCOMPARE(rules.size(), 1);
         std::unique_ptr<Rule> rule(rules.first());
-        QCOMPARE(link.sent.size(), 1);
-        QCOMPARE(link.sent.first().protocol, protocol);
-        QCOMPARE(link.sent.first().sourcePort, -1);
-        QCOMPARE(link.sent.first().destinationPort, -1);
+        QCOMPARE(link.sentCommands().size(), 1);
+        QCOMPARE(link.sentCommands().first().protocol, protocol);
+        QCOMPARE(link.sentCommands().first().sourcePort, -1);
+        QCOMPARE(link.sentCommands().first().destinationPort, -1);
     }
 
     void flowReaderSkipsLowScoresAndRespectsDisabledRuleGeneration_data() {
@@ -209,7 +209,7 @@ private slots:
         QCOMPARE(anomalies.rowCount(), 1);
         QCOMPARE(anomalies.item(0, 1)->text(), QString("55"));
         QCOMPARE(generated.rowCount(), 0);
-        QVERIFY(link.sent.isEmpty());
+        QVERIFY(link.sentCommands().isEmpty());
         const auto sample = reader.getSample(0);
         QVERIFY(sample);
         QCOMPARE(sample->getAnomaly(), 55.);
@@ -241,8 +241,8 @@ private slots:
         reader.processPending();
         QTRY_COMPARE(generated.rowCount(), 1);
         QCOMPARE(id, -3);
-        QCOMPARE(link.sent.size(), 2);
-        QCOMPARE(link.sent.last().protocol, 2u);
+        QCOMPARE(link.sentCommands().size(), 2);
+        QCOMPARE(link.sentCommands().last().protocol, 2u);
         delete rules.takeLast();
     }
 
@@ -270,7 +270,7 @@ private slots:
         link.acknowledgement = true;
         reader.processPending();
         QTRY_COMPARE(generated.rowCount(), 1);
-        QCOMPARE(link.sent.size(), 2);
+        QCOMPARE(link.sentCommands().size(), 2);
         qDeleteAll(rules);
     }
 
@@ -291,7 +291,7 @@ private slots:
         reader.processPending();
         QCOMPARE(anomalies.rowCount(), 1);
         QVERIFY(rules.isEmpty());
-        QVERIFY(link.sent.isEmpty());
+        QVERIFY(link.sentCommands().isEmpty());
     }
 
     void queuedAutomaticRuleWithNoReplyDoesNotBlockMoreAlerts() {
@@ -318,7 +318,7 @@ private slots:
         QCOMPARE(generated.rowCount(), 0);
         link.continueReply.release();
         QTRY_COMPARE(generated.rowCount(), 1);
-        QCOMPARE(link.sent.size(), 1);
+        QCOMPARE(link.sentCommands().size(), 1);
         qDeleteAll(rules);
     }
 

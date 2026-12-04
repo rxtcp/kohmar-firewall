@@ -13,8 +13,11 @@
 PstPredictor::PstPredictor() : root(nullptr) {}
 
 void PstPredictor::init(int _abSize, double _pMin, double _alpha, double _gamma,
-                        double _r, int _vmmOrder, double _retrainKoeff) {
+                        double _r, int _vmmOrder, double _retrainKoeff, unsigned firstSymbol) {
+  delete root;
+  root = nullptr;
   this->abSize = _abSize;
+  this->firstSymbol = firstSymbol;
   this->pMin = _pMin;
   this->alpha = _alpha;
   this->gamma = _gamma;
@@ -28,14 +31,14 @@ PstPredictor::~PstPredictor() { delete root; }
 void PstPredictor::learn(char *trainingSequence) {
   Samples samples;
   samples.add(trainingSequence);
-  PstBuilder builder(abSize);
+  PstBuilder builder(abSize, firstSymbol);
   auto *trained = builder.build(&samples, pMin, alpha, gamma, r, vmmOrder);
   delete root;
   root = trained;
 }
 
 void PstPredictor::learn(Samples *samples) {
-  PstBuilder builder(abSize);
+  PstBuilder builder(abSize, firstSymbol);
   auto *trained = builder.build(samples, pMin, alpha, gamma, r, vmmOrder);
   delete root;
   root = trained;
@@ -60,16 +63,14 @@ double PstPredictor::logEval(std::string_view sequence, size_t first) const {
   double evaluation = 0.;
   for (size_t position = first; position < sequence.size(); ++position) {
     const auto symbol = static_cast<unsigned char>(sequence[position]);
-    if (symbol >= abSize)
-      return MAX_VAL;
     evaluation -= std::log(nodeFor(sequence, position)->probability(symbol));
   }
-  return std::min(evaluation, MAX_VAL);
+  return evaluation;
 }
 
 double PstPredictor::predict(char symbol, std::string_view context) const {
   const auto index = static_cast<unsigned char>(symbol);
-  return root && index < abSize ? nodeFor(context, context.size())->probability(index) : 0.;
+  return root ? nodeFor(context, context.size())->probability(index) : 0.;
 }
 
 void PstPredictor::retrainForSeq(std::string_view sequence, size_t first) {
@@ -78,8 +79,8 @@ void PstPredictor::retrainForSeq(std::string_view sequence, size_t first) {
 
   std::unordered_map<PstNode *, std::vector<size_t>> observations;
   for (size_t position = first; position < sequence.size(); ++position) {
-    const auto symbol = static_cast<unsigned char>(sequence[position]);
-    if (symbol >= abSize)
+    const unsigned symbol = static_cast<unsigned char>(sequence[position]) - firstSymbol;
+    if (symbol >= unsigned(abSize))
       return;
     auto *node = nodeFor(sequence, position);
     auto counts = observations.try_emplace(node, abSize);

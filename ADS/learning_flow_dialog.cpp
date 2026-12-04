@@ -9,7 +9,7 @@
 #include "ui_learning_flow_dialog.h"
 
 LearningFlowDialog::LearningFlowDialog(QWidget *parent,
-                                       PacksReceiver *_packs_receiver)
+                                       PacksReceiver &receiver)
     : QDialog(parent), ui(new Ui::LearningFlowDialog) {
   ui->setupUi(this);
 
@@ -17,7 +17,7 @@ LearningFlowDialog::LearningFlowDialog(QWidget *parent,
   ui->pushButton_2->setEnabled(false);
   ui->pushButton_3->setEnabled(false);
 
-  packs_receiver = _packs_receiver;
+  packs_receiver = &receiver;
   isLearn = false;
 }
 
@@ -59,12 +59,21 @@ void LearningFlowDialog::on_pushButton_2_clicked() {
   QList<SampleSom *> cur_samples =
       packs_receiver->getFlowLearningSamplesFromQueue();
 
-  SampleSom *s;
-  foreach (s, cur_samples) { samples.append(s); }
+  bool skipped = packs_receiver->droppedFlowLearningSamples() != 0;
+  for (auto *sample : cur_samples) {
+    if (samples.size() < SampleSom::maximumTrainingRecords) {
+      samples.append(sample);
+    } else {
+      delete sample;
+      skipped = true;
+    }
+  }
 
   ui->pushButton->setEnabled(true);
   ui->pushButton_3->setEnabled(true);
   ui->horizontalSlider->setEnabled(true);
+  if (skipped)
+    QMessageBox::information(this, tr("Flow training"), tr("The recording reached its sample limit."));
 }
 
 void LearningFlowDialog::on_pushButton_3_clicked() {

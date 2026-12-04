@@ -33,7 +33,8 @@ public:
     void tcp(unsigned port, bool syn, bool ack, bool inbound = true, bool reset = false, bool fin = false,
              unsigned sequence = 0, const char *remote = "10.0.0.8",
              const char *local = "192.168.64.3", __u64 capturedSequence = 0,
-             unsigned acknowledgement = 0, __u64 droppedBefore = 0, unsigned localPort = 51000) {
+             unsigned acknowledgement = 0, __u64 droppedBefore = 0, unsigned localPort = 51000,
+             unsigned payloadBytes = 0) {
         struct {
             iphdr ip{};
             tcphdr tcp{};
@@ -41,7 +42,7 @@ public:
         setIp(packet.ip, IPPROTO_TCP, inbound);
         packet.ip.saddr = inet_addr(inbound ? remote : local);
         packet.ip.daddr = inet_addr(inbound ? local : remote);
-        packet.ip.tot_len = htons(sizeof(packet));
+        packet.ip.tot_len = htons(sizeof(packet) + payloadBytes);
         packet.tcp.doff = 5;
         packet.tcp.source = htons(inbound ? port : localPort);
         packet.tcp.dest = htons(inbound ? localPort : port);
@@ -51,8 +52,10 @@ public:
         packet.tcp.fin = fin;
         packet.tcp.seq = htonl(sequence);
         packet.tcp.ack_seq = htonl(acknowledgement);
-        output.processing_packet(reinterpret_cast<const char *>(&packet), sizeof(packet),
-                                 {sizeof(packet), inbound ? 1u : 2u, 0, droppedBefore}, now, capturedSequence);
+        QByteArray bytes(reinterpret_cast<const char *>(&packet), sizeof(packet));
+        bytes.append(QByteArray(payloadBytes, '\0'));
+        output.processing_packet(bytes.constData(), bytes.size(),
+                                 {unsigned(bytes.size()), inbound ? 1u : 2u, 0, droppedBefore}, now, capturedSequence);
     }
 
     void udp(const char *source = "10.0.0.8", const char *destination = "192.168.64.3",
@@ -113,7 +116,8 @@ public:
 
     void advance(std::chrono::steady_clock::duration interval) { now += interval; }
 
-    void datagram(int wireLength, const char *source = "10.0.0.8") {
+    void datagram(int wireLength, const char *source = "10.0.0.8",
+                  unsigned direction = 1, unsigned padding = 0) {
         QByteArray bytes(std::min(2000, wireLength), '\0');
         iphdr ip{};
         setIp(ip, IPPROTO_UDP, true);
@@ -122,10 +126,10 @@ public:
         udphdr udp{};
         udp.source = htons(53);
         udp.dest = htons(51000);
-        udp.len = htons(wireLength - sizeof(ip));
+        udp.len = htons(wireLength - sizeof(ip) - padding);
         std::memcpy(bytes.data(), &ip, sizeof(ip));
         std::memcpy(bytes.data() + sizeof(ip), &udp, sizeof(udp));
-        output.processing_packet(bytes.constData(), bytes.size(), {unsigned(wireLength), 1}, now);
+        output.processing_packet(bytes.constData(), bytes.size(), {unsigned(wireLength), direction}, now);
     }
 
 private:

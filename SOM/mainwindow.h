@@ -31,6 +31,7 @@ private slots:
 
 private:
     void loadToRecognizeVector();
+    std::unique_ptr<SelfOrganizedMap> createMap() const;
     //void createActions();
     //void createTrayIcon();
 
@@ -44,7 +45,9 @@ private:
     SampleSom *toRecognize = nullptr;
     int N;
     int M;
-    int dimension;
+    int dimension = 0;
+    int referenceWindow = 0;
+    SomTrainingParameters training;
 
     //QAction *minimizeAction;
     //QAction *maximizeAction;

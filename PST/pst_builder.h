@@ -12,12 +12,13 @@
 
 class PstBuilder {
 public:
-  explicit PstBuilder(int alphabetSize = 256);
+  explicit PstBuilder(int alphabetSize = 256, unsigned firstSymbol = 0);
   PstNode *build(const Samples *samples, double pMin, double alpha,
                  double probabilityFloor, double ratioThreshold, int maximumDepth) const;
 
 private:
   int alphabetSize;
+  unsigned firstSymbol;
 };
 
 #endif // PSTBUILDER_H

@@ -27,6 +27,7 @@
 #include <system_error>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <utility>
 #include <iostream>
 #include <atomic>
@@ -39,7 +40,10 @@ namespace {
 int boundPort = 0;
 bool skipConnectRetryDelay = false;
 std::string loggedMessage;
+std::string loggedIdentity;
+const char *activeLogIdentity = nullptr;
 thread_local bool refuseNextThread = false;
+QSemaphore releaseSlowLookup, slowLookupReturned;
 
 QString signalPath(const std::string &name) {
     return QString("/tmp/kohmar-signals-%1/%2").arg(geteuid()).arg(QString::fromStdString(name));
@@ -60,7 +64,11 @@ void __wrap_syslog(int, const char *format, ...) {
     std::vsnprintf(text, sizeof(text), format, arguments);
     va_end(arguments);
     loggedMessage = text;
+    loggedIdentity = activeLogIdentity ? activeLogIdentity : "";
 }
+
+void __wrap_openlog(const char *identity, int, int) { activeLogIdentity = identity; }
+void __wrap_closelog() { activeLogIdentity = nullptr; }
 
 int __wrap_bind(int fd, const sockaddr *address, socklen_t size) {
     const int result = __real_bind(fd, address, size);
@@ -84,10 +92,15 @@ hostent *__wrap_gethostbyname(const char *name) {
 }
 
 int __wrap_getaddrinfo(const char *name, const char *service, const addrinfo *hints, addrinfo **result) {
-    if (std::strcmp(name, "absent.test") == 0)
+    if (std::strcmp(name, "absent.test") == 0 || std::strcmp(name, "missing.test") == 0)
         return EAI_NONAME;
     if (std::strcmp(name, "dns-unavailable.test") == 0)
         return EAI_AGAIN;
+    if (std::strcmp(name, "slow.test") == 0) {
+        releaseSlowLookup.tryAcquire(1, 3000);
+        slowLookupReturned.release();
+        return EAI_NONAME;
+    }
     return __real_getaddrinfo(name, service, hints, result);
 }
 
@@ -103,6 +116,17 @@ class CommonTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void slowResolverReturnsATemporaryFailureWithinTheLookupDeadline() {
+        QElapsedTimer timer;
+        timer.start();
+        const auto result = AdressResolver::resolve("slow.test");
+        const auto elapsed = timer.elapsed();
+        releaseSlowLookup.release();
+        QVERIFY(slowLookupReturned.tryAcquire(1, 1000));
+        QVERIFY(!result.has_value());
+        QVERIFY2(elapsed < 2500, qPrintable(QString("DNS took %1 ms").arg(elapsed)));
+    }
+
     void initTestCase() {
         // Keep standard input available throughout the socket fixtures.
         if (fcntl(STDIN_FILENO, F_GETFD) == -1) {
@@ -266,8 +290,10 @@ private slots:
         std::memcpy(frame + ADS_FRAME_SEQUENCE_OFFSET, &publication, sizeof(publication));
         PacketRingReader reader(memory, 2);
         QVERIFY(reader.compatible());
-        QCOMPARE(reader.publishedSequence(), publication);
-        QCOMPARE(reader.producerLosses(), (1ULL << 32) + 2);
+        const auto observed = reader.publication();
+        QVERIFY(observed);
+        QCOMPARE(observed->sequence, publication);
+        QCOMPARE(observed->dropped, (1ULL << 32) + 2);
 
         std::atomic<bool> stop{false};
         QList<__u64> delivered;
@@ -314,6 +340,36 @@ private slots:
         std::memcpy(frame + ADS_FRAME_SEQUENCE_OFFSET, &emptySequence, sizeof(emptySequence));
         QCOMPARE(reader.readAvailable(stop, receive), 1ULL);
         QCOMPARE(payload, QByteArray("AB"));
+    }
+
+    void unreadablePublicationDoesNotAdvanceTheReaderOrPreventStopping() {
+        alignas(AdsRingControl) char memory[2 * ADS_FRAME_BYTES]{};
+        auto *control = reinterpret_cast<AdsRingControl *>(memory);
+        control->version = ADS_RING_VERSION;
+        control->sequence = {1, 0};
+        control->publication = 1; // A producer has started to publish this frame.
+        const NewPacketHeader header{1, 1};
+        auto *frame = memory + ADS_FRAME_BYTES;
+        std::memcpy(frame, &header, sizeof(header));
+        frame[sizeof(header)] = 'A';
+        const __u64 sequence = 1;
+        std::memcpy(frame + ADS_FRAME_SEQUENCE_OFFSET, &sequence, sizeof(sequence));
+
+        PacketRingReader reader(memory, 2);
+        std::atomic<bool> stopping{false};
+        QByteArray payload;
+        const auto receive = [&](const char *data, int size, AdsCaptureInfo, __u64) {
+            payload.append(data, size);
+        };
+        QVERIFY(!reader.publication());
+        QCOMPARE(reader.readAvailable(stopping, receive), 0ULL);
+        QVERIFY(payload.isEmpty());
+        stopping = true;
+        QCOMPARE(reader.readAvailable(stopping, receive), 0ULL);
+        control->publication = 2;
+        stopping = false;
+        QCOMPARE(reader.readAvailable(stopping, receive), 0ULL);
+        QCOMPARE(payload, QByteArray("A"));
     }
 
     void missingConfigKeepsCallerDefaults() {
@@ -539,7 +595,7 @@ private slots:
         QVERIFY(service);
         std::unique_ptr<Semaphore> lock(factory->createSemaphore());
         QVERIFY(lock);
-        lock->open("unused");
+        lock->open();
         lock->wait();
         lock->post();
         lock->close();
@@ -550,16 +606,15 @@ private slots:
         public:
             int runs = 0;
             bool stopped() const { return is_stopped; }
-        private:
-            void run() override { ++runs; }
         } thread;
+        const auto count = [&] { ++thread.runs; };
         thread.wait();
-        thread.start();
+        thread.start(count);
         thread.wait();
         QCOMPARE(thread.runs, 1);
         thread.terminate();
         QVERIFY(thread.stopped());
-        thread.start();
+        thread.start(count);
         thread.wait();
         QCOMPARE(thread.runs, 2);
         QVERIFY(!thread.stopped());
@@ -567,15 +622,10 @@ private slots:
 
     void standardAndPosixThreadsRejectAnUnjoinedSecondStart() {
         std::atomic<int> runs{0};
-        class CountingThread : public StdThread {
-        public:
-            explicit CountingThread(std::atomic<int> &counter) : runs(counter) {}
-        private:
-            void run() override { ++runs; }
-            std::atomic<int> &runs;
-        } thread(runs);
-        thread.start();
-        thread.start();
+        StdThread thread;
+        const auto count = [&] { ++runs; };
+        thread.start(count);
+        thread.start(count);
         thread.wait();
         QCOMPARE(runs.load(), 1);
         std::unique_ptr<LowLevelThread> posix(PlatformFactory::getInstance()->createLowLevelThread());
@@ -588,6 +638,24 @@ private slots:
         posix->create(entry, &runs);
         posix->join();
         QCOMPARE(runs.load(), 2);
+    }
+
+    void stdThreadOwnsItsOperationAndReportsWorkerExceptions() {
+        std::weak_ptr<int> lifetime;
+        {
+            StdThread thread;
+            QSignalSpy failures(&thread, &StdThread::workerFailed);
+            auto operation = std::make_shared<int>(17);
+            lifetime = operation;
+            thread.start([operation = std::move(operation)] {
+                if (*operation == 17)
+                    throw std::runtime_error("controlled worker failure");
+            });
+            thread.wait();
+            QTRY_COMPARE(failures.size(), 1);
+            QCOMPARE(failures.first().first().toString(), QString("controlled worker failure"));
+        }
+        QVERIFY(lifetime.expired());
     }
 
     void failedPosixThreadCreationLeavesTheWrapperReusable() {
@@ -652,6 +720,44 @@ private slots:
         QCOMPARE(completed.load(), 10);
         Task afterStop(11);
         QVERIFY(!pool.addTask(&afterStop));
+    }
+
+    void stoppingUnstartedPoolRunsPreviouslyAcceptedTasks() {
+        struct Count : Task {
+            explicit Count(int &counter) : Task(0), completed(counter) {}
+            unsigned run(int) override { ++completed; return 0; }
+            int &completed;
+        };
+        int completed = 0;
+        TaskPool pool(1);
+        QVERIFY(pool.addTask(new Count(completed)));
+        QVERIFY(pool.stopAllTasks());
+        QCOMPARE(completed, 1);
+    }
+
+    void semaphoreCanBePostedByAnotherThreadAndPreservesTokens() {
+        UnixSemaphore semaphore;
+        semaphore.wait();
+        std::thread producer([&] {
+            semaphore.post();
+            semaphore.post();
+        });
+        producer.join();
+        semaphore.wait();
+        semaphore.wait();
+    }
+
+    void namedSemaphoreHandlesShareOneCounter() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto name = "/" + QFileInfo(directory.path()).fileName().toStdString();
+        UnixSemaphore first, second;
+        first.open(name);
+        second.open(name);
+        QCOMPARE(sem_unlink(name.c_str()), 0);
+        first.wait();
+        second.post();
+        first.wait();
     }
 
     void workerCanRequestStopAndExceptionsDoNotCancelQueuedTasks() {
@@ -837,6 +943,12 @@ private slots:
                                  SocketException);
     }
 
+    void socketOptionsReportKernelErrors() {
+        UnixLowLevelSocket socket;
+        QVERIFY_EXCEPTION_THROWN(socket.setSendBufSize(4096), SocketException);
+        QVERIFY_EXCEPTION_THROWN(socket.setRcvBufSize(4096), SocketException);
+    }
+
     void senderCanSignalTwiceAndReleaseItsSockets() {
         QTemporaryDir directory;
         const auto name = QFileInfo(directory.path()).fileName().toStdString();
@@ -859,8 +971,32 @@ private slots:
         QTemporaryDir directory;
         const auto missing = QFileInfo(directory.path()).fileName().toStdString();
         SocketSignal sender(missing, Signal::ROLE_SENDER);
-        sender.signal();
+        QVERIFY_EXCEPTION_THROWN(sender.signal(), SocketException);
         QVERIFY(!QFileInfo::exists(signalPath(missing)));
+    }
+
+    void socketSignalCanRestartAfterItsPreviousWaiterExitedAbruptly() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto name = QFileInfo(directory.path()).fileName().toStdString();
+        const pid_t child = fork();
+        QVERIFY(child >= 0);
+        if (!child) {
+            try {
+                SocketSignal stale(name, Signal::ROLE_WAITER);
+                std::_Exit(0);
+            } catch (...) {
+                std::_Exit(1);
+            }
+        }
+        int status = 0;
+        QCOMPARE(waitpid(child, &status, 0), child);
+        QVERIFY(WIFEXITED(status) && !WEXITSTATUS(status));
+        QVERIFY(QFileInfo::exists(signalPath(name)));
+        SocketSignal waiter(name, Signal::ROLE_WAITER);
+        SocketSignal sender(name, Signal::ROLE_SENDER);
+        sender.signal();
+        waiter.wait();
     }
 
     void socketSignalWaiterIgnoresAConnectionWithoutASignal() {
@@ -914,6 +1050,35 @@ private slots:
         syslog.setName("kohmar-characterization");
         syslog.log("100%% complete");
         QCOMPARE(loggedMessage, std::string("100%% complete"));
+    }
+
+    void syslogUsesTheIdentityOfTheLoggerThatEmittedTheMessage() {
+        SyslogLogger first, second;
+        first.setName(std::string(90, 'a'));
+        second.setName(std::string(90, 'b'));
+        first.log("first");
+        QCOMPARE(loggedIdentity, std::string(90, 'a'));
+        QCOMPARE(loggedMessage, std::string("first"));
+        QVERIFY(activeLogIdentity == nullptr);
+        second.log("second");
+        QCOMPARE(loggedIdentity, std::string(90, 'b'));
+        QCOMPARE(loggedMessage, std::string("second"));
+        QVERIFY(activeLogIdentity == nullptr);
+    }
+
+    void rotatingAnInteriorSubtreeUpdatesAllAncestorHeights() {
+        struct Tree : ConnectionTree {
+            ConnectionTreeNode *top() const { return root; }
+        } tree;
+        for (unsigned value = 1; value <= 15; ++value)
+            tree.insertLeaf(value, 0, 0, 0);
+        auto *top = tree.top();
+        auto *parent = top->left;
+        tree.move(false, parent->left, parent);
+        QCOMPARE(top->subtreeHeight, tree.height(top));
+        QCOMPARE(top->bal, tree.height(top->left) - tree.height(top->right));
+        for (unsigned value = 1; value <= 15; ++value)
+            QVERIFY(tree.find(value, 0, 0, 0));
     }
 private:
     int input = -1;

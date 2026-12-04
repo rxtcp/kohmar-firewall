@@ -3,6 +3,7 @@
 
 #include <ios>
 #include <string>
+#include <system_error>
 
 /* class for socket exceptions with string message of diagnostics */
 
@@ -11,6 +12,8 @@ public:
   SocketException(const std::string &str)
       : std::ios_base::failure(str) { // str=user message
   }
+  SocketException(const std::string &operation, int error)
+      : std::ios_base::failure(operation, std::error_code(error, std::generic_category())) {}
 };
 
 /*

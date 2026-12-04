@@ -20,12 +20,12 @@ class AdsSettingsDialog : public QDialog {
   Q_OBJECT
 
 public:
-  explicit AdsSettingsDialog(QWidget *parent = 0,
-                             UnixSemaphore *_sem_settings_tcp = 0,
-                             int *_tcp_depth = 0, int *_tcp_limit = 0,
-                             bool *_tcp_gen_rules = 0, int *_tcp_ports = 0,
-                             int *_flow_limit = 0, bool *_flow_gen_rules = 0,
-                             int *_flow_max_packs = 0, TrainingParameters *parameters = nullptr);
+  explicit AdsSettingsDialog(QWidget *parent,
+                             UnixSemaphore *_sem_settings_tcp,
+                             int *_tcp_depth, int *_tcp_limit,
+                             bool *_tcp_gen_rules, int *_tcp_ports,
+                             int *_flow_limit, bool *_flow_gen_rules,
+                             int *_flow_max_packs, TrainingParameters *parameters = nullptr);
   ~AdsSettingsDialog();
 
 private slots:

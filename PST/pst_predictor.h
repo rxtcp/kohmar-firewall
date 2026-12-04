@@ -17,8 +17,8 @@
 
 class PstPredictor {
 protected:
-  constexpr static const double MAX_VAL = 100;
   int abSize = 256;
+  unsigned firstSymbol = 0;
   double pMin = .0001;
   double alpha = 0.;
   double gamma = .0001;
@@ -35,7 +35,7 @@ public:
   PstPredictor &operator=(const PstPredictor &) = delete;
   ~PstPredictor();
   void init(int _abSize, double _pMin, double _alpha, double _gamma, double _r,
-            int _vmmOrder, double _retrainKoeff);
+            int _vmmOrder, double _retrainKoeff, unsigned firstSymbol = 0);
   void learn(char *trainingSequence);
   void learn(Samples *smps);
   void setRetrainCoefficient(double value) { retrainKoeff = value; }

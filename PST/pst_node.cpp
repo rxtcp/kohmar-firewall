@@ -12,14 +12,13 @@ using namespace std;
 PstNode::PstNode() : PstNode(256) {}
 
 PstNode::PstNode(int alphabetSize)
-    : ABSIZE(alphabetSize), nextSymProbability(alphabetSize),
+    : nextSymProbability(alphabetSize),
       childrens(alphabetSize), isLeaf(true), absize(alphabetSize) {}
 
-PstNode::PstNode(string id, const double *probabilities, int alphabetSize)
-    : ABSIZE(alphabetSize),
-      nextSymProbability(probabilities, probabilities + alphabetSize),
+PstNode::PstNode(string id, const double *probabilities, int alphabetSize, unsigned firstSymbol)
+    : nextSymProbability(probabilities, probabilities + alphabetSize),
       childrens(alphabetSize), isLeaf(true), absize(alphabetSize),
-      idStr(std::move(id)) {}
+      firstSymbol(firstSymbol), idStr(std::move(id)) {}
 
 PstNode *PstNode::get(std::string_view str) {
   auto *node = this;
@@ -33,14 +32,15 @@ PstNode *PstNode::get(std::string_view str) {
 }
 
 PstNode *PstNode::get(char symbol) {
-  const auto index = static_cast<unsigned char>(symbol);
-  return index < absize ? childrens[index].get() : nullptr;
+  const unsigned index = static_cast<unsigned char>(symbol) - firstSymbol;
+  return index < unsigned(absize) ? childrens[index].get() : nullptr;
 }
 
 PstNode *PstNode::get(Context *context) {
   if (context->hasNext()) {
     int symbol = context->nextSymbol();
-    return (symbol >= 0 && symbol < absize && childrens[symbol]) ? childrens[symbol]->get(context) : this;
+    auto *child = symbol >= 0 && symbol <= 255 ? get(char(symbol)) : nullptr;
+    return child ? child->get(context) : this;
   } else {
     return this;
   }
@@ -49,12 +49,12 @@ PstNode *PstNode::get(Context *context) {
 const string &PstNode::getString() const { return idStr; }
 
 void PstNode::insert(char symbol, const double *probabilities) {
-  const auto index = static_cast<unsigned char>(symbol);
-  if (index >= absize)
+  const unsigned index = static_cast<unsigned char>(symbol) - firstSymbol;
+  if (index >= unsigned(absize))
     return;
 
   isLeaf = false;
-  childrens[index].reset(new PstNode(symbol + idStr, probabilities, absize));
+  childrens[index].reset(new PstNode(symbol + idStr, probabilities, absize, firstSymbol));
 }
 
 QString str2flags(string str) {
@@ -102,12 +102,12 @@ QString escapeContext(std::string_view context) {
 QString PstNode::printMe() const {
   int nextId = 0;
   QString dot = "digraph g {\n";
-  printRecursively(dot, nextId, 0, 0.);
+  printRecursively(dot, nextId, 0);
   dot += '}';
   return dot;
 }
 
-void PstNode::printRecursively(QString &dot, int &nextId, int parent, double probability) const {
+void PstNode::printRecursively(QString &dot, int &nextId, int parent) const {
   const int id = ++nextId;
   const auto name = QStringLiteral("node%1").arg(id);
   const auto label = idStr.empty() ? QStringLiteral("-") : escapeContext(idStr);
@@ -117,11 +117,15 @@ void PstNode::printRecursively(QString &dot, int &nextId, int parent, double pro
   const auto flags = tcpStates ? QStringLiteral("\\n") + str2flags(idStr) : QString();
   dot += name + "[label =\"[" + label + "]" + flags + "\"];\n";
   if (parent)
-    dot += QStringLiteral("node%1->%2 [label = \"%3\"];\n")
-        .arg(parent).arg(name).arg(probability);
+    dot += QStringLiteral("node%1->%2;\n").arg(parent).arg(name);
   for (int symbol = 0; symbol < absize; ++symbol)
     if (childrens[symbol])
-      childrens[symbol]->printRecursively(dot, nextId, id, nextSymProbability[symbol]);
+      childrens[symbol]->printRecursively(dot, nextId, id);
+}
+
+double PstNode::probability(unsigned symbol) const {
+  const unsigned index = symbol - firstSymbol;
+  return index < unsigned(absize) ? nextSymProbability[index] : 0.;
 }
 
 int PstNode::getAlphabetSize() { return absize; }

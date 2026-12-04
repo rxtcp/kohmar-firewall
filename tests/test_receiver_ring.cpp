@@ -19,7 +19,7 @@ constexpr int frameSize = 2048;
 constexpr char ringDevice[] = "/dev/ads_sniff_mmap";
 constexpr char ringFile[] = "ring.fixture";
 
-enum class Device { File, Overrun, QueuePressure, Incompatible, Missing, ReadOnly, Kernel, Idle };
+enum class Device { File, Overrun, QueuePressure, Incompatible, Missing, Recovery, ReadOnly, Kernel, Idle };
 enum class Mapping { Pending, OpenFailed, MapFailed, Ready };
 
 Device device = Device::File;
@@ -72,6 +72,13 @@ public:
 
         if (device == Device::Missing)
             return checkUnavailable(receiver, Mapping::OpenFailed);
+        if (device == Device::Recovery) {
+            if (!waitFor([&] { return !receiver.captureError().isEmpty(); }) || !writeRing())
+                return fail("the capture device must report its initial absence");
+            if (!waitFor([&] { return mapping.load() == Mapping::Ready && receiver.captureError().isEmpty(); }))
+                return fail("the receiver did not reopen the capture device when it became available");
+            return checkPackets(receiver);
+        }
         if (device == Device::ReadOnly)
             return checkUnavailable(receiver, Mapping::MapFailed);
         if (mapping.load() != Mapping::Ready)
@@ -218,8 +225,8 @@ private:
 
     static int checkPackets(PacksReceiver &receiver) {
         // The training fixture alternates '1' and '2'; gamma is 0.0001 over 256 symbols.
-        const double firstScore = -std::log(0.4873);
-        const std::array<double, 2> expected{firstScore, firstScore - std::log(0.9745)};
+        const double firstScore = -std::log(0.4969);
+        const std::array<double, 2> expected{firstScore, firstScore - std::log(0.9937)};
         const std::array<QByteArray, 2> sequences{"1", "12"};
         for (size_t i = 0; i < expected.size(); ++i) {
             AnomalyNodeTCP tcp{};
@@ -397,6 +404,8 @@ int main(int argc, char **argv) {
         device = Device::Kernel;
     else if (mode == "missing")
         device = Device::Missing;
+    else if (mode == "recovery")
+        device = Device::Recovery;
     else if (mode == "read-only")
         device = Device::ReadOnly;
     else if (mode == "stop-idle")

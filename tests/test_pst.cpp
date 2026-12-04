@@ -137,7 +137,7 @@ private slots:
         QCOMPARE(predictor.logEval(empty), 0.);
         QVERIFY(std::abs(predictor.logEval(sequence) - std::log(2.)) < 1e-12);
         char unseen[] = "3";
-        QCOMPARE(predictor.logEval(unseen), 100.);
+        QVERIFY(std::isinf(predictor.logEval(unseen)));
 
         predictor.retrainForSeq(afterOne);
         QVERIFY(std::abs(predictor.predict('1', empty) - 7. / 12.) < 1e-12);
@@ -162,6 +162,27 @@ private slots:
         QVERIFY(std::abs(total - evaluations * std::log(2.)) < 1e-10);
         QCOMPARE(treeWalks, 0);
         QCOMPARE(copiedDistributions, 0);
+    }
+
+    void longSequencesRetainTheirRelativeLogProbabilities() {
+        PstPredictor predictor;
+        predictor.init(64, .01, 0., .0001, 1.05, 0, .2);
+        char training[] = "1122";
+        predictor.learn(training);
+        const double loss = -std::log(predictor.predict('1', {}));
+        QVERIFY(std::abs(predictor.logEval(std::string(200, '1')) - 200. * loss) < 1e-9);
+        QVERIFY(predictor.logEval(std::string(201, '1')) > predictor.logEval(std::string(200, '1')));
+    }
+
+    void reinitializingTheAlphabetInvalidatesThePreviousModel() {
+        PstPredictor predictor;
+        predictor.init(64, .01, 0., .0001, 1.05, 0, .2);
+        char training[] = "12";
+        predictor.learn(training);
+        QVERIFY(predictor.predict('1', {}) > 0.);
+        predictor.init(128, .01, 0., .0001, 1.05, 0, .2);
+        QVERIFY(std::isnan(predictor.logEval("1")));
+        QCOMPARE(predictor.predict('1', {}), 0.);
     }
 
     void retrainingPreservesNormalizedProbabilities() {
@@ -340,9 +361,9 @@ private slots:
             "digraph g {\n"
             "node1[label =\"[-]\"];\n"
             "node2[label =\"[1]\\nack:0 syn:1 fin:0 psh:0 urg:0 rst:0\\n\"];\n"
-            "node1->node2 [label = \"0.5\"];\n"
+            "node1->node2;\n"
             "node3[label =\"[2]\\nack:1 syn:0 fin:0 psh:0 urg:0 rst:0\\n\"];\n"
-            "node1->node3 [label = \"0.5\"];\n"
+            "node1->node3;\n"
             "}"));
     }
 

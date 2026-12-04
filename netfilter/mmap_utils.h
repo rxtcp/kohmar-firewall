@@ -149,7 +149,11 @@ static int mmap_mmap_rx(struct file *filp, struct vm_area_struct *vma)
     return -EINVAL;
   mutex_lock(&ring->mapping_lock);
   if (!ring->mappings) {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
     vm_flags_set(vma, VM_DONTCOPY | VM_DONTDUMP | VM_DONTEXPAND);
+#else
+    vma->vm_flags |= VM_DONTCOPY | VM_DONTDUMP | VM_DONTEXPAND;
+#endif
     ret = packet_mmap(vma, ring);
     if (!ret)
       ++ring->mappings;

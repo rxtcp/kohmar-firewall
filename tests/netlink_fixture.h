@@ -8,6 +8,7 @@
 #include <QSet>
 #include <functional>
 #include <memory>
+#include <mutex>
 
 struct SentNetlinkCommand {
     int action;
@@ -36,7 +37,9 @@ public:
     NetlinkFixture &operator=(const NetlinkFixture &) = delete;
 
     NetLinkManager &manager() { return *link; }
-    QList<SentNetlinkCommand> sent;
+    QList<SentNetlinkCommand> sentCommands() const;
+    void clearSentCommands();
+    int recordSentCommand(SentNetlinkCommand command);
     QList<DynamicRuleFromKernel> dynamicRules, savedRules;
     QSet<int> ownedAutomaticRules;
     QHash<int, unsigned> packetsMatched;
@@ -55,6 +58,7 @@ public:
     int familyError = 0;
     int discoveries = 0;
     AdsFirewallState firewall{1, 1, 0, 0, 1};
+    unsigned int claimedPort = 431;
     bool invalidatePageOnce = false;
     bool invalidateEveryPage = false;
     PageFault pageFault = PageFault::None;
@@ -71,6 +75,8 @@ public:
 
 private:
     std::unique_ptr<NetLinkManager> link;
+    mutable std::mutex sentMutex;
+    QList<SentNetlinkCommand> sent;
 };
 
 #endif

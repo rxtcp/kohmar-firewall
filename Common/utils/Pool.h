@@ -33,6 +33,7 @@ public:
   bool fetchWork(Task **task);
 
 private:
+  void startWorkers(bool draining);
   const size_t capacity;
   std::mutex mutex;
   std::mutex lifecycle;

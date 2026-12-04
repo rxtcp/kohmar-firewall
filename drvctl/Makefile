@@ -4,7 +4,7 @@ CC            = gcc
 CXX           = g++
 DEFINES       = 
 CFLAGS        = -pipe -O2 -Wall -W -D_REENTRANT $(DEFINES)
-CXXFLAGS      = -pipe -O2 -Wall -W -D_REENTRANT $(DEFINES)
+CXXFLAGS      = -std=c++17 -pipe -O2 -Wall -W -D_REENTRANT $(DEFINES)
 INCPATH       = -I. -I../Common/utils -I.
 LINK          = g++
 LFLAGS        = -Wl,-O1

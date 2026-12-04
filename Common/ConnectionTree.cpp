@@ -10,6 +10,7 @@
 #include <limits>
 #include <stdexcept>
 #include <tuple>
+#include <vector>
 
 namespace {
 using Node = ConnectionTreeNode;
@@ -171,15 +172,18 @@ void ConnectionTree::print() {
 void ConnectionTree::move(bool right, ConnectionTreeNode *node, ConnectionTreeNode *parent) {
   if (!node)
     return;
-  if (!parent && root == node) {
-    root = rotate(node, right);
-  } else if (parent) {
-    if (parent->left == node)
-      parent->left = rotate(node, right);
-    else if (parent->right == node)
-      parent->right = rotate(node, right);
-    update(*parent);
+  std::vector<Node *> ancestors;
+  auto **position = &root;
+  while (*position && *position != node) {
+    auto *current = *position;
+    ancestors.push_back(current);
+    position = key(*node) < key(*current) ? &current->left : &current->right;
   }
+  if (*position != node || (ancestors.empty() ? nullptr : ancestors.back()) != parent)
+    return;
+  *position = rotate(node, right);
+  for (auto ancestor = ancestors.rbegin(); ancestor != ancestors.rend(); ++ancestor)
+    update(**ancestor);
 }
 
 int ConnectionTree::height(ConnectionTreeNode *node) {

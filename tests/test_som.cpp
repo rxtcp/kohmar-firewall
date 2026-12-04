@@ -12,6 +12,17 @@ class SomTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void preciseTrainingVectorsRetainIndependentLabels() {
+        SelfOrganizedMap map(1, 2, 1);
+        SampleSom normal(1), unusual(1);
+        normal.setKoeff(0, 1.);
+        unusual.setKoeff(0, 1.0000001);
+        unusual.setAnomaly(85.);
+        QList<SampleSom *> samples{&normal, &unusual};
+        map.learn(&samples);
+        QCOMPARE(map.score(&normal), 0.);
+        QCOMPARE(map.score(&unusual), 85.);
+    }
     void init() { std::srand(1729); }
 
     void protocolPercentageCanOutweighAModerateDifferenceInPacketLength() {
@@ -131,7 +142,7 @@ private slots:
         QTest::newRow("protocol-total") << QByteArray("8\n0 28 1 80 0 0 21 1 0\n");
         QTest::newRow("too-many-new-connections") << QByteArray("8\n#window 20\n0 28 1 0 0 21 100 1 0\n");
         QTest::newRow("packet-count-total") << QByteArray("8\n#window 20\n0 28 1 0 0 0 100 20 1\n");
-        QTest::newRow("oversized-rate") << QByteArray("9\n0 28 1 0 0 0 100 1 0 10001\n");
+        QTest::newRow("negative-rate") << QByteArray("9\n0 28 1 0 0 0 100 1 0 -1\n");
     }
 
     void invalidTrainingMetadataAndFeaturesRejectTheWholeFile() {
@@ -147,6 +158,51 @@ private slots:
         QCOMPARE(count, 0);
         QCOMPARE(window, 0);
         QVERIFY(error.contains(path));
+    }
+
+    void measuredHighPacketRatesRemainDistinctInTrainingFiles() {
+        QTemporaryDir directory;
+        const auto path = directory.filePath("flow.samples");
+        QVERIFY(writeFile(path, "9\n#window 20\n0 512 1 0 0 0 100 0 0 20000\n"
+                                "85 512 1 0 0 0 100 0 0 80000\n"));
+        QString error;
+        const auto samples = SampleSom::loadFromFile(path, &error);
+        QVERIFY(error.isEmpty());
+        QCOMPARE(samples.size(), 2);
+        QCOMPARE(samples.first()->getKoeff(8), 20000.);
+        QCOMPARE(samples.last()->getKoeff(8), 80000.);
+        qDeleteAll(samples);
+    }
+
+    void oversizedTrainingSetFailsAsAWhole() {
+        QTemporaryDir directory;
+        const auto path = directory.filePath("flow.samples");
+        QVERIFY(writeFile(path, "1\n" + QByteArray("0 1\n").repeated(SampleSom::maximumTrainingRecords + 1)));
+        QString error;
+        const auto samples = SampleSom::loadFromFile(path, &error);
+        const auto count = samples.size();
+        qDeleteAll(samples);
+        QCOMPARE(count, 0);
+        QVERIFY(error.contains("limit"));
+    }
+
+    void legacyTrainingFileCanAcquireAReferenceWindowOnAppend() {
+        QTemporaryDir directory;
+        const auto path = directory.filePath("flow.samples");
+        QVERIFY(writeFile(path, "8\n85 28 1 0 0 0 100 20 0\n"));
+        SampleSom sample(8);
+        const double values[]{40., 1., 0., 0., 0., 0., 20., 0.};
+        QVERIFY(sample.setKoeffs(values, 8));
+        QString error;
+        QVERIFY(SampleSom::save(path, {&sample}, 20, true, false, error));
+        int window = 0;
+        const auto loaded = SampleSom::loadFromFile(path, &error, &window);
+        QCOMPARE(window, 20);
+        QCOMPARE(loaded.size(), 2);
+        QCOMPARE(loaded.first()->getAnomaly(), 85.);
+        QCOMPARE(loaded.first()->getKoeff(6), 20.);
+        QCOMPARE(loaded.last()->getKoeff(0), 40.);
+        qDeleteAll(loaded);
     }
 
     void rejectedTrainingSavesLeaveThePreviousFileReadable() {
@@ -290,7 +346,7 @@ private slots:
         QList<SampleSom *> samples{&sample};
         map.learn(&samples);
         // The last neuron is inside the radius only during the first pass.
-        const double expected = 2. * (1. - .5 * std::exp(-4. / 100.));
+        const double expected = 2. * (1. - .5 * std::exp(-9. / 100.));
         QVERIFY(std::abs(map.getNeuron(0, 3)->getKoeff(0) - expected) < 1e-12);
     }
 
@@ -325,8 +381,8 @@ private slots:
         QCOMPARE(other->getAnomaly(), 0.);
     }
 
-    void neighbouringNeuronUsesGaussianWeight() {
-        SelfOrganizedMap map(1, 2, 1, 1, 1., 2., .5);
+    void gaussianWeightDependsOnGridDistanceAndNotOnFeatureDistance() {
+        SelfOrganizedMap map(1, 3, 1, 1, 2., 2., .5);
         SampleSom sample(1);
         sample.setKoeff(0, 0.);
         sample.setAnomaly(40.);
@@ -334,10 +390,32 @@ private slots:
         map.getNeuron(0, 0)->setKoeff(0, 0.);
         auto *other = map.getNeuron(0, 1);
         other->setKoeff(0, 2.);
+        auto *farther = map.getNeuron(0, 2);
+        farther->setKoeff(0, 2.);
         map.learn(&samples);
-        // An absolute tolerance of 1e-12 allows for libm rounding of exp(-1).
-        QVERIFY(std::abs(other->getKoeff(0) - (2. - std::exp(-1.))) < 1e-12);
-        QVERIFY(std::abs(other->getAnomaly() - 20. * std::exp(-1.)) < 1e-12);
+        // An absolute tolerance of 1e-12 allows for libm rounding.
+        QVERIFY(std::abs(other->getKoeff(0) - (2. - std::exp(-.25))) < 1e-12);
+        QVERIFY(std::abs(other->getAnomaly() - 20. * std::exp(-.25)) < 1e-12);
+        QVERIFY(std::abs(farther->getKoeff(0) - (2. - std::exp(-1.))) < 1e-12);
+    }
+
+    void permutingTrainingRowsKeepsTheHeldOutPrediction() {
+        SelfOrganizedMap first(2, 3, 1, 5), second(2, 3, 1, 5);
+        SampleSom normal(1), anomalous(1), other(1), heldOut(1);
+        normal.setKoeff(0, .1);
+        anomalous.setKoeff(0, .8);
+        anomalous.setAnomaly(100.);
+        other.setKoeff(0, .9);
+        other.setAnomaly(60.);
+        heldOut.setKoeff(0, .63);
+        QList<SampleSom *> ordered{&normal, &anomalous, &other};
+        QList<SampleSom *> reversed{&other, &anomalous, &normal};
+        first.learn(&ordered);
+        second.learn(&reversed);
+        int firstWinner = -1, secondWinner = -1;
+        const auto score = first.score(&heldOut, &firstWinner);
+        QCOMPARE(second.score(&heldOut, &secondWinner), score);
+        QCOMPARE(firstWinner, secondWinner);
     }
 };
 

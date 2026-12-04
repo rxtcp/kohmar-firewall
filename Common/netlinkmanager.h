@@ -35,6 +35,8 @@ public:
 
 private:
   int socketFd = -1;
+  int kernelError = 0;
+  __u32 localPort = 0;
   unsigned int sequence = 0;
   __u16 familyId = 0;
   std::mutex exchangeMutex;
@@ -42,6 +44,7 @@ private:
   bool getRules(int action, QList<Rule *> *rules);
   bool readRules(int action, QList<AdsListedRule> &rules);
   bool readFirewallState(AdsFirewallState &state);
+  bool openSocket();
   bool findFamily();
   bool sendAttribute(__u16 family, __u8 command, __u8 version, __u16 attribute,
                      const void *payload, size_t size, const QByteArray *rules = nullptr);

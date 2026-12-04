@@ -5,12 +5,17 @@
  */
 
 #include "../Common/utils/ConfigReader.h"
+#include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
 #include <fstream>
 #include <iostream>
+#include <net/if.h>
 #include <spawn.h>
+#include <string_view>
+#include <sys/file.h>
 #include <sstream>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -22,11 +27,31 @@
 #define ADS_PROC_DEVICES_PATH "/proc/devices"
 #endif
 
+#ifndef ADS_DRVCTL_LOCK_PATH
+#define ADS_DRVCTL_LOCK_PATH "/run/kohmar-firewall.lock"
+#endif
+
 extern char **environ;
 
 namespace {
 const char setupDevice[] = "/dev/ads_drv_setup";
 const char captureDevice[] = "/dev/ads_sniff_mmap";
+
+class ControllerLock {
+public:
+  ControllerLock() : fd(open(ADS_DRVCTL_LOCK_PATH, O_CREAT | O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600)) {}
+  ~ControllerLock() { if (fd >= 0) close(fd); }
+  ControllerLock(const ControllerLock &) = delete;
+  ControllerLock &operator=(const ControllerLock &) = delete;
+  bool acquire() const {
+    struct stat entry{};
+    return fd >= 0 && fstat(fd, &entry) == 0 && S_ISREG(entry.st_mode) &&
+           entry.st_uid == geteuid() && flock(fd, LOCK_EX | LOCK_NB) == 0;
+  }
+
+private:
+  int fd;
+};
 
 bool runTool(const char *tool, const std::vector<std::string> &arguments) {
   std::vector<char *> args{const_cast<char *>(tool)};
@@ -47,11 +72,9 @@ bool runTool(const char *tool, const std::vector<std::string> &arguments) {
   return result == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
-bool createDevice(const char *path, int majorNumber, std::vector<const char *> &created) {
+bool createDevice(const char *path, int majorNumber, std::vector<const char *> &configured) {
   const auto device = makedev(majorNumber, 0);
-  if (mknod(path, S_IFCHR | 0600, device) == 0) {
-    created.push_back(path);
-  } else {
+  if (mknod(path, S_IFCHR | 0600, device) < 0) {
     struct stat existing{};
     if (errno != EEXIST || lstat(path, &existing) < 0 ||
         !S_ISCHR(existing.st_mode) || existing.st_rdev != device) {
@@ -59,6 +82,7 @@ bool createDevice(const char *path, int majorNumber, std::vector<const char *> &
       return false;
     }
   }
+  configured.push_back(path);
   if (chmod(path, 0600) == 0) return true;
   perror(path);
   return false;
@@ -106,6 +130,15 @@ bool loadSettings(ModuleSettings &settings) {
 
   std::map<std::string, std::string> properties;
   config.getAllGlobalProperties(properties);
+  constexpr std::array<std::string_view, 12> keys{"path_to_ads_drv", "target", "targert", "priority",
+      "iface", "policy_loader", "policy_database", "sniffer_memory_map_size", "min_packet_size", "sniffer",
+      "drop_packets", "logging"};
+  for (const auto &[key, value] : properties) {
+    if (std::find(keys.begin(), keys.end(), key) == keys.end()) {
+      std::cerr << "Invalid configuration in module.conf: unknown key " << key << '\n';
+      return false;
+    }
+  }
   const auto number = [&](const char *name, int fallback) {
     return properties.count(name) ? config.getGlobalProperty(name, -1) : fallback;
   };
@@ -121,10 +154,20 @@ bool loadSettings(ModuleSettings &settings) {
               config.getGlobalProperty("policy_database", ""),
               number("sniffer_memory_map_size", 41943040),
               number("min_packet_size", 0), capture == "on", drop == "on", logging == "on"};
+  constexpr std::array<std::string_view, 6> targets{"local_both", "pre_routing", "local_in", "forward",
+                                                    "local_out", "post_routing"};
+  constexpr std::array<std::string_view, 13> priorities{"first", "conntrack_defrag", "raw", "selinux_first",
+      "conntrack", "mangle", "nat_dst", "filter", "security", "nat_src", "selinux_last", "conntrack_confirm", "last"};
   if (!isBoolean(capture) || !isBoolean(drop) || !isBoolean(logging) ||
-      settings.ringSize <= 0 || settings.minimumSize < 0 ||
+      settings.ringSize < 4096 || settings.ringSize > 64 * 1024 * 1024 || settings.minimumSize < 0 ||
+      std::find(targets.begin(), targets.end(), settings.target) == targets.end() ||
+      std::find(priorities.begin(), priorities.end(), settings.priority) == priorities.end() ||
       settings.directory.empty() || settings.interfaceName.empty()) {
     std::cerr << "Invalid configuration in module.conf\n";
+    return false;
+  }
+  if (settings.drop && (settings.policyDatabase.empty() || settings.policyLoader.empty())) {
+    std::cerr << "Filtering requires policy_database and a policy_loader in module.conf\n";
     return false;
   }
   return true;
@@ -168,23 +211,21 @@ bool configure(const ModuleSettings &settings, std::vector<const char *> &create
               << (written < 0 ? std::strerror(errno) : "short write") << '\n';
     return false;
   };
-  bool ok = true;
-  if (settings.capture || settings.drop) {
+  bool ok = send(settings.logging ? "logging" : "nologging");
+  if (ok && (settings.capture || settings.drop)) {
     ok = send("pr " + settings.priority) &&
-         send("tt " + settings.target) && send("if " + settings.interfaceName) &&
-         send(settings.drop ? "drop_packets" : "pass_packets");
+         send("tt " + settings.target) && send("if " + settings.interfaceName);
     if (ok && settings.capture) {
       ok = send("bf " + std::to_string(settings.ringSize)) &&
            send("ms " + std::to_string(settings.minimumSize));
     }
     if (ok && settings.drop) {
-      std::vector<std::string> args{"--load-policy"};
-      if (!settings.policyDatabase.empty())
-        args.push_back(settings.policyDatabase);
-      ok = runTool(settings.policyLoader.c_str(), args);
+      ok = runTool(settings.policyLoader.c_str(), {"--load-policy", settings.policyDatabase});
       if (!ok)
         std::cerr << "Could not load the saved firewall policy.\n";
     }
+    if (ok)
+      ok = send(settings.drop ? "drop_packets" : "pass_packets");
     if (ok)
       ok = send(settings.capture ? "sniffer" : "filter");
     if (ok && settings.capture) {
@@ -194,8 +235,6 @@ bool configure(const ModuleSettings &settings, std::vector<const char *> &create
       ok = majorNumber > 0 && createDevice(captureDevice, majorNumber, created);
     }
   }
-  if (ok)
-    ok = send(settings.logging ? "logging" : "nologging");
   if (close(fd) < 0) {
     perror(setupDevice);
     return false;
@@ -203,10 +242,7 @@ bool configure(const ModuleSettings &settings, std::vector<const char *> &create
   return ok;
 }
 
-bool start() {
-  ModuleSettings settings{};
-  if (!loadSettings(settings))
-    return false;
+bool start(const ModuleSettings &settings) {
   if (!runTool("modprobe", {"nf_defrag_ipv4"})) {
     std::cerr << "Unable to load IPv4 defragmentation support.\n";
     return false;
@@ -241,12 +277,38 @@ bool stop() {
 }
 
 int main(int argc, char **argv) {
-  if (argc == 2) {
-    const std::string action(argv[1]);
-    if (action == "start") return start() ? 0 : 1;
-    if (action == "stop") return stop() ? 0 : 1;
-    if (action == "restart") return stop() && start() ? 0 : 1;
+  const std::string_view action = argc == 2 ? argv[1] : "";
+  if (action != "start" && action != "stop" && action != "restart") {
+    std::cout << "ads .ko configurator. Usage ads_drvctl start|stop|restart\n";
+    return 2;
   }
-  std::cout << "ads .ko configurator. Usage ads_drvctl start|stop|restart\n";
-  return 2;
+  const ControllerLock lock;
+  if (!lock.acquire()) {
+    std::cerr << "Another module operation is in progress or the controller lock is unavailable\n";
+    return 1;
+  }
+  if (action == "stop")
+    return stop() ? 0 : 1;
+
+  ModuleSettings settings{};
+  if (!loadSettings(settings))
+    return 1;
+  if (action == "restart") {
+    const auto module = settings.directory + "/ads_netfilter.ko";
+    if (access(module.c_str(), R_OK) < 0) {
+      perror(module.c_str());
+      return 1;
+    }
+    if ((settings.capture || settings.drop) && !if_nametoindex(settings.interfaceName.c_str())) {
+      perror(settings.interfaceName.c_str());
+      return 1;
+    }
+    if (settings.drop && !runTool(settings.policyLoader.c_str(), {"--check-policy", settings.policyDatabase})) {
+      std::cerr << "Could not validate the saved firewall policy before restart\n";
+      return 1;
+    }
+    if (!stop())
+      return 1;
+  }
+  return start(settings) ? 0 : 1;
 }

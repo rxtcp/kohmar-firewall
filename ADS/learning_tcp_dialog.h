@@ -21,8 +21,7 @@ class LearningTcpDialog : public QDialog {
   Q_OBJECT
 
 public:
-  explicit LearningTcpDialog(QWidget *parent = 0,
-                             PacksReceiver *_packs_receiver = 0);
+  explicit LearningTcpDialog(QWidget *parent, PacksReceiver &receiver);
   ~LearningTcpDialog();
 
   void reject() override;

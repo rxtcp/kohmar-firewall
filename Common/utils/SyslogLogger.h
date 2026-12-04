@@ -9,8 +9,8 @@
 class SyslogLogger : public Logger {
 public:
   SyslogLogger();
-  void log(std::string logMessage);
-  void setName(std::string name);
+  void log(std::string logMessage) override;
+  void setName(std::string name) override;
   virtual ~SyslogLogger();
 };
 

@@ -2,6 +2,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import shutil
 
 
 def check_som_package(qmake, make, compiler):
@@ -16,6 +17,40 @@ def check_som_package(qmake, make, compiler):
         assert (build / "SOM").is_file()
         for name in ("flow.samples", "toRecognize.dat"):
             assert (build / name).read_bytes() == (source / name).read_bytes(), name
+
+
+def check_ads_package(qmake, make, compiler):
+    source = pathlib.Path(__file__).resolve().parents[1] / "ADS"
+    with tempfile.TemporaryDirectory(prefix="ads-qmake-") as directory:
+        build = pathlib.Path(directory)
+        subprocess.run([make, "-C", source, f"QMAKE={qmake}", f"BUILD_DIR={build}",
+                        f"QMAKE_ARGS=QMAKE_CXX={compiler} QMAKE_LINK={compiler}", "-j2"],
+                       check=True)
+        assert (build / "ADS").is_file()
+        for name in ("ads.settings", "flow.samples", "ssh.samples"):
+            assert (build / "ads-data" / name).read_bytes() == (source / name).read_bytes(), name
+
+
+def check_cleanup_scope():
+    source = pathlib.Path(__file__).resolve().parents[1]
+    with tempfile.TemporaryDirectory(prefix="kohmar-clean-") as directory:
+        scratch = pathlib.Path(directory)
+        for component, artifact in (("ADS", "ADS"), ("SOM", "SOM"), ("drvctl", "ads_drvctl"),
+                                    ("netfilter", "ads_netfilter.ko")):
+            build = scratch / component
+            build.mkdir()
+            script = build / "CLEAN.sh"
+            shutil.copyfile(source / component / script.name, script)
+            (build / artifact).touch()
+            (build / "object.o").touch()
+            (scratch / "object.o").touch()
+            (build / "keep.o").mkdir()
+            (build / "keep.o" / "keep.txt").touch()
+            subprocess.run(["sh", script], cwd=scratch, check=True)
+            assert not (build / artifact).exists()
+            assert not (build / "object.o").exists()
+            assert (scratch / "object.o").is_file()
+            assert (build / "keep.o" / "keep.txt").is_file()
 
 
 def check_coverage_manifests(directory, current, *configurations):
@@ -35,5 +70,6 @@ def check_coverage_manifests(directory, current, *configurations):
 
 
 if __name__ == "__main__":
-    operations = {"som": check_som_package, "coverage": check_coverage_manifests}
+    operations = {"som": check_som_package, "ads": check_ads_package, "clean": check_cleanup_scope,
+                  "coverage": check_coverage_manifests}
     operations[sys.argv[1]](*sys.argv[2:])

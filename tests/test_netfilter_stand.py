@@ -71,6 +71,36 @@ class NetfilterStandTest(unittest.TestCase):
         for path in (SETUP_DEVICE, RING_DEVICE):
             self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
 
+    def test_capture_can_enable_filtering_only_after_a_policy_is_installed(self):
+        with self.configure_module(drop_packets="off") as (controller, work):
+            subprocess.run([controller, "start"], cwd=work, check=True)
+            with self.policy_client() as link, open(SETUP_DEVICE, "wb", buffering=0) as setup:
+                with self.assertRaises(OSError) as failure:
+                    setup.write(b"drop_packets\n")
+                self.assertEqual(failure.exception.errno, errno.ENODATA)
+                self.assertEqual(struct.unpack("=IIIII", self.request(link, GET_FIREWALL_STATE))[:3],
+                                 (0, 1, 0))
+                self.assertEqual(self.replace_policy(link, []), b"\x01")
+                setup.write(b"drop_packets\n")
+                self.assertEqual(struct.unpack("=IIIII", self.request(link, GET_FIREWALL_STATE))[:3],
+                                 (1, 1, 1))
+
+    def test_removed_interface_is_reported_as_inactive(self):
+        interface = "adscheck0"
+        command = subprocess.run(["ip", "link", "add", interface, "type", "dummy"], capture_output=True)
+        if command.returncode:
+            self.skipTest("the test VM does not provide dummy interfaces")
+        try:
+            with self.configure_module(iface=interface) as (controller, work):
+                subprocess.run([controller, "start"], cwd=work, check=True)
+                with self.policy_client() as link:
+                    self.assertEqual(struct.unpack("=IIIII", self.request(link, GET_FIREWALL_STATE))[-1], 1)
+                    subprocess.run(["ip", "link", "delete", interface], check=True)
+                    self.assertEqual(struct.unpack("=IIIII", self.request(link, GET_FIREWALL_STATE))[-1], 0)
+        finally:
+            if pathlib.Path("/sys/class/net", interface).exists():
+                subprocess.run(["ip", "link", "delete", interface], check=True)
+
     def test_driver_reports_geometry_and_rejects_a_second_reader_or_mapping(self):
         device = os.open(RING_DEVICE, os.O_RDWR | os.O_CLOEXEC)
         try:
@@ -82,6 +112,10 @@ class NetfilterStandTest(unittest.TestCase):
                 with self.assertRaises(OSError) as error:
                     mmap.mmap(device, size, access=mmap.ACCESS_WRITE).close()
                 self.assertEqual(error.exception.errno, errno.EBUSY)
+                sections = pathlib.Path("/proc/self/smaps").read_text().split("VmFlags:")
+                mapping = next(i for i, section in enumerate(sections) if RING_DEVICE in section)
+                vm_flags = sections[mapping + 1].splitlines()[0].split()
+                self.assertTrue({"dc", "dd", "de"} <= set(vm_flags))
                 with self.assertRaises(OSError) as error:
                     os.close(os.open(RING_DEVICE, os.O_RDWR))
                 self.assertEqual(error.exception.errno, errno.EBUSY)
@@ -151,6 +185,34 @@ class NetfilterStandTest(unittest.TestCase):
                 wire, direction = struct.unpack_from("=II", ring, offset + FRAME_SIZE - CAPTURE_INFO_SIZE)
                 self.assertEqual((wire, direction), (256 + 28, 2))
                 self.assertIn(ring[offset + 8 + 28:offset + 8 + wire], segments)
+
+    def test_filter_and_capture_counters_use_the_same_units_for_segmented_udp(self):
+        stats = pathlib.Path("/proc/ads_drv")
+
+        def counts():
+            return tuple(int(line.split()[-2]) for line in stats.read_text().splitlines()[:2])
+
+        with (self.policy_client() as link, open(SETUP_DEVICE, "wb", buffering=0) as setup,
+              socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender,
+              socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver):
+            receiver.bind(("127.0.0.1", 0))
+            receiver.settimeout(.2)
+            self.enable_filtering(setup)
+            deny = (-25, 2, 0, 0, -1, receiver.getsockname()[1], 2, 0)
+            try:
+                self.assertEqual(self.request(link, ADD_RULE, deny, ANY_SOURCE | ANY_DESTINATION), b"\x01")
+                captured, dropped = counts()
+                try:
+                    sender.sendmsg([b"." * 768], [(socket.IPPROTO_UDP, 103, struct.pack("=H", 256))],
+                                   0, receiver.getsockname())
+                except PermissionError:
+                    pass
+                with self.assertRaises(socket.timeout):
+                    receiver.recv(512)
+                self.assertEqual(counts(), (captured + 3, dropped + 3))
+                self.assertEqual(self.list_rules(link, GET_DYNAMIC_RULES, counters=True)[0][-1], 3)
+            finally:
+                setup.write(b"pass_packets\n")
 
     def test_capture_open_requires_network_admin_capability(self):
         # Drop just CAP_NET_ADMIN in a child that retains the owner's file permissions.
@@ -365,6 +427,42 @@ class NetfilterStandTest(unittest.TestCase):
             self.assertEqual(self.list_rules(competing, GET_SAVED_RULES), [saved])
             self.assertEqual(self.replace_policy(competing, []), b"\x01")
 
+    def test_unchanged_rule_counters_survive_snapshot_replacement(self):
+        with (self.policy_client() as link, open(SETUP_DEVICE, "wb", buffering=0) as setup,
+              socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender,
+              socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver):
+            receiver.bind(("127.0.0.1", 0))
+            receiver.settimeout(1)
+            first = (103, 2, 0, -1, 0, receiver.getsockname()[1], 2, 1, ANY_SOURCE | ANY_DESTINATION)
+            second = (104,) + first[1:5] + (first[5] ^ 1,) + first[6:]
+            self.assertEqual(self.replace_policy(link, [first]), b"\x01")
+            setup.write(b"drop_packets\n")
+            try:
+                sender.sendto(b"one ordinary UDP packet", receiver.getsockname())
+                self.assertEqual(receiver.recv(128), b"one ordinary UDP packet")
+                self.assertEqual(self.list_rules(link, GET_SAVED_RULES, counters=True), [first + (1,)])
+                self.assertEqual(self.replace_policy(link, [first, second]), b"\x01")
+                self.assertEqual(self.list_rules(link, GET_SAVED_RULES, counters=True),
+                                 [first + (1,), second + (0,)])
+                self.assertEqual(self.replace_policy(link, [first[:7] + (0, first[8]), second]), b"\x01")
+                self.assertEqual([row[-1] for row in self.list_rules(link, GET_SAVED_RULES, counters=True)], [0, 0])
+            finally:
+                setup.write(b"pass_packets\n")
+                self.assertEqual(self.replace_policy(link, []), b"\x01")
+
+    def test_legacy_addition_preserves_the_installed_snapshot_order(self):
+        first = (103, 1, 0, -1, 0, 40001, 2, 1, ANY_SOURCE | ANY_DESTINATION)
+        second = (102, 1, 0, -1, 0, 40002, 2, 0, ANY_SOURCE | ANY_DESTINATION)
+        with self.policy_client() as loader:
+            self.assertEqual(self.replace_policy(loader, [first, second]), b"\x01")
+        with self.policy_client() as link:
+            added = (101, 1, 0, 0, -1, 40001, 2, 0)
+            try:
+                self.assertEqual(self.request(link, ADD_RULE, added, ANY_SOURCE | ANY_DESTINATION), b"\x01")
+                self.assertEqual([row[0] for row in self.list_rules(link, GET_SAVED_RULES)], [103, 102, 101])
+            finally:
+                self.assertEqual(self.replace_policy(link, []), b"\x01")
+
     def test_rejected_policy_replacement_preserves_every_previous_rule(self):
         first = (103, 1, 0, -1, 0, 40001, 2, 1, ANY_SOURCE | ANY_DESTINATION)
         second = (104, 1, 0, -1, 0, 40002, 2, 0, ANY_SOURCE | ANY_DESTINATION)
@@ -493,7 +591,7 @@ class NetfilterStandTest(unittest.TestCase):
                 self.assertEqual(self.replace_policy(loader, []), b"\x01")
         setup.write(b"drop_packets\n")
 
-    def list_rules(self, link, action):
+    def list_rules(self, link, action, counters=False):
         generation = 0
         offset = 0
         rows = []
@@ -503,7 +601,8 @@ class NetfilterStandTest(unittest.TestCase):
             self.assertTrue(current and (not offset or generation == current))
             self.assertLessEqual(count, RULE_PAGE_SIZE)
             self.assertEqual(len(page), 12 + count * LISTED_RULE.size)
-            rows.extend(row[:9] for row in LISTED_RULE.iter_unpack(page[12:]))
+            for row in LISTED_RULE.iter_unpack(page[12:]):
+                rows.append(row[:9] + (row[9] | row[10] << 32,) if counters else row[:9])
             if not following:
                 return rows
             self.assertEqual(following, offset + count)
@@ -770,7 +869,9 @@ class NetfilterStandTest(unittest.TestCase):
             command = b"ms 120\n"
             self.assertEqual(setup.write(command), len(command))
             try:
+                dropped_before, = struct.unpack_from("=Q", ring, 16)
                 self.deliver_udp(small)
+                self.assertEqual(struct.unpack_from("=Q", ring, 16), (dropped_before + 1,))
                 self.assertFalse(self.contains_packet(ring, small))
                 self.deliver_udp(large)
                 self.assertTrue(self.contains_packet(ring, large))

@@ -18,9 +18,12 @@
 
 #include "Logger.h"
 #include <algorithm>
+#include <chrono>
 #include <ctime>
 #include <cstring>
 #include <fcntl.h>
+#include <memory>
+#include <poll.h>
 
 namespace {
 sockaddr_un unixAddress(const std::string &path) {
@@ -30,6 +33,40 @@ sockaddr_un unixAddress(const std::string &path) {
   address.sun_family = AF_UNIX;
   std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
   return address;
+}
+
+using Clock = std::chrono::steady_clock;
+
+int connectWithin(int fd, const sockaddr *address, socklen_t size, Clock::time_point deadline) {
+  const int flags = fcntl(fd, F_GETFL);
+  if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)
+    throw SocketException("set nonblocking connect", errno);
+
+  int error = ::connect(fd, address, size) < 0 ? errno : 0;
+  if (error == EINPROGRESS || error == EINTR || error == EALREADY) {
+    pollfd pending{fd, POLLOUT, 0};
+    for (;;) {
+      const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
+      if (remaining <= 0) {
+        error = ETIMEDOUT;
+        break;
+      }
+      const int ready = poll(&pending, 1, static_cast<int>(remaining));
+      if (ready < 0 && errno == EINTR)
+        continue;
+      if (ready != 1) {
+        error = ready < 0 ? errno : ETIMEDOUT;
+        break;
+      }
+      socklen_t length = sizeof(error);
+      if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) < 0)
+        error = errno;
+      break;
+    }
+  }
+  if (fcntl(fd, F_SETFL, flags) < 0)
+    throw SocketException("restore socket flags", errno);
+  return error;
 }
 }
 
@@ -49,12 +86,12 @@ void UnixLowLevelSocket::setReceiveTimeout(int milliseconds) {
 }
 
 void UnixLowLevelSocket::setSendBufSize(int buf) {
-  int sndsize = buf;
-  setsockopt(sd, SOL_SOCKET, SO_SNDBUF, (char *)&sndsize, (int)sizeof(sndsize));
+  if (setsockopt(sd, SOL_SOCKET, SO_SNDBUF, &buf, sizeof(buf)) < 0)
+    throw SocketException("setsockopt SO_SNDBUF", errno);
 }
 void UnixLowLevelSocket::setRcvBufSize(int buf) {
-  int sndsize = buf;
-  setsockopt(sd, SOL_SOCKET, SO_RCVBUF, (char *)&sndsize, (int)sizeof(sndsize));
+  if (setsockopt(sd, SOL_SOCKET, SO_RCVBUF, &buf, sizeof(buf)) < 0)
+    throw SocketException("setsockopt SO_RCVBUF", errno);
 }
 
 /* send the data by socket */
@@ -89,7 +126,8 @@ void UnixLowLevelSocket::bindAndListen(std::string address, int port,
   // if reuse is set
   if (reuse) {
     const int on = 1;
-    setsockopt(sd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    if (setsockopt(sd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) < 0)
+      throw SocketException("setsockopt SO_REUSEADDR", errno);
   }
   // create unix domain socket or tcp socket
   switch (protocol) {
@@ -148,64 +186,53 @@ UnixLowLevelSocket *UnixLowLevelSocket::accept() {
   return new UnixLowLevelSocket(descriptor, text);
 }
 
-/*
- * connect to scoket
- */
 void UnixLowLevelSocket::connect(std::string address, int port, int protocol) {
-  int tries = 10;
-  in_addr *inaddr = NULL;
-  hostent *host = NULL;
+  const int on = 1;
+  if (reuse && setsockopt(sd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) < 0)
+    throw SocketException("setsockopt SO_REUSEADDR", errno);
 
-  // if reuse
-  if (reuse) {
-    const int on = 1;
-    setsockopt(sd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
-  }
-
-  // connect to unix or inet socket
-  switch (protocol) {
-  case LowLevelSocket::AF_INET_: {
-    host = gethostbyname(address.c_str());
-    if (host == NULL)
-      throw SocketException("gethostbyname");
-    inaddr = (in_addr *)host->h_addr;
-    struct sockaddr_in addr{};
-    addr.sin_addr = *inaddr;
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    // try for tries
-    for (int i = 0; i < tries; i++) {
-      if (::connect(sd, (struct sockaddr *)((&addr)), sizeof(addr)) >= 0) {
-        char text[INET_ADDRSTRLEN]{};
-        if (inet_ntop(AF_INET, &addr.sin_addr, text, sizeof(text)))
-          this->addr = text;
-        break;
-      }
-      sleep(1);
-      if (i == tries - 1)
-        throw SocketException("connect");
-    }
-    break;
-  }
-  case LowLevelSocket::AF_UNIX_: {
-    auto addr = unixAddress(address);
+  if (protocol == AF_UNIX_) {
+    const auto endpoint = unixAddress(address);
     const auto length = offsetof(sockaddr_un, sun_path) + address.size() + 1;
-    for (int i = 0; i < tries; i++) {
-      if (::connect(sd, reinterpret_cast<sockaddr *>(&addr), length) >= 0)
-        break;
-      usleep(10);
-      if (i == tries - 1)
-        throw SocketException("connect");
-    }
-
-    this->addr = address.c_str(); //
-
-  } break;
-
-  //....
-  default:
-    throw SocketException("bad_socket_protocol");
+    const auto error = connectWithin(sd, reinterpret_cast<const sockaddr *>(&endpoint), length,
+                                     Clock::now() + std::chrono::seconds(2));
+    if (error)
+      throw SocketException("connect " + address, error);
+    addr = std::move(address);
+    return;
   }
+  if (protocol != AF_INET_ || port < 0 || port > 65535)
+    throw SocketException("invalid socket protocol or port");
+
+  addrinfo hints{};
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_STREAM;
+  addrinfo *resolved = nullptr;
+  const auto service = std::to_string(port);
+  const auto lookup = getaddrinfo(address.c_str(), service.c_str(), &hints, &resolved);
+  if (lookup)
+    throw SocketException("resolve " + address + ": " + gai_strerror(lookup));
+  std::unique_ptr<addrinfo, decltype(&freeaddrinfo)> endpoints(resolved, freeaddrinfo);
+  const auto deadline = Clock::now() + std::chrono::seconds(2);
+  int error = EHOSTUNREACH;
+  for (auto *endpoint = endpoints.get(); endpoint && Clock::now() < deadline; endpoint = endpoint->ai_next) {
+    if (endpoint->ai_family != AF_INET || endpoint->ai_addrlen < sizeof(sockaddr_in))
+      continue;
+    error = connectWithin(sd, endpoint->ai_addr, endpoint->ai_addrlen, deadline);
+    if (!error) {
+      char text[INET_ADDRSTRLEN]{};
+      const auto *ipv4 = reinterpret_cast<const sockaddr_in *>(endpoint->ai_addr);
+      if (inet_ntop(AF_INET, &ipv4->sin_addr, text, sizeof(text)))
+        addr = text;
+      return;
+    }
+    if (endpoint->ai_next) {
+      const sockaddr disconnected{AF_UNSPEC, {}};
+      if (::connect(sd, &disconnected, sizeof(disconnected)) < 0)
+        break;
+    }
+  }
+  throw SocketException("connect " + address, error);
 }
 
 /*
@@ -247,7 +274,8 @@ void UnixLowLevelSocket::bindAndListen(int address, int port, int protocol,
   // reuse
   if (reuse) {
     const int on = 1;
-    setsockopt(sd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    if (setsockopt(sd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) < 0)
+      throw SocketException("setsockopt SO_REUSEADDR", errno);
   }
 
   switch (protocol) {
@@ -322,7 +350,11 @@ void UnixLowLevelSocket::initialize(int domain, int type, int protocol) {
     throw SocketException("socket");
 
   const int on = 1;
-  setsockopt(sd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+  if (setsockopt(sd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) < 0) {
+    const auto error = errno;
+    close();
+    throw SocketException("setsockopt SO_REUSEADDR", error);
+  }
 }
 /*
  * close socket

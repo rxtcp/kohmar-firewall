@@ -40,7 +40,6 @@ MainWindow::MainWindow(QWidget *parent)
     ui->table->setColumnWidth(i, 30);
   }
   QString error;
-  int referenceWindow = 0;
   list = SampleSom::loadFromFile(dataFile("flow.samples"), &error, &referenceWindow);
   if (list.isEmpty()) {
     ui->pushButton->setEnabled(false);
@@ -49,17 +48,14 @@ MainWindow::MainWindow(QWidget *parent)
     return;
   }
   dimension = list.first()->getDimension();
+  const QSettings settings(dataFile("ads.settings"), QSettings::IniFormat);
+  training = SomTrainingParameters::fromSettings(settings);
+  const int configured = settings.value("flow_packs_max_count", 30).toInt();
+  if (!referenceWindow)
+    referenceWindow = configured >= 20 && configured <= SampleSom::maximumWindow ? configured : 30;
   loadToRecognizeVector();
   ui->pushButton_2->setEnabled(false);
-
-  const QSettings settings(dataFile("ads.settings"), QSettings::IniFormat);
-  const auto parameters = SomTrainingParameters::fromSettings(settings);
-  const int configured = settings.value("flow_packs_max_count", 30).toInt();
-  const int count = referenceWindow > 0 ? referenceWindow
-      : configured >= 20 && configured <= SampleSom::maximumWindow ? configured : 30;
-  som = std::make_unique<SelfOrganizedMap>(N, M, dimension, parameters.somIterations,
-      parameters.somRadius, 15., parameters.somRate,
-      SelfOrganizedMap::flowScales(dimension, count));
+  som = createMap();
 
   //------------------------------------------------------------------------------------------
   QTableWidgetItem *item = NULL;
@@ -84,6 +80,11 @@ MainWindow::~MainWindow() {
   // delete trayIcon;
 }
 
+std::unique_ptr<SelfOrganizedMap> MainWindow::createMap() const {
+  return std::make_unique<SelfOrganizedMap>(N, M, dimension, training.somIterations,
+      training.somRadius, 1., training.somRate, SelfOrganizedMap::flowScales(dimension, referenceWindow));
+}
+
 void MainWindow::on_pushButton_clicked() {
   QString str;
   QMessageBox msgBox;
@@ -98,7 +99,9 @@ void MainWindow::on_pushButton_clicked() {
   ui->listWidget_2->clear();
 
   if (!som) return;
+  som = createMap();
   som->learn(&list);
+  ui->listWidget_3->clear();
   ui->pushButton_2->setEnabled(toRecognize != nullptr);
 
   for (int i = 0; i < N; i++) {
@@ -109,6 +112,7 @@ void MainWindow::on_pushButton_clicked() {
 
       color.setRgbF(1.0, 0, 0, som->getNeuron(i, j)->getAnomaly() / 100);
       ui->table->item(i, j)->setBackground(color);
+      ui->table->item(i, j)->setText(QString());
     }
   }
 }
@@ -145,6 +149,10 @@ void MainWindow::loadToRecognizeVector() {
     ui->listWidget->addItem(tr("Unexpected extra values in toRecognize.dat"));
     return;
   }
+  if ((dimension == 8 || dimension == 9) && !sample->isValidFlow(referenceWindow)) {
+    ui->listWidget->addItem(tr("Invalid traffic features in toRecognize.dat"));
+    return;
+  }
   toRecognize = sample.release();
   file.close();
 }
@@ -163,6 +171,8 @@ void MainWindow::on_pushButton_2_clicked() {
   Neuron *res = som->getNeuron(i, j);
 
   ui->listWidget_3->clear();
+  for (auto *item : ui->table->findItems("w", Qt::MatchExactly))
+    item->setText(QString());
   ui->listWidget_3->addItem("WINNER:");
   ui->listWidget_3->addItem("Anomaly = " + QString::number(score));
   ui->listWidget_3->addItem("Koeffs:");

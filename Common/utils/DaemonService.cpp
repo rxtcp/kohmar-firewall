@@ -2,6 +2,7 @@
 #include "PlatformFactory.h"
 
 #include <cerrno>
+#include <chrono>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
@@ -9,6 +10,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -173,6 +175,8 @@ int DaemonService::runWorker(int (*startWork)(), int (*stopWork)(), int (*reload
   try {
     if (platform.checkRunningAndSavePID(workerName))
       throw ServiceException("Worker is already running");
+    if (reloadConfig && reloadConfig() != 0)
+      throw ServiceException("Cannot read the daemon worker configuration");
     if (!startWork || startWork() != 0)
       throw ServiceException("Cannot start daemon worker");
     notifyStartup(true);
@@ -205,15 +209,24 @@ int DaemonService::runWorker(int (*startWork)(), int (*stopWork)(), int (*reload
 int DaemonService::startWithMonitoring(int (*startWork)(), int (*stopWork)(), int (*reloadConfig)()) {
   const auto signals = controlSignals(true);
   const BlockSignals blocked(signals);
+  const pid_t monitor = getpid();
+  unsigned rapidCrashes = 0;
+  using Clock = std::chrono::steady_clock;
   for (;;) {
+    const auto started = Clock::now();
     const pid_t child = fork();
     if (child < 0) {
       log("Cannot fork daemon worker: " + std::string(strerror(errno)));
       notifyStartup(false);
       return EXIT_FAILURE;
     }
-    if (child == 0)
+    if (child == 0) {
+      if (prctl(PR_SET_PDEATHSIG, SIGTERM) < 0 || getppid() != monitor) {
+        notifyStartup(false);
+        std::_Exit(EXIT_FAILURE);
+      }
       std::_Exit(runWorker(startWork, stopWork, reloadConfig));
+    }
     if (startupFd >= 0) {
       close(startupFd);
       startupFd = -1;
@@ -247,6 +260,15 @@ int DaemonService::startWithMonitoring(int (*startWork)(), int (*stopWork)(), in
 
     if (!WIFSIGNALED(status))
       return WIFEXITED(status) ? WEXITSTATUS(status) : EXIT_FAILURE;
+    rapidCrashes = Clock::now() - started < std::chrono::seconds(10) ? rapidCrashes + 1 : 1;
+    if (rapidCrashes >= 5) {
+      log("Daemon worker crashed repeatedly; stopping");
+      return EXIT_FAILURE;
+    }
     log("Daemon worker terminated by signal " + std::to_string(WTERMSIG(status)) + "; restarting");
+    const timespec pause{0, 100000000L << (rapidCrashes - 1)};
+    const int signal = sigtimedwait(&signals, nullptr, &pause);
+    if (signal == SIGINT || signal == SIGQUIT || signal == SIGTERM)
+      return EXIT_SUCCESS;
   }
 }

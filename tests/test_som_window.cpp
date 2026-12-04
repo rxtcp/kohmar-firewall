@@ -29,6 +29,16 @@ private slots:
         QVERIFY(!window.findChild<QPushButton *>("pushButton_2")->isEnabled());
     }
 
+    void impossibleTrafficFeaturesKeepRecognitionDisabled() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeFile("flow.samples", "8\n#window 20\n0 28 1 0 0 0 100 20 0\n"));
+        QVERIFY(writeFile("toRecognize.dat", "28 1 0 0 0 100 20 1\n"));
+        MainWindow window;
+        window.findChild<QPushButton *>("pushButton")->click();
+        QVERIFY(!window.findChild<QPushButton *>("pushButton_2")->isEnabled());
+    }
+
     void trainingAndRecognitionPopulateTheGridAndWinnerPanel() {
         std::srand(1729);
         TemporaryWorkingDirectory directory;
@@ -69,6 +79,12 @@ private slots:
                                           Q_ARG(int, winner->column())));
         QCOMPARE(result->item(1)->text(), QString("Anomaly = 25"));
         QVERIFY(std::abs(details.toDouble() - 25.) < .01);
+
+        const auto learned = trained->item(0)->text();
+        window.findChild<QPushButton *>("pushButton")->click();
+        QCOMPARE(trained->item(0)->text(), learned);
+        QCOMPARE(result->count(), 0);
+        QVERIFY(grid->findItems("w", Qt::MatchExactly).isEmpty());
     }
 
     void demonstratorAndAdsScoreTheSameHeldOutVectorWithWindowMetadata() {

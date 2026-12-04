@@ -67,7 +67,7 @@ struct AdsRingInfo {
 
 struct AdsCaptureInfo {
   __u32 wire_length;
-  __u32 direction; // 0 for legacy captures, 1 for input, 2 for output
+  __u32 direction; // Input and output bit mask. Zero means unknown.
   __aligned_u64 captured_at_ns;
   __aligned_u64 dropped_before;
 };
@@ -174,6 +174,7 @@ struct RuleListItem {
   unsigned int action; // 0: for block, 1: for unblock
   unsigned int address_flags;
   unsigned long expires;
+  struct ads_rule_stats *stats;
   struct list_head list;
 };
 

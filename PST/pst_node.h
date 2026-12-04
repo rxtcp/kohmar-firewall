@@ -19,17 +19,17 @@
 
 class PstNode {
 protected:
-  int ABSIZE;
   std::vector<double> nextSymProbability;
   std::vector<std::unique_ptr<PstNode>> childrens;
   bool isLeaf;
   int absize;
+  unsigned firstSymbol = 0;
   std::string idStr;
 
 public:
   PstNode();
   PstNode(int abSize);
-  PstNode(std::string idStr, const double *_nextSymProbability, int alphabetSize);
+  PstNode(std::string idStr, const double *_nextSymProbability, int alphabetSize, unsigned firstSymbol = 0);
   PstNode *get(std::string_view str);
   PstNode *get(char symbol);
   PstNode *get(Context *context);
@@ -39,11 +39,11 @@ public:
   void predict(double *pArr);
   int getAlphabetSize();
   int subTreeHeight();
-  double probability(unsigned symbol) const { return nextSymProbability[symbol]; }
+  double probability(unsigned symbol) const;
   void retrainProbs(double weight, const std::vector<size_t> &observations, double floor);
 
 private:
-  void printRecursively(QString &dot, int &nextId, int parent, double probability) const;
+  void printRecursively(QString &dot, int &nextId, int parent) const;
 };
 
 #endif // PSTNODE_H

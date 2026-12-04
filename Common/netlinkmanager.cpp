@@ -19,6 +19,14 @@
 namespace {
 constexpr int socketTimeoutMs = 250;
 
+bool staleFamily(int error) {
+  return error == ENOENT || error == EOPNOTSUPP || error == EINVAL;
+}
+
+bool kernelDenied(int error) {
+  return error == EACCES || error == EPERM;
+}
+
 bool encodeAddress(const QString &text, __u32 &address, __u32 &flags, __u32 wildcard) {
   if (text == "-") {
     address = 0;
@@ -64,21 +72,38 @@ bool encodeRule(const Rule &rule, Command &command) {
 } // namespace
 
 NetLinkManager::NetLinkManager() {
+  openSocket();
+}
+
+bool NetLinkManager::openSocket() {
+  if (socketFd >= 0)
+    return true;
   socketFd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_GENERIC);
   if (socketFd < 0) {
     qWarning() << "Netlink socket:" << strerror(errno);
-    return;
+    return false;
   }
   sockaddr_nl local{};
   local.nl_family = AF_NETLINK;
+  socklen_t addressLength = sizeof(local);
   const timeval timeout{0, socketTimeoutMs * 1000};
   if (bind(socketFd, reinterpret_cast<sockaddr *>(&local), sizeof(local)) < 0 ||
       setsockopt(socketFd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0 ||
-      setsockopt(socketFd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) < 0) {
+      setsockopt(socketFd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) < 0 ||
+      getsockname(socketFd, reinterpret_cast<sockaddr *>(&local), &addressLength) < 0) {
     qWarning() << "Could not initialize Netlink socket:" << strerror(errno);
     close(socketFd);
     socketFd = -1;
+    return false;
   }
+  if (addressLength != sizeof(local) || local.nl_family != AF_NETLINK || !local.nl_pid) {
+    qWarning() << "Invalid local Netlink address";
+    close(socketFd);
+    socketFd = -1;
+    return false;
+  }
+  localPort = local.nl_pid;
+  return true;
 }
 
 NetLinkManager::~NetLinkManager() {
@@ -124,13 +149,28 @@ bool NetLinkManager::sendAttribute(__u16 family, __u8 command, __u8 version, __u
   message.msg_namelen = sizeof(destination);
   message.msg_iov = &io;
   message.msg_iovlen = 1;
-  return sendmsg(socketFd, &message, 0) == static_cast<ssize_t>(length);
+  ssize_t sent;
+  do {
+    sent = sendmsg(socketFd, &message, 0);
+  } while (sent < 0 && errno == EINTR);
+  if (sent < 0 && family != GENL_ID_CTRL && staleFamily(errno))
+    familyId = 0;
+  return sent == static_cast<ssize_t>(length);
 }
 
 QByteArray NetLinkManager::receiveAttribute(__u16 family, __u8 command, __u8 version, __u16 attribute) {
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(socketTimeoutMs);
+  using Clock = std::chrono::steady_clock;
+  using namespace std::chrono;
+  kernelError = 0;
+  const auto deadline = Clock::now() + milliseconds(socketTimeoutMs);
   // A retry can leave the old reply on the socket. Ignore replies for other sequences.
-  for (int ignored = 0; ignored < 64 && std::chrono::steady_clock::now() < deadline; ++ignored) {
+  for (int ignored = 0; ignored < 64; ++ignored) {
+    const auto remaining = ceil<microseconds>(deadline - Clock::now()).count();
+    if (remaining <= 0)
+      break;
+    const timeval timeout{remaining / 1000000, remaining % 1000000};
+    if (setsockopt(socketFd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0)
+      return {};
     alignas(nlmsghdr) char buffer[8192];
     sockaddr_nl sender{};
     iovec data{buffer, sizeof(buffer)};
@@ -141,6 +181,8 @@ QByteArray NetLinkManager::receiveAttribute(__u16 family, __u8 command, __u8 ver
     message.msg_iovlen = 1;
 
     const auto length = recvmsg(socketFd, &message, 0);
+    if (length < 0 && errno == EINTR)
+      continue;
     if (length < NLMSG_HDRLEN)
       return {};
     if (message.msg_namelen != sizeof(sender) || sender.nl_family != AF_NETLINK || sender.nl_pid != 0)
@@ -154,16 +196,23 @@ QByteArray NetLinkManager::receiveAttribute(__u16 family, __u8 command, __u8 ver
     if (header->nlmsg_type == NLMSG_ERROR) {
       if (header->nlmsg_len >= NLMSG_LENGTH(sizeof(nlmsgerr))) {
         const auto *err = reinterpret_cast<const nlmsgerr *>(buffer + NLMSG_HDRLEN);
-        if (err->error == -ENOENT || err->error == -EOPNOTSUPP)
+        kernelError = -err->error;
+        if (family != GENL_ID_CTRL && staleFamily(kernelError))
           familyId = 0;
+        if (kernelError > 0)
+          qWarning() << "Netlink request:" << strerror(kernelError);
       }
       return {};
     }
-    if (header->nlmsg_type != family || header->nlmsg_len < NLMSG_HDRLEN + GENL_HDRLEN)
+    if (header->nlmsg_type != family || header->nlmsg_len < NLMSG_HDRLEN + GENL_HDRLEN) {
+      familyId = 0;
       return {};
+    }
     const auto *generic = reinterpret_cast<const genlmsghdr *>(buffer + NLMSG_HDRLEN);
-    if (generic->cmd != command || (version && generic->version != version))
+    if (generic->cmd != command || (version && generic->version != version)) {
+      familyId = 0;
       return {};
+    }
 
     size_t offset = NLMSG_HDRLEN + GENL_HDRLEN;
     while (offset + NLA_HDRLEN <= header->nlmsg_len) {
@@ -180,6 +229,8 @@ QByteArray NetLinkManager::receiveAttribute(__u16 family, __u8 command, __u8 ver
 }
 
 bool NetLinkManager::findFamily() {
+  if (!openSocket())
+    return false;
   if (familyId)
     return true;
   const char name[] = ADS_GENL_NAME;
@@ -233,7 +284,7 @@ NetLinkManager::PolicyResult NetLinkManager::sendRuleCommand(int action, const R
     const auto result = receiveReply();
     if (result == QByteArray(1, '\1'))
       return PolicyResult::Applied;
-    if (result == QByteArray(1, '\0')) {
+    if (result == QByteArray(1, '\0') || kernelDenied(kernelError)) {
       if (!uncertain)
         return PolicyResult::Rejected;
       break;
@@ -390,7 +441,7 @@ NetLinkManager::PolicyResult NetLinkManager::replaceSavedRules(QList<Rule> rules
     const auto response = receiveReply();
     if (response == QByteArray(1, '\1'))
       return PolicyResult::Applied;
-    if (response == QByteArray(1, '\0')) {
+    if (response == QByteArray(1, '\0') || kernelDenied(kernelError)) {
       if (!uncertain)
         return PolicyResult::Rejected;
       break;
@@ -398,8 +449,9 @@ NetLinkManager::PolicyResult NetLinkManager::replaceSavedRules(QList<Rule> rules
     uncertain = true;
   }
   QList<AdsListedRule> current;
-  if (uncertain && readRules(GET_SAVED_RULES_COMMAND, current) &&
-      current.size() == rules.size()) {
+  AdsFirewallState state{};
+  if (uncertain && readFirewallState(state) && readRules(GET_SAVED_RULES_COMMAND, current) &&
+      state.policy_ready && state.owner_port == localPort && current.size() == rules.size()) {
     QByteArray observed;
     observed.reserve(payload.size());
     for (const auto &entry : current)

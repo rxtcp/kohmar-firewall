@@ -7,6 +7,7 @@ namespace AdsPaths {
 bool initialize(QString &error);
 QString file(const QString &name);
 QString database();
+QString defaultDatabase();
 void setDatabase(const QString &path);
 }
 

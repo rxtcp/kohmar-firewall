@@ -1,3 +1,4 @@
+import fcntl
 import os
 import pathlib
 import subprocess
@@ -36,7 +37,7 @@ START_WITHOUT_SNIFFER = [
 
 
 class DriverControlTest(unittest.TestCase):
-    def invoke(self, *arguments, config=CONFIG, devices="243 ads_sniffer\n241 ads_sniff_mmap\n", **env):
+    def invoke(self, *arguments, config=CONFIG, devices="243 ads_sniffer\n241 ads_sniff_mmap\n", locked=False, **env):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory)
             if config is not None:
@@ -44,8 +45,11 @@ class DriverControlTest(unittest.TestCase):
             (path / "proc-devices.fixture").write_text(devices)
             environment = {key: value for key, value in os.environ.items()
                            if not key.startswith("DRVCTL_")}
-            result = subprocess.run([BINARY, *arguments], cwd=directory, text=True,
-                                    capture_output=True, timeout=5, env=environment | env)
+            with (path / "drvctl.fixture.lock").open("w") as lock:
+                if locked:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                result = subprocess.run([BINARY, *arguments], cwd=directory, text=True,
+                                        capture_output=True, timeout=5, env=environment | env)
         operations = [line.removeprefix("operation ") for line in result.stdout.splitlines()
                       if line.startswith("operation ")]
         return result, operations
@@ -61,23 +65,64 @@ class DriverControlTest(unittest.TestCase):
     def test_start_configures_devices_and_emits_commands_in_order(self):
         result, operations = self.invoke("start")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(operations, START_WITHOUT_SNIFFER[:5] + [
+        self.assertEqual(operations, START_WITHOUT_SNIFFER[:6] + [
             "write 431 pr last",
             "write 431 tt local_out",
             "write 431 if lo",
-            "write 431 pass_packets",
             "write 431 bf 8192",
             "write 431 ms 64",
+            "write 431 pass_packets",
             "write 431 sniffer",
             "mknod /dev/ads_sniff_mmap 20600 241:0",
             "chmod /dev/ads_sniff_mmap 600",
-        ] + START_WITHOUT_SNIFFER[5:])
+        ] + START_WITHOUT_SNIFFER[6:])
 
     def test_missing_config_does_not_load_module_with_unrequested_defaults(self):
         result, operations = self.invoke("start", config=None)
         self.assertEqual(result.returncode, 1)
         self.assertIn("module.conf", result.stderr)
         self.assertEqual(operations, [])
+
+    def test_restart_preserves_the_running_module_when_configuration_is_invalid(self):
+        for config in (None, CONFIG + "priority=unknown\n", CONFIG + "target=unknown\n",
+                       CONFIG + "sniffer_memory_map_size=1\n", CONFIG + "drop_pakets=on\n"):
+            with self.subTest(config=config):
+                result, operations = self.invoke("restart", config=config)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(operations, [])
+
+    def test_filtering_requires_an_explicit_database_shared_with_ads(self):
+        config = CONFIG.replace("drop_packets=off", "drop_packets=on")
+        result, operations = self.invoke("start", config=config)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("policy_database", result.stderr)
+        self.assertEqual(operations, [])
+
+    def test_concurrent_command_leaves_module_and_device_nodes_untouched(self):
+        for action in ("start", "stop", "restart"):
+            with self.subTest(action=action):
+                result, operations = self.invoke(action, locked=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(operations, [])
+                self.assertIn("in progress", result.stderr)
+
+    def test_restart_checks_the_database_before_unloading_the_running_filter(self):
+        config = CONFIG.replace("drop_packets=off", "drop_packets=on") + "policy_database=/test/policy.sqlite\n"
+        result, operations = self.invoke("restart", config=config, DRVCTL_POLICY_FAIL="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(operations, ["system ADS --check-policy /test/policy.sqlite"])
+
+    def test_restart_keeps_the_running_module_if_the_replacement_cannot_be_loaded(self):
+        for config, env in ((CONFIG + "iface=adsabsent0\n", {}), (CONFIG, {"DRVCTL_NO_MODULE": "1"})):
+            with self.subTest(config=config, env=env):
+                result, operations = self.invoke("restart", config=config, **env)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(operations, [])
+
+    def test_rollback_removes_a_reused_node_matching_the_unloaded_module(self):
+        result, operations = self.invoke("start", DRVCTL_EXISTING="device", DRVCTL_WRITE_FAIL="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(operations[-2:], SHUTDOWN[:2])
 
     def test_invalid_module_configuration_fails_before_loading_any_module(self):
         for assignment in ("sniffer=maybe", "drop_packets=yes", "logging=flase", "iface=",
@@ -98,26 +143,26 @@ class DriverControlTest(unittest.TestCase):
                   "sniffer=off\npolicy_database=/test/policy.sqlite\n")
         result, operations = self.invoke("start", config=config)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(operations, START_WITHOUT_SNIFFER[:5] + [
+        self.assertEqual(operations, START_WITHOUT_SNIFFER[:6] + [
             "write 431 pr last", "write 431 tt local_out", "write 431 if lo",
-            "write 431 drop_packets", "system ADS --load-policy /test/policy.sqlite",
+            "system ADS --load-policy /test/policy.sqlite", "write 431 drop_packets",
             "write 431 filter",
-        ] + START_WITHOUT_SNIFFER[5:])
+        ] + START_WITHOUT_SNIFFER[6:])
 
     def test_failed_policy_load_prevents_filter_registration(self):
-        config = CONFIG.replace("drop_packets=off", "drop_packets=on")
+        config = CONFIG.replace("drop_packets=off", "drop_packets=on") + "policy_database=/test/policy.sqlite\n"
         result, operations = self.invoke("start", config=config, DRVCTL_POLICY_FAIL="1")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("system ADS --load-policy", operations)
+        self.assertIn("system ADS --load-policy /test/policy.sqlite", operations)
         self.assertNotIn("write 431 sniffer", operations)
         self.assertIn("system rmmod ads_netfilter", operations)
 
-    def test_missing_mmap_device_fails_before_configuring_logging(self):
+    def test_missing_mmap_device_rolls_back_after_configuring_logging_before_the_hook(self):
         result, operations = self.invoke("start", devices="243 ads_sniffer\n")
         self.assertEqual(result.returncode, 1)
         self.assertIn("ads_sniff_mmap not found", result.stderr)
         self.assertIn("write 431 sniffer", operations)
-        self.assertNotIn("write 431 nologging", operations)
+        self.assertLess(operations.index("write 431 nologging"), operations.index("write 431 sniffer"))
         self.assertIn("system rmmod ads_netfilter", operations)
 
     def test_unregistered_setup_device_does_not_create_a_guessed_node(self):

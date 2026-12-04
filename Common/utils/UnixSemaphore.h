@@ -3,28 +3,24 @@
 
 #include "Semaphore.h"
 
-#include <pthread.h>
 #include <semaphore.h>
-#include <string.h>
 
-/*
- * Posix mutex realization of abstract semaphore (post and wait only)
- */
 class UnixSemaphore : public Semaphore {
 public:
   UnixSemaphore();
   UnixSemaphore(const UnixSemaphore &) = delete;
   UnixSemaphore &operator=(const UnixSemaphore &) = delete;
-  void open(std::string name);
-  void open() {}
+  void open(std::string name) override;
+  void open() override;
 
-  void post();
-  void wait();
-  void close();
-  virtual ~UnixSemaphore();
+  void post() override;
+  void wait() override;
+  void close() override;
+  ~UnixSemaphore() override;
 
 private:
-  pthread_mutex_t cs_mutex;
+  sem_t unnamed;
+  sem_t *semaphore = nullptr;
 };
 
 #endif /* UNIXSEMAPHORE_H_ */

@@ -12,9 +12,13 @@ TaskPool::TaskPool() : TaskPool(2) {}
 TaskPool::TaskPool(int count) : capacity(std::max(1, count)) {}
 
 void TaskPool::initialize() {
+  startWorkers(false);
+}
+
+void TaskPool::startWorkers(bool draining) {
   std::lock_guard<std::mutex> owner(lifecycle);
   std::unique_lock<std::mutex> guard(mutex);
-  if (stopping || started)
+  if (started || (draining ? queue.empty() : stopping))
     return;
   workers.reserve(capacity);
   try {
@@ -52,7 +56,8 @@ void TaskPool::initialize() {
 }
 
 TaskPool::~TaskPool() {
-  stopAllTasks();
+  if (started)
+    stopAllTasks();
   while (!queue.empty()) {
     delete queue.front();
     queue.pop();
@@ -68,6 +73,11 @@ bool TaskPool::stopAllTasks(int maxPollSecs) {
   space.notify_all();
   if (workerPool == this)
     return false;
+  try {
+    startWorkers(true);
+  } catch (...) {
+    return false;
+  }
 
   std::unique_lock<std::mutex> guard(mutex);
   const auto drained = [this] { return runningWorkers == 0; };

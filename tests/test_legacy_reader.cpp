@@ -1,4 +1,6 @@
 #include "Common/reader.h"
+#include "Common/packet_ring.h"
+#include "Common/utils/Logger.h"
 #include "temporary_files.h"
 #include "protocol_labels.h"
 
@@ -7,6 +9,11 @@
 #include <condition_variable>
 #include <cstring>
 #include <filesystem>
+#include <fcntl.h>
+#include <linux/ip.h>
+#include <linux/tcp.h>
+#include <netinet/in.h>
+#include <sys/mman.h>
 
 namespace {
 constexpr int frameBytes = 2048;
@@ -40,8 +47,8 @@ void setFrame(char *memory, int slot, int protocol) {
     std::memcpy(frame + ADS_FRAME_SEQUENCE_OFFSET, &sequence, sizeof(sequence));
 }
 
-void setCursor(char *memory, int cursor) {
-    const AdsRingControl control{unsigned(cursor), ADS_RING_VERSION, {cursor == 1 ? 4u : 3u, 0}};
+void setCursor(char *memory, int cursor, unsigned losses = 0) {
+    const AdsRingControl control{unsigned(cursor), ADS_RING_VERSION, {cursor == 1 ? 4u : 3u, 0}, {losses, 0}};
     std::memcpy(memory, &control, sizeof(control));
 }
 
@@ -242,6 +249,35 @@ private slots:
         outputQueue.pop();
         outputBytes = 0;
         sem_trywait(&outputWakeup.ready);
+    }
+
+    void legacyReaderCountsProducerLossBeforeAnyFurtherCapturedPacket() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QByteArray frames(mappingBytes, '\0');
+        setCursor(frames.data(), 3, 4);
+        setFrame(frames.data(), 2, IPPROTO_TCP);
+        setFrame(frames.data(), 3, IPPROTO_UDP);
+        QVERIFY(writeFile("legacy-ring.fixture", frames));
+        bufferLength = mappingBytes;
+        delay = 1;
+        driveRing = true;
+        polls = 0;
+        droppedLegacyPackets = 0;
+        flagStopKernelReader = false;
+        KernelDataReaderThread kernel;
+        QVERIFY(kernel.prepare());
+        kernel.run();
+        driveRing = false;
+        mapped = nullptr;
+        ringFd = -1;
+        QCOMPARE(droppedLegacyPackets.load(), size_t(5)); // Four at the producer and one missing slot.
+        while (!outputQueue.empty()) {
+            outputQueue.pop();
+            sem_trywait(&outputWakeup.ready);
+        }
+        outputBytes = 0;
+        droppedLegacyPackets = 0;
     }
 
     void stoppingCaptureWakesItBeforeALongPollingDelay() {

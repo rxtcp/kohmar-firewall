@@ -61,6 +61,7 @@ class DaemonTest(unittest.TestCase):
                     before = self.wait_for(directory, "previous-worker")
                     after = self.wait_for(directory, "worker-started")
                     self.assertNotEqual(before, after)
+                    self.assertEqual(self.wait_for(directory, "worker-config"), 98)
                     stopped = self.run_case("stop", directory)
                     self.assertEqual(stopped.returncode, 0, stopped.stderr)
                     output, errors = monitor.communicate(timeout=5)
@@ -70,6 +71,26 @@ class DaemonTest(unittest.TestCase):
                 finally:
                     if monitor.poll() is None:
                         monitor.terminate()
+
+    def test_worker_stops_when_its_monitor_disappears(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with subprocess.Popen([BINARY, "monitor"], cwd=directory, stdout=subprocess.DEVNULL) as monitor:
+                worker = self.wait_for(directory, "worker-started")
+                monitor.kill()
+                monitor.wait(timeout=5)
+                try:
+                    self.assertEqual(self.wait_for(directory, "worker-stopped"), worker)
+                finally:
+                    if not (pathlib.Path(directory) / "worker-stopped").exists():
+                        self.run_case("stop", directory)
+
+    def test_repeated_worker_crashes_end_the_restart_loop(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.run_case("crash-loop", directory)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("crashed repeatedly", result.stdout)
+            self.assertGreaterEqual(len((pathlib.Path(directory) / "crashes").read_text().splitlines()), 2)
+            self.assertLessEqual(len((pathlib.Path(directory) / "crashes").read_text().splitlines()), 6)
 
     def test_empty_and_failed_pid_operations_release_their_descriptors(self):
         with tempfile.TemporaryDirectory() as directory:

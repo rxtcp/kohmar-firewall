@@ -60,7 +60,7 @@ SelfOrganizedMap::SelfOrganizedMap(int rows, int columns, int dimension, int ite
 QByteArray SelfOrganizedMap::sampleKey(const SampleSom &sample) const {
   QByteArray key;
   for (int i = 0; i < dimension; ++i) {
-    key += QByteArray::number(sample.getKoeff(i), 'f', 6);
+    key += QByteArray::number(sample.getKoeff(i), 'g', std::numeric_limits<double>::max_digits10);
     key += ' ';
   }
   return key;
@@ -69,25 +69,37 @@ QByteArray SelfOrganizedMap::sampleKey(const SampleSom &sample) const {
 void SelfOrganizedMap::learn(QList<SampleSom *> *samples) {
   if (!samples)
     return;
-  for (const auto *sample : *samples)
-    if (sample && sample->getDimension() == dimension && sample->isValid())
-      knownLabels.insert(sampleKey(*sample), sample->getAnomaly());
+  std::vector<const SampleSom *> ordered;
+  ordered.reserve(samples->size());
+  for (const auto *sample : *samples) {
+    if (!sample || sample->getDimension() != dimension || !sample->isValid())
+      continue;
+    knownLabels.insert(sampleKey(*sample), sample->getAnomaly());
+    ordered.push_back(sample);
+  }
+  std::sort(ordered.begin(), ordered.end(), [this](const SampleSom *a, const SampleSom *b) {
+    for (int feature = 0; feature < dimension; ++feature) {
+      if (a->getKoeff(feature) != b->getKoeff(feature))
+        return a->getKoeff(feature) < b->getKoeff(feature);
+    }
+    return a->getAnomaly() < b->getAnomaly();
+  });
 
   for (int iter = 0; iter < iterations; ++iter) {
     const double progress = iterations > 1 ? double(iter) / (iterations - 1) : 0.;
     const double rate = learningRate * std::pow(.25, progress);
     const double neighborhood = radius > 1. ? radius * std::pow(1. / radius, progress) : radius;
-    for (const auto *sample : *samples) {
-      double bestDistance;
-      const int winner = recognize(sample, &bestDistance);
+    for (const auto *sample : ordered) {
+      const int winner = recognize(sample);
       if (winner < 0)
         continue;
       for (int i = 0; i < rows * columns; ++i) {
-        if (distanceNeurons(winner, i) > neighborhood)
+        const double distance = distanceNeurons(winner, i);
+        if (distance > neighborhood)
           continue;
         auto &neuron = *network[i];
-        const double difference = (distance(*sample, neuron) - bestDistance) / lambda;
-        const double amount = rate * std::exp(-difference * difference);
+        const double spread = distance / lambda;
+        const double amount = rate * std::exp(-spread * spread);
         neuron.setAnomaly(std::clamp(std::lerp(neuron.getAnomaly(), sample->getAnomaly(), amount), 0., 100.));
         for (int j = 0; j < dimension; ++j)
           neuron.setKoeff(j, std::lerp(neuron.getKoeff(j), sample->getKoeff(j), amount));

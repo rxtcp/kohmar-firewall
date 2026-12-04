@@ -87,9 +87,26 @@ NetlinkFixture::~NetlinkFixture() {
     active = nullptr;
 }
 
+QList<SentNetlinkCommand> NetlinkFixture::sentCommands() const {
+    std::lock_guard guard(sentMutex);
+    return sent;
+}
+
+void NetlinkFixture::clearSentCommands() {
+    std::lock_guard guard(sentMutex);
+    sent.clear();
+}
+
+int NetlinkFixture::recordSentCommand(SentNetlinkCommand command) {
+    std::lock_guard guard(sentMutex);
+    sent.append(std::move(command));
+    return sent.size();
+}
+
 extern "C" {
 int __real_socket(int, int, int);
 int __real_bind(int, const sockaddr *, socklen_t);
+int __real_getsockname(int, sockaddr *, socklen_t *);
 ssize_t __real_sendmsg(int, const msghdr *, int);
 ssize_t __real_recvmsg(int, msghdr *, int);
 int __real_close(int);
@@ -123,6 +140,18 @@ int __wrap_bind(int fd, const sockaddr *address, socklen_t length) {
         return 0;
     }
     return __real_bind(fd, address, length);
+}
+
+int __wrap_getsockname(int fd, sockaddr *address, socklen_t *length) {
+    if (active && fd == fixtureSocket) {
+        auto *local = reinterpret_cast<sockaddr_nl *>(address);
+        *local = {};
+        local->nl_family = AF_NETLINK;
+        local->nl_pid = fixtureSocket;
+        *length = sizeof(*local);
+        return 0;
+    }
+    return __real_getsockname(fd, address, length);
 }
 
 ssize_t __wrap_sendmsg(int fd, const msghdr *message, int flags) {
@@ -183,8 +212,6 @@ ssize_t __wrap_sendmsg(int fd, const msghdr *message, int flags) {
         return -1;
     }
     active->request = command;
-    if (active->familyError)
-        return message->msg_iov[0].iov_len;
     SentNetlinkCommand snapshot{};
     snapshot.action = command.action;
     snapshot.ruleId = command.id_rule;
@@ -202,14 +229,17 @@ ssize_t __wrap_sendmsg(int fd, const msghdr *message, int flags) {
     }
     snapshot.wireLength = header->nlmsg_len;
     snapshot.listOffset = command.list_offset;
-    active->sent.append(snapshot);
-    active->refused = !active->acknowledgement || active->sent.size() == active->refuseRequest;
+    const auto sentCount = active->recordSentCommand(snapshot);
+    if (active->familyError)
+        return message->msg_iov[0].iov_len;
+    active->refused = !active->acknowledgement || sentCount == active->refuseRequest;
+    if (command.action == REPLACE_SAVED_RULES_COMMAND && active->observeReplacement)
+        active->observeReplacement();
     if (!active->refused) {
         if (command.action == REPLACE_SAVED_RULES_COMMAND && !active->discardReplacement) {
-            if (active->observeReplacement)
-                active->observeReplacement();
             active->savedRules = replacement;
             active->firewall.policy_ready = true;
+            active->firewall.owner_port = active->claimedPort;
             ++active->listGeneration;
         } else if (command.action == PAUSE_COMMAND || command.action == START_COMMAND) {
             active->firewall.enabled = command.action == START_COMMAND;

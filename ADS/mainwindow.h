@@ -39,8 +39,7 @@ class MainWindow : public QMainWindow {
   Q_OBJECT
 
 public:
-  explicit MainWindow(QWidget *parent = 0, NetLinkManager *mng = 0,
-                      PacksReceiver *_packs_receiver = 0);
+  explicit MainWindow(QWidget *parent, NetLinkManager *mng, PacksReceiver &receiver);
   ~MainWindow();
 
 signals:
@@ -69,12 +68,11 @@ private:
   NetLinkManager *nlManager;
   PacksReceiver *packs_receiver;
   void refreshSomColors();
-  void loadRulesToKernel();
   void synchronizePolicy(bool refreshNames);
   void updateFirewallView(std::optional<AdsFirewallState> status, std::optional<QList<Rule>> saved);
   void refreshVisibleRules();
   void retireAlert(QTableWidget &table, QTableWidgetItem &alert, AnomalyReaderTcp *tcpReader,
-                   AnomalyReaderFlow *flowReader);
+                   AnomalyReaderFlow *flowReader, const QString &message = {});
   std::optional<AdsFirewallState> firewallSnapshot;
   std::optional<QList<Rule>> installedSavedRules;
   std::optional<int> queuedFirewallAction;

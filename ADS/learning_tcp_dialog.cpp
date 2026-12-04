@@ -10,13 +10,13 @@
 #include <QUuid>
 
 LearningTcpDialog::LearningTcpDialog(QWidget *parent,
-                                     PacksReceiver *_packs_receiver)
+                                     PacksReceiver &receiver)
     : QDialog(parent), ui(new Ui::LearningTcpDialog), learned_protocol(LEARN_HTTP) {
   ui->setupUi(this);
   ui->pushButton->setEnabled(true);
   ui->pushButton_2->setEnabled(false);
 
-  packs_receiver = _packs_receiver;
+  packs_receiver = &receiver;
   isLearn = false;
 }
 
@@ -74,11 +74,14 @@ void LearningTcpDialog::on_pushButton_2_clicked() {
   isLearn = false;
   packs_receiver->setIsLearnTcp(false, learned_protocol);
   const auto strings = packs_receiver->getLearningStrings(learned_protocol, &max_len);
-  if (!max_len) {
+  const bool append = !ui->radioButton_5->isChecked();
+  if (max_len < (append ? 1 : 2)) {
     ui->pushButton_2->setEnabled(false);
     ui->pushButton->setEnabled(true);
     setProtocolSelectionEnabled(true);
-    QMessageBox::warning(this, tr("TCP training"), tr("The training sample was not formed!"));
+    QMessageBox::warning(this, tr("TCP training"),
+        append ? tr("The training sample was not formed.")
+               : tr("Record at least one TCP state transition before replacing the model."));
     return;
   }
 
@@ -88,7 +91,6 @@ void LearningTcpDialog::on_pushButton_2_clicked() {
                        learned_protocol == LEARN_HTTPS ? "https.samples" :
                        learned_protocol == LEARN_TELNET ? "telnet.samples" : "common.samples";
   QString error;
-  const bool append = !ui->radioButton_5->isChecked();
   const auto epoch = append ? QString() : QUuid::createUuid().toString(QUuid::WithoutBraces);
   if (!Samples::save(AdsPaths::file(name), strings, append, error, epoch)) {
     QMessageBox::warning(this, tr("TCP training"), error);

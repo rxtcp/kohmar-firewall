@@ -22,6 +22,17 @@ extern "C" {
 int __real_open(const char *, int, ...);
 ssize_t __real_write(int, const void *, size_t);
 int __real_close(int);
+int __real_access(const char *, int);
+
+int __wrap_access(const char *path, int mode) {
+    if (std::strcmp(path, "/test/module/ads_netfilter.ko"))
+        return __real_access(path, mode);
+    if (enabled("DRVCTL_NO_MODULE")) {
+        errno = ENOENT;
+        return -1;
+    }
+    return 0;
+}
 
 int __wrap_posix_spawnp(pid_t *child, const char *tool, const posix_spawn_file_actions_t *,
                         const posix_spawnattr_t *, char *const argv[], char *const []) {

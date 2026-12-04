@@ -31,6 +31,7 @@
 #include <linux/proc_fs.h>
 #include <linux/rbtree.h>
 #include <linux/rcupdate.h>
+#include <linux/refcount.h>
 #include <linux/sched.h>
 #include <linux/skbuff.h>
 #include <linux/spinlock.h>
@@ -63,6 +64,7 @@
 
 static atomic64_t got_p;
 static atomic64_t filtered_packets;
+static atomic64_t unclassified_drops;
 
 static int min_packet_size;
 static bool drop;
@@ -78,10 +80,15 @@ long resender_buf_size = 3 * 1024 * 1024;
 
 static bool run_pause = true;
 
+struct ads_rule_stats {
+  atomic64_t matched;
+  refcount_t refs;
+};
+
 struct ads_policy_entry {
   struct DynamicRuleFromKernel rule;
   unsigned long expires;
-  atomic64_t packets_matched;
+  struct ads_rule_stats *stats;
 };
 
 struct ads_policy_snapshot {
@@ -98,11 +105,37 @@ static DEFINE_MUTEX(policy_updates);
 static DEFINE_MUTEX(sniffer_config_lock);
 static u32 policy_generation[2] = { 1, 1 };
 static bool policy_ready;
-static u32 policy_owner;
-static u32 automatic_owner;
+static bool ordered_snapshot;
+struct ads_policy_owner {
+  struct sock *socket;
+  u32 port;
+};
+static struct ads_policy_owner policy_owner;
+static struct ads_policy_owner automatic_owner;
 static u32 automatic_epoch;
 static unsigned int automatic_rule_count;
 static unsigned int saved_rule_count;
+
+static bool owner_permits(const struct ads_policy_owner *owner, const struct sock *sender)
+{
+  return !owner->socket || owner->socket == sender;
+}
+
+static void claim_owner(struct ads_policy_owner *owner, struct sock *sender, u32 port)
+{
+  if (owner->socket)
+    return;
+  sock_hold(sender);
+  owner->socket = sender;
+  owner->port = port;
+}
+
+static void release_owner(struct ads_policy_owner *owner)
+{
+  if (owner->socket)
+    sock_put(owner->socket);
+  *owner = (struct ads_policy_owner){};
+}
 
 // the structure used to register the function
 static struct nf_hook_ops hooks[2];
@@ -225,8 +258,12 @@ ssize_t sniffer_dev_write(struct file *filep, const char *buff, size_t count,
     else
       ret = init_run_sniffer(!strcmp(user_data, "sniffer"));
   } else if (!strcmp(user_data, "drop_packets")) {
-    WRITE_ONCE(drop, true);
-    log("enabled packets drop");
+    if (isSniffer && !READ_ONCE(policy_ready))
+      ret = -ENODATA;
+    else {
+      WRITE_ONCE(drop, true);
+      log("enabled packets drop");
+    }
   } else if (!strcmp(user_data, "pass_packets")) {
     WRITE_ONCE(drop, false);
     log("disabled packets drop");
@@ -299,6 +336,7 @@ static int init_run_sniffer(bool capture)
 
   atomic64_set(&got_p, 0);
   atomic64_set(&filtered_packets, 0);
+  atomic64_set(&unclassified_drops, 0);
   hook_count = target_hook < 0 ? 2 : 1;
   hooks[0].pf = NFPROTO_IPV4;
   hooks[0].hook = capture_hook;
@@ -398,6 +436,37 @@ static struct ads_policy_snapshot *allocate_policy(unsigned int count)
   return kvzalloc(struct_size((struct ads_policy_snapshot *)NULL, entries, count), GFP_KERNEL);
 }
 
+static struct ads_rule_stats *new_stats(void)
+{
+  struct ads_rule_stats *stats = kzalloc(sizeof(*stats), GFP_KERNEL);
+
+  if (stats)
+    refcount_set(&stats->refs, 1);
+  return stats;
+}
+
+static void put_stats(struct ads_rule_stats *stats)
+{
+  if (refcount_dec_and_test(&stats->refs))
+    kfree(stats);
+}
+
+static void free_rule(struct RuleListItem *rule)
+{
+  put_stats(rule->stats);
+  kfree(rule);
+}
+
+static void free_policy(struct rcu_head *head)
+{
+  struct ads_policy_snapshot *snapshot = container_of(head, struct ads_policy_snapshot, rcu);
+  unsigned int i;
+
+  for (i = 0; i < snapshot->count; ++i)
+    put_stats(snapshot->entries[i].stats);
+  kvfree(snapshot);
+}
+
 /* Readers see a complete policy for the lifetime of a packet traversal. */
 static void publish_policy(struct ads_policy_snapshot *snapshot)
 {
@@ -407,16 +476,17 @@ static void publish_policy(struct ads_policy_snapshot *snapshot)
   snapshot->ready = policy_ready;
   snapshot->automatic_epoch = automatic_epoch;
   list_for_each_entry(rule, &policy_list.list, list) {
+    refcount_inc(&rule->stats->refs);
     snapshot->entries[snapshot->count++] = (struct ads_policy_entry) {
-      .rule = wire_rule(rule), .expires = rule->expires, .packets_matched = ATOMIC64_INIT(0),
+      .rule = wire_rule(rule), .expires = rule->expires, .stats = rule->stats,
     };
   }
   retired = rcu_replace_pointer(active_policy, snapshot, lockdep_is_held(&policy_updates));
   if (retired)
-    kvfree_rcu(retired, rcu);
+    call_rcu(&retired->rcu, free_policy);
 }
 
-static bool change_rule(const struct Command *command, u32 owner)
+static bool change_rule(const struct Command *command, struct sock *sender, u32 port)
 {
   struct RuleListItem *rule, *existing = NULL;
   struct ads_policy_snapshot *snapshot;
@@ -427,15 +497,15 @@ static bool change_rule(const struct Command *command, u32 owner)
   if (command->id_rule == 0 ||
       (command->action != DELETE_RULE_COMMAND && !valid_rule(command)))
     return false;
-  if (command->id_rule > 0 && policy_owner)
+  if (command->id_rule > 0 && policy_owner.socket)
     return false;
-  if (command->id_rule < 0 && automatic_owner && automatic_owner != owner)
+  if (command->id_rule < 0 && !owner_permits(&automatic_owner, sender))
     return false;
 
   list_for_each_entry(rule, &policy_list.list, list) {
-    /* Saved rules keep creation order across reloads. Automatic rules follow them. */
+    /* An ordered snapshot can contain priorities independent of the IDs. */
     if (position == &policy_list.list && command->id_rule > 0 &&
-        (rule->id_rule < 0 || rule->id_rule > command->id_rule))
+        (rule->id_rule < 0 || (!ordered_snapshot && rule->id_rule > command->id_rule)))
       position = &rule->list;
     if (rule->id_rule == command->id_rule)
       existing = rule;
@@ -454,16 +524,21 @@ static bool change_rule(const struct Command *command, u32 owner)
     rule = kmalloc(sizeof(*rule), GFP_KERNEL);
     if (!rule)
       return false;
+    rule->stats = new_stats();
+    if (!rule->stats) {
+      kfree(rule);
+      return false;
+    }
     snapshot = allocate_policy(count + 1);
     if (!snapshot) {
-      kfree(rule);
+      free_rule(rule);
       return false;
     }
     set_rule(rule, command);
     rule->expires = command->id_rule < 0 ? jiffies + 10 * 60 * HZ : 0;
     list_add_tail(&rule->list, position);
     if (command->id_rule < 0) {
-      automatic_owner = owner;
+      claim_owner(&automatic_owner, sender, port);
       ++automatic_rule_count;
     } else {
       ++saved_rule_count;
@@ -477,6 +552,17 @@ static bool change_rule(const struct Command *command, u32 owner)
     snapshot = allocate_policy(count);
     if (!snapshot)
       return false;
+    rule = existing;
+    {
+      struct ads_rule_stats *stats = new_stats();
+
+      if (!stats) {
+        kvfree(snapshot);
+        return false;
+      }
+      put_stats(rule->stats);
+      rule->stats = stats;
+    }
     set_rule(existing, command);
     if (command->id_rule < 0)
       existing->expires = jiffies + 10 * 60 * HZ;
@@ -492,7 +578,7 @@ static bool change_rule(const struct Command *command, u32 owner)
     if (!snapshot)
       return false;
     list_del(&existing->list);
-    kfree(existing);
+    free_rule(existing);
     if (command->id_rule < 0)
       --automatic_rule_count;
     else
@@ -514,7 +600,7 @@ static void expire_automatic_rules(void)
     if (rule->id_rule > 0 || time_before(jiffies, rule->expires))
       continue;
     list_del(&rule->list);
-    kfree(rule);
+    free_rule(rule);
     --automatic_rule_count;
     advance_generation(-1);
   }
@@ -524,21 +610,21 @@ static void clear_automatic_rules(void)
 {
   struct RuleListItem *rule, *next;
 
-  automatic_owner = 0;
+  release_owner(&automatic_owner);
   WRITE_ONCE(automatic_epoch, automatic_epoch + 1);
   list_for_each_entry_safe(rule, next, &policy_list.list, list) {
     if (rule->id_rule < 0) {
       list_del(&rule->list);
-      kfree(rule);
+      free_rule(rule);
     }
   }
   automatic_rule_count = 0;
   advance_generation(-1);
 }
 
-static bool replace_saved_rules(const struct nlattr *attribute, u32 owner)
+static bool replace_saved_rules(const struct nlattr *attribute, struct sock *sender, u32 port)
 {
-  struct RuleListItem *rule, *next;
+  struct RuleListItem *rule, *next, *installed;
   struct ads_policy_snapshot *snapshot;
   LIST_HEAD(replacement);
   LIST_HEAD(retired);
@@ -546,7 +632,7 @@ static bool replace_saved_rules(const struct nlattr *attribute, u32 owner)
   unsigned int count, i;
   bool accepted = false;
 
-  if (!attribute || (policy_owner && policy_owner != owner) ||
+  if (!attribute || !owner_permits(&policy_owner, sender) ||
       nla_len(attribute) % sizeof(*entries))
     return false;
   count = nla_len(attribute) / sizeof(*entries);
@@ -566,7 +652,7 @@ static bool replace_saved_rules(const struct nlattr *attribute, u32 owner)
       i++;
     }
     if (i == count) {
-      policy_owner = owner;
+      claim_owner(&policy_owner, sender, port);
       return true;
     }
   }
@@ -588,6 +674,19 @@ static bool replace_saved_rules(const struct nlattr *attribute, u32 owner)
     rule = kzalloc(sizeof(*rule), GFP_KERNEL);
     if (!rule)
       goto free_rules;
+    list_for_each_entry(installed, &policy_list.list, list) {
+      if (installed->id_rule == command.id_rule && rule_matches(installed, &command)) {
+        rule->stats = installed->stats;
+        refcount_inc(&rule->stats->refs);
+        break;
+      }
+    }
+    if (!rule->stats)
+      rule->stats = new_stats();
+    if (!rule->stats) {
+      kfree(rule);
+      goto free_rules;
+    }
     set_rule(rule, &command);
     list_add_tail(&rule->list, &replacement);
   }
@@ -602,7 +701,8 @@ static bool replace_saved_rules(const struct nlattr *attribute, u32 owner)
   }
   list_splice_init(&replacement, &policy_list.list);
   WRITE_ONCE(policy_ready, true);
-  policy_owner = owner;
+  ordered_snapshot = count > 0;
+  claim_owner(&policy_owner, sender, port);
   saved_rule_count = count;
   publish_policy(snapshot);
   advance_generation(1);
@@ -611,11 +711,11 @@ static bool replace_saved_rules(const struct nlattr *attribute, u32 owner)
 free_rules:
   list_for_each_entry_safe(rule, next, &replacement, list) {
     list_del(&rule->list);
-    kfree(rule);
+    free_rule(rule);
   }
   list_for_each_entry_safe(rule, next, &retired, list) {
     list_del(&rule->list);
-    kfree(rule);
+    free_rule(rule);
   }
   return accepted;
 }
@@ -642,7 +742,6 @@ static int send_rule_page(struct genl_info *info, const struct Command *command)
 {
   const bool dynamic = command->action == GET_DYNAMIC_RULES_COMMAND;
   const struct RuleListItem *rule;
-  const struct ads_policy_snapshot *snapshot;
   struct AdsRulePage *page;
   u32 offset = 0;
   size_t length;
@@ -652,7 +751,6 @@ static int send_rule_page(struct genl_info *info, const struct Command *command)
   if (!page)
     return -ENOMEM;
   mutex_lock(&policy_updates);
-  snapshot = rcu_dereference_protected(active_policy, lockdep_is_held(&policy_updates));
   if (!command->list_generation || command->list_generation == policy_generation[dynamic]) {
     page->generation = policy_generation[dynamic];
     list_for_each_entry(rule, &policy_list.list, list) {
@@ -663,18 +761,11 @@ static int send_rule_page(struct genl_info *info, const struct Command *command)
         break;
       }
       page->rules[page->count].rule = wire_rule(rule);
-      if (snapshot) {
-        unsigned int i;
+      {
+        const u64 matched = atomic64_read(&rule->stats->matched);
 
-        for (i = 0; i < snapshot->count; i++) {
-          if (snapshot->entries[i].rule.id_rule == rule->id_rule) {
-            u64 matched = atomic64_read(&snapshot->entries[i].packets_matched);
-
-            page->rules[page->count].matched_low = lower_32_bits(matched);
-            page->rules[page->count].matched_high = upper_32_bits(matched);
-            break;
-          }
-        }
+        page->rules[page->count].matched_low = lower_32_bits(matched);
+        page->rules[page->count].matched_high = upper_32_bits(matched);
       }
       page->count++;
     }
@@ -707,12 +798,13 @@ static int lookup_rule(struct genl_info *info, int id)
 static int ads_request(struct sk_buff *skb, struct genl_info *info)
 {
   const bool can_manage = netlink_capable(skb, CAP_NET_ADMIN);
+  struct sock *sender = NETLINK_CB(skb).sk;
   const struct Command *command;
   u8 success = 0;
 
   if (!info->attrs[ADS_GENL_ATTR_COMMAND] || info->genlhdr->version != ADS_GENL_VERSION)
     return -EINVAL;
-  if (!can_manage)
+  if (!can_manage || !sender)
     return -EPERM;
 
   command = nla_data(info->attrs[ADS_GENL_ATTR_COMMAND]);
@@ -732,26 +824,26 @@ static int ads_request(struct sk_buff *skb, struct genl_info *info)
     state.configured = READ_ONCE(drop);
     state.enabled = READ_ONCE(run_pause);
     state.policy_ready = policy_ready;
-    state.owner_port = policy_owner;
-    state.hooks_active = READ_ONCE(isSniffer);
+    state.owner_port = policy_owner.port;
+    state.hooks_active = READ_ONCE(isSniffer) && READ_ONCE(active_ifindex);
     mutex_unlock(&policy_updates);
     return reply(info, &state, sizeof(state));
   }
 
   mutex_lock(&policy_updates);
-  if (!policy_owner || policy_owner == info->snd_portid) {
+  if (owner_permits(&policy_owner, sender)) {
     switch (command->action) {
     case REPLACE_SAVED_RULES_COMMAND:
-      success = replace_saved_rules(info->attrs[ADS_GENL_ATTR_RULES], info->snd_portid);
+      success = replace_saved_rules(info->attrs[ADS_GENL_ATTR_RULES], sender, info->snd_portid);
       break;
     case ADD_RULE_COMMAND:
     case UPDATE_RULE_COMMAND:
     case DELETE_RULE_COMMAND:
     case DELETE_MATCHING_RULE_COMMAND:
-      success = change_rule(command, info->snd_portid);
+      success = change_rule(command, sender, info->snd_portid);
       break;
     case CLEAR_AUTOMATIC_RULES_COMMAND:
-      if (!automatic_owner || automatic_owner == info->snd_portid) {
+      if (owner_permits(&automatic_owner, sender)) {
         clear_automatic_rules();
         success = 1;
       }
@@ -805,9 +897,14 @@ static int policy_owner_event(struct notifier_block *notifier, unsigned long eve
   if (event != NETLINK_URELEASE || socket->protocol != NETLINK_GENERIC || socket->net != &init_net)
     return NOTIFY_DONE;
   mutex_lock(&policy_updates);
-  if (policy_owner == socket->portid)
-    policy_owner = 0;
-  if (automatic_owner == socket->portid)
+  /* Release notifications can arrive after the numeric port is available
+   * again. Verify that the socket holding the lease was actually closed.
+   */
+  if (policy_owner.socket && policy_owner.port == socket->portid &&
+      sock_flag(policy_owner.socket, SOCK_DEAD))
+    release_owner(&policy_owner);
+  if (automatic_owner.socket && automatic_owner.port == socket->portid &&
+      sock_flag(automatic_owner.socket, SOCK_DEAD))
     clear_automatic_rules();
   mutex_unlock(&policy_updates);
   return NOTIFY_DONE;
@@ -833,9 +930,13 @@ static int __init ads_init(void)
   if (ret < 0)
     goto unregister_family;
   setup_major = ret;
-  init_procfs();
+  ret = init_procfs();
+  if (ret)
+    goto unregister_device;
   return 0;
 
+unregister_device:
+  unregister_chrdev(setup_major, "ads_sniffer");
 unregister_family:
   genl_unregister_family(&ads_family);
 unregister_owner:
@@ -848,12 +949,15 @@ unregister_notifier:
 static void __exit ads_exit(void)
 {
   struct RuleListItem *rule, *next;
+  struct ads_policy_snapshot *snapshot;
 
   remove_proc();
   unregister_chrdev(setup_major, "ads_sniffer");
   genl_unregister_family(&ads_family);
   netlink_unregister_notifier(&owner_notifier);
   unregister_netdevice_notifier(&interface_notifier);
+  release_owner(&policy_owner);
+  release_owner(&automatic_owner);
   if (isSniffer) {
     nf_unregister_net_hooks(&init_net, hooks, hook_count);
     synchronize_net();
@@ -861,11 +965,14 @@ static void __exit ads_exit(void)
     if (mmap_rx)
       mmap_clear_all(mmap_rx);
   }
-  kvfree(rcu_access_pointer(active_policy));
+  snapshot = rcu_access_pointer(active_policy);
+  if (snapshot)
+    free_policy(&snapshot->rcu);
+  rcu_barrier();
 
   list_for_each_entry_safe(rule, next, &policy_list.list, list) {
     list_del(&rule->list);
-    kfree(rule);
+    free_rule(rule);
   }
 }
 

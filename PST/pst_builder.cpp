@@ -50,12 +50,14 @@ bool improvesPrediction(const Distribution &current, const Distribution &suffix,
 }
 }
 
-PstBuilder::PstBuilder(int alphabetSize) : alphabetSize(alphabetSize) {}
+PstBuilder::PstBuilder(int alphabetSize, unsigned firstSymbol)
+    : alphabetSize(alphabetSize), firstSymbol(firstSymbol) {}
 
 PstNode *PstBuilder::build(const Samples *samples, double pMin, double alpha,
                            double probabilityFloor, double ratioThreshold,
                            int maximumDepth) const {
-  if (!samples || alphabetSize < 1 || alphabetSize > 256 || maximumDepth < 0 ||
+  if (!samples || alphabetSize < 1 || alphabetSize > 256 ||
+      firstSymbol > 256u - unsigned(alphabetSize) || maximumDepth < 0 ||
       !std::isfinite(pMin) || pMin < 0. || pMin > 1. ||
       !std::isfinite(alpha) || alpha < 0. || !std::isfinite(ratioThreshold) ||
       ratioThreshold < 1. || !std::isfinite(probabilityFloor) ||
@@ -76,8 +78,8 @@ PstNode *PstBuilder::build(const Samples *samples, double pMin, double alpha,
     const std::string_view record(samples->getSample(i), samples->sizeSample(i));
     size_t preceding = 0;
     for (size_t position = 0; position < record.size(); ++position) {
-      const auto symbol = static_cast<unsigned char>(record[position]);
-      if (symbol >= alphabetSize) {
+      const unsigned symbol = static_cast<unsigned char>(record[position]) - firstSymbol;
+      if (symbol >= unsigned(alphabetSize)) {
         preceding = 0;
         continue;
       }
@@ -93,7 +95,7 @@ PstNode *PstBuilder::build(const Samples *samples, double pMin, double alpha,
   if (unconditional == contexts.front().end())
     return nullptr;
   const auto base = unconditional->second.smoothed(alphabetSize, probabilityFloor);
-  auto root = std::make_unique<PstNode>("", base.data(), alphabetSize);
+  auto root = std::make_unique<PstNode>("", base.data(), alphabetSize, firstSymbol);
 
   for (size_t length = 1; length <= depth; ++length) {
     for (const auto &[context, distribution] : contexts[length]) {

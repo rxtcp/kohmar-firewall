@@ -16,6 +16,7 @@
 namespace {
 std::string directory;
 std::string operation;
+bool started = false;
 
 void record(const std::string &name) {
     std::ofstream(directory + '/' + name) << getpid() << '\n';
@@ -26,8 +27,14 @@ int startWorker() {
         return 1;
     if (operation == "restart" && !std::filesystem::exists(directory + "/previous-worker")) {
         record("previous-worker");
+        std::ofstream(directory + "/settings") << 98 << '\n';
         raise(SIGABRT);
     }
+    if (operation == "crash-loop") {
+        std::ofstream(directory + "/crashes", std::ios::app) << getpid() << '\n';
+        raise(SIGABRT);
+    }
+    started = true;
     record("worker-started");
     return 0;
 }
@@ -38,7 +45,13 @@ int stopWorker() {
 }
 
 int reloadWorker() {
-    record("worker-reloaded");
+    if (started) {
+        record("worker-reloaded");
+    } else if (operation == "restart") {
+        int setting = 0;
+        std::ifstream(directory + "/settings") >> setting;
+        std::ofstream(directory + "/worker-config") << setting << '\n';
+    }
     return 0;
 }
 
@@ -119,7 +132,8 @@ int main(int argc, char **argv) {
                 return descriptors() == before ? 0 : 1;
             }
             return 1;
-        } else if (operation == "no-fork" || operation == "restart") {
+        } else if (operation == "no-fork" || operation == "restart" || operation == "monitor" ||
+                   operation == "crash-loop") {
             return service.startWithMonitoring(startWorker, stopWorker, reloadWorker);
         } else if (operation == "daemon" || operation == "failed-start") {
             service.setup();

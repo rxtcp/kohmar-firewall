@@ -91,7 +91,8 @@ class PacksReceiver : public StdThread {
 public:
   explicit PacksReceiver();
   ~PacksReceiver() override;
-  void run() override;
+  void start();
+  void run();
   void stop();
 
   void setIsLearnTcp(bool enabled, int protocol);
@@ -131,13 +132,16 @@ public:
   SelfOrganizedMap *getSOM() { return som.get(); }
   std::shared_ptr<const SelfOrganizedMap> flowModel() const;
   static constexpr size_t anomalyQueueLimit = 1024;
+  static constexpr int maximumRecordedTcpStates = 65536;
   static constexpr int minimumFlowWindow = 20;
   static constexpr int minimumTcpThreshold = 6;
   quint64 droppedAnomalyCount();
   quint64 droppedCaptureCount() const { return droppedCapture.load(); }
+  unsigned droppedFlowLearningSamples() const;
 
 signals:
   void captureFailed(const QString &message);
+  void captureRecovered();
 
 private:
   friend class PacksReceiverPacketFixture;
@@ -151,7 +155,9 @@ private:
     Clock::time_point lastSeen{};
     bool recordCurrentSession = false;
     bool established = false;
+    quint64 captureGeneration = 0;
     std::array<std::optional<__u32>, 2> openings;
+    std::array<std::optional<__u32>, 2> openingEnd;
     std::array<std::optional<__u32>, 2> finEnd;
     std::array<bool, 2> finAcknowledged{};
     std::array<std::optional<__u32>, 2> peerAcknowledgements;
@@ -172,7 +178,7 @@ private:
   class OutputThread : public StdThread {
   public:
     explicit OutputThread(PacksReceiver *owner) : receiver(owner) {}
-    void run() override;
+    void run();
 
   private:
     friend class PacksReceiverPacketFixture;
@@ -209,15 +215,16 @@ private:
 
     void processing_packet(const char *data, int len, AdsCaptureInfo info = {},
                            Clock::time_point now = Clock::now(), __u64 capturedSequence = 0);
-    void finishFlowWindow();
+    void finishFlowWindow(bool timedOut = false);
     void resetFlowWindow();
     void expireConnections(Clock::time_point now, bool observeFlow);
+    void resetAfterCaptureGap(__u64 sequence, __u64 producerLosses);
   };
 
   class KernelDataReaderThread : public StdThread {
   public:
     explicit KernelDataReaderThread(PacksReceiver *owner) : receiver(owner) {}
-    void run() override;
+    void run();
 
   private:
     PacksReceiver *receiver;
@@ -230,6 +237,7 @@ private:
 
   // Owns connection state and serializes training with packet processing.
   mutable std::mutex processingMutex;
+  quint64 captureGeneration = 1;
   bool isLearnTcp = false;
   __u64 tcpAfterSequence = 0;
   size_t tcpLearningBytes = 0;
@@ -244,12 +252,17 @@ private:
   bool tcp_generate_rules = false;
   TrainingParameters training;
   QString trainingError;
+  bool flowModelTrained = false;
   int referenceWindow = 0;
   int flowDimension = 8;
   quint64 flowModelVersion = 0;
   QString captureFailure;
   void reportCaptureFailure(const QString &message);
+  void requestCaptureStop();
+  void clearCaptureFailure();
   void archive(Connection &connection);
+  void discardRecording(Connection &connection);
+  __u64 captureSequence() const;
 
   int flow_packs_max_count = 30;
   int flow_min_count_packs_in_conn = 2;
@@ -257,6 +270,7 @@ private:
   bool flow_generate_rules = false;
   double flow_cur_anomaly = 0.;
   QList<SampleSom *> flow_learning_samples;
+  unsigned missedFlowLearningSamples = 0;
   std::map<ConnectionKey, Connection> connections_tcp;
   QList<QByteArray> completedSequences;
 
@@ -273,6 +287,8 @@ private:
   std::condition_variable stopRequested;
   std::vector<CapturedPacket> outputQueue;
   const PacketRingReader *captureRing = nullptr; // guarded by outputMutex
+  __u64 captureReadThrough = 0;
+  bool pollCapture = false;
   size_t outputHead = 0;
   size_t queuedPackets = 0;
   std::atomic<quint64> droppedCapture{0};
@@ -292,7 +308,7 @@ private:
     int dimension;
   };
   static FlowModel buildFlowModel(int window, const TrainingParameters &parameters);
-  void installFlowModel(FlowModel model);
+  bool installFlowModel(FlowModel model);
 };
 
 #endif // PACKSRECEIVER_H

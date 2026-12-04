@@ -3,6 +3,7 @@
 
 #include <QObject>
 #include <atomic>
+#include <functional>
 #include <thread>
 
 /*
@@ -15,12 +16,14 @@ public:
   virtual ~StdThread();
 
   // Start and join are called by the owner. Stop is cooperative.
-  void start();
+  void start(std::function<void()> work);
   void wait();
   void terminate() { is_stopped = true; }
 
+signals:
+  void workerFailed(const QString &message);
+
 protected:
-  virtual void run() = 0;
   std::atomic<bool> is_stopped{true};
 
 private:

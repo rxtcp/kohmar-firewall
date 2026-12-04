@@ -23,8 +23,7 @@ class LearningFlowDialog : public QDialog {
   Q_OBJECT
 
 public:
-  explicit LearningFlowDialog(QWidget *parent = 0,
-                              PacksReceiver *_packs_receiver = 0);
+  explicit LearningFlowDialog(QWidget *parent, PacksReceiver &receiver);
   ~LearningFlowDialog();
 
   void reject() override;

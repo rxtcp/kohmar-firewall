@@ -21,8 +21,9 @@ foreach(component IN ITEMS pst som common receiver ads)
 endforeach()
 
 target_link_options(test_common PRIVATE
-    -Wl,--wrap=bind,--wrap=sleep,--wrap=gethostbyname,--wrap=getaddrinfo,--wrap=syslog,--wrap=pthread_create)
+    -Wl,--wrap=bind,--wrap=sleep,--wrap=gethostbyname,--wrap=getaddrinfo,--wrap=syslog,--wrap=openlog,--wrap=closelog,--wrap=pthread_create)
 target_link_options(test_pst PRIVATE -Wl,--wrap=strlen,--wrap=_ZN7PstNode13subTreeHeightEv,--wrap=_ZN7PstNode7predictEPd)
+target_link_options(test_receiver PRIVATE -Wl,--wrap=_ZN9StdThread5startESt8functionIFvvEE)
 
 target_link_libraries(test_ads PRIVATE ads_components)
 target_sources(test_ads PRIVATE netlink_fixture.cpp)
@@ -34,7 +35,7 @@ add_characterization_test(test_readers test_readers.cpp netlink_fixture.cpp)
 target_link_libraries(test_readers PRIVATE ads_components)
 foreach(target IN ITEMS test_ads test_readers)
     target_link_options(${target} PRIVATE
-        -Wl,--wrap=socket,--wrap=bind,--wrap=sendmsg,--wrap=recvmsg,--wrap=close,--wrap=setsockopt)
+        -Wl,--wrap=socket,--wrap=bind,--wrap=getsockname,--wrap=sendmsg,--wrap=recvmsg,--wrap=close,--wrap=setsockopt)
 endforeach()
 target_link_options(test_readers PRIVATE
     -Wl,--wrap=_ZN13PacksReceiver22getTcpAnomalyFromQueueEP14AnomalyNodeTCP
@@ -80,7 +81,13 @@ if(TARGET Qt${QT_VERSION_MAJOR}::qmake AND KOHMAR_MAKE)
         COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_build_artifacts.py" som
                 $<TARGET_FILE:Qt${QT_VERSION_MAJOR}::qmake> "${KOHMAR_MAKE}" "${CMAKE_CXX_COMPILER}")
     set_tests_properties(test_som_qmake_package PROPERTIES LABELS integration PROCESSORS 2 TIMEOUT 120)
+    add_test(NAME test_ads_qmake_package
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_build_artifacts.py" ads
+                $<TARGET_FILE:Qt${QT_VERSION_MAJOR}::qmake> "${KOHMAR_MAKE}" "${CMAKE_CXX_COMPILER}")
+    set_tests_properties(test_ads_qmake_package PROPERTIES LABELS integration PROCESSORS 2 TIMEOUT 240)
 endif()
+add_test(NAME test_cleanup_scope
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_build_artifacts.py" clean)
 
 add_executable(pst_demo ../PST/main.cpp)
 target_link_libraries(pst_demo PRIVATE ads_common)
@@ -96,9 +103,10 @@ set(drvctl_sources
     ../Common/utils/PrintfLogger.cpp
 )
 add_executable(drvctl_test_process ${drvctl_sources} drvctl_fixture.cpp)
-target_compile_definitions(drvctl_test_process PRIVATE ADS_PROC_DEVICES_PATH="proc-devices.fixture")
+target_compile_definitions(drvctl_test_process PRIVATE
+    ADS_PROC_DEVICES_PATH="proc-devices.fixture" ADS_DRVCTL_LOCK_PATH="drvctl.fixture.lock")
 target_link_options(drvctl_test_process PRIVATE
-    -Wl,--wrap=posix_spawnp,--wrap=waitpid,--wrap=open,--wrap=mknod,--wrap=lstat,--wrap=chmod,--wrap=write,--wrap=unlink,--wrap=sleep,--wrap=close)
+    -Wl,--wrap=posix_spawnp,--wrap=waitpid,--wrap=open,--wrap=mknod,--wrap=lstat,--wrap=chmod,--wrap=write,--wrap=unlink,--wrap=sleep,--wrap=close,--wrap=access)
 add_test(NAME test_drvctl
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_drvctl.py"
             $<TARGET_FILE:drvctl_test_process>)
@@ -108,7 +116,7 @@ add_executable(receiver_ring_test test_receiver_ring.cpp)
 target_include_directories(receiver_ring_test PRIVATE "${REPOSITORY}")
 target_link_libraries(receiver_ring_test PRIVATE ads_common)
 target_link_options(receiver_ring_test PRIVATE -Wl,--wrap=open,--wrap=mmap,--wrap=recvmsg)
-foreach(mode IN ITEMS fixture overrun queue-pressure incompatible missing read-only stop-idle)
+foreach(mode IN ITEMS fixture overrun queue-pressure incompatible missing recovery read-only stop-idle)
     add_test(NAME test_receiver_ring_${mode} COMMAND receiver_ring_test "${mode}")
     set_tests_properties(test_receiver_ring_${mode} PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
@@ -130,11 +138,11 @@ if(KOHMAR_NETFILTER_STAND)
 endif()
 
 add_characterization_test(test_legacy_reader test_legacy_reader.cpp)
-target_link_libraries(test_legacy_reader PRIVATE ads_common)
+target_link_libraries(test_legacy_reader PRIVATE legacy_reader)
 target_link_options(test_legacy_reader PRIVATE -Wl,--wrap=open,--wrap=mmap,--wrap=pthread_cond_timedwait,--wrap=sem_wait,--wrap=fork)
 add_test(NAME test_legacy_reader_cli
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_legacy_reader_cli.py"
-            $<TARGET_FILE:test_legacy_reader>)
+            $<TARGET_FILE:test_legacy_reader> $<TARGET_FILE:kohmar-reader>)
 set_tests_properties(test_legacy_reader_cli PROPERTIES TIMEOUT 15)
 
 add_executable(daemon_test_process daemon_fixture.cpp)

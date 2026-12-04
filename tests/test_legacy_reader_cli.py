@@ -8,10 +8,18 @@ import time
 import unittest
 
 BINARY = pathlib.Path(sys.argv.pop(1)).resolve()
+STANDALONE = pathlib.Path(sys.argv.pop(1)).resolve()
 CONFIG = "sniffer_memory_map_size=8192\nmax_buffer_memory=8192\nbuffer_delay=5\n"
 
 
 class LegacyReaderCliTest(unittest.TestCase):
+    def test_built_reader_enters_the_production_cli(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run([STANDALONE, "unknown"], cwd=directory,
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("Usage: reader", result.stderr)
+
     def invoke(self, argument, directory, **environment):
         return subprocess.run([BINARY, "--legacy-run", argument], cwd=directory,
                               stdin=subprocess.DEVNULL, capture_output=True, text=True,

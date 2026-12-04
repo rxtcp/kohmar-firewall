@@ -83,6 +83,26 @@ with tempfile.TemporaryDirectory() as directory:
     assert not absent.exists()
     assert database.read_bytes() == previous
 
+    # A database in an unrelated working directory is not an ADS override.
+    unrelated = work / "unrelated"
+    unrelated.mkdir()
+    (unrelated / "db_firewall.sqlite").write_text("not the selected database")
+    result = subprocess.run([installed_probe, "--load-policy"], cwd=unrelated, text=True,
+                            capture_output=True, timeout=8, env=headless)
+    assert "The kernel did not confirm the saved firewall policy." in result.stderr, result.stderr
+
+    for args, diagnostic in (
+        (["--database"], "Usage: ADS --database"),
+        (["--database", database, "extra"], "Usage: ADS --database"),
+        (["--database", absent], "Cannot open saved policy"),
+    ):
+        result = subprocess.run([installed_probe, *args], cwd=work, text=True, capture_output=True,
+                                timeout=8, env=env | {"QT_FORCE_STDERR_LOGGING": "1"})
+        assert result.returncode == 1, (args, result.stdout, result.stderr)
+        assert diagnostic in result.stderr, (args, result.stderr)
+    assert not absent.exists()
+    assert database.read_bytes() == previous
+
     unavailable_home = work / "not-a-directory"
     unavailable_home.touch()
     result = subprocess.run(
@@ -106,6 +126,7 @@ with tempfile.TemporaryDirectory() as directory:
     for name in expected_files:
         shutil.copy2(defaults / name, standalone / name)
     selected_database = standalone / "explicit.sqlite"
+    shutil.copy2(defaults / "db_firewall.sqlite", selected_database)
     result = subprocess.run(
         [unpacked, "--database", selected_database], cwd=standalone, text=True, capture_output=True,
         timeout=8, env=env,

@@ -7,11 +7,14 @@
 #include "ads_paths.h"
 #include "netlinkmanager.h"
 #include <QHostAddress>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLockFile>
 #include <QUuid>
+#include <QUrl>
 #include <algorithm>
+#include <chrono>
 #include <limits>
 #include <set>
 #include <memory>
@@ -20,11 +23,13 @@
 namespace {
 class Connection {
 public:
-  explicit Connection(const QString &path = AdsPaths::database(), bool readOnly = false)
+  explicit Connection(const QString &path = AdsPaths::database(), bool readOnly = false, bool uri = false)
       : name(QUuid::createUuid().toString()), db(QSqlDatabase::addDatabase("QSQLITE", name)) {
     db.setDatabaseName(path);
     if (readOnly)
       db.setConnectOptions("QSQLITE_OPEN_READONLY");
+    if (uri)
+      db.setConnectOptions("QSQLITE_OPEN_URI");
   }
   ~Connection() {
     db.close();
@@ -139,12 +144,66 @@ bool writeRule(QSqlDatabase &db, Change action, Rule &r) {
 
 bool hasName(const QString &name) { return !name.isEmpty() && name != "-"; }
 
+QString canonicalDnsName(const QString &name) {
+  if (!hasName(name))
+    return name;
+  const auto trimmed = name.trimmed();
+  const auto ascii = QUrl::toAce(trimmed).toLower();
+  return ascii.isEmpty() ? trimmed.toCaseFolded() : QString::fromLatin1(ascii);
+}
+
 QString dnsGroup(const Rule &r) {
   if (!hasName(r.host_name_src) && !hasName(r.host_name_dest)) return {};
-  QJsonArray fields{r.host_name_src, hasName(r.host_name_src) ? QString() : r.ip_src,
-                    r.host_name_dest, hasName(r.host_name_dest) ? QString() : r.ip_dest,
+  QJsonArray fields{canonicalDnsName(r.host_name_src), hasName(r.host_name_src) ? QString() : r.ip_src,
+                    canonicalDnsName(r.host_name_dest), hasName(r.host_name_dest) ? QString() : r.ip_dest,
                     int(r.in_out), r.port_src, r.port_dest, int(r.proto), int(r.action)};
   return QString::fromUtf8(QJsonDocument(fields).toJson(QJsonDocument::Compact));
+}
+
+bool normalizeSelectorKeys(QSqlDatabase &db) {
+  QSqlQuery read(db);
+  if (!read.exec("SELECT group_key FROM dns_group"))
+    return false;
+  QList<QPair<QString, QString>> migrations;
+  while (read.next()) {
+    const auto old = read.value(0).toString();
+    auto selector = QJsonDocument::fromJson(old.toUtf8()).array();
+    if (selector.size() != 9)
+      continue;
+    const auto source = canonicalDnsName(selector[0].toString());
+    const auto destination = canonicalDnsName(selector[2].toString());
+    if (source == selector[0].toString() && destination == selector[2].toString())
+      continue;
+    selector[0] = source;
+    selector[2] = destination;
+    migrations.append({old, QString::fromUtf8(QJsonDocument(selector).toJson(QJsonDocument::Compact))});
+  }
+  if (read.lastError().isValid())
+    return false;
+  read.finish();
+  auto execute = [&](const QString &statement, const QString &old, const QString &migrated = QString{}) {
+    QSqlQuery query(db);
+    query.prepare(statement);
+    if (!migrated.isEmpty())
+      query.addBindValue(migrated);
+    query.addBindValue(old);
+    return query.exec();
+  };
+  for (const auto &[old, migrated] : migrations) {
+    if (!execute("INSERT INTO dns_group SELECT ?,priority FROM dns_group WHERE group_key=? "
+                 "ON CONFLICT(group_key) DO UPDATE SET priority=COALESCE(MIN(dns_group.priority,excluded.priority),"
+                 "dns_group.priority,excluded.priority)", old, migrated) ||
+        !execute("INSERT OR IGNORE INTO dns_exclusion SELECT ?,src,dst FROM dns_exclusion WHERE group_key=?",
+                 old, migrated) ||
+        !execute("INSERT OR IGNORE INTO dns_endpoint SELECT ?,side,address FROM dns_endpoint WHERE group_key=?",
+                 old, migrated))
+      return false;
+    for (const auto &table : {QStringLiteral("dns_group"), QStringLiteral("dns_exclusion"),
+                              QStringLiteral("dns_endpoint")})
+      if (!execute("DELETE FROM " + table + " WHERE group_key=?", old))
+        return false;
+  }
+  return true;
 }
 
 bool ensurePriorityColumn(QSqlDatabase &db, const QString &table) {
@@ -171,7 +230,10 @@ bool ensureTables(QSqlDatabase &db) {
          q.exec("CREATE TABLE IF NOT EXISTS dns_group (group_key TEXT PRIMARY KEY, priority INTEGER)") &&
          ensurePriorityColumn(db, "dns_group") &&
          q.exec("CREATE TABLE IF NOT EXISTS dns_exclusion (group_key TEXT, src TEXT, dst TEXT,"
-                " PRIMARY KEY(group_key,src,dst))");
+                " PRIMARY KEY(group_key,src,dst))") &&
+         q.exec("CREATE TABLE IF NOT EXISTS dns_endpoint (group_key TEXT, side INTEGER, address TEXT,"
+                " PRIMARY KEY(group_key,side,address))") &&
+         normalizeSelectorKeys(db);
 }
 
 bool storeGroup(QSqlDatabase &db, const QString &key, int priority) {
@@ -196,27 +258,11 @@ std::optional<int> groupPriority(QSqlDatabase &db, const QString &key) {
   return readInteger(query.value(0), 1, std::numeric_limits<int>::max());
 }
 
-bool retireRemovedGroups(QSqlDatabase &db, QSet<QString> candidates) {
-  if (candidates.isEmpty())
-    return true;
+bool removeDnsGroup(QSqlDatabase &db, const QString &key) {
   QSqlQuery q(db);
-  if (!q.exec(selectRules + " WHERE src_name != '-' OR dest_name != '-'"))
-    return false;
-  while (q.next()) {
-    const auto rule = readRule(q);
-    if (!rule)
-      return false;
-    candidates.remove(dnsGroup(*rule));
-  }
-  if (q.lastError().isValid())
-    return false;
-  q.finish();
-  for (const auto &key : candidates) {
-    q.prepare("DELETE FROM dns_group WHERE group_key=?");
-    q.addBindValue(key);
-    if (!q.exec())
-      return false;
-    q.prepare("DELETE FROM dns_exclusion WHERE group_key=?");
+  for (const QString &table : {QStringLiteral("dns_group"), QStringLiteral("dns_exclusion"),
+                               QStringLiteral("dns_endpoint")}) {
+    q.prepare("DELETE FROM " + table + " WHERE group_key=?");
     q.addBindValue(key);
     if (!q.exec())
       return false;
@@ -236,21 +282,34 @@ bool setExcluded(QSqlDatabase &db, const Rule &r, bool excluded) {
   return q.exec();
 }
 
+const QStringList policyTables{"rule", "dns_group", "dns_exclusion", "dns_endpoint"};
+
 bool backupRules(QSqlDatabase &db) {
   QSqlQuery query(db);
-  for (const auto &table : {QStringLiteral("rule"), QStringLiteral("dns_group"),
-                           QStringLiteral("dns_exclusion")})
+  for (const auto &table : policyTables)
     if (!query.exec("CREATE TEMP TABLE previous_" + table + " AS SELECT * FROM " + table))
       return false;
   return true;
 }
 
-bool restoreRules(QSqlDatabase &db) {
-  if (!db.transaction())
-    return false;
+std::optional<int> dataVersion(QSqlDatabase &db) {
   QSqlQuery query(db);
-  for (const auto &table : {QStringLiteral("rule"), QStringLiteral("dns_group"),
-                           QStringLiteral("dns_exclusion")}) {
+  if (query.exec("PRAGMA data_version") && query.next())
+    return query.value(0).toInt();
+  return std::nullopt;
+}
+
+bool restoreRules(QSqlDatabase &db, int committedVersion) {
+  QSqlQuery query(db);
+  if (!query.exec("BEGIN IMMEDIATE"))
+    return false;
+  // The filesystem lock covers ADS writers. Also guard against edits made
+  // by applications that write SQLite directly.
+  if (dataVersion(db) != committedVersion) {
+    db.rollback();
+    return false;
+  }
+  for (const auto &table : policyTables) {
     if (!query.exec("DELETE FROM " + table) ||
         !query.exec("INSERT INTO " + table + " SELECT * FROM previous_" + table)) {
       db.rollback();
@@ -281,7 +340,6 @@ bool mutate(Change action, const QList<Rule *> &rules, NetLinkManager *kernel, b
   QList<Rule> before, changed;
   if (!readRules(db, before))
     return report(error, db.lastError());
-  QSet<QString> removedGroups;
   for (auto *input : rules) {
     Rule r = *input;
     const auto key = dnsGroup(r);
@@ -289,9 +347,8 @@ bool mutate(Change action, const QList<Rule *> &rules, NetLinkManager *kernel, b
       const auto priority = groupPriority(db, key);
       if (!priority.value_or(0) || std::any_of(before.cbegin(), before.cend(), [&](const Rule &candidate) {
             return dnsGroup(candidate) == key;
-          }))
+          }) || !removeDnsGroup(db, key))
         return report(error, db.lastError());
-      removedGroups.insert(key);
       changed.append(r);
       continue;
     }
@@ -309,7 +366,6 @@ bool mutate(Change action, const QList<Rule *> &rules, NetLinkManager *kernel, b
           (action == Change::Remove || changedEndpoint || key != previousGroup)) {
         if (!setExcluded(db, old, true))
           return report(error, db.lastError());
-        removedGroups.insert(previousGroup);
         if (action == Change::Edit) {
           r.host_name_src = "-";
           r.host_name_dest = "-";
@@ -330,9 +386,12 @@ bool mutate(Change action, const QList<Rule *> &rules, NetLinkManager *kernel, b
   }
 
   QList<Rule> desired;
-  if (!retireRemovedGroups(db, removedGroups) || !readRules(db, desired) || desired.size() > ADS_MAX_SAVED_RULES)
+  if (!readRules(db, desired) || desired.size() > ADS_MAX_SAVED_RULES)
     return report(error, db.lastError());
 
+  const auto version = kernel ? dataVersion(db) : std::optional<int>(0);
+  if (!version)
+    return report(error, db.lastError());
   using Status = NetLinkManager::PolicyResult;
   if (!db.commit()) {
     const auto sqlError = db.lastError();
@@ -343,7 +402,7 @@ bool mutate(Change action, const QList<Rule *> &rules, NetLinkManager *kernel, b
   // be applied again after a crash or a lost acknowledgement.
   const auto status = kernel ? kernel->replaceSavedRules(desired) : Status::Applied;
   if (status == Status::Rejected) {
-    if (!restoreRules(db)) {
+    if (!restoreRules(db, *version)) {
       if (pending)
         *pending = true;
       return report("Cannot restore the previous saved policy.", db.lastError());
@@ -419,24 +478,51 @@ bool readGroups(QSqlDatabase &db, const QList<Rule> &rules, Groups &groups) {
   return !query.lastError().isValid();
 }
 
-QStringList addresses(const QString &host, const QStringList &saved, const ResolvedNames &resolved) {
-  QStringList current;
+std::optional<QStringList> groupAddresses(QSqlDatabase &db, const QString &key, int side,
+                                         const QString &host, QStringList saved,
+                                         const ResolvedNames &resolved) {
   const auto result = resolved.constFind(host);
-  if (result != resolved.cend() && *result) {
-    for (const auto &address : **result)
-      current.append(address.toString());
+  QSqlQuery query(db);
+  if (result == resolved.cend() || !*result) {
+    query.prepare("SELECT address FROM dns_endpoint WHERE group_key=? AND side=?");
+    query.addBindValue(key);
+    query.addBindValue(side);
+    if (!query.exec())
+      return std::nullopt;
+    QStringList cached;
+    while (query.next())
+      cached.append(query.value(0).toString());
+    if (query.lastError().isValid())
+      return std::nullopt;
+    if (!cached.isEmpty())
+      return cached;
   } else {
-    current = saved;
+    saved.clear();
+    for (const auto &address : **result)
+      if (address.protocol() == QAbstractSocket::IPv4Protocol)
+        saved.append(address.toString());
   }
-  current.removeDuplicates();
-  current.sort();
-  return current;
+  saved.removeDuplicates();
+  query.prepare("DELETE FROM dns_endpoint WHERE group_key=? AND side=?");
+  query.addBindValue(key);
+  query.addBindValue(side);
+  if (!query.exec())
+    return std::nullopt;
+  query.prepare("INSERT INTO dns_endpoint VALUES(?,?,?)");
+  for (const auto &address : saved) {
+    query.bindValue(0, key);
+    query.bindValue(1, side);
+    query.bindValue(2, address);
+    if (!query.exec())
+      return std::nullopt;
+  }
+  return saved;
 }
 
-// Match saved endpoint pairs first, then reuse obsolete IDs for new addresses.
-// This also expands legacy databases containing a single row for a DNS name.
+// An unchanged pair keeps its rule ID. A new pair inherits the selector's
+// priority and receives a new ID, even if it replaces a retired pair.
 bool refreshGroup(QSqlDatabase &db, const QString &key, const QList<Rule> &rows,
-                  const ResolvedNames &resolved) {
+                  const ResolvedNames &resolved, int &remaining) {
   const auto selector = readSelector(db, key);
   if (!selector)
     return false;
@@ -447,21 +533,34 @@ bool refreshGroup(QSqlDatabase &db, const QString &key, const QList<Rule> &rows,
   q.addBindValue(key);
   if (!q.exec()) return false;
   while (q.next()) excluded.insert({q.value(0).toString(), q.value(1).toString()});
+  if (q.lastError().isValid())
+    return false;
   q.finish();
   QStringList src, dst;
   for (const Rule &r : rows) { src << r.ip_src; dst << r.ip_dest; }
-  const auto sources = hasName(base.host_name_src) ? addresses(base.host_name_src, src, resolved)
-                                                  : QStringList{base.ip_src};
-  const auto destinations = hasName(base.host_name_dest) ? addresses(base.host_name_dest, dst, resolved)
-                                                         : QStringList{base.ip_dest};
+  if (!q.exec("SAVEPOINT dns_refresh"))
+    return false;
+  const auto sources = hasName(base.host_name_src)
+      ? groupAddresses(db, key, 0, base.host_name_src, std::move(src), resolved)
+      : std::optional<QStringList>(QStringList{base.ip_src});
+  const auto destinations = hasName(base.host_name_dest)
+      ? groupAddresses(db, key, 1, base.host_name_dest, std::move(dst), resolved)
+      : std::optional<QStringList>(QStringList{base.ip_dest});
+  if (!sources || !destinations)
+    return false;
+
   std::set<Endpoint> wanted;
-  for (const auto &s : sources)
-    for (const auto &d : destinations) {
+  const auto capacity = remaining + int(rows.size());
+  for (const auto &s : *sources)
+    for (const auto &d : *destinations) {
       if (!excluded.contains({s, d}))
         wanted.insert({s, d});
-      if (wanted.size() > ADS_MAX_SAVED_RULES)
-        return false;
+      if (wanted.size() > static_cast<size_t>(capacity)) {
+        qWarning() << "DNS expansion exceeds the saved rule limit. Retaining the previous rules for" << key;
+        return q.exec("ROLLBACK TO dns_refresh") && q.exec("RELEASE dns_refresh");
+      }
     }
+  remaining = capacity - static_cast<int>(wanted.size());
   QList<Rule> stale;
   for (Rule r : rows) {
     if (!wanted.erase({r.ip_src, r.ip_dest})) {
@@ -473,16 +572,122 @@ bool refreshGroup(QSqlDatabase &db, const QString &key, const QList<Rule> &rows,
     }
   }
   for (const auto &endpoint : wanted) {
-    bool insert = stale.isEmpty();
-    Rule r = insert ? base : stale.takeFirst();
-    r.priority = base.priority;
+    Rule r = base;
     r.ip_src = endpoint.first;
     r.ip_dest = endpoint.second;
-    if (!writeRule(db, insert ? Change::Add : Change::Edit, r)) return false;
+    if (!writeRule(db, Change::Add, r)) return false;
   }
   for (auto &r : stale)
     if (!writeRule(db, Change::Remove, r)) return false;
+  return q.exec("RELEASE dns_refresh");
+}
+
+bool resolveGroups(const Groups &groups, ResolvedNames &resolved) {
+  using Clock = std::chrono::steady_clock;
+  const auto deadline = Clock::now() + std::chrono::seconds(3);
+  for (auto it = groups.cbegin(); it != groups.cend(); ++it) {
+    const auto selector = QJsonDocument::fromJson(it.key().toUtf8()).array();
+    if (selector.size() != 9)
+      return false;
+    for (const auto &host : {selector[0].toString(), selector[2].toString()})
+      if (hasName(host) && !resolved.contains(host) && Clock::now() < deadline)
+        resolved.insert(host, AdressResolver::resolve(host));
+  }
   return true;
+}
+
+bool refreshGroups(QSqlDatabase &db, const Groups &groups, int rulesCount, const ResolvedNames &resolved) {
+  if (rulesCount > ADS_MAX_SAVED_RULES)
+    return false;
+  int remaining = ADS_MAX_SAVED_RULES - rulesCount;
+  for (auto it = groups.cbegin(); it != groups.cend(); ++it)
+    if (!refreshGroup(db, it.key(), it.value(), resolved, remaining))
+      return false;
+  return true;
+}
+
+bool appendInactiveSelectors(QSqlDatabase &db, const Groups &groups, QList<Rule> &rules) {
+  for (auto it = groups.cbegin(); it != groups.cend(); ++it) {
+    if (!it->isEmpty())
+      continue;
+    const auto selector = readSelector(db, it.key());
+    if (!selector)
+      return false;
+    rules.append(*selector);
+  }
+  return true;
+}
+
+QSet<QString> sourceColumns(QSqlDatabase &db, const QString &table) {
+  QSet<QString> columns;
+  QSqlQuery query(db);
+  if (query.exec("PRAGMA persisted.table_info(" + table + ')'))
+    while (query.next())
+      columns.insert(query.value(1).toString());
+  return columns;
+}
+
+bool copyPolicy(QSqlDatabase &db, const QString &path) {
+  QSqlQuery query(db);
+  query.prepare("ATTACH DATABASE ? AS persisted");
+  query.addBindValue(QUrl::fromLocalFile(QFileInfo(path).absoluteFilePath()).toString(QUrl::FullyEncoded) + "?mode=ro");
+  if (!query.exec() || !db.transaction() || !ensureTables(db))
+    return false;
+  const auto columns = QStringLiteral("id_rule,in_out,ip_src,ip_dest,port_src,port_dest,proto,action,dest_name,src_name");
+  const auto priority = sourceColumns(db, "rule").contains("priority") ? "priority" : "id_rule";
+  if (!query.exec("INSERT INTO rule(" + columns + ",priority) SELECT " + columns + ',' +
+                  priority + " FROM persisted.rule") ||
+      !query.exec("UPDATE rule_sequence SET next_id=(SELECT COALESCE(MAX(id_rule),0)+1 FROM rule)"))
+    return false;
+  if (!sourceColumns(db, "rule_sequence").isEmpty() &&
+      !query.exec("UPDATE rule_sequence SET next_id=MAX(next_id, COALESCE((SELECT next_id FROM persisted.rule_sequence WHERE singleton=1),next_id))"))
+    return false;
+  const auto groups = sourceColumns(db, "dns_group");
+  if (!groups.isEmpty() &&
+      !query.exec(QString("INSERT INTO dns_group SELECT group_key,%1 FROM persisted.dns_group")
+                  .arg(groups.contains("priority") ? "priority" : "NULL")))
+    return false;
+  if (!sourceColumns(db, "dns_endpoint").isEmpty() &&
+      !query.exec("INSERT INTO dns_endpoint SELECT group_key,side,address FROM persisted.dns_endpoint"))
+    return false;
+  if (!sourceColumns(db, "dns_exclusion").isEmpty() &&
+      !query.exec("INSERT INTO dns_exclusion SELECT group_key,src,dst FROM persisted.dns_exclusion"))
+    return false;
+  return normalizeSelectorKeys(db) && db.commit() && query.exec("DETACH DATABASE persisted");
+}
+
+std::optional<QList<Rule>> readOnlyPolicy(const QString &path, bool refreshNames, bool includeInactive) {
+  // DNS expansion needs stable selector priorities and temporary rule IDs.
+  // Use the normal SQLite policy code on a consistent read-only copy.
+  Connection copy(":memory:", false, true);
+  auto &db = copy.db;
+  QList<Rule> rules;
+  Groups groups;
+  ResolvedNames resolved;
+  if (!db.open() || !copyPolicy(db, path) || !readRules(db, rules) ||
+      rules.size() > ADS_MAX_SAVED_RULES || !readGroups(db, rules, groups))
+    return std::nullopt;
+  if (refreshNames) {
+    if (!resolveGroups(groups, resolved) || !refreshGroups(db, groups, rules.size(), resolved))
+      return std::nullopt;
+    rules.clear();
+    groups.clear();
+    if (!readRules(db, rules) || (includeInactive && !readGroups(db, rules, groups)))
+      return std::nullopt;
+  }
+  if (includeInactive && !appendInactiveSelectors(db, groups, rules))
+    return std::nullopt;
+  return rules;
+}
+
+void publishRules(NetLinkManager *kernel, const QList<Rule> &rules, bool &applied) {
+  if (!kernel)
+    return;
+  QList<Rule> desired;
+  for (const auto &rule : rules)
+    if (rule.id_rule > 0)
+      desired.append(rule);
+  applied = kernel->replaceSavedRules(std::move(desired)) == NetLinkManager::PolicyResult::Applied;
 }
 }
 
@@ -504,7 +709,14 @@ bool DbManager::removeFromDb(const Rule &rule, NetLinkManager *kernel, bool *pen
   return mutate(Change::Remove, {&copy}, kernel, pending);
 }
 
-bool DbManager::loadBootPolicy(const QString &path, QList<Rule> &rules) {
+bool DbManager::loadBootPolicy(const QString &path, QList<Rule> &rules, bool refreshNames) {
+  if (refreshNames) {
+    auto fresh = readOnlyPolicy(path, true, false);
+    if (!fresh)
+      return report("Invalid saved policy " + path, {});
+    rules = std::move(*fresh);
+    return true;
+  }
   Connection connection(path, true);
   if (!connection.db.open())
     return report("Cannot open saved policy " + path, connection.db.lastError());
@@ -525,20 +737,29 @@ bool DbManager::loadBootPolicy(const QString &path, QList<Rule> &rules) {
   return true;
 }
 
-QList<Rule *> *DbManager::getRulesFromDb(bool *success, bool refreshNames, bool includeInactive) {
-  if (success)
-    *success = false;
-  auto result = std::make_unique<QList<Rule *>>();
-  Connection connection;
-  auto &db = connection.db;
-  QLockFile writer(AdsPaths::database() + ".policy.lock");
-  if (!writer.tryLock(0)) {
+namespace {
+std::optional<QList<Rule>> readPolicy(bool refreshNames, bool includeInactive,
+                                      NetLinkManager *kernel, bool &applied) {
+  const auto path = AdsPaths::database();
+  const QFileInfo status(path);
+  const bool readOnly = status.isFile() && !status.isWritable();
+  QLockFile writer(path + ".policy.lock");
+  if (!writer.tryLock(0) && (!readOnly || writer.error() != QLockFile::PermissionError)) {
     report("Saved firewall policy is in use.", {});
-    return result.release();
+    return std::nullopt;
   }
+  if (readOnly) {
+    auto snapshot = readOnlyPolicy(path, refreshNames, includeInactive);
+    if (snapshot)
+      publishRules(kernel, *snapshot, applied);
+    return snapshot;
+  }
+
+  Connection connection(path);
+  auto &db = connection.db;
   if (!db.open()) {
     report("Error connecting to database!", db.lastError());
-    return result.release();
+    return std::nullopt;
   }
   QList<Rule> rules;
   Groups groups;
@@ -550,43 +771,45 @@ QList<Rule *> *DbManager::getRulesFromDb(bool *success, bool refreshNames, bool 
     ok = db.commit();
     writer.unlock();
     ResolvedNames resolved;
-    for (auto it = groups.cbegin(); ok && it != groups.cend(); ++it) {
-      const auto selector = QJsonDocument::fromJson(it.key().toUtf8()).array();
-      if (selector.size() != 9) {
-        ok = false;
-        break;
-      }
-      for (const auto &host : {selector[0].toString(), selector[2].toString()})
-        if (hasName(host) && !resolved.contains(host))
-          resolved.insert(host, AdressResolver::resolve(host));
-    }
+    ok = ok && resolveGroups(groups, resolved);
     groups.clear();
     rules.clear();
     ok = ok && writer.tryLock(0) && db.transaction() && readRules(db, rules) && readGroups(db, rules, groups);
-    for (auto it = groups.cbegin(); ok && it != groups.cend(); ++it)
-      ok = refreshGroup(db, it.key(), it.value(), resolved);
+    ok = ok && refreshGroups(db, groups, rules.size(), resolved);
     rules.clear();
     groups.clear();
     ok = ok && readRules(db, rules) && (!includeInactive || readGroups(db, rules, groups));
   }
   ok = ok && rules.size() <= ADS_MAX_SAVED_RULES;
-  for (auto it = groups.cbegin(); ok && includeInactive && it != groups.cend(); ++it) {
-    if (!it->isEmpty())
-      continue;
-    if (const auto selector = readSelector(db, it.key()))
-      rules.append(*selector);
-    else
-      ok = false;
-  }
+  ok = ok && (!includeInactive || appendInactiveSelectors(db, groups, rules));
   if (!ok || !db.commit()) {
     const auto error = db.lastError();
     db.rollback();
     report("Database read error!", error);
-    return result.release();
+    return std::nullopt;
   }
-  for (const auto &rule : rules)
-    result->append(new Rule(rule));
+  publishRules(kernel, rules, applied);
+  return rules;
+}
+}
+
+DbManager::PolicySnapshot DbManager::synchronizePolicy(NetLinkManager *kernel, bool refreshNames) {
+  PolicySnapshot result;
+  if (auto rules = readPolicy(refreshNames, true, kernel, result.applied)) {
+    result.rules = std::move(*rules);
+    result.loaded = true;
+  }
+  return result;
+}
+
+QList<Rule *> *DbManager::getRulesFromDb(bool *success, bool refreshNames, bool includeInactive) {
+  bool unused = false;
+  const auto rules = readPolicy(refreshNames, includeInactive, nullptr, unused);
+  auto result = std::make_unique<QList<Rule *>>();
   if (success)
-    *success = true;
+    *success = rules.has_value();
+  if (rules)
+    for (const auto &rule : *rules)
+      result->append(new Rule(rule));
   return result.release();
 }

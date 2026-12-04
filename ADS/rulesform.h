@@ -28,9 +28,9 @@ class RulesForm : public QWidget {
   Q_OBJECT
 
 public:
-  explicit RulesForm(QWidget *parent = 0, QList<Rule *> *_user_rules = 0,
-                     QList<Rule *> *_dyn_rules = 0, NetLinkManager *mng = 0,
-                     UnixSemaphore *_sem_dyn_rules = 0);
+  explicit RulesForm(QWidget *parent, QList<Rule *> *_user_rules,
+                     QList<Rule *> *_dyn_rules, NetLinkManager *mng,
+                     UnixSemaphore *_sem_dyn_rules);
   ~RulesForm();
 
   void reloadDynamicRules();

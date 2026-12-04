@@ -27,9 +27,12 @@ static void capture_frame(struct sk_buff *skb, unsigned int direction)
   bytes = ads_ipv4_length(skb, ip, offset);
   if (bytes < ip->ihl * 4 || bytes > skb->len - offset)
     return;
-  if (bytes >= READ_ONCE(min_packet_size) &&
-      mmap_capture_packet(mmap_rx, skb, offset, bytes, direction))
+  if (bytes < READ_ONCE(min_packet_size)) {
+    // A skipped packet can change the state of a connection seen by ADS.
+    report_capture_loss(mmap_rx);
+  } else if (mmap_capture_packet(mmap_rx, skb, offset, bytes, direction)) {
     atomic64_inc(&got_p);
+  }
 }
 
 static void capture_frames(struct sk_buff *skb, unsigned int direction)
@@ -75,6 +78,7 @@ static unsigned int capture_and_filter(struct sk_buff *skb,
   int ip_length;
   unsigned int packet_length;
   unsigned int protocol;
+  unsigned int packet_count;
   int src_port = -1, dest_port = -1;
   unsigned int verdict = NF_ACCEPT;
 
@@ -92,6 +96,7 @@ static unsigned int capture_and_filter(struct sk_buff *skb,
   packet_length = ads_ipv4_length(skb, ip, network_offset);
   if (packet_length < ip_length || packet_length > skb->len - network_offset)
     return NF_ACCEPT;
+  packet_count = skb_is_gso(skb) ? max_t(unsigned int, skb_shinfo(skb)->gso_segs, 1) : 1;
 
   switch (ip->protocol) {
   case IPPROTO_TCP:
@@ -140,18 +145,24 @@ static unsigned int capture_and_filter(struct sk_buff *skb,
           (!(rule->address_flags & ADS_RULE_ANY_SOURCE) && rule->src_ip != ntohl(ip->saddr)) ||
           (!(rule->address_flags & ADS_RULE_ANY_DESTINATION) && rule->dest_ip != ntohl(ip->daddr)))
         continue;
-      if ((protocol == 1 || protocol == 2) && ip_is_fragment(ip) &&
+      if ((protocol == 1 || protocol == 2) && (ip_is_fragment(ip) || src_port < 0) &&
           (rule->src_port != -1 || rule->dest_port != -1)) {
-        /* A port-based verdict requires a reassembled datagram. */
-        verdict = NF_DROP;
-        break;
+        /* Neither a fragment nor a missing transport header can establish an
+         * allow match. Keep potentially matching drop rules fail-closed.
+         */
+        if (rule->action == _DROP) {
+          atomic64_add(packet_count, &unclassified_drops);
+          verdict = NF_DROP;
+          break;
+        }
+        continue;
       }
       if ((rule->src_port != -1 && rule->src_port != src_port) ||
           (rule->dest_port != -1 && rule->dest_port != dest_port))
         continue;
 
       verdict = rule->action == _DROP ? NF_DROP : NF_ACCEPT;
-      atomic64_inc(&entry->packets_matched);
+      atomic64_add(packet_count, &entry->stats->matched);
       break;
     }
 unlock_policy:
@@ -159,12 +170,12 @@ unlock_policy:
   }
 
   if (verdict == NF_DROP)
-    atomic64_inc(&filtered_packets);
+    atomic64_add(packet_count, &filtered_packets);
   if (mmap_rx && observe) {
     if (ip_is_fragment(ip))
       report_capture_loss(mmap_rx);
     else
-      capture_frames(skb, direction);
+      capture_frames(skb, direction | second_direction);
   }
 
   return verdict;

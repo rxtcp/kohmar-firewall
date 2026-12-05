@@ -22,16 +22,24 @@ with tempfile.TemporaryDirectory() as directory:
             [(9, 443, 1), (2, 80, 2), (5, 8080, 1)],
         )
     previous = database.read_bytes()
+    database.chmod(0o444)
     env = os.environ | {"QT_QPA_PLATFORM": "unavailable-for-headless-test", "QT_FORCE_STDERR_LOGGING": "1"}
 
     validation = subprocess.run([ads, "--check-policy", database], cwd=directory, env=env,
                                 text=True, capture_output=True, timeout=5)
     assert validation.returncode == 0, (validation.stdout, validation.stderr)
 
+    checked = subprocess.run([probe, "--check-policy", database], cwd=directory,
+                             env=env | {"KOHMAR_POLICY_FIXTURE": "reject"},
+                             text=True, capture_output=True, timeout=5)
+    assert checked.returncode == 0, (checked.stdout, checked.stderr)
+    assert checked.stdout.splitlines() == ["snapshots 0", "rules"], checked.stdout
+
     for mode, status, snapshots, rule_ids in (
         ("accept", 0, 1, " 5 9 2"),
         ("lost", 0, 2, " 5 9 2"),
         ("reject", 1, 1, ""),
+        ("pending", 1, 2, ""),
     ):
         loaded = subprocess.run([probe, "--load-policy", database], cwd=directory,
                                 env=env | {"KOHMAR_POLICY_FIXTURE": mode},

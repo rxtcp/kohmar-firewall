@@ -45,6 +45,51 @@ def run_coverage(command, options, *, output=subprocess.PIPE, known_placeholders
     return result.stdout, check_coverage_diagnostics(result.stderr, known_placeholders)
 
 
+def collect_profile(build, profile, config):
+    with tempfile.TemporaryDirectory(prefix="llvm-profile-", dir=build) as raw:
+        # LLVM caches %p before fork. An online merge pool chooses its slot at write time.
+        env = os.environ | {"LLVM_PROFILE_FILE": str(Path(raw) / "%4m.profraw")}
+        command = ["ctest", "--test-dir", build, "--output-on-failure", "--no-tests=error", "-LE", "^(kernel|qmake)$"]
+        if config:
+            command.extend(["-C", config])
+        subprocess.run(command, env=env, check=True)
+        subprocess.run(["llvm-profdata", "merge", raw, "-o", profile], check=True)
+
+
+def write_coverage_report(binaries, profile, report):
+    options = [
+        str(binaries[0]),
+        f"-instr-profile={profile}",
+        "-ignore-filename-regex=_autogen/|/CMakeFiles/|/ui_[^/]+[.]h$|/moc_[^/]+[.]cpp$",
+    ]
+    for binary in binaries[1:]:
+        options.extend(["-object", str(binary)])
+
+    # LLVM 18 supports explicit source paths for both export and show.
+    root = Path(__file__).resolve().parents[1]
+    components = ("ADS", "Application", "Common", "Detection", "Policy", "Runtime", "PST", "SOM", "drvctl")
+    prefixes = tuple(f"{root / component}/" for component in components)
+    # Debug output can precede JSON on stdout, so validate the hashes separately.
+    _, placeholders = run_coverage("report", ["-dump", *options], output=subprocess.DEVNULL)
+    if placeholders:
+        print(f"LLVM reported {placeholders} zero-hash inline placeholders across coverage objects")
+    overview, _ = run_coverage("export", ["-summary-only", *options], known_placeholders=placeholders)
+    summary = json.loads(overview)
+    sources = sorted({file["filename"] for unit in summary["data"] for file in unit["files"]
+                      if file["filename"].startswith(prefixes)})
+    if not sources:
+        raise SystemExit("No coverage data for project sources")
+    source_selection = ["-sources", *sources]
+    with (report / "coverage.json").open("w") as output:
+        run_coverage("export", [*options, *source_selection], output=output, known_placeholders=placeholders)
+    run_coverage("show", [*options, "--format=html", "--show-branches=count",
+                          f"--output-dir={report / 'html'}", *source_selection],
+                 output=None, known_placeholders=placeholders)
+
+    summary = json.loads((report / "coverage.json").read_text())["data"][0]["totals"]["branches"]
+    return summary
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path, help="built CMake tree with Clang coverage enabled")
@@ -64,44 +109,8 @@ def main():
     report = build / (f"branch-coverage-{args.config}" if args.config else "branch-coverage")
     report.mkdir(exist_ok=True)
     profile = report / "coverage.profdata"
-    with tempfile.TemporaryDirectory(prefix="llvm-profile-", dir=build) as raw:
-        # LLVM caches %p before fork. An online merge pool chooses its slot at write time.
-        env = os.environ | {"LLVM_PROFILE_FILE": str(Path(raw) / "%4m.profraw")}
-        command = ["ctest", "--test-dir", build, "--output-on-failure", "--no-tests=error", "-LE", "^(kernel|qmake)$"]
-        if args.config:
-            command.extend(["-C", args.config])
-        subprocess.run(command, env=env, check=True)
-        subprocess.run(["llvm-profdata", "merge", raw, "-o", profile], check=True)
-
-    options = [
-        str(binaries[0]),
-        f"-instr-profile={profile}",
-        "-ignore-filename-regex=_autogen/|/CMakeFiles/|/ui_[^/]+[.]h$|/moc_[^/]+[.]cpp$",
-    ]
-    for binary in binaries[1:]:
-        options.extend(["-object", str(binary)])
-
-    # LLVM 18 supports explicit source paths for both export and show.
-    root = Path(__file__).resolve().parents[1]
-    prefixes = tuple(f"{root / component}/" for component in ("ADS", "Common", "PST", "SOM", "drvctl"))
-    # Debug output can precede JSON on stdout, so validate the hashes separately.
-    _, placeholders = run_coverage("report", ["-dump", *options], output=subprocess.DEVNULL)
-    if placeholders:
-        print(f"LLVM reported {placeholders} zero-hash inline placeholders across coverage objects")
-    overview, _ = run_coverage("export", ["-summary-only", *options], known_placeholders=placeholders)
-    summary = json.loads(overview)
-    sources = sorted({file["filename"] for unit in summary["data"] for file in unit["files"]
-                      if file["filename"].startswith(prefixes)})
-    if not sources:
-        raise SystemExit("No coverage data for project sources")
-    source_selection = ["-sources", *sources]
-    with (report / "coverage.json").open("w") as output:
-        run_coverage("export", [*options, *source_selection], output=output, known_placeholders=placeholders)
-    run_coverage("show", [*options, "--format=html", "--show-branches=count",
-                          f"--output-dir={report / 'html'}", *source_selection],
-                 output=None, known_placeholders=placeholders)
-
-    summary = json.loads((report / "coverage.json").read_text())["data"][0]["totals"]["branches"]
+    collect_profile(build, profile, args.config)
+    summary = write_coverage_report(binaries, profile, report)
     covered, total = summary["covered"], summary["count"]
     print(f"Source branch coverage: {covered}/{total} ({summary['percent']:.2f}%)")
     print(f"Report: {report / 'html' / 'index.html'}")

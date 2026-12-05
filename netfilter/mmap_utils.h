@@ -343,58 +343,64 @@ static bool mmap_capture_packet(struct pkt_mmap *ring, struct sk_buff *skb,
   return captured;
 }
 
-/* init mmap */
-static int init_mmap_all(long buf_size, struct pkt_mmap *p_mmap,
-                         const struct vm_operations_struct *packet_mmap_ops) {
-  int block_count;
-  int ret;
+static struct pkt_mmap *alloc_capture_ring(long buf_size)
+{
+	struct pkt_mmap *ring;
+	int block_count;
+	int ret = -ENOMEM;
 
-  BUILD_BUG_ON(PAGE_SIZE < 2 * ADS_FRAME_BYTES || PAGE_SIZE % ADS_FRAME_BYTES != 0);
-  if (buf_size < 2 * ADS_FRAME_BYTES || buf_size > ADS_MAX_RING_BYTES)
-    return -EINVAL;
+	BUILD_BUG_ON(PAGE_SIZE < 2 * ADS_FRAME_BYTES || PAGE_SIZE % ADS_FRAME_BYTES != 0);
 
-  block_count = max_t(int, 1, buf_size / PAGE_SIZE);
-  p_mmap->packet_mmap_ops = packet_mmap_ops;
+	ring = kzalloc(sizeof(*ring), GFP_KERNEL);
+	if (!ring)
+		return ERR_PTR(-ENOMEM);
+	if (buf_size < 2 * ADS_FRAME_BYTES || buf_size > ADS_MAX_RING_BYTES) {
+		ret = -EINVAL;
+		goto free_ring;
+	}
 
-  p_mmap->req = kzalloc(sizeof(*p_mmap->req), GFP_KERNEL);
-  if (!p_mmap->req)
-    return -ENOMEM;
-  p_mmap->req->tp_block_size = PAGE_SIZE;
-  p_mmap->req->tp_frame_size = ADS_FRAME_BYTES;
-  p_mmap->req->tp_block_nr = block_count;
-  p_mmap->req->tp_frame_nr = block_count * (PAGE_SIZE / ADS_FRAME_BYTES);
-  p_mmap->order = get_order(p_mmap->req->tp_block_size);
-  ret = -ENOMEM;
-  p_mmap->pg_vec = alloc_pg_vec(p_mmap->req, p_mmap->order);
-  if (!p_mmap->pg_vec)
-    goto free_req;
+	block_count = max_t(int, 1, buf_size / PAGE_SIZE);
+	ring->packet_mmap_ops = &packet_mmap_ops_rx;
 
-  p_mmap->rb = kzalloc(sizeof(*p_mmap->rb), GFP_KERNEL);
-  if (!p_mmap->rb)
-    goto free_pages;
+	ring->req = kzalloc(sizeof(*ring->req), GFP_KERNEL);
+	if (!ring->req)
+		goto free_ring;
+	ring->req->tp_block_size = PAGE_SIZE;
+	ring->req->tp_frame_size = ADS_FRAME_BYTES;
+	ring->req->tp_block_nr = block_count;
+	ring->req->tp_frame_nr = block_count * (PAGE_SIZE / ADS_FRAME_BYTES);
+	ring->order = get_order(ring->req->tp_block_size);
+	ring->pg_vec = alloc_pg_vec(ring->req, ring->order);
+	if (!ring->pg_vec)
+		goto free_req;
 
-  p_mmap->rb->pg_vec = p_mmap->pg_vec;
-  p_mmap->rb->frame_max = (p_mmap->req->tp_frame_nr - 1);
-  p_mmap->rb->head = 0;
-  p_mmap->rb->frame_size = p_mmap->req->tp_frame_size;
-  p_mmap->rb->pg_vec_order = p_mmap->order;
-  p_mmap->rb->pg_vec_len = p_mmap->req->tp_block_nr;
-  p_mmap->rb->pg_vec_pages = p_mmap->req->tp_block_size / PAGE_SIZE;
-  p_mmap->rb->frames_per_block =
-      p_mmap->req->tp_block_size / p_mmap->req->tp_frame_size;
+	ring->rb = kzalloc(sizeof(*ring->rb), GFP_KERNEL);
+	if (!ring->rb)
+		goto free_pages;
 
-  p_mmap->max_packets = p_mmap->req->tp_frame_nr;
-  ((struct AdsRingControl *)p_mmap->pg_vec[0])->version = ADS_RING_VERSION;
-  spin_lock_init(&p_mmap->writer_lock);
-  mutex_init(&p_mmap->mapping_lock);
-  atomic_set(&p_mmap->reader_open, 0);
-  return 0;
+	ring->rb->pg_vec = ring->pg_vec;
+	ring->rb->frame_max = ring->req->tp_frame_nr - 1;
+	ring->rb->head = 0;
+	ring->rb->frame_size = ring->req->tp_frame_size;
+	ring->rb->pg_vec_order = ring->order;
+	ring->rb->pg_vec_len = ring->req->tp_block_nr;
+	ring->rb->pg_vec_pages = ring->req->tp_block_size / PAGE_SIZE;
+	ring->rb->frames_per_block = ring->req->tp_block_size / ring->req->tp_frame_size;
+
+	ring->max_packets = ring->req->tp_frame_nr;
+	((struct AdsRingControl *)ring->pg_vec[0])->version = ADS_RING_VERSION;
+	spin_lock_init(&ring->writer_lock);
+	mutex_init(&ring->mapping_lock);
+	atomic_set(&ring->reader_open, 0);
+	return ring;
 
 free_pages:
-  free_pg_vec(p_mmap->pg_vec, p_mmap->order, p_mmap->req->tp_block_nr);
+	free_pg_vec(ring->pg_vec, ring->order, ring->req->tp_block_nr);
 free_req:
-  kfree(p_mmap->req);
-  return ret;
+	kfree(ring->req);
+free_ring:
+	kfree(ring);
+	return ERR_PTR(ret);
 }
 
 static int register_capture_device(struct pkt_mmap *ring)

@@ -58,11 +58,15 @@ def check_cleanup_scope():
 def check_coverage_manifests(directory, current, *configurations):
     build = pathlib.Path(directory)
     binaries_by_config = {}
+    required = {
+        "ADS", "kohmar-reader", "pst_demo", "test_ads", "test_ads_policy", "test_ads_training",
+        "test_common", "test_common_sockets", "test_receiver", "test_receiver_tcp",
+    }
     for config in configurations or ("",):
         suffix = f"-{config}" if config else ""
         manifest = build / f"llvm-coverage-objects{suffix}.txt"
         paths = {pathlib.Path(line) for line in manifest.read_text().splitlines() if line}
-        assert {"ADS", "kohmar-reader", "test_ads", "test_common", "pst_demo"} <= {path.name for path in paths}, manifest
+        assert required <= {path.name for path in paths}, manifest
         if config:
             assert all(path.parent.name == config for path in paths), manifest
         if not config or config == current:

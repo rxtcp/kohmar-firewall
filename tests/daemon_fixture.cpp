@@ -1,5 +1,5 @@
 #include "Common/utils/DaemonService.h"
-#include "Common/utils/PlatformFactory.h"
+#include "Common/utils/service_pid_files.h"
 #include "Common/utils/PrintfLogger.h"
 
 #include <cerrno>
@@ -138,24 +138,24 @@ int main(int argc, char **argv) {
     const rlimit noCore{0, 0};
     setrlimit(RLIMIT_CORE, &noCore);
 
-    auto &platform = *PlatformFactory::getInstance();
+    auto &pidFiles = ServicePidFiles::instance();
     try {
         if (operation == "stop") {
             service.stopWorker();
         } else if (operation == "reload") {
             service.sendUserSignalToWorker();
         } else if (operation == "publish-pid") {
-            return platform.checkRunningAndSavePID("kohmar-test_worker") ? 1 : 0;
+            return pidFiles.checkRunningAndSavePID("kohmar-test_worker") ? 1 : 0;
         } else if (operation == "empty-pid") {
             const auto before = descriptors();
             for (int i = 0; i < 50; ++i)
-                if (platform.findPID("kohmar-test_worker") != -1)
+                if (pidFiles.findPID("kohmar-test_worker") != -1)
                     return 1;
             return descriptors() == before ? 0 : 1;
         } else if (operation == "failed-pid-write") {
             const auto before = descriptors();
             try {
-                platform.checkRunningAndSavePID("kohmar-test");
+                pidFiles.checkRunningAndSavePID("kohmar-test");
             } catch (const ServiceException &) {
                 return descriptors() == before ? 0 : 1;
             }

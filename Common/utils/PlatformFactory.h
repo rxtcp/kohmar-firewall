@@ -1,9 +1,6 @@
 #ifndef PLATFORMFACTORY_H_
 #define PLATFORMFACTORY_H_
 
-#include <map>
-#include <string>
-
 #include "LowLevelSocket.h"
 #include "LowLevelThread.h"
 
@@ -11,7 +8,7 @@
 #include "Service.h"
 
 /*
- * Singleton class to provide plarform-dependent actions
+ * Singleton factory for platform-dependent resources
  * Works as a factory to create current platform subclasses of abstract classes
  */
 class PlatformFactory {
@@ -26,12 +23,6 @@ public:
     static PlatformFactory instance;
     return &instance;
   }
-  // checks if the process is already running
-  bool checkRunningAndSavePID(std::string processName);
-  void releasePID(const std::string &processName);
-  int findPID(std::string processName);
-  void signalProcess(const std::string &processName, int signal);
-
   // factory for creating a service
   Service *createService();
   // factory for creating a semaphore
@@ -39,9 +30,6 @@ public:
 
 private:
   PlatformFactory();
-
-  std::string calculateFilenameToStorePID(std::string processName);
-  std::map<std::string, int> pidLocks;
 
   virtual ~PlatformFactory();
 };

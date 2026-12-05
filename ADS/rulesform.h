@@ -7,17 +7,16 @@
 #ifndef RULESFORM_H
 #define RULESFORM_H
 
-#include "../Common/structs.h"
-#include "../Common/utils/UnixSemaphore.h"
 #include "addruleform.h"
-#include "background_task.h"
-#include "policy_operations.h"
+#include "../Common/utils/background_task.h"
+#include "../Policy/application/policy_operations.h"
 #include <QDebug>
 #include <QWidget>
 #include <optional>
 
 class QLabel;
 class QCloseEvent;
+class AutomaticRules;
 namespace Ui {
 class RulesForm;
 }
@@ -26,20 +25,17 @@ class RulesForm : public QWidget {
   Q_OBJECT
 
 public:
-  explicit RulesForm(QWidget *parent, QList<Rule *> *_user_rules, QList<Rule *> *_dyn_rules,
-                     PolicyOperations &operations, UnixSemaphore *_sem_dyn_rules);
+  explicit RulesForm(QWidget *parent, QList<Rule *> *_user_rules, PolicyOperations &operations,
+                     AutomaticRules *automatic = nullptr);
   ~RulesForm();
 
   void reloadDynamicRules();
   void reloadUserRules();
-  void setFirewallView(QList<Rule> rules, std::optional<AdsFirewallState> state);
-  static QString ruleStatus(const Rule &rule, const QList<Rule> &kernelRules,
-                            const std::optional<AdsFirewallState> &state);
+  void setFirewallView(QList<Rule> rules, std::optional<policy::FilterState> state);
   bool isOperationActive() const { return operationActive; }
   void setPolicyRefreshActive(bool active);
 
 signals:
-  void dynamicRuleRemoved(int id);
   void policySyncPending();
 
 private slots:
@@ -58,16 +54,15 @@ private:
   BackgroundTask writeTask;
   Ui::RulesForm *ui;
   QList<Rule *> *user_rules;
-  QList<Rule *> *dynamic_rules;
   PolicyOperations &policy;
-  UnixSemaphore *sem_dyn_rules;
+  AutomaticRules *automatic;
   QList<Rule> kernelRules;
-  std::optional<AdsFirewallState> firewall;
+  std::optional<policy::FilterState> firewall;
   void updateStatusCells();
 
   void fillUserGrid();
   void fillDynamicGrid();
-  bool isExist(Rule *r);
+  bool isExist(const Rule *r);
 };
 
 #endif // RULESFORM_H

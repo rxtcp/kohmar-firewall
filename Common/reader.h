@@ -6,7 +6,6 @@
 #include <atomic>
 #include <cstddef>
 #include <pthread.h>
-#include <queue>
 #include <semaphore.h>
 #include <string>
 #include <vector>
@@ -17,8 +16,7 @@ using PacketBatch = std::vector<std::vector<char>>;
 extern std::atomic<int> bufferLength, delay;
 extern std::atomic<bool> flagStopOutput, flagStopKernelReader;
 extern std::atomic<std::size_t> droppedLegacyPackets;
-extern std::queue<PacketBatch> outputQueue;
-extern std::size_t outputBytes;
+std::size_t queuedLegacyBatches();
 extern std::string pathToConfig;
 extern Logger *logger;
 extern pthread_cond_t captureWait;

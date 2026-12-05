@@ -98,7 +98,7 @@ private slots:
         const double values[]{1500, 1, 0, 0, 0, 100, 0, 0};
         QVERIFY(input.setKoeffs(values, 8));
         PacksReceiver ads;
-        const auto expected = ads.getSOM()->score(&input);
+        const auto expected = ads.flowModel()->score(&input);
         MainWindow demo;
         demo.findChild<QPushButton *>("pushButton")->click();
         demo.findChild<QPushButton *>("pushButton_2")->click();

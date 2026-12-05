@@ -1,0 +1,297 @@
+#include "packsreceiver.h"
+
+#include <algorithm>
+#include <chrono>
+
+namespace {
+constexpr size_t maximumTcpSessions = 100000;
+constexpr size_t maximumTcpRecordingBytes = 16 * 1024 * 1024;
+constexpr size_t tcpRecordOverhead = sizeof(QByteArray) + 2 * sizeof(void *);
+
+int predictorFor(unsigned int first, unsigned int second) {
+  if (first == 80 || second == 80 || first == 8080 || second == 8080)
+    return 1;
+  if (first == 20 || second == 20 || first == 21 || second == 21)
+    return 2;
+  if (first == 443 || second == 443)
+    return 3;
+  if (first == 22 || second == 22)
+    return 4;
+  if (first == 23 || second == 23)
+    return 5;
+  return 6;
+}
+
+bool canLearnTcp(int protocol, unsigned int first, unsigned int second) {
+  const int predictor = predictorFor(first, second);
+  switch (protocol) {
+  case LEARN_HTTP:
+    return predictor == 1;
+  case LEARN_FTP:
+    return predictor == 2;
+  case LEARN_HTTPS:
+    return predictor == 3;
+  case LEARN_SSH:
+    return predictor == 4;
+  case LEARN_TELNET:
+    return predictor == 5;
+  case LEARN_OTHER:
+    return predictor == 6;
+  case LEARN_ALL:
+    return true;
+  default:
+    return false;
+  }
+}
+} // namespace
+
+bool PacksReceiver::TcpSessions::canLearn(unsigned first, unsigned second) const {
+  return canLearnTcp(learnedProtocol, first, second);
+}
+
+template <typename CaptureSequence>
+void PacksReceiver::TcpSessions::setLearning(bool enabled, int protocol, CaptureSequence captureSequence) {
+  if (enabled && !isLearnTcp) {
+    completedSequences.clear();
+    tcpLearningBytes = 0;
+    for (auto &entry : connections) {
+      entry.second.learningString.clear();
+      entry.second.recordCurrentSession = false;
+    }
+    tcpAfterSequence = captureSequence();
+  }
+  isLearnTcp = enabled;
+  learnedProtocol = protocol;
+}
+
+QList<QByteArray> PacksReceiver::TcpSessions::learningStrings(int protocol, int *maxLength) const {
+  QList<QByteArray> sequences;
+  *maxLength = 0;
+  if (!isLearnTcp && protocol == learnedProtocol) {
+    sequences = completedSequences;
+    for (const auto &entry : connections) {
+      if (entry.second.captureGeneration == captureGeneration && !entry.second.learningString.isEmpty())
+        sequences.append(entry.second.learningString);
+    }
+    for (const auto &sequence : sequences)
+      *maxLength = std::max(*maxLength, static_cast<int>(sequence.size()));
+  }
+  return sequences;
+}
+
+void PacksReceiver::TcpSessions::clearLearningStrings() {
+  if (!isLearnTcp) {
+    completedSequences.clear();
+    tcpLearningBytes = 0;
+    for (auto &entry : connections)
+      entry.second.learningString.clear();
+  }
+}
+
+void PacksReceiver::TcpSessions::archive(Connection &connection) {
+  if (connection.captureGeneration != captureGeneration) {
+    discardRecording(connection);
+  } else if (!connection.learningString.isEmpty()) {
+    completedSequences.append(std::move(connection.learningString));
+  }
+}
+
+void PacksReceiver::TcpSessions::discardRecording(Connection &connection) {
+  if (!connection.learningString.isEmpty()) {
+    tcpLearningBytes -= tcpRecordOverhead + connection.learningString.size();
+    connection.learningString.clear();
+  }
+  connection.recordCurrentSession = false;
+}
+
+template <typename Closed> void PacksReceiver::TcpSessions::expire(Clock::time_point now, Closed closed) {
+  for (auto it = connections.begin(); it != connections.end();) {
+    if (now - it->second.lastSeen >= std::chrono::minutes(5)) {
+      closed(it->first);
+      archive(it->second);
+      it = connections.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
+template <typename Observed, typename Closed, typename SequenceReady>
+void PacksReceiver::TcpSessions::observe(const tcphdr &tcp, const ConnectionKey &key, const Endpoint &source,
+                                         const Endpoint &destination, Clock::time_point now,
+                                         __u64 capturedSequence, unsigned payloadBytes, int depth,
+                                         Observed observed, Closed closed, SequenceReady sequenceReady) {
+  auto it = connections.find(key);
+  const bool first = key.first == source;
+  const unsigned side = first ? 0 : 1;
+  const unsigned opposite = 1 - side;
+  const bool opening = tcp.syn && !tcp.ack;
+  const auto sequence = ntohl(tcp.seq);
+  const auto synEnd = sequence + payloadBytes + 1;
+  const auto acknowledgement = ntohl(tcp.ack_seq);
+  const bool recording = isLearnTcp && canLearn(source.second, destination.second);
+  if (it != connections.end()) {
+    const auto &old = it->second;
+    const auto &previousSyn = old.openings[side];
+    const auto &reply = old.synAcks[opposite];
+    const bool followsReply = reply.seen && ntohl(reply.acknowledgement) == synEnd;
+    const bool newSession = opening && (previousSyn ? *previousSyn != sequence
+                                                    : (!old.openings[opposite] && !followsReply) ||
+                                                          old.established || old.finEnd[0] || old.finEnd[1]);
+    if (now - old.lastSeen >= std::chrono::minutes(5) || newSession) {
+      closed(key);
+      archive(it->second);
+      connections.erase(it);
+      it = connections.end();
+    }
+  }
+  bool opened = false;
+  if (it == connections.end()) {
+    if (connections.size() >= maximumTcpSessions) {
+      observed(opening ? Activity::UntrackedOpening : Activity::Observed);
+      return;
+    }
+    it = connections.emplace(key, Connection{}).first;
+    it->second.captureGeneration = captureGeneration;
+    it->second.recordCurrentSession =
+        recording && tcp.syn && !tcp.rst && (!capturedSequence || capturedSequence > tcpAfterSequence);
+    opened = opening;
+  }
+  observed(opened ? Activity::Opened : Activity::Observed);
+  auto &connection = it->second;
+  if (connection.captureGeneration != captureGeneration) {
+    discardRecording(connection);
+    connection.states.clear();
+    connection.captureGeneration = captureGeneration;
+  }
+  connection.lastSeen = now;
+  if (opening) {
+    if (connection.openings[side])
+      return;
+    connection.openings[side] = sequence;
+    connection.openingEnd[side] = synEnd;
+  } else if (tcp.syn && tcp.ack) {
+    auto &reply = connection.synAcks[first ? 0 : 1];
+    if (reply.seen && reply.sequence == tcp.seq && reply.acknowledgement == tcp.ack_seq)
+      return;
+    reply = {tcp.seq, tcp.ack_seq, true};
+  }
+  const char state = '0' + tcp.syn + 2 * tcp.ack + 4 * tcp.psh + 8 * tcp.rst + 16 * tcp.urg + 32 * tcp.fin;
+  connection.states.append(state);
+  const int window = std::min(depth, int(connection.states.size()));
+  const int retained = window + TcpModels::order;
+  if (connection.states.size() > retained)
+    connection.states.remove(0, connection.states.size() - retained);
+  const int preceding = connection.states.size() - window;
+  sequenceReady(connection.states, preceding, recording);
+  if (recording) {
+    const auto additionalBytes = 1 + (connection.learningString.isEmpty() ? tcpRecordOverhead : 0);
+    if (connection.recordCurrentSession) {
+      if (connection.learningString.size() >= maximumRecordedTcpStates ||
+          tcpLearningBytes > maximumTcpRecordingBytes - additionalBytes) {
+        discardRecording(connection);
+      } else {
+        connection.learningString.append(state);
+        tcpLearningBytes += additionalBytes;
+      }
+    }
+  }
+  if (tcp.fin && !connection.finEnd[side]) {
+    connection.finEnd[side] = sequence + payloadBytes + 1;
+    connection.finAcknowledged[side] = connection.peerAcknowledgements[side] == connection.finEnd[side];
+  }
+  if (tcp.ack && !tcp.syn && !tcp.rst) {
+    connection.established = true;
+    auto &acknowledged = connection.peerAcknowledgements[opposite];
+    if (!acknowledged || qint32(acknowledgement - *acknowledged) > 0)
+      acknowledged = acknowledgement;
+    if (connection.finEnd[opposite] && acknowledgement == *connection.finEnd[opposite])
+      connection.finAcknowledged[opposite] = true;
+  }
+  const auto expected = connection.peerAcknowledgements[side];
+  const bool reset = tcp.rst && ((expected && sequence == *expected) ||
+                                 (!connection.established && tcp.ack && connection.openingEnd[opposite] &&
+                                  acknowledgement == *connection.openingEnd[opposite]));
+  if (reset || (connection.finAcknowledged[0] && connection.finAcknowledged[1])) {
+    closed(key);
+    archive(connection);
+    connections.erase(it);
+  }
+}
+
+void PacksReceiver::setIsLearnTcp(bool enabled, int protocol) {
+  std::lock_guard<std::mutex> lock(processingMutex);
+  tcpSessions.setLearning(enabled, protocol, [this] {
+    std::lock_guard<std::mutex> captureLock(capture.mutex);
+    return captureSequence();
+  });
+}
+
+bool PacksReceiver::getIsLearnTcp() {
+  std::lock_guard<std::mutex> lock(processingMutex);
+  return tcpSessions.learning();
+}
+
+bool PacksReceiver::packCanLearned(unsigned int portDest, unsigned int portSrc) {
+  std::lock_guard<std::mutex> lock(processingMutex);
+  return tcpSessions.canLearn(portDest, portSrc);
+}
+
+QList<QByteArray> PacksReceiver::getLearningStrings(int protocol, int *maxLength) {
+  std::lock_guard<std::mutex> lock(processingMutex);
+  return tcpSessions.learningStrings(protocol, maxLength);
+}
+
+void PacksReceiver::clearLearningStrings() {
+  std::lock_guard<std::mutex> lock(processingMutex);
+  tcpSessions.clearLearningStrings();
+}
+
+void PacksReceiver::OutputThread::expireConnections(Clock::time_point now, bool observeFlow) {
+  if (now < nextExpiry)
+    return;
+  receiver->tcpSessions.expire(now, [&](const ConnectionKey &key) {
+    if (observeFlow)
+      window.closeTcp(key);
+  });
+  nextExpiry = now + std::chrono::minutes(1);
+}
+
+void PacksReceiver::OutputThread::processTcp(const tcphdr &tcp, const ConnectionKey &key,
+                                             const Endpoint &source, const Endpoint &destination,
+                                             unsigned direction, Clock::time_point now, bool observeFlow,
+                                             __u64 capturedSequence, unsigned payloadBytes,
+                                             std::ostringstream &trace) {
+  const int srcPort = source.second;
+  const int destPort = destination.second;
+  const auto observed = [&](TcpSessions::Activity activity) {
+    if (observeFlow)
+      window.observeTcp(key, activity);
+  };
+  const auto closed = [&](const ConnectionKey &finished) {
+    if (observeFlow)
+      window.closeTcp(finished);
+  };
+  const auto scoreSequence = [&](const QByteArray &sequence, int preceding, bool recording) {
+    const auto states = sequence.right(sequence.size() - preceding);
+    trace << "states: " << states.constData();
+    if (recording)
+      return;
+    const int predictor = predictorFor(srcPort, destPort);
+    const auto history = std::string_view(sequence.constData(), sequence.size());
+    const TcpSequence input{history, static_cast<std::size_t>(preceding), predictor};
+    const auto score = receiver->scorers.tcp(input);
+    if (score) {
+      trace << " " << TcpModels::names[predictor - 1] << " score=" << *score;
+      receiver->results.publishTcp([&] {
+        return AnomalyNodeTCP{source.first, destination.first, srcPort, destPort,  _TCP,
+                              *score,       predictor,         states,  direction, sequence.left(preceding)};
+      });
+    }
+    receiver->scorers.scoreAdditional(input, [receiver = receiver](DetectorScore observation) {
+      receiver->results.publishAdditional(std::move(observation));
+    });
+  };
+  receiver->tcpSessions.observe(tcp, key, source, destination, now, capturedSequence, payloadBytes,
+                                receiver->states_count, observed, closed, scoreSequence);
+}

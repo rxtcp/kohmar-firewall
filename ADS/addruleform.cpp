@@ -6,6 +6,7 @@
 
 #include "addruleform.h"
 #include "../Common/adressresolver.h"
+#include "../Common/structs.h"
 #include "ui_addruleform.h"
 
 #include <QMessageBox>
@@ -85,6 +86,20 @@ std::optional<QStringList> resolveEndpoint(const QString &address, bool name) {
   return rows;
 }
 
+Rule readRuleFields(const Ui::AddRuleForm &form, const Rule *existing) {
+  Rule candidate = existing ? *existing : Rule{};
+  candidate.in_out = form.comboBoxTrafficType->currentIndex() == 0 ? 1 : 2;
+  candidate.port_src = form.checkBoxSrcPortAny->isChecked() ? -1 : form.spinBoxSrcPort->value();
+  candidate.port_dest = form.checkBoxDstPortAny->isChecked() ? -1 : form.spinBoxDstPort->value();
+  candidate.proto = form.comboBoxProtocol->currentIndex();
+  candidate.action = form.comboBoxAction->currentIndex();
+  candidate.ip_src =
+      form.checkBoxSrcAdrAny->isChecked() ? QStringLiteral("-") : form.lineEditSrcAddr->text().trimmed();
+  candidate.ip_dest =
+      form.checkBoxDstAAny->isChecked() ? QStringLiteral("-") : form.lineEditDstAddr->text().trimmed();
+  return candidate;
+}
+
 struct LookupResult {
   std::optional<QStringList> sources;
   std::optional<QStringList> destinations;
@@ -127,16 +142,7 @@ void AddRuleForm::acceptRule(const Rule &candidate, const QStringList &sources,
 }
 
 void AddRuleForm::on_pushButtonOk_clicked() {
-  Rule candidate = rule ? *rule : Rule{};
-  candidate.in_out = ui->comboBoxTrafficType->currentIndex() == 0 ? 1 : 2;
-  candidate.port_src = ui->checkBoxSrcPortAny->isChecked() ? -1 : ui->spinBoxSrcPort->value();
-  candidate.port_dest = ui->checkBoxDstPortAny->isChecked() ? -1 : ui->spinBoxDstPort->value();
-  candidate.proto = ui->comboBoxProtocol->currentIndex();
-  candidate.action = ui->comboBoxAction->currentIndex();
-  candidate.ip_src = ui->checkBoxSrcAdrAny->isChecked() ? QStringLiteral("-")
-                                                     : ui->lineEditSrcAddr->text().trimmed();
-  candidate.ip_dest = ui->checkBoxDstAAny->isChecked() ? QStringLiteral("-")
-                                                    : ui->lineEditDstAddr->text().trimmed();
+  auto candidate = readRuleFields(*ui, rule);
   if (candidate.proto == 3 && (candidate.port_src != -1 || candidate.port_dest != -1)) {
     QMessageBox::information(this, tr("Rules"), tr("Choose Any for both ports in an ICMP rule."));
     return;

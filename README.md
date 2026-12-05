@@ -1,7 +1,6 @@
 # kohmar-firewall
 
-For the verified, unprivileged Qt 5 userspace build commands and known limitations,
-see [the build baseline](docs/BUILDING.md).
+The build guide covers Qt userspace builds, installation, and headless tests. [Build guide](docs/BUILDING.md)
 
 MVP: Anomaly Detection System for network traffic in real-time using Markov chains and Kohonen SOM
 
@@ -35,11 +34,11 @@ Link to <a href="https://www.fruct.org/publications/volume-32/fruct32/files/Sta.
 Installation and running: 
 1. make the .ko module in ./netfilter using make 
 (to build for ARM I had to run in addition: sudo cp /sys/kernel/btf/vmlinux /lib/modules/`uname -r`/build; sudo apt install dwarves)
-3. make the starter app in ./drvctl (qmake/Qt creator)
-4. make userspace ADS in ./ADS (qmake/Qt creator).
+3. Build the controller from the repository root with `make -C drvctl`.
+4. Configure ADS with `cmake -S ADS -B build/ads` and build it with `cmake --build build/ads`. The build guide also gives the qmake commands for ADS and the SOM demonstrator. [qmake builds](docs/BUILDING.md#build-with-qmake)
 5. Use the runtime data copied by qmake or CMake when building ADS.
 6. edit ./drvctl/module.conf to specify a network interface 
-7. run sudo ads_drvctl start in ./drvctl and check if no errors
+7. Run `sudo ./ads_drvctl start` from `drvctl/`.
 8. Run the built ADS with access to the capture device and the required network capability.
 9. ping the specified interface, debug output should scroll. Run youtube/etc to test. Anomaly graph should paint points.
 10. To apply saved rules, set `drop_packets=on` and point `policy_database` at the ADS database.
@@ -52,6 +51,12 @@ Installation and running:
 ### Installed ADS
 
 Build ADS with `cmake -S ADS -B build/ads` and `cmake --build build/ads`. Run `cmake --install build/ads --prefix /your/prefix` to install the executable and its default settings, samples and SQLite database. ADS seeds missing files in its per-user data directory, normally `$XDG_DATA_HOME/ADS` or `~/.local/share/ADS`. ADS can start from any working directory. When running with local overrides, a local `db_firewall.sqlite` takes precedence over `../Common/db_firewall.sqlite`. Use `ADS --database /path/to/db_firewall.sqlite` to select an explicit database.
+
+### Current architecture
+
+`Detection/domain/` and `Detection/application/` own detector scores, alerts, corrections, and training. `Policy/domain/` and `Policy/application/` own saved and applied policy, DNS selectors, and automatic rules. `Application/` connects eligible alerts to automatic rules. `Runtime/` assembles the contexts and owns capture, monitoring, and shutdown. ADS Widgets and headless clients use the same `AdsApplication` operations. `Common/` supplies capture, feature extraction, SQLite, and Netlink adapters. PST and SOM calculations are shared with their standalone programs. [CMake targets and headless commands](docs/BUILDING.md#ads-component-boundaries)
+
+Register a detector with `DetectorScorers::registerDetector` and pass the registry to `createAdsApplication`. Clients subscribe to `detectorScore` and `detectorAlert` and can read alert history, request SOM views, submit corrections, and manage policy. The tests show how to register a detector and how to consume the application from a client without Widgets. [Application factory](Runtime/compose.h), [registered-detector scenario](tests/test_anomaly_processing.cpp), [headless client](tests/test_headless_client.cpp)
 
 ### Detection and rule configuration
 
@@ -71,7 +76,7 @@ With `drop_packets=on`, `drvctl start` loads the saved policy through `ADS --loa
 
 Saved rules are published as one ordered kernel snapshot. All addresses of a DNS selector share its priority. ADS refreshes DNS while running, retains cached addresses through temporary resolver errors, and exposes selectors with no addresses in the rules window. Editing one resolved row pins that address pair, and removing one excludes the pair from future updates. The rules window shows the filter state, rule coverage by earlier rules, and match counts for the active snapshot. Automatic rules expire and are cleared when their owning Netlink client closes. A false alarm saves feedback before attempting to withdraw its automatic rule.
 
-Each detection queue holds the latest 1024 results, separate from the capture-loss and filter counters. Each alert table keeps 512 rows. The SOM queue is cleared when a new map replaces the previous model. Manual rule writes, firewall status, DNS refreshes, settings rebuilds, and automatic rule requests use background work.
+Each detection queue holds the latest 1024 results, separate from the capture-loss and filter counters. Each detector keeps up to 512 alerts. The SOM queue is cleared when a new map replaces the previous model. Manual rule writes, firewall status, DNS refreshes, settings rebuilds, and automatic rule requests use background work.
 
 ### Characterization tests
 

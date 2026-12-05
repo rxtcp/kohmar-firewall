@@ -52,6 +52,16 @@ REPLACE_SAVED_RULES = 9
 GET_FIREWALL_STATE = 10
 
 
+def module_settings(original_dir, overrides):
+    settings = {key.strip(): value.strip()
+                for key, value in (line.split("=", 1)
+                                   for line in (original_dir / "module.conf").read_text().splitlines()
+                                   if "=" in line and not line.lstrip().startswith("#"))}
+    settings["path_to_ads_drv"] = (original_dir / settings.get("path_to_ads_drv", ".")).resolve()
+    settings.update(overrides)
+    return settings
+
+
 class NetfilterStandTest(unittest.TestCase):
     @staticmethod
     def publication(ring):
@@ -290,12 +300,7 @@ class NetfilterStandTest(unittest.TestCase):
         # The suite owns the module in a disposable VM and restores it for the receiver tests.
         original_dir = self.module_directory()
         controller = original_dir / "ads_drvctl"
-        settings = {key.strip(): value.strip()
-                    for key, value in (line.split("=", 1)
-                                       for line in (original_dir / "module.conf").read_text().splitlines()
-                                       if "=" in line and not line.lstrip().startswith("#"))}
-        settings["path_to_ads_drv"] = (original_dir / settings.get("path_to_ads_drv", ".")).resolve()
-        settings.update(overrides)
+        settings = module_settings(original_dir, overrides)
         with tempfile.TemporaryDirectory() as work:
             pathlib.Path(work, "module.conf").write_text(
                 "".join(f"{key}={value}\n" for key, value in settings.items()))

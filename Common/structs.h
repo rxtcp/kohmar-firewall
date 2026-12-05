@@ -42,14 +42,6 @@
 #define _TCP 6
 #define _UDP 17
 
-#define LEARN_HTTP 1
-#define LEARN_HTTPS 2
-#define LEARN_FTP 3
-#define LEARN_SSH 4
-#define LEARN_TELNET 5
-#define LEARN_ALL 6
-#define LEARN_OTHER 7
-
 #define _DROP 0
 #define _ACCEPT 1
 
@@ -199,72 +191,23 @@ struct CommandToAds {
 //#ifdef ADS_QT
 
 #include "ConnectionTree.h"
+#include "policy_rule.h"
 #include <QByteArray>
-#include <QMetaType>
-#include <QString>
-
-struct Rule {
-  int id_rule;
-  unsigned int in_out;
-  QString ip_src;
-  QString ip_dest;
-  int port_src;
-  int port_dest;
-  unsigned int proto;
-  unsigned int action;
-  QString host_name_dest;
-  QString host_name_src;
-  int priority = 0;
-  quint64 packetsMatched = 0;
-};
-Q_DECLARE_METATYPE(Rule)
 //#endif
 
 #include "utils/UnixSemaphore.h"
 #include <vector>
 
-struct AnomalyNodeTCP {
-  unsigned int src_ip;
-  unsigned int dest_ip;
-  int src_port;
-  int dest_port;
-  unsigned int proto;
-  double anomaly;
-  int predictor;
-  QByteArray states;
-  unsigned int direction = 0;
-  QByteArray context;
-};
+#include "../Detection/domain/detector_results.h"
+#include "../Detection/domain/training_state.h"
 
-struct FlowRuleTarget {
-  unsigned int direction = 0;
-  unsigned int source = 0;
-  unsigned int destination = 0;
-  unsigned int protocol = 0; // rule protocol number (1 TCP, 2 UDP, 3 ICMP)
-};
-
-struct AnomalyNodeFlow {
-  double flow_size_average;
-  int flow_new_tcp_conn_count;
-  double flow_udp_count;
-  double flow_icmp_count;
-  int flow_diff_ip_src_count;
-  double flow_low_active_conn_count;
-  int flow_little_count;
-  int flow_big_count;
-  // int flow_diff_ports_count;
-  double anomaly;
-  //
-  int winner; // for som visualization
-  FlowRuleTarget target{};
-  int packetCount = 0;
-  int referenceWindow = 0;
-  int dimension = 8;
-  double packetsPerSecond = 0.;
-  quint64 modelVersion = 0;
-};
-Q_DECLARE_METATYPE(AnomalyNodeFlow)
-
+inline constexpr int LEARN_HTTP = int(detection::LearnProtocol::Http);
+inline constexpr int LEARN_HTTPS = int(detection::LearnProtocol::Https);
+inline constexpr int LEARN_FTP = int(detection::LearnProtocol::Ftp);
+inline constexpr int LEARN_SSH = int(detection::LearnProtocol::Ssh);
+inline constexpr int LEARN_TELNET = int(detection::LearnProtocol::Telnet);
+inline constexpr int LEARN_ALL = int(detection::LearnProtocol::All);
+inline constexpr int LEARN_OTHER = int(detection::LearnProtocol::Other);
 
 //#endif // ADS_QT
 

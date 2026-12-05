@@ -1,0 +1,74 @@
+#ifndef POLICY_SAVED_POLICY_H
+#define POLICY_SAVED_POLICY_H
+
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+namespace policy {
+
+enum class SavedRuleChange { Add, Edit, Remove };
+
+struct RuleId {
+  int value;
+};
+
+struct RulePriority {
+  int value;
+  static RulePriority effective(RulePriority priority, RuleId id);
+};
+
+enum class Direction : unsigned { Input = 1, Output = 2 };
+enum class Protocol : unsigned { Any = 0, Tcp = 1, Udp = 2, Icmp = 3 };
+enum class Verdict : unsigned { Drop = 0, Accept = 1 };
+enum class PublicationResult { Applied, Rejected, Pending };
+
+struct RuleMatch {
+  Direction direction;
+  std::optional<std::uint32_t> source;
+  std::optional<std::uint32_t> destination;
+  std::optional<std::uint16_t> sourcePort;
+  std::optional<std::uint16_t> destinationPort;
+  Protocol protocol;
+  Verdict verdict;
+
+  bool valid() const;
+  bool operator==(const RuleMatch &other) const;
+};
+
+struct SavedRule {
+  RuleId id;
+  RulePriority priority;
+  RuleMatch match;
+};
+
+class SavedPolicy {
+public:
+  static std::optional<SavedPolicy> order(std::vector<SavedRule> rules);
+  const std::vector<SavedRule> &rules() const { return orderedRules; }
+
+private:
+  explicit SavedPolicy(std::vector<SavedRule> rules);
+
+  std::vector<SavedRule> orderedRules;
+};
+
+struct AppliedRule {
+  RuleId id;
+  RuleMatch match;
+  std::uint64_t packetsMatched;
+};
+
+// Kernel order is authoritative. Priorities are part of the desired policy in SQLite.
+using AppliedPolicy = std::vector<AppliedRule>;
+
+struct FilterState {
+  bool configured;
+  bool enabled;
+  bool policyReady;
+  bool hooksActive;
+};
+
+} // namespace policy
+
+#endif

@@ -16,12 +16,15 @@ SOURCES += main.cpp\
         mainwindow.cpp \
     neuron.cpp \
     samplesom.cpp \
-    selforganizedmap.cpp
+    selforganizedmap.cpp \
+    training_parameters.cpp
 
 HEADERS  += mainwindow.h \
     neuron.h \
     samplesom.h \
-    selforganizedmap.h
+    selforganizedmap.h \
+    ../Detection/domain/som_training_parameters.h \
+    training_parameters.h
 
 QMAKE_CXXFLAGS = -g
 QMAKE_CXXFLAGS += -std=c++23

@@ -7,6 +7,7 @@
 #ifndef NETLINK_MANAGER_H
 #define NETLINK_MANAGER_H
 
+#include "../Policy/domain/saved_policy.h"
 #include "structs.h"
 
 #include <QList>
@@ -14,9 +15,13 @@
 #include <mutex>
 #include <sys/socket.h>
 
+namespace policy {
+struct AutomaticRule;
+}
+
 class NetLinkManager {
 public:
-  enum class PolicyResult { Applied, Rejected, Pending };
+  using PolicyResult = policy::PublicationResult;
   NetLinkManager();
   ~NetLinkManager();
   NetLinkManager(const NetLinkManager &) = delete;
@@ -25,14 +30,19 @@ public:
   bool sendCommand(const Command &command);
   PolicyResult setFiltering(bool enabled);
   bool sendRuleToKernel(const Rule *rule);
-  PolicyResult addAutomaticRule(const Rule &rule);
+  PolicyResult addAutomaticRule(const policy::AutomaticRule &rule);
   bool deleteRuleFromKernel(const Rule *rule);
   bool deleteMatchingRuleFromKernel(const Rule &rule);
-  PolicyResult removeAutomaticRule(const Rule &rule);
+  PolicyResult removeAutomaticRule(const policy::AutomaticRule &rule);
+  bool clearAutomaticRules();
   bool updateRuleInKernel(const Rule *rule);
   bool getSavedRulesFromKernel(QList<Rule *> *rules);
   bool getDynamicRulesFromKernel(QList<Rule *> *rules);
-  PolicyResult replaceSavedRules(QList<Rule> rules);
+  PolicyResult replaceSavedRules(const QList<Rule> &rules);
+  PolicyResult publishSavedPolicy(const policy::SavedPolicy &snapshot);
+  std::optional<policy::AppliedPolicy> readAppliedPolicy();
+  std::optional<policy::AppliedPolicy> readAutomaticPolicy();
+  std::optional<policy::FilterState> readFilterState();
   bool getFirewallState(AdsFirewallState &state);
 
 private:
@@ -44,6 +54,7 @@ private:
   std::mutex exchangeMutex;
 
   bool getRules(int action, QList<Rule *> *rules);
+  std::optional<policy::AppliedPolicy> readAppliedRules(int action);
   bool readRules(int action, QList<AdsListedRule> &rules);
   bool readFirewallState(AdsFirewallState &state);
   bool openSocket();
@@ -55,6 +66,8 @@ private:
   QByteArray receiveReply();
   PolicyResult sendFilteringCommand(const Command &command);
   PolicyResult sendRuleCommand(int action, const Rule &rule);
+  PolicyResult sendRuleCommand(const Command &command);
+  PolicyResult changeAutomaticRule(int action, const policy::AutomaticRule &rule);
 };
 
 #endif

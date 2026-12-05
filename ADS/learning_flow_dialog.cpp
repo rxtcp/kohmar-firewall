@@ -5,7 +5,7 @@
  */
 
 #include "learning_flow_dialog.h"
-#include "detector_training.h"
+#include "../Detection/application/detector_training.h"
 #include "ui_learning_flow_dialog.h"
 
 LearningFlowDialog::LearningFlowDialog(QWidget *parent, FlowTraining &training)

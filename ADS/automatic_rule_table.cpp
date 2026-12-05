@@ -1,13 +1,16 @@
 #include "automatic_rule_table.h"
 
+#include "../Common/policy_rule.h"
 #include <QTableWidget>
 #include <QTime>
 
 void bindAutomaticRuleTable(AutomaticRules &rules, QTableWidget &table, AutomaticRules::Origin origin) {
   QObject::connect(&rules, &AutomaticRules::ruleStatusChanged, &table,
-                   [&table, origin](const Rule &rule, AutomaticRules::Origin source, bool pending) {
+                   [&table, origin](const policy::AutomaticRule &installed, AutomaticRules::Origin source,
+                                    bool pending) {
                      if (source != origin)
                        return;
+                     const auto rule = presentAppliedRule({installed.id, installed.match, 0});
                      const auto port = [](int value) {
                        return value == -1 ? QStringLiteral("Any") : QString::number(value);
                      };

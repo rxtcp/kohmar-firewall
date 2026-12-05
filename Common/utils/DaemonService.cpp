@@ -1,5 +1,5 @@
 #include "DaemonService.h"
-#include "PlatformFactory.h"
+#include "service_pid_files.h"
 
 #include <cerrno>
 #include <chrono>
@@ -140,7 +140,7 @@ void DaemonService::setup() {
       close(null);
     if (!redirected)
       throw ServiceException("Cannot redirect daemon standard streams");
-    if (PlatformFactory::getInstance()->checkRunningAndSavePID(getName()))
+    if (ServicePidFiles::instance().checkRunningAndSavePID(getName()))
       throw ServiceException("Daemon is already running");
     ownsMonitorPid = true;
   } catch (...) {
@@ -149,31 +149,29 @@ void DaemonService::setup() {
   }
 }
 
-void DaemonService::stop() {
-  PlatformFactory::getInstance()->signalProcess(getName(), SIGTERM);
-}
+void DaemonService::stop() { ServicePidFiles::instance().signalProcess(getName(), SIGTERM); }
 
 void DaemonService::stopWorker() {
-  PlatformFactory::getInstance()->signalProcess(getName() + "_worker", SIGTERM);
+  ServicePidFiles::instance().signalProcess(getName() + "_worker", SIGTERM);
 }
 
 void DaemonService::sendUserSignalToWorker() {
-  PlatformFactory::getInstance()->signalProcess(getName() + "_worker", SIGUSR1);
+  ServicePidFiles::instance().signalProcess(getName() + "_worker", SIGUSR1);
 }
 
 DaemonService::~DaemonService() {
   notifyStartup(false);
   if (ownsMonitorPid)
-    PlatformFactory::getInstance()->releasePID(getName());
+    ServicePidFiles::instance().releasePID(getName());
 }
 
 int DaemonService::runWorker(int (*startWork)(), int (*stopWork)(), int (*reloadConfig)()) {
-  auto &platform = *PlatformFactory::getInstance();
-  platform.releasePID(getName());
+  auto &pidFiles = ServicePidFiles::instance();
+  pidFiles.releasePID(getName());
   const auto workerName = getName() + "_worker";
   int result = EXIT_FAILURE;
   try {
-    if (platform.checkRunningAndSavePID(workerName))
+    if (pidFiles.checkRunningAndSavePID(workerName))
       throw ServiceException("Worker is already running");
     if (reloadConfig && reloadConfig() != 0)
       throw ServiceException("Cannot read the daemon worker configuration");
@@ -201,7 +199,7 @@ int DaemonService::runWorker(int (*startWork)(), int (*stopWork)(), int (*reload
   } catch (const std::exception &error) {
     log(error.what());
   }
-  platform.releasePID(workerName);
+  pidFiles.releasePID(workerName);
   notifyStartup(false);
   return result;
 }

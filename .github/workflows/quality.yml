@@ -42,7 +42,7 @@ jobs:
           fi
           git diff --check "$base" HEAD
           git-clang-format-18 --binary clang-format-18 --extensions cpp,h --diff "$base" HEAD -- \
-            ADS Common PST SOM drvctl tests config.h ':!tests/kernel'
+            ADS Application Common Detection Policy Runtime PST SOM drvctl tests config.h ':!tests/kernel'
       - name: Check shell scripts
         run: git ls-files -z -- '*.sh' | xargs -0 -r shellcheck
       - name: Check Python

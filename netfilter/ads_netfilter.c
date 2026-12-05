@@ -329,17 +329,13 @@ static int init_run_sniffer(bool capture)
   if (!device)
     return -ENODEV;
 
-  if (capture) {
-    mmap_rx = kzalloc(sizeof(*mmap_rx), GFP_KERNEL);
-    if (!mmap_rx)
-      return -ENOMEM;
-    ret = init_mmap_all(buf_size, mmap_rx, &packet_mmap_ops_rx);
-    if (ret) {
-      kfree(mmap_rx);
-      mmap_rx = NULL;
-      return ret;
-    }
-  }
+	if (capture) {
+		struct pkt_mmap *ring = alloc_capture_ring(buf_size);
+
+		if (IS_ERR(ring))
+			return PTR_ERR(ring);
+		mmap_rx = ring;
+	}
 
   atomic64_set(&got_p, 0);
   atomic64_set(&filtered_packets, 0);
@@ -802,68 +798,84 @@ static int lookup_rule(struct genl_info *info, int id)
   return reply(info, &result, sizeof(result));
 }
 
+static int send_firewall_state(struct genl_info *info)
+{
+	struct AdsFirewallState state;
+
+	mutex_lock(&policy_updates);
+	state.configured = READ_ONCE(drop);
+	state.enabled = READ_ONCE(run_pause);
+	state.policy_ready = policy_ready;
+	state.owner_port = policy_owner.port;
+	state.hooks_active = READ_ONCE(isSniffer) && READ_ONCE(active_ifindex);
+	mutex_unlock(&policy_updates);
+
+	return reply(info, &state, sizeof(state));
+}
+
+static u8 apply_policy_command(const struct Command *command, const struct nlattr *rules,
+			       struct sock *sender, u32 port)
+{
+	u8 success = 0;
+
+	mutex_lock(&policy_updates);
+	if (owner_permits(&policy_owner, sender)) {
+		switch (command->action) {
+		case REPLACE_SAVED_RULES_COMMAND:
+			success = replace_saved_rules(rules, sender, port);
+			break;
+		case ADD_RULE_COMMAND:
+		case UPDATE_RULE_COMMAND:
+		case DELETE_RULE_COMMAND:
+		case DELETE_MATCHING_RULE_COMMAND:
+			success = change_rule(command, sender, port);
+			break;
+		case CLEAR_AUTOMATIC_RULES_COMMAND:
+			if (owner_permits(&automatic_owner, sender)) {
+				clear_automatic_rules();
+				success = 1;
+			}
+			break;
+		case START_COMMAND:
+		case PAUSE_COMMAND:
+			WRITE_ONCE(run_pause, command->action == START_COMMAND);
+			success = 1;
+			break;
+		}
+	}
+	mutex_unlock(&policy_updates);
+
+	return success;
+}
+
 static int ads_request(struct sk_buff *skb, struct genl_info *info)
 {
-  const bool can_manage = netlink_capable(skb, CAP_NET_ADMIN);
-  struct sock *sender = NETLINK_CB(skb).sk;
-  const struct Command *command;
-  u8 success = 0;
+	const bool can_manage = netlink_capable(skb, CAP_NET_ADMIN);
+	struct sock *sender = NETLINK_CB(skb).sk;
+	const struct Command *command;
+	u8 success;
 
-  if (!info->attrs[ADS_GENL_ATTR_COMMAND] || info->genlhdr->version != ADS_GENL_VERSION)
-    return -EINVAL;
-  if (!can_manage || !sender)
-    return -EPERM;
+	if (!info->attrs[ADS_GENL_ATTR_COMMAND] || info->genlhdr->version != ADS_GENL_VERSION)
+		return -EINVAL;
+	if (!can_manage || !sender)
+		return -EPERM;
 
-  command = nla_data(info->attrs[ADS_GENL_ATTR_COMMAND]);
-  mutex_lock(&policy_updates);
-  expire_automatic_rules();
-  mutex_unlock(&policy_updates);
+	command = nla_data(info->attrs[ADS_GENL_ATTR_COMMAND]);
+	mutex_lock(&policy_updates);
+	expire_automatic_rules();
+	mutex_unlock(&policy_updates);
 
-  if (command->action == GET_DYNAMIC_RULES_COMMAND || command->action == GET_SAVED_RULES_COMMAND) {
-    return send_rule_page(info, command);
-  }
-  if (command->action == GET_RULE_COMMAND)
-    return lookup_rule(info, command->id_rule);
-  if (command->action == GET_FIREWALL_STATE_COMMAND) {
-    struct AdsFirewallState state;
+	if (command->action == GET_DYNAMIC_RULES_COMMAND ||
+	    command->action == GET_SAVED_RULES_COMMAND)
+		return send_rule_page(info, command);
+	if (command->action == GET_RULE_COMMAND)
+		return lookup_rule(info, command->id_rule);
+	if (command->action == GET_FIREWALL_STATE_COMMAND)
+		return send_firewall_state(info);
 
-    mutex_lock(&policy_updates);
-    state.configured = READ_ONCE(drop);
-    state.enabled = READ_ONCE(run_pause);
-    state.policy_ready = policy_ready;
-    state.owner_port = policy_owner.port;
-    state.hooks_active = READ_ONCE(isSniffer) && READ_ONCE(active_ifindex);
-    mutex_unlock(&policy_updates);
-    return reply(info, &state, sizeof(state));
-  }
-
-  mutex_lock(&policy_updates);
-  if (owner_permits(&policy_owner, sender)) {
-    switch (command->action) {
-    case REPLACE_SAVED_RULES_COMMAND:
-      success = replace_saved_rules(info->attrs[ADS_GENL_ATTR_RULES], sender, info->snd_portid);
-      break;
-    case ADD_RULE_COMMAND:
-    case UPDATE_RULE_COMMAND:
-    case DELETE_RULE_COMMAND:
-    case DELETE_MATCHING_RULE_COMMAND:
-      success = change_rule(command, sender, info->snd_portid);
-      break;
-    case CLEAR_AUTOMATIC_RULES_COMMAND:
-      if (owner_permits(&automatic_owner, sender)) {
-        clear_automatic_rules();
-        success = 1;
-      }
-      break;
-    case START_COMMAND:
-    case PAUSE_COMMAND:
-      WRITE_ONCE(run_pause, command->action == START_COMMAND);
-      success = 1;
-      break;
-    }
-  }
-  mutex_unlock(&policy_updates);
-  return reply(info, &success, sizeof(success));
+	success = apply_policy_command(command, info->attrs[ADS_GENL_ATTR_RULES],
+				       sender, info->snd_portid);
+	return reply(info, &success, sizeof(success));
 }
 
 static const struct nla_policy ads_policy[ADS_GENL_ATTR_RULES + 1] = {

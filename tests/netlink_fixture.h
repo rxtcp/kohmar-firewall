@@ -38,6 +38,7 @@ public:
     NetlinkFixture &operator=(const NetlinkFixture &) = delete;
 
     NetLinkManager &manager() { return *link; }
+    std::unique_ptr<NetLinkManager> takeManager() { return std::move(link); }
     QList<SentNetlinkCommand> sentCommands() const;
     void clearSentCommands();
     int recordSentCommand(SentNetlinkCommand command);

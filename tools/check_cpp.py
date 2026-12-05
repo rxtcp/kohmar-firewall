@@ -12,7 +12,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "tools" / "cpp-warnings.txt"
-SOURCE_DIRS = {"ADS", "Common", "PST", "SOM", "drvctl"}
+SOURCE_DIRS = {"ADS", "Application", "Common", "Detection", "Policy", "Runtime", "PST", "SOM", "drvctl"}
 CLAZY_CHECKS = ",".join((
     "connect-non-signal",
     "connect-3arg-lambda",
@@ -49,7 +49,7 @@ def clazy_commands(commands):
     selected = []
     for entry in commands:
         path = project_file(Path(entry["directory"]) / entry["file"])
-        if path is None or path.suffix != ".cpp" or path.parts[0] not in {"ADS", "Common", "SOM"}:
+        if path is None or path.suffix != ".cpp" or path.parts[0] not in {"ADS", "Common", "Runtime", "SOM"}:
             continue
         arguments = entry["arguments"] if "arguments" in entry else shlex.split(entry["command"])
         selected.append({
@@ -74,6 +74,27 @@ def warnings_by_location(output):
     return warnings
 
 
+def analyze_cpp(build, commands, tidy_runner, clazy_executable, jobs):
+    components = "|".join(sorted(SOURCE_DIRS))
+    sources = rf"{re.escape(str(ROOT))}/({components})/.*\.cpp$"
+    tidy = run_analyzer([tidy_runner, "-p", str(build), "-j", str(jobs), sources])
+    with tempfile.TemporaryDirectory(prefix="kohmar-clazy-") as directory:
+        (Path(directory) / "compile_commands.json").write_text(json.dumps(commands), encoding="utf-8")
+        clazy_files = sorted({entry["file"] for entry in commands})
+        clazy = run_analyzer([clazy_executable, "-p", directory, f"-checks={CLAZY_CHECKS}", *clazy_files])
+    return warnings_by_location(tidy + "\n" + clazy)
+
+
+def report_new_warnings(warnings, counts, baseline):
+    new = counts - baseline
+    for key in sorted(new):
+        print(f"{key} ({new[key]} new)")
+        for location in sorted(warnings[key]):
+            print(f"  {location}")
+    print(f"C++ analysis found {sum(new.values())} new warnings among {sum(counts.values())} total")
+    return int(bool(new))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path, help="built CMake directory with compile_commands.json")
@@ -89,16 +110,9 @@ def main():
         parser.error(f"compilation database missing: {database}. Build the quality preset first.")
     commands = clazy_commands(json.loads(database.read_text(encoding="utf-8")))
     if not commands:
-        parser.error("the compilation database has no ADS, Common or SOM sources")
+        parser.error("the compilation database has no ADS, Common, Runtime or SOM sources")
 
-    components = "|".join(sorted(SOURCE_DIRS))
-    sources = rf"{re.escape(str(ROOT))}/({components})/.*\.cpp$"
-    tidy = run_analyzer([args.tidy_runner, "-p", str(build), "-j", str(args.jobs), sources])
-    with tempfile.TemporaryDirectory(prefix="kohmar-clazy-") as directory:
-        (Path(directory) / database.name).write_text(json.dumps(commands), encoding="utf-8")
-        clazy_files = sorted({entry["file"] for entry in commands})
-        clazy = run_analyzer([args.clazy, "-p", directory, f"-checks={CLAZY_CHECKS}", *clazy_files])
-    warnings = warnings_by_location(tidy + "\n" + clazy)
+    warnings = analyze_cpp(build, commands, args.tidy_runner, args.clazy, args.jobs)
     counts = Counter({key: len(locations) for key, locations in warnings.items()})
 
     if args.update_baseline:
@@ -107,13 +121,7 @@ def main():
         return 0
 
     baseline = Counter(BASELINE.read_text(encoding="utf-8").splitlines())
-    new = counts - baseline
-    for key in sorted(new):
-        print(f"{key} ({new[key]} new)")
-        for location in sorted(warnings[key]):
-            print(f"  {location}")
-    print(f"C++ analysis found {sum(new.values())} new warnings among {sum(counts.values())} total")
-    return int(bool(new))
+    return report_new_warnings(warnings, counts, baseline)
 
 
 if __name__ == "__main__":

@@ -20,14 +20,40 @@ cmake --install build/ads --prefix /your/prefix
 
 The first run seeds the per-user state directory with the bundled settings, icon, training files, and an empty rules database. ADS uses an existing local database before the legacy `../Common/db_firewall.sqlite` in a working-directory setup. Set an explicit database with `ADS --database /path/to/db_firewall.sqlite`.
 
+## ADS component boundaries
+
+| CMake target | Sources | Responsibility |
+| --- | --- | --- |
+| `detection_domain` | `Detection/domain/` | Typed detector inputs and results, alert history, correction state, and model versions. |
+| `detection_application` | `Detection/application/` | Alert processing and correction, TCP and flow training, and settings through their application ports. |
+| `policy_domain` | `Policy/domain/` | Rule identity and priority, DNS selectors, and automatic rule state. |
+| `policy_application` | `Policy/application/` | Reading, changing, publishing, and reconciling policy through `PolicyStore` and `PolicyKernel`. |
+| `alert_reactions` | `Application/` | Association of an alert with an automatic rule and coordination of correction and withdrawal. |
+| `ads_runtime` | `Runtime/`, adapters in `Common/` | Composition, timers, queue draining, background work, and shutdown. |
+| `ads_components` | `ADS/` | Qt Widgets for settings, graphs, and rule and alert tables. |
+
+`ads_model_support` shares the PST and SOM implementations. `ads_common` provides capture and feature extraction, SQLite access, and Netlink transport. CMake checks direct links. `test_architecture` verifies the transitive graph and permitted includes, and `test_architecture_rejections` exercises forbidden dependencies. [Target definitions](../ADS/CMakeLists.txt)
+
+Create a client with `createAdsApplication`. Subscribe to `detectorScore` to receive every observation and `detectorAlert` to receive alerts that meet the threshold. Use `alertHistory(DetectorId)` for history, `somMap()` and `somCell()` for SOM presentation, `correct()` for feedback, and `policyOperations()` for the saved and confirmed policy. `test_headless_client` shows these calls with a file-backed ring, temporary SQLite, and a Netlink fixture. [Client API](../Runtime/application.h), [composition entry points](../Runtime/compose.h), [headless scenario](../tests/test_headless_client.cpp)
+
+Add a detector by supplying a scorer for `TcpSequence` or `FlowFeatures` to `DetectorScorers::registerDetector` at composition. Give it a unique ID, a threshold, and an automatic reaction setting. The scorer can return a winner, a reaction target, and owned feedback data. Supply a writer if the detector accepts correction. Pass the configured registry to `createAdsApplication`. The registered-detector scenario checks scores below and at the threshold, history, and retry after losing an acknowledgement. [Detector contract](../Detection/domain/detection_input.h), [registration fixture](../tests/registered_detector_fixture.h), [scenario](../tests/test_anomaly_processing.cpp)
+
 ## Build application operations without Qt Widgets
 
-Disable the Widgets targets to build `ads_application` and run its `QCoreApplication` tests with Qt Core, Network, Sql, and Test.
+Disable the Widgets targets to run the domain tests and the application scenarios with Qt Core, Network, Sql, and Test. The same application scenarios are used by ADS.
 
 ```sh
 cmake -S ADS -B build/application-tests -DBUILD_TESTING=ON -DKOHMAR_BUILD_WIDGETS=OFF
-cmake --build build/application-tests --target test_anomaly_processing test_policy_operations
-ctest --test-dir build/application-tests -R '^test_(anomaly_processing|policy_operations)$' --output-on-failure
+cmake --build build/application-tests
+ctest --test-dir build/application-tests --output-on-failure
+```
+
+To build the scenarios with only their context implementations and test ports, build the `test_detection_context` and `test_policy_context` targets. The full headless build also runs the shared client, SQLite, Netlink, and capture scenarios. [Test matrix](../tests/README.md)
+
+```sh
+filter='^test_(architecture(_rejections)?|detection_context|policy_context|headless_client|receiver_ring_application.*)$'
+ctest --test-dir build/application-tests -N -R "$filter"
+ctest --test-dir build/application-tests -R "$filter" --output-on-failure
 ```
 
 ## Build with qmake
@@ -58,7 +84,7 @@ Use `make -C netfilter KDIR=/path/to/kernel/build` to build against another kern
 
 Use the CTest command above for userspace. For sanitizer builds, use the presets below. For coverage and the disposable VM setup, see [the test instructions](../tests/README.md).
 
-The packet and signal tests use local fixtures. `test_common` uses local Unix and TCP sockets. Run it in the test VM if the surrounding sandbox restricts socket sends. The kernel scenarios exercise live hooks and module load and unload, so run those in the disposable VM. The detector suites include held-out synthetic state sequences and packet windows.
+The packet and signal tests use local fixtures. `test_common_sockets` uses local Unix and TCP sockets. Run it in the test VM if the surrounding sandbox restricts socket sends. The kernel scenarios exercise live hooks and module load and unload, so run those in the disposable VM. The detector suites include held-out synthetic state sequences and packet windows.
 
 ## Code quality checks
 
@@ -77,7 +103,7 @@ Use the CMake presets from `ADS/`. The Ninja builds go into separate directories
 python3 tools/check_cpp.py build/quality --tidy-runner /usr/lib/llvm-18/bin/run-clang-tidy
 ```
 
-The C++ checker runs `clang-tidy` on the ADS, Common, PST, SOM and drvctl sources in the compilation database. Clazy checks the ADS, Common and SOM sources. The checker rejects warnings above the baseline in `tools/cpp-warnings.txt`. Moving a warning within its file preserves its baseline entry. Run the same command with `--update-baseline` when intentionally updating the analyzer versions or removing verified old warnings. Review the resulting diff.
+The C++ checker runs `clang-tidy` on ADS, Application, Common, Detection, Policy, Runtime, PST, SOM and drvctl sources in the compilation database. Clazy checks ADS, Common, Runtime and SOM. The checker rejects warnings above the baseline in `tools/cpp-warnings.txt`. Moving a warning within its file preserves its baseline entry. Run the same command with `--update-baseline` when intentionally updating the analyzer versions or removing verified old warnings. Review the resulting diff.
 
 Run the sanitizer presets in the same way, substituting `asan-ubsan` or `tsan` in all three commands. The ASan preset uses Qt's `minimal` platform to keep leak detection enabled. Qt 5's offscreen plugin leaves platform allocations alive at exit. The TSan preset builds and tests the packet receiver and its ring fixtures. The hosted runner sets `vm.mmap_rnd_bits` to 28 when needed for LLVM 18 TSan. Use a disposable VM with a compatible address layout if your local runtime reports an incompatible layout.
 
@@ -87,7 +113,7 @@ From the repository root, check formatting and scripts with the following comman
 
 ```sh
 git-clang-format-18 --binary clang-format-18 --extensions cpp,h --diff HEAD -- \
-  ADS Common PST SOM drvctl tests config.h ':!tests/kernel'
+  ADS Application Common Detection Policy Runtime PST SOM drvctl tests config.h ':!tests/kernel'
 git ls-files -z -- '*.sh' | xargs -0 -r shellcheck
 ruff check tests tools
 ```

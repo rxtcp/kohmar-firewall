@@ -5,14 +5,42 @@
 #include <memory>
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QSettings>
+#include <QTextStream>
 
 namespace {
 QString dataFile(const QString &name) {
   if (QFileInfo::exists(name))
     return name;
   return QDir(QCoreApplication::applicationDirPath()).filePath(name);
+}
+
+std::unique_ptr<SampleSom> readRecognitionSample(QTextStream &stream, int dimension, int referenceWindow,
+                                                 QString &error) {
+  auto sample = std::make_unique<SampleSom>(dimension);
+  for (int i = 0; i < dimension; ++i) {
+    QString token;
+    stream >> token;
+    bool ok;
+    // The distributed recognition vector uses a decimal comma.
+    const double value = token.replace(',', '.').toDouble(&ok);
+    if (!ok || !std::isfinite(value)) {
+      error = QCoreApplication::translate("MainWindow", "Invalid value in toRecognize.dat");
+      return {};
+    }
+    sample->setKoeff(i, value);
+  }
+  if (!stream.readAll().trimmed().isEmpty()) {
+    error = QCoreApplication::translate("MainWindow", "Unexpected extra values in toRecognize.dat");
+    return {};
+  }
+  if ((dimension == 8 || dimension == 9) && !sample->isValidFlow(referenceWindow)) {
+    error = QCoreApplication::translate("MainWindow", "Invalid traffic features in toRecognize.dat");
+    return {};
+  }
+  return sample;
 }
 }
 
@@ -49,7 +77,7 @@ MainWindow::MainWindow(QWidget *parent)
   }
   dimension = list.first()->getDimension();
   const QSettings settings(dataFile("ads.settings"), QSettings::IniFormat);
-  training = SomTrainingParameters::fromSettings(settings);
+  training = readSomTrainingParameters(settings);
   const int configured = settings.value("flow_packs_max_count", 30).toInt();
   if (!referenceWindow)
     referenceWindow = configured >= 20 && configured <= SampleSom::maximumWindow ? configured : 30;
@@ -74,7 +102,6 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow() {
   qDeleteAll(list);
-  delete toRecognize;
   delete ui;
   // trayIcon->setVisible(false);
   // delete trayIcon;
@@ -131,36 +158,21 @@ void MainWindow::loadToRecognizeVector() {
     return;
   }
 
-  std::unique_ptr<SampleSom> sample(new SampleSom(dimension));
   QTextStream stream(&file);
-  for (int i = 0; i < dimension; ++i) {
-    QString token;
-    stream >> token;
-    bool ok;
-    // The distributed recognition vector uses a decimal comma.
-    const double value = token.replace(',', '.').toDouble(&ok);
-    if (!ok || !std::isfinite(value)) {
-      ui->listWidget->addItem(tr("Invalid value in toRecognize.dat"));
-      return;
-    }
-    sample->setKoeff(i, value);
-  }
-  if (!stream.readAll().trimmed().isEmpty()) {
-    ui->listWidget->addItem(tr("Unexpected extra values in toRecognize.dat"));
+  QString error;
+  auto sample = readRecognitionSample(stream, dimension, referenceWindow, error);
+  if (!sample) {
+    ui->listWidget->addItem(error);
     return;
   }
-  if ((dimension == 8 || dimension == 9) && !sample->isValidFlow(referenceWindow)) {
-    ui->listWidget->addItem(tr("Invalid traffic features in toRecognize.dat"));
-    return;
-  }
-  toRecognize = sample.release();
+  toRecognize = std::move(sample);
   file.close();
 }
 
 void MainWindow::on_pushButton_2_clicked() {
   if (!som || !toRecognize || !ui->pushButton_2->isEnabled()) return;
   int winner = -1;
-  const auto score = som->score(toRecognize, &winner);
+  const auto score = som->score(toRecognize.get(), &winner);
   if (winner < 0) return;
 
   int i, j;

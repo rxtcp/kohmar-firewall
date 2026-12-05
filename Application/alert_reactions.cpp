@@ -1,0 +1,74 @@
+#include "alert_reactions.h"
+
+#include <QPointer>
+#include <QtEndian>
+#include <utility>
+
+namespace {
+AlertCorrectionStatus correctionStatus(AnomalyProcessing::CorrectionStatus status) {
+  using Detection = AnomalyProcessing::CorrectionStatus;
+  switch (status) {
+  case Detection::Prepared:
+    return AlertCorrectionStatus::Corrected;
+  case Detection::PreviousFlowModel:
+    return AlertCorrectionStatus::PreviousFlowModel;
+  case Detection::SaveFailed:
+    return AlertCorrectionStatus::SaveFailed;
+  case Detection::Unavailable:
+    return AlertCorrectionStatus::Unavailable;
+  case Detection::Busy:
+    return AlertCorrectionStatus::Busy;
+  }
+  return AlertCorrectionStatus::Unavailable;
+}
+} // namespace
+
+void AlertReactions::request(AlertId alert, const detection::ReactionTarget &target,
+                             detection::ReactionSource source) {
+  const policy::RuleMatch match{static_cast<policy::Direction>(target.direction),
+                                qFromBigEndian(target.source),
+                                qFromBigEndian(target.destination),
+                                target.sourcePort,
+                                target.destinationPort,
+                                static_cast<policy::Protocol>(target.protocol),
+                                policy::Verdict::Drop};
+  const auto origin =
+      source == detection::ReactionSource::Tcp ? AutomaticRules::Origin::Tcp : AutomaticRules::Origin::Flow;
+  if (const auto rule = automaticRules.enqueue(match, origin))
+    byAlert.insert_or_assign(alert, *rule);
+}
+
+void AlertReactions::forget(AlertId alert) { byAlert.erase(alert); }
+
+void AlertReactions::withdraw(AlertId alert, std::function<void(bool)> finished) {
+  const auto rule = byAlert.find(alert);
+  if (rule == byAlert.end()) {
+    finished(true);
+    return;
+  }
+  automaticRules.revoke(rule->second, std::move(finished));
+}
+
+void AlertReactions::correct(AnomalyProcessing &processing, AlertId alert,
+                             std::function<void(const AlertCorrectionResult &)> finished,
+                             const std::function<void()> &flowModelReloaded) {
+  using Status = AnomalyProcessing::CorrectionStatus;
+  const auto prepared = processing.prepareCorrection(alert, flowModelReloaded);
+  const AlertCorrectionResult result{correctionStatus(prepared.status), prepared.error};
+  if (prepared.status != Status::Prepared && prepared.status != Status::PreviousFlowModel) {
+    finished(result);
+    return;
+  }
+  withdraw(alert, [this, detection = QPointer<AnomalyProcessing>(&processing), alert, result,
+                   finished = std::move(finished)](bool removed) {
+    if (!detection)
+      return;
+    detection->finishCorrection(removed);
+    if (removed) {
+      forget(alert);
+      finished(result);
+    } else {
+      finished({AlertCorrectionStatus::RuleRemovalPending, {}});
+    }
+  });
+}

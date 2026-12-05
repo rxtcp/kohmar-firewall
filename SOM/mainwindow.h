@@ -7,6 +7,7 @@
 #include <QCloseEvent>
 #include "samplesom.h"
 #include "selforganizedmap.h"
+#include "training_parameters.h"
 
 namespace Ui {
 class MainWindow;
@@ -42,7 +43,7 @@ private:
     Ui::MainWindow *ui;
     QList<SampleSom*> list;
     std::unique_ptr<SelfOrganizedMap> som;
-    SampleSom *toRecognize = nullptr;
+    std::unique_ptr<SampleSom> toRecognize;
     int N;
     int M;
     int dimension = 0;

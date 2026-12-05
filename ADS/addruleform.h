@@ -7,7 +7,7 @@
 #ifndef ADDRULEFORM_H
 #define ADDRULEFORM_H
 
-#include "../Common/structs.h"
+#include "../Common/policy_rule.h"
 #include <QDialog>
 
 namespace Ui {

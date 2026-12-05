@@ -5,11 +5,10 @@
  */
 
 #include "../Common/ads_paths.h"
-#include "../Common/netlinkmanager.h"
-#include "../Common/packsreceiver.h"
+#include "../Runtime/compose.h"
 #include "mainwindow.h"
-#include "policy_operations.h"
 #include <QApplication>
+#include <QDebug>
 #include <QFileInfo>
 #include <QIcon>
 #include <cstdlib>
@@ -25,10 +24,10 @@ int loadPolicy(int argc, char **argv, bool validateOnly) {
   }
   const auto path = argc == 3 ? QString::fromLocal8Bit(argv[2]) : AdsPaths::defaultDatabase();
   if (validateOnly)
-    return PolicyOperations::validateDatabase(path, true) ? EXIT_SUCCESS : EXIT_FAILURE;
+    return validatePolicyFile(path, true) ? EXIT_SUCCESS : EXIT_FAILURE;
 
   using BootStatus = PolicyOperations::BootStatus;
-  switch (PolicyOperations::loadAtStartup(path)) {
+  switch (loadPolicyAtStartup(path)) {
   case BootStatus::Applied:
     return EXIT_SUCCESS;
   case BootStatus::LockFailed:
@@ -61,7 +60,7 @@ int main(int argc, char **argv) {
   QApplication app(argc, argv);
   QCoreApplication::setApplicationName("ADS");
   if (explicitDatabase) {
-    if (!PolicyOperations::validateDatabase(database, false))
+    if (!validatePolicyFile(database, false))
       return EXIT_FAILURE;
     AdsPaths::setDatabase(database);
   }
@@ -72,10 +71,15 @@ int main(int argc, char **argv) {
   }
   app.setWindowIcon(QIcon(AdsPaths::file("icon.png")));
 
-  PacksReceiver receiver;
-  receiver.start();
-  NetLinkManager kernel;
-  MainWindow window(nullptr, &kernel, receiver);
-  window.show();
-  return app.exec();
+  auto application = createAdsApplication();
+  application->startCapture();
+  int status;
+  {
+    MainWindow window(nullptr, *application);
+    application->startMonitoring();
+    window.show();
+    status = app.exec();
+  }
+  application->stop();
+  return status;
 }

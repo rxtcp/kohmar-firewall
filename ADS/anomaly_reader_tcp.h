@@ -9,28 +9,21 @@
 
 #include <QTableWidget>
 #include <QTime>
-#include <QTimer>
 
 #include "anomaly_frame.h"
-#include "anomaly_processing.h"
+#include "../Detection/application/anomaly_processing.h"
 
 class AnomalyReaderTcp : public QObject {
   Q_OBJECT
 public:
-  AnomalyReaderTcp(QObject *parent, QTableWidget *anomalies, AnomalyProcessing &processing,
-                   AnomalyTcpFrame *painter, AnomalyProcessing::Settings settings, const int &dropPorts);
+  AnomalyReaderTcp(QObject *parent, QTableWidget *anomalies, AnomalyTcpFrame *painter);
 
-  void start();
-  void stop();
-  void processPending();
+  void showScore(double score);
+  void showAlert(const AnomalyProcessing::TcpAlertUpdate &update);
 
 private:
   QTableWidget *anomalies;
-  AnomalyProcessing &processing;
   AnomalyTcpFrame *painter;
-  AnomalyProcessing::Settings settings;
-  const int &dropPorts;
-  QTimer timer;
 };
 
 #endif

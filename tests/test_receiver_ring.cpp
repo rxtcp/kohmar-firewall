@@ -1,7 +1,9 @@
+#include "Runtime/compose.h"
 #include "Common/netlinkmanager.h"
 #include "Common/packsreceiver.h"
 #include "receiver_files.h"
 #include "receiver_packet_fixture.h"
+#include "receiver_ring_files.h"
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -14,12 +16,15 @@
 #include <cstring>
 
 namespace {
-constexpr int ringSize = 8192;
-constexpr int frameSize = 2048;
-constexpr char ringDevice[] = "/dev/ads_sniff_mmap";
-constexpr char ringFile[] = "ring.fixture";
+using receiver_fixture::frameSize;
+using receiver_fixture::ringDevice;
+using receiver_fixture::ringFile;
+using receiver_fixture::ringSize;
+using receiver_fixture::writeRing;
 
-enum class Device { File, Overrun, QueuePressure, Incompatible, Missing, Recovery, ReadOnly, Kernel, Idle };
+enum class Device {
+    File, Overrun, QueuePressure, Incompatible, Missing, Recovery, ReadOnly, Kernel, Idle, Application, ApplicationIdle
+};
 enum class Mapping { Pending, OpenFailed, MapFailed, Ready };
 
 Device device = Device::File;
@@ -36,13 +41,13 @@ public:
                                          "sniffer_memory_map_size=8192\n"
                                          "buffer_delay=5\nlogging=off\n"))
             return fail("could not create receiver files");
-        if (device == Device::Idle &&
+        if ((device == Device::Idle || device == Device::ApplicationIdle) &&
             (!writeEmptyRing(ADS_RING_VERSION) ||
              !writeFile("readerd.conf", "max_buffer_memory=8192\n"
                                        "sniffer_memory_map_size=8192\n"
                                        "buffer_delay=60000\nlogging=off\n")))
             return fail("could not create idle ring");
-        if ((device == Device::File || device == Device::ReadOnly) && !writeRing())
+        if ((device == Device::File || device == Device::ReadOnly || device == Device::Application) && !writeRing())
             return fail("could not create ring file");
         if ((device == Device::Overrun || device == Device::QueuePressure) && !writeRing(true))
             return fail("could not create a ring containing four publications");
@@ -60,8 +65,17 @@ public:
         }
 
         std::srand(1729);
-        PacksReceiver receiver;
+        DetectorScorers scorers;
+        if (device == Device::Application &&
+            !scorers.registerDetector(
+                {DetectorId{71}, DetectorScorers::ExtensionTcp{[](const TcpSequence &input) {
+                     return DetectorOutput{double(input.history.size())};
+                 }}}))
+            return fail("could not register the application fixture detector");
+        PacksReceiver receiver(std::move(scorers));
         receiver.setFlowPacksMaxCount(2);
+        if (device == Device::Application || device == Device::ApplicationIdle)
+            return checkApplication(receiver);
         std::unique_lock<std::mutex> paused;
         if (device == Device::QueuePressure)
             paused = PacksReceiverPacketFixture::holdProcessing(receiver);
@@ -103,6 +117,43 @@ public:
     }
 
 private:
+    static int checkApplication(PacksReceiver &receiver) {
+        QList<double> first, second, extra;
+        const auto runtime = bindAdsApplication(receiver, nullptr);
+        auto &application = *runtime;
+        QObject::connect(&application, &AdsApplication::tcpScore, &application,
+                         [&](double score) { first.append(score); });
+        QObject::connect(&application, &AdsApplication::tcpScore, &application,
+                         [&](double score) { second.append(score); });
+        QObject::connect(&application, &AdsApplication::detectorScore, &application, [&](const DetectorScore &score) {
+            if (score.detector == DetectorId{71})
+                extra.append(score.output.score);
+        });
+        application.startCapture();
+        receiver.wait();
+        application.startMonitoring();
+        if (!waitFor([&] { return mapping.load() == Mapping::Ready; }))
+            return fail("application failed to open the fixture device");
+        if (device == Device::Application && !waitFor([&] {
+                QCoreApplication::processEvents();
+                return first.size() >= 2 && extra.size() >= 2;
+            }))
+            return fail("application did not deliver the fixture scores");
+
+        const auto count = first.size();
+        application.stop();
+        application.pollTcp();
+        QCoreApplication::processEvents();
+        if (first != second || first.size() != count)
+            return fail("observers diverged or received scores after shutdown");
+        if (device == Device::ApplicationIdle)
+            return first.isEmpty() && receiver.captureError().isEmpty() ? 0 : fail("unexpected idle capture result");
+        if (first.size() != 2 || std::abs(first.first() - 7.5932750813616812) > 1e-10 ||
+            std::abs(first.last() - 3.8309464179295505) > 1e-10 || extra != QList<double>{1., 2.})
+            return fail("application scores differ from the packet fixture baseline");
+        return 0;
+    }
+
     template <typename Predicate>
     static bool waitFor(Predicate predicate, int timeoutMs = 1500) {
         QElapsedTimer elapsed;
@@ -124,36 +175,6 @@ private:
         QByteArray bytes(ringSize, '\0');
         const AdsRingControl control{0, version, {0, 0}};
         std::memcpy(bytes.data(), &control, sizeof(control));
-        return writeFile(ringFile, bytes);
-    }
-
-    static bool writeRing(bool overrun = false) {
-        QByteArray bytes(ringSize, '\0');
-        const AdsRingControl control{overrun ? 1u : 3u, ADS_RING_VERSION, {overrun ? 4u : 3u, 0}};
-        std::memcpy(bytes.data(), &control, sizeof(control));
-        for (int slot = overrun ? 1 : 2; slot <= 3; ++slot) {
-            iphdr ip{};
-            ip.version = 4;
-            ip.ihl = 5;
-            ip.protocol = IPPROTO_TCP;
-            ip.tot_len = htons(sizeof(iphdr) + sizeof(tcphdr));
-            ip.saddr = inet_addr(slot == 2 ? "10.0.0.8" : "192.168.64.3");
-            ip.daddr = inet_addr(slot == 2 ? "192.168.64.3" : "10.0.0.8");
-            tcphdr tcp{};
-            tcp.source = htons(slot == 1 ? 51001 : slot == 2 ? 80 : 51000);
-            tcp.dest = htons(slot == 1 ? 22 : slot == 2 ? 51000 : 80);
-            tcp.doff = 5;
-            tcp.syn = slot != 3;
-            tcp.ack = slot == 3;
-
-            auto *frame = bytes.data() + slot * frameSize;
-            const NewPacketHeader header{1, int(sizeof(ip) + sizeof(tcp))};
-            std::memcpy(frame, &header, sizeof(header));
-            std::memcpy(frame + sizeof(header), &ip, sizeof(ip));
-            std::memcpy(frame + sizeof(header) + sizeof(ip), &tcp, sizeof(tcp));
-            const __u64 sequence = slot == 1 ? 4 : slot;
-            std::memcpy(frame + ADS_FRAME_SEQUENCE_OFFSET, &sequence, sizeof(sequence));
-        }
         return writeFile(ringFile, bytes);
     }
 
@@ -337,7 +358,7 @@ private:
     }
 
     static bool matchesSom(PacksReceiver &receiver, const AnomalyNodeFlow &flow) {
-        auto *som = receiver.getSOM();
+        const auto som = receiver.flowModel();
         return flow.winner >= 0 && flow.winner < som->getN() * som->getM()
                && std::isfinite(flow.anomaly)
                && flow.anomaly >= som->getNeuron(flow.winner / som->getM(),
@@ -416,6 +437,10 @@ int main(int argc, char **argv) {
         device = Device::QueuePressure;
     else if (mode == "incompatible")
         device = Device::Incompatible;
+    else if (mode == "application")
+        device = Device::Application;
+    else if (mode == "application-idle")
+        device = Device::ApplicationIdle;
     else if (mode != "fixture")
         return 2;
 

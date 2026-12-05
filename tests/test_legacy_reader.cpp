@@ -155,7 +155,7 @@ class LegacyReaderTest : public QObject {
 private slots:
     void idleConsumerSurvivesAWakeupAndIsJoinedOnStop() {
         flagStopOutput = false;
-        QVERIFY(outputQueue.empty());
+        QCOMPARE(queuedLegacyBatches(), size_t(0));
         std::unique_lock<std::mutex> lock(waitMutex);
         waitCalls = 0;
         trackWaits = true;
@@ -173,7 +173,7 @@ private slots:
         output.wait();
         QVERIFY(initiallyWaiting);
         QVERIFY(waitingAgain);
-        QVERIFY(outputQueue.empty());
+        QCOMPARE(queuedLegacyBatches(), size_t(0));
     }
 
     void protocolNumbersMapToLegacyLabels() {
@@ -210,14 +210,14 @@ private slots:
         }
         mapped = nullptr;
         ringFd = -1;
-        QCOMPARE(outputQueue.size(), size_t(2));
+        QCOMPARE(queuedLegacyBatches(), size_t(2));
 
         // The two batches contain three packets and the debug logger observes both protocols.
         flagStopOutput = false;
         OutputThread output;
         output.run();
         QCOMPARE(capture.packets, 3);
-        QVERIFY(outputQueue.empty());
+        QCOMPARE(queuedLegacyBatches(), size_t(0));
         QVERIFY(capture.lines.indexOf("got N=2") < capture.lines.lastIndexOf("got N=1"));
         QCOMPARE(capture.lines.count("ack=0 syn=1 fin=0 psh=0 urg=0 rst=0\n"), 2);
         QVERIFY(capture.lines.contains(""));
@@ -244,11 +244,11 @@ private slots:
         driveRing = false;
         mapped = nullptr;
         ringFd = -1;
-        QCOMPARE(outputQueue.size(), size_t(1));
+        QCOMPARE(queuedLegacyBatches(), size_t(1));
         QCOMPARE(droppedLegacyPackets.load(), size_t(2));
-        outputQueue.pop();
-        outputBytes = 0;
-        sem_trywait(&outputWakeup.ready);
+        flagStopOutput = true;
+        OutputThread output;
+        output.run();
     }
 
     void legacyReaderCountsProducerLossBeforeAnyFurtherCapturedPacket() {
@@ -272,11 +272,11 @@ private slots:
         mapped = nullptr;
         ringFd = -1;
         QCOMPARE(droppedLegacyPackets.load(), size_t(5)); // Four at the producer and one missing slot.
-        while (!outputQueue.empty()) {
-            outputQueue.pop();
-            sem_trywait(&outputWakeup.ready);
+        if (queuedLegacyBatches()) {
+            flagStopOutput = true;
+            OutputThread output;
+            output.run();
         }
-        outputBytes = 0;
         droppedLegacyPackets = 0;
     }
 

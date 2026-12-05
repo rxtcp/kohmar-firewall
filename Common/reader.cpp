@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <semaphore.h>
 #include <cstring>
 #include <atomic>
@@ -68,9 +69,6 @@ string pathToConfig; //need for daemons
 
 std::atomic<bool> flagStopOutput{false}, flagStopKernelReader{false};
 
-std::queue<PacketBatch> outputQueue;
-std::mutex outputMutex;
-size_t outputBytes = 0;
 std::atomic<size_t> droppedLegacyPackets{0};
 OutputWakeup outputWakeup;
 
@@ -90,6 +88,61 @@ size_t batchMemory(const PacketBatch &batch) {
         bytes += packet.capacity();
     return bytes;
 }
+
+namespace {
+class LegacyBatchQueue {
+public:
+  size_t size() const {
+    std::lock_guard<std::mutex> lock(mutex);
+    return batches.size();
+  }
+
+  size_t available(size_t budget) const {
+    std::lock_guard<std::mutex> lock(mutex);
+    return budget > bytesInUse ? budget - bytesInUse : 0;
+  }
+
+  bool take(PacketBatch &batch, bool &stopped) {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (batches.empty()) {
+      stopped = flagStopOutput;
+      return false;
+    }
+    batch = std::move(batches.front());
+    batches.pop();
+    return true;
+  }
+
+  bool finish(size_t bytes) {
+    std::lock_guard<std::mutex> lock(mutex);
+    bytesInUse -= bytes;
+    return flagStopOutput && batches.empty();
+  }
+
+  void publish(PacketBatch &batch, size_t budget, size_t &lost) {
+    std::lock_guard<std::mutex> lock(mutex);
+    const auto queued = batchMemory(batch);
+    if (flagStopKernelReader || bytesInUse + queued > budget) {
+      lost += batch.size();
+      return;
+    }
+    bytesInUse += queued;
+    batches.push(std::move(batch));
+    droppedLegacyPackets += lost;
+    lost = 0;
+    sem_post(&outputWakeup.ready);
+  }
+
+private:
+  mutable std::mutex mutex;
+  std::queue<PacketBatch> batches;
+  size_t bytesInUse = 0; // Includes the batch currently being consumed.
+};
+
+LegacyBatchQueue outputQueue;
+} // namespace
+
+size_t queuedLegacyBatches() { return outputQueue.size(); }
 
 void logPacket(const std::string &message) {
     if (logging && logger)
@@ -205,14 +258,11 @@ void OutputThread::run() {
             return;
         }
         PacketBatch batch;
-        {
-            std::lock_guard<std::mutex> lock(outputMutex);
-            if (outputQueue.empty()) {
-                if (flagStopOutput) return;
-                continue;
-            }
-            batch = std::move(outputQueue.front());
-            outputQueue.pop();
+        bool stopped = false;
+        if (!outputQueue.take(batch, stopped)) {
+          if (stopped)
+            return;
+          continue;
         }
         const auto dropped = droppedLegacyPackets.exchange(0);
         if (dropped)
@@ -225,10 +275,8 @@ void OutputThread::run() {
         }
         const auto used = batchMemory(batch);
         PacketBatch{}.swap(batch);
-        std::lock_guard<std::mutex> lock(outputMutex);
-        outputBytes -= used;
-        if (flagStopOutput && outputQueue.empty())
-            return;
+        if (outputQueue.finish(used))
+          return;
     }
 }
 
@@ -276,11 +324,7 @@ void KernelDataReaderThread::run() {
         size_t payloadBytes = 0;
         size_t lost = 0;
         const auto budget = size_t(bufferLength.load());
-        size_t available;
-        {
-            std::lock_guard<std::mutex> lock(outputMutex);
-            available = budget > outputBytes ? budget - outputBytes : 0;
-        }
+        const auto available = outputQueue.available(budget);
         if (const auto observed = ring.publication()) {
             if (seekToLive) {
                 ring.skipPublished(*observed);
@@ -304,19 +348,8 @@ void KernelDataReaderThread::run() {
                 payloadBytes += batch.back().capacity();
             });
         }
-        if (!batch.empty()) {
-            std::lock_guard<std::mutex> lock(outputMutex);
-            const auto queued = batchMemory(batch);
-            if (!flagStopKernelReader && outputBytes + queued <= budget) {
-                outputBytes += queued;
-                outputQueue.push(std::move(batch));
-                droppedLegacyPackets += lost;
-                lost = 0;
-                sem_post(&outputWakeup.ready);
-            } else {
-                lost += batch.size();
-            }
-        }
+        if (!batch.empty())
+          outputQueue.publish(batch, budget, lost);
         droppedLegacyPackets += lost;
         timespec deadline{};
         clock_gettime(CLOCK_REALTIME, &deadline);
@@ -332,23 +365,29 @@ void KernelDataReaderThread::run() {
     }
 }
 
-std::unique_ptr<OutputThread> outputThread;
-std::unique_ptr<KernelDataReaderThread> kernelThread;
+namespace {
+struct LegacyReaderWorkers {
+  std::unique_ptr<OutputThread> output;
+  std::unique_ptr<KernelDataReaderThread> capture;
+};
+
+LegacyReaderWorkers workers;
+} // namespace
 
 int ReaderDaemonStopWork() {
     pthread_mutex_lock(&captureWaitMutex);
     flagStopKernelReader = true;
     pthread_cond_broadcast(&captureWait);
     pthread_mutex_unlock(&captureWaitMutex);
-    if (kernelThread) {
-        kernelThread->wait();
-        kernelThread.reset();
+    if (workers.capture) {
+      workers.capture->wait();
+      workers.capture.reset();
     }
     flagStopOutput = true;
     sem_post(&outputWakeup.ready);
-    if (outputThread) {
-        outputThread->wait();
-        outputThread.reset();
+    if (workers.output) {
+      workers.output->wait();
+      workers.output.reset();
     }
     return 0;
 }
@@ -359,11 +398,11 @@ int ReaderDaemonWork() {
     auto kernel = std::make_unique<KernelDataReaderThread>();
     if (!kernel->prepare())
         return 1;
-    kernelThread = std::move(kernel);
-    outputThread = std::make_unique<OutputThread>();
+    workers.capture = std::move(kernel);
+    workers.output = std::make_unique<OutputThread>();
     try {
-        outputThread->start();
-        kernelThread->start();
+      workers.output->start();
+      workers.capture->start();
     } catch (const std::system_error &error) {
         logPacket(error.what());
         ReaderDaemonStopWork();
@@ -372,32 +411,44 @@ int ReaderDaemonWork() {
     return 0;
 }
 
-int ReaderDaemonRereadConfig() {
-    ConfigReader config(pathToConfig, false);
-    if (!config.isOk())
-        return 1;
-    std::map<std::string, std::string> properties;
-    config.getAllGlobalProperties(properties);
-    const auto number = [&](const char *name, int fallback) {
-        return properties.count(name) ? config.getGlobalProperty(name, -1) : fallback;
-    };
-    const auto maximum = number("max_buffer_memory", maxBufferLenConst);
-    const auto interval = number("buffer_delay", 100);
-    const auto logSetting = config.getGlobalProperty("logging", "on");
-    if (maximum < int(sizeof(PacketBatch) + sizeof(iphdr) + sizeof(PacketBatch::value_type)) ||
-        interval < 1 ||
-        (logSetting != "on" && logSetting != "off"))
-        return 1;
-    bufferLength = maximum;
-    logging = logSetting == "on";
-    pthread_mutex_lock(&captureWaitMutex);
-    delay = interval;
-    pthread_cond_broadcast(&captureWait);
-    pthread_mutex_unlock(&captureWaitMutex);
-    return 0;
+namespace {
+struct LegacyReaderSettings {
+  int bufferLength;
+  int delay;
+  bool logging;
+};
+
+std::optional<LegacyReaderSettings> readSettings(const std::string &path) {
+  ConfigReader config(path, false);
+  if (!config.isOk())
+    return std::nullopt;
+  std::map<std::string, std::string> properties;
+  config.getAllGlobalProperties(properties);
+  const auto number = [&](const char *name, int fallback) {
+    return properties.count(name) ? config.getGlobalProperty(name, -1) : fallback;
+  };
+  const auto maximum = number("max_buffer_memory", maxBufferLenConst);
+  const auto interval = number("buffer_delay", 100);
+  const auto logSetting = config.getGlobalProperty("logging", "on");
+  if (maximum < int(sizeof(PacketBatch) + sizeof(iphdr) + sizeof(PacketBatch::value_type)) || interval < 1 ||
+      (logSetting != "on" && logSetting != "off"))
+    return std::nullopt;
+  return LegacyReaderSettings{maximum, interval, logSetting == "on"};
 }
+} // namespace
 
-
+int ReaderDaemonRereadConfig() {
+  const auto settings = readSettings(pathToConfig);
+  if (!settings)
+    return 1;
+  bufferLength = settings->bufferLength;
+  logging = settings->logging;
+  pthread_mutex_lock(&captureWaitMutex);
+  delay = settings->delay;
+  pthread_cond_broadcast(&captureWait);
+  pthread_mutex_unlock(&captureWaitMutex);
+  return 0;
+}
 
 int reader(int argc, char **argv) {
     const std::string action = argc == 2 ? argv[1] : "daemon";

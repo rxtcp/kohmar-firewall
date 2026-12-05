@@ -9,31 +9,26 @@
 
 #include <QTableWidget>
 #include <QTime>
-#include <QTimer>
 
 #include "anomaly_frame.h"
-#include "anomaly_processing.h"
+#include "../Detection/application/anomaly_processing.h"
+#include "../Detection/domain/som_view.h"
+
+void renderSomMap(QTableWidget &table, const detection::SomMap &map);
+QString somCellText(const detection::SomCellDetails &cell);
 
 class AnomalyReaderFlow : public QObject {
   Q_OBJECT
 public:
   AnomalyReaderFlow(QObject *parent, QTableWidget *somTable, QTableWidget *anomalies,
-                    AnomalyProcessing &processing, AnomalyTcpFrame *painter,
-                    AnomalyProcessing::Settings settings);
-
-  void start();
-  void stop();
-  void processPending();
+                    AnomalyTcpFrame *painter);
+  void showScore(double score, int winner);
+  void showAlert(const AnomalyProcessing::AlertUpdate &update);
 
 private:
-  void showScore(double score, int winner);
-
   QTableWidget *somTable;
   QTableWidget *anomalies;
-  AnomalyProcessing &processing;
   AnomalyTcpFrame *painter;
-  AnomalyProcessing::Settings settings;
-  QTimer timer;
   int old_i = 0;
   int old_j = 0;
   QDateTime prevTime;

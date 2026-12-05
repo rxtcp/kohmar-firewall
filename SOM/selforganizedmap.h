@@ -11,16 +11,6 @@
 #include <memory>
 #include <vector>
 
-class QSettings;
-
-struct SomTrainingParameters {
-  int somIterations = 150;
-  int somRadius = 4;
-  double somRate = .1;
-
-  static SomTrainingParameters fromSettings(const QSettings &settings);
-};
-
 class SelfOrganizedMap {
 public:
   explicit SelfOrganizedMap(int rows, int columns, int dimension, int iterations = 100,

@@ -11,15 +11,15 @@ public:
     }
 
     ~PacksReceiverPacketFixture() {
-        std::lock_guard<std::mutex> lock(output.receiver->outputMutex);
-        if (output.receiver->captureRing == &publication)
-            output.receiver->captureRing = nullptr;
+        std::lock_guard<std::mutex> lock(output.receiver->capture.mutex);
+        if (output.receiver->capture.ring == &publication)
+            output.receiver->capture.ring = nullptr;
     }
 
     void publishUpTo(__u64 sequence) {
-        std::lock_guard<std::mutex> lock(output.receiver->outputMutex);
+        std::lock_guard<std::mutex> lock(output.receiver->capture.mutex);
         control.sequence = {__u32(sequence), __u32(sequence >> 32)};
-        output.receiver->captureRing = &publication;
+        output.receiver->capture.ring = &publication;
     }
 
     static const char *protocolLabel(PacksReceiver &receiver, int number) {

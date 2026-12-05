@@ -8,31 +8,19 @@
 #include "alert_table.h"
 
 AnomalyReaderFlow::AnomalyReaderFlow(QObject *parent, QTableWidget *somTable, QTableWidget *anomalies,
-                                     AnomalyProcessing &processing, AnomalyTcpFrame *painter,
-                                     AnomalyProcessing::Settings settings)
-    : QObject(parent), somTable(somTable), anomalies(anomalies), processing(processing), painter(painter),
-      settings(settings), prevTime(QDateTime::currentDateTime()) {
-  timer.setInterval(100);
-  connect(&timer, &QTimer::timeout, this, &AnomalyReaderFlow::processPending);
-}
+                                     AnomalyTcpFrame *painter)
+    : QObject(parent), somTable(somTable), anomalies(anomalies), painter(painter),
+      prevTime(QDateTime::currentDateTime()) {}
 
-void AnomalyReaderFlow::start() { timer.start(); }
-
-void AnomalyReaderFlow::stop() { timer.stop(); }
-
-void AnomalyReaderFlow::processPending() {
-  processing.processFlow(
-      settings, [this](double score, int winner) { showScore(score, winner); },
-      [this](const AnomalyProcessing::AlertUpdate &update) {
-        const auto &added = update.history;
-        if (added.evicted)
-          removeAlertRow(*anomalies, *added.evicted);
-        const int row = anomalies->rowCount();
-        anomalies->insertRow(row);
-        anomalies->setItem(row, 0, new QTableWidgetItem(update.time.toString("hh:mm:ss")));
-        anomalies->item(row, 0)->setData(Qt::UserRole, QVariant::fromValue(added.id));
-        anomalies->setItem(row, 1, new QTableWidgetItem(QString::number(update.score)));
-      });
+void AnomalyReaderFlow::showAlert(const AnomalyProcessing::AlertUpdate &update) {
+  const auto &added = update.history;
+  if (added.evicted)
+    removeAlertRow(*anomalies, *added.evicted);
+  const int row = anomalies->rowCount();
+  anomalies->insertRow(row);
+  anomalies->setItem(row, 0, new QTableWidgetItem(update.time.toString("hh:mm:ss")));
+  anomalies->item(row, 0)->setData(Qt::UserRole, QVariant::fromValue(added.id));
+  anomalies->setItem(row, 1, new QTableWidgetItem(QString::number(update.score)));
 }
 
 void AnomalyReaderFlow::showScore(double score, int winner) {
@@ -58,4 +46,33 @@ void AnomalyReaderFlow::showScore(double score, int winner) {
 
     prevTime = QDateTime::currentDateTime();
   }
+}
+
+void renderSomMap(QTableWidget &table, const detection::SomMap &map) {
+  table.setRowCount(map.rows);
+  table.setColumnCount(map.columns);
+  table.clearSelection();
+  for (int row = 0; row < map.rows; ++row) {
+    for (int column = 0; column < map.columns; ++column) {
+      auto *cell = table.item(row, column);
+      if (!cell) {
+        cell = new QTableWidgetItem;
+        table.setItem(row, column, cell);
+      }
+      const int index = row * map.columns + column;
+      cell->setBackground(QColor::fromRgbF(1., 0., 0., map.cells.at(index) / 100.));
+      const bool winner = map.winner && *map.winner == index;
+      cell->setText(winner ? QStringLiteral("*") : QString());
+      if (winner)
+        cell->setSelected(true);
+    }
+  }
+}
+
+QString somCellText(const detection::SomCellDetails &cell) {
+  QString text = "Anomaly : " + QString::number(cell.score) + "\n\n";
+  text += "Vector blurred: \n";
+  for (double weight : cell.weights)
+    text += QString::number(weight < 10e-3 ? 0. : weight, 'g', 3) + "\n";
+  return text;
 }

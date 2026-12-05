@@ -1,0 +1,75 @@
+#ifndef ADS_DETECTION_PORT_H
+#define ADS_DETECTION_PORT_H
+
+#include "../domain/detection_input.h"
+#include "../domain/training_state.h"
+
+#include <QList>
+#include <QString>
+#include <cstddef>
+#include <vector>
+
+namespace detection {
+struct TcpTrainingBatch {
+  QList<QByteArray> sequences;
+  int longest = 0;
+};
+
+struct FlowTrainingRecord {
+  FlowFeatures features;
+  double label;
+};
+
+struct FlowTrainingBatch {
+  std::vector<FlowTrainingRecord> records;
+  bool dropped = false;
+};
+
+} // namespace detection
+
+class AlertProcessingPort {
+public:
+  virtual ~AlertProcessingPort() = default;
+
+  virtual std::optional<AnomalyNodeTCP> takeTcpScore() = 0;
+  virtual std::optional<AnomalyNodeFlow> takeFlowScore() = 0;
+  virtual std::optional<DetectorScore> takeDetectorScore() = 0;
+  virtual FlowModelVersion flowVersion() = 0;
+  virtual int referenceWindow() const = 0;
+  virtual bool saveTcpCorrection(const TcpCorrection &result) = 0;
+  virtual std::optional<QString> saveFlowCorrection(const AnomalyNodeFlow &result, int window) = 0;
+  virtual std::optional<QString> saveDetectorFeedback(DetectorId detector, const QByteArray &data) = 0;
+  virtual void reloadFlowModel() = 0;
+};
+
+class TcpTrainingPort {
+public:
+  virtual ~TcpTrainingPort() = default;
+  virtual void recordTcp(int protocol, bool enabled) = 0;
+  virtual detection::TcpTrainingBatch tcpTraining(int protocol) = 0;
+  virtual void clearTcpTraining() = 0;
+  virtual std::optional<QString> saveTcpTraining(int protocol, const QList<QByteArray> &sequences,
+                                                 bool append) = 0;
+};
+
+class FlowTrainingPort {
+public:
+  virtual ~FlowTrainingPort() = default;
+  virtual void recordFlow(std::optional<int> label) = 0;
+  virtual std::size_t maximumFlowTrainingRecords() const = 0;
+  virtual detection::FlowTrainingBatch takeFlowTraining() = 0;
+  virtual void clearFlowTraining() = 0;
+  virtual std::optional<QString> saveFlowTraining(const std::vector<detection::FlowTrainingRecord> &samples,
+                                                  bool append) = 0;
+};
+
+class DetectionSettingsPort {
+public:
+  virtual ~DetectionSettingsPort() = default;
+  virtual int maximumFlowWindow() const = 0;
+  virtual detection::Settings readSettings() = 0;
+  virtual std::optional<QString> saveSettings(const detection::Settings &settings) = 0;
+  virtual void applySettings(const detection::Settings &settings) = 0;
+};
+
+#endif

@@ -17,13 +17,30 @@ SOURCES += main.cpp\
     ../Common/ads_paths.cpp \
     ../Common/utils/StdThread.cpp \
         mainwindow.cpp \
-        policy_operations.cpp \
+        ../Runtime/application.cpp \
+        ../Runtime/policy_monitoring.cpp \
+        ../Common/capture_detection.cpp \
+        ../Common/policy_backend.cpp \
+        ../Policy/application/policy_operations.cpp \
     rulesform.cpp \
+    rule_table.cpp \
     addruleform.cpp \
     ../Common/adressresolver.cpp \
+    ../Common/dns_lookup_batch.cpp \
     ../Common/netlinkmanager.cpp \
+    ../Common/policy_rule.cpp \
+    ../Policy/domain/saved_policy.cpp \
+    ../Policy/domain/automatic_rule_set.cpp \
+    ../Policy/domain/dns_selector.cpp \
     ../Common/packsreceiver.cpp \
+    ../Common/receiver_capture.cpp \
+    ../Common/receiver_settings.cpp \
+    ../Common/receiver_tcp_models.cpp \
+    ../Common/receiver_tcp_sessions.cpp \
+    ../Common/receiver_flow_model.cpp \
+    ../Common/receiver_flow_window.cpp \
     ../Common/dbmanager.cpp \
+    ../Common/sqlite_policy_schema.cpp \
     ../PST/pst_node.cpp \
     ../PST/pst_context.cpp \
     ../PST/pst_builder.cpp \
@@ -33,6 +50,7 @@ SOURCES += main.cpp\
     ../SOM/neuron.cpp \
     ../SOM/samplesom.cpp \
     ../SOM/selforganizedmap.cpp \
+    ../SOM/training_parameters.cpp \
     ../Common/utils/ConfigReader.cpp \
     ../Common/utils/DaemonService.cpp \
     ../Common/utils/NullLogger.cpp \
@@ -45,6 +63,7 @@ SOURCES += main.cpp\
     ../Common/utils/PosixThread.cpp \
     ../Common/utils/Pool.cpp \
     ../Common/utils/PlatformFactory.cpp \
+    ../Common/utils/service_pid_files.cpp \
     ../Common/utils/UnixSemaphore.cpp \
     ../Common/utils/UnixLowLevelSocket.cpp \
     ../Common/utils/Thread.cpp \
@@ -54,28 +73,45 @@ SOURCES += main.cpp\
     ../Common/ConnectionTree.cpp \
     anomaly_frame.cpp \
     ads_settings_dialog.cpp \
-    alert_history.cpp \
-    anomaly_processing.cpp \
+    ../Detection/domain/alert_history.cpp \
+    ../Detection/domain/training_state.cpp \
+    ../Detection/application/anomaly_processing.cpp \
+    ../Application/alert_reactions.cpp \
     anomaly_reader_tcp.cpp \
     automatic_rule_table.cpp \
-    automatic_rules.cpp \
-    detector_training.cpp \
+    ../Policy/application/automatic_rules.cpp \
+    ../Detection/application/detector_training.cpp \
     learning_tcp_dialog.cpp \
     learning_flow_dialog.cpp \
     anomaly_reader_flow.cpp
 
 HEADERS  += mainwindow.h \
-        policy_operations.h \
+        ../Runtime/application.h \
+        ../Runtime/policy_monitoring.h \
+        ../Runtime/compose.h \
+        ../Common/capture_detection.h \
+        ../Detection/application/detection_port.h \
+        ../Common/policy_backend.h \
+        ../Policy/application/policy_ports.h \
+        ../Policy/application/policy_operations.h \
     ../Common/ads_paths.h \
     ../Common/utils/StdThread.h \
     rulesform.h \
+    rule_table.h \
     addruleform.h \
     ../Common/adressresolver.h \
+    ../Common/dns_lookup_batch.h \
     ../Common/netlinkmanager.h \
+    ../Common/policy_rule.h \
+    ../Policy/domain/saved_policy.h \
+    ../Policy/domain/automatic_rule_set.h \
+    ../Policy/domain/dns_selector.h \
+    ../Policy/domain/rule_commands.h \
     ../Common/packet_ring.h \
     ../Common/packsreceiver.h \
-    ../Common/detection_input.h \
+    ../Detection/domain/detection_input.h \
     ../Common/dbmanager.h \
+    ../Common/sqlite_policy_schema.h \
     ../PST/pst_node.h \
     ../PST/pst_context.h \
     ../PST/pst_common.h \
@@ -97,6 +133,7 @@ HEADERS  += mainwindow.h \
     ../Common/utils/PosixThread.h \
     ../Common/utils/Pool.h \
     ../Common/utils/PlatformFactory.h \
+    ../Common/utils/service_pid_files.h \
     ../Common/utils/UnixSemaphore.h \
     ../Common/utils/UnixLowLevelSocket.h \
     ../Common/utils/Thread.h \
@@ -108,14 +145,23 @@ HEADERS  += mainwindow.h \
     ../Common/structs.h \
     anomaly_frame.h \
     ads_settings_dialog.h \
-    alert_history.h \
+    ../Detection/domain/alert_history.h \
+    ../Detection/domain/detector_results.h \
+    ../Detection/domain/som_view.h \
+    ../Detection/domain/training_state.h \
+    ../SOM/training_parameters.h \
+    ../Detection/domain/som_training_parameters.h \
     alert_table.h \
-    anomaly_processing.h \
+    ../Detection/application/anomaly_processing.h \
+    ../Detection/application/alert_reaction.h \
+    ../Application/alert_correction.h \
+    ../Application/alert_reactions.h \
+    ../Detection/domain/reaction_target.h \
     anomaly_reader_tcp.h \
     automatic_rule_table.h \
-    automatic_rules.h \
-    background_task.h \
-    detector_training.h \
+    ../Policy/application/automatic_rules.h \
+    ../Common/utils/background_task.h \
+    ../Detection/application/detector_training.h \
     learning_tcp_dialog.h \
     learning_flow_dialog.h \
     anomaly_reader_flow.h

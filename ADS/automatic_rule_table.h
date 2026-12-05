@@ -1,7 +1,7 @@
 #ifndef ADS_AUTOMATIC_RULE_TABLE_H
 #define ADS_AUTOMATIC_RULE_TABLE_H
 
-#include "automatic_rules.h"
+#include "../Policy/application/automatic_rules.h"
 
 class QTableWidget;
 

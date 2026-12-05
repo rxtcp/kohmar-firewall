@@ -37,7 +37,7 @@
   "buildPresets": [
     {"name": "quality", "configurePreset": "quality"},
     {"name": "asan-ubsan", "configurePreset": "asan-ubsan"},
-    {"name": "tsan", "configurePreset": "tsan", "targets": ["test_receiver", "receiver_ring_test"]},
+    {"name": "tsan", "configurePreset": "tsan", "targets": ["test_receiver", "test_receiver_tcp", "receiver_ring_test"]},
     {"name": "coverage", "configurePreset": "coverage"}
   ],
   "testPresets": [
@@ -60,7 +60,7 @@
       "inherits": "quality",
       "configurePreset": "tsan",
       "filter": {
-        "include": {"name": "^test_receiver(_ring_.*)?$"},
+        "include": {"name": "^test_receiver(_tcp|_ring_.*)?$"},
         "exclude": {"label": "^kernel$"}
       },
       "environment": {"TSAN_OPTIONS": "halt_on_error=1"}

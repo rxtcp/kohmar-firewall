@@ -274,6 +274,27 @@ bool stop() {
   const bool captureRemoved = removeRegisteredDevice(captureDevice, captureMajor);
   return setupRemoved && captureRemoved;
 }
+
+bool validateRestart(const ModuleSettings &settings) {
+  const auto module = settings.directory + "/ads_netfilter.ko";
+  if (access(module.c_str(), R_OK) < 0) {
+    perror(module.c_str());
+    return false;
+  }
+  if ((settings.capture || settings.drop) && !if_nametoindex(settings.interfaceName.c_str())) {
+    perror(settings.interfaceName.c_str());
+    return false;
+  }
+  if (settings.drop && !runTool(settings.policyLoader.c_str(), {"--check-policy", settings.policyDatabase})) {
+    std::cerr << "Could not validate the saved firewall policy before restart\n";
+    return false;
+  }
+  return true;
+}
+
+bool restart(const ModuleSettings &settings) {
+  return validateRestart(settings) && stop() && start(settings);
+}
 }
 
 int main(int argc, char **argv) {
@@ -293,22 +314,6 @@ int main(int argc, char **argv) {
   ModuleSettings settings{};
   if (!loadSettings(settings))
     return 1;
-  if (action == "restart") {
-    const auto module = settings.directory + "/ads_netfilter.ko";
-    if (access(module.c_str(), R_OK) < 0) {
-      perror(module.c_str());
-      return 1;
-    }
-    if ((settings.capture || settings.drop) && !if_nametoindex(settings.interfaceName.c_str())) {
-      perror(settings.interfaceName.c_str());
-      return 1;
-    }
-    if (settings.drop && !runTool(settings.policyLoader.c_str(), {"--check-policy", settings.policyDatabase})) {
-      std::cerr << "Could not validate the saved firewall policy before restart\n";
-      return 1;
-    }
-    if (!stop())
-      return 1;
-  }
-  return start(settings) ? 0 : 1;
+  const bool applied = action == "restart" ? restart(settings) : start(settings);
+  return applied ? 0 : 1;
 }

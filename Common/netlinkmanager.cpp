@@ -257,16 +257,31 @@ QByteArray NetLinkManager::receiveReply() {
 
 bool NetLinkManager::sendCommand(const Command &command) {
   std::lock_guard<std::mutex> lock(exchangeMutex);
+  if (command.action == PAUSE_COMMAND || command.action == START_COMMAND)
+    return sendFilteringCommand(command) == PolicyResult::Applied;
+  return sendRequest(command) && receiveReply() == QByteArray(1, '\1');
+}
+
+NetLinkManager::PolicyResult NetLinkManager::setFiltering(bool enabled) {
+  std::lock_guard<std::mutex> lock(exchangeMutex);
+  Command command{};
+  command.action = enabled ? START_COMMAND : PAUSE_COMMAND;
+  return sendFilteringCommand(command);
+}
+
+NetLinkManager::PolicyResult NetLinkManager::sendFilteringCommand(const Command &command) {
   if (sendRequest(command)) {
     const auto response = receiveReply();
     if (response == QByteArray(1, '\1'))
-      return true;
+      return PolicyResult::Applied;
     if (response == QByteArray(1, '\0'))
-      return false;
+      return PolicyResult::Rejected;
   }
   AdsFirewallState status{};
-  return (command.action == PAUSE_COMMAND || command.action == START_COMMAND) &&
-         readFirewallState(status) && status.enabled == unsigned(command.action == START_COMMAND);
+  if (!readFirewallState(status))
+    return PolicyResult::Pending;
+  return status.enabled == unsigned(command.action == START_COMMAND) ? PolicyResult::Applied
+                                                                     : PolicyResult::Rejected;
 }
 
 NetLinkManager::PolicyResult NetLinkManager::sendRuleCommand(int action, const Rule &rule) {
@@ -327,7 +342,11 @@ bool NetLinkManager::deleteRuleFromKernel(const Rule *rule) {
 }
 
 bool NetLinkManager::deleteMatchingRuleFromKernel(const Rule &rule) {
-  return sendRuleCommand(DELETE_MATCHING_RULE_COMMAND, rule) == PolicyResult::Applied;
+  return removeAutomaticRule(rule) == PolicyResult::Applied;
+}
+
+NetLinkManager::PolicyResult NetLinkManager::removeAutomaticRule(const Rule &rule) {
+  return sendRuleCommand(DELETE_MATCHING_RULE_COMMAND, rule);
 }
 
 bool NetLinkManager::updateRuleInKernel(const Rule *rule) {

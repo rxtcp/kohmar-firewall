@@ -5,17 +5,13 @@
  */
 
 #include "anomaly_reader_flow.h"
-#include "automatic_rules.h"
+#include "alert_table.h"
 
-#include <QHostAddress>
-
-AnomalyReaderFlow::AnomalyReaderFlow(
-    QObject *parent, QTableWidget *somTable, QTableWidget *anomalies, QTableWidget *generatedRules,
-    PacksReceiver *receiver, AnomalyTcpFrame *painter, AutomaticRules *automaticRules,
-    int *limit, bool *generateRules, UnixSemaphore *settings)
-    : QObject(parent), somTable(somTable), anomalies(anomalies), generatedRules(generatedRules),
-      receiver(receiver), painter(painter), automaticRules(automaticRules), limit(limit),
-      generateRules(generateRules), settings(settings), prevTime(QDateTime::currentDateTime()) {
+AnomalyReaderFlow::AnomalyReaderFlow(QObject *parent, QTableWidget *somTable, QTableWidget *anomalies,
+                                     AnomalyProcessing &processing, AnomalyTcpFrame *painter,
+                                     AnomalyProcessing::Settings settings)
+    : QObject(parent), somTable(somTable), anomalies(anomalies), processing(processing), painter(painter),
+      settings(settings), prevTime(QDateTime::currentDateTime()) {
   timer.setInterval(100);
   connect(&timer, &QTimer::timeout, this, &AnomalyReaderFlow::processPending);
 }
@@ -25,69 +21,41 @@ void AnomalyReaderFlow::start() { timer.start(); }
 void AnomalyReaderFlow::stop() { timer.stop(); }
 
 void AnomalyReaderFlow::processPending() {
-  AnomalyNodeFlow node{};
-  for (int pending = 0; pending < 64 && receiver->getFlowAnomalyFromQueue(&node); ++pending) {
-    painter->addPoint(node.anomaly);
-    painter->paintGraphic();
+  processing.processFlow(
+      settings, [this](double score, int winner) { showScore(score, winner); },
+      [this](const AnomalyProcessing::AlertUpdate &update) {
+        const auto &added = update.history;
+        if (added.evicted)
+          removeAlertRow(*anomalies, *added.evicted);
+        const int row = anomalies->rowCount();
+        anomalies->insertRow(row);
+        anomalies->setItem(row, 0, new QTableWidgetItem(update.time.toString("hh:mm:ss")));
+        anomalies->item(row, 0)->setData(Qt::UserRole, QVariant::fromValue(added.id));
+        anomalies->setItem(row, 1, new QTableWidgetItem(QString::number(update.score)));
+      });
+}
 
-    const auto d = qAbs(QDateTime::currentDateTime().msecsTo(prevTime));
-    if (d > 500 && somTable->columnCount() > 0 && node.winner >= 0 &&
-        node.winner < somTable->rowCount() * somTable->columnCount()) {
-      somTable->clearSelection();
-      int N = somTable->columnCount();
-      int winner = node.winner;
-      int wi = winner / N;
-      int wj = winner - wi * N;
-      QModelIndex index = somTable->model()->index(wi, wj);
-      if (auto *previous = somTable->item(old_i, old_j))
-        previous->setText("");
-      if (auto *winnerItem = somTable->item(wi, wj))
-        winnerItem->setText("*");
-      old_i = wi;
-      old_j = wj;
+void AnomalyReaderFlow::showScore(double score, int winner) {
+  painter->addPoint(score);
+  painter->paintGraphic();
 
-      somTable->selectionModel()->select(index, QItemSelectionModel::Select);
-      somTable->update(index);
+  const auto elapsed = qAbs(QDateTime::currentDateTime().msecsTo(prevTime));
+  const int columns = somTable->columnCount();
+  if (elapsed > 500 && columns > 0 && winner >= 0 && winner < somTable->rowCount() * columns) {
+    somTable->clearSelection();
+    const int row = winner / columns;
+    const int column = winner % columns;
+    const auto index = somTable->model()->index(row, column);
+    if (auto *previous = somTable->item(old_i, old_j))
+      previous->setText("");
+    if (auto *winnerItem = somTable->item(row, column))
+      winnerItem->setText("*");
+    old_i = row;
+    old_j = column;
 
-      prevTime = QDateTime::currentDateTime();
-    }
+    somTable->selectionModel()->select(index, QItemSelectionModel::Select);
+    somTable->update(index);
 
-    settings->wait();
-    const int threshold = *limit;
-    const bool generate = *generateRules;
-    settings->post();
-    if (node.anomaly < threshold)
-      continue;
-
-    if (anomalies->rowCount() >= AutomaticRules::alertHistoryLimit)
-      anomalies->removeRow(0);
-    const int row = anomalies->rowCount();
-    anomalies->insertRow(row);
-    anomalies->setItem(row, 0, new QTableWidgetItem(QTime::currentTime().toString("hh:mm:ss")));
-    anomalies->setItem(row, 1, new QTableWidgetItem(QString::number(node.anomaly)));
-    auto *sample = new QTableWidgetItem;
-    sample->setData(Qt::UserRole, QVariant::fromValue(node));
-    anomalies->setItem(row, 2, sample);
-
-    if (generate && automaticRules && node.target.direction) {
-      const auto source = QHostAddress(ntohl(node.target.source)).toString();
-      const auto destination = QHostAddress(ntohl(node.target.destination)).toString();
-      automaticRules->enqueue({0, node.target.direction, source, destination, -1, -1,
-                               node.target.protocol, _DROP, "-", "-"},
-                              *anomalies->item(row, 0), *generatedRules);
-    }
+    prevTime = QDateTime::currentDateTime();
   }
-}
-
-std::unique_ptr<SampleSom> AnomalyReaderFlow::getSample(int row) const {
-  const auto *item = anomalies->item(row, 2);
-  if (!item)
-    return nullptr;
-  const auto sample = item->data(Qt::UserRole);
-  return sample.isValid() ? makeFlowSample(sample.value<AnomalyNodeFlow>()) : nullptr;
-}
-
-quint64 AnomalyReaderFlow::modelVersionForRow(int row) const {
-  const auto *item = anomalies->item(row, 2);
-  return item ? item->data(Qt::UserRole).value<AnomalyNodeFlow>().modelVersion : 0;
 }

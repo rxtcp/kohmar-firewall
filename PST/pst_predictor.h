@@ -14,6 +14,7 @@
 #include "pst_samples.h"
 #include <QString>
 #include <math.h>
+#include <optional>
 
 class PstPredictor {
 protected:
@@ -41,6 +42,7 @@ public:
   void setRetrainCoefficient(double value) { retrainKoeff = value; }
   void retrainForSeq(std::string_view sequence, size_t first = 0);
   double logEval(std::string_view sequence, size_t first = 0) const;
+  std::optional<double> scoreWindow(std::string_view sequence, size_t first, double probabilityFloor) const;
   double predict(char symbol, std::string_view context) const;
   void setName(QString fname) { this->fname = fname; }
 };

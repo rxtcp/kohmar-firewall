@@ -12,34 +12,27 @@
 #include <QTimer>
 
 #include "anomaly_frame.h"
-#include "../Common/packsreceiver.h"
-
-class AutomaticRules;
+#include "anomaly_processing.h"
 
 class AnomalyReaderFlow : public QObject {
   Q_OBJECT
 public:
   AnomalyReaderFlow(QObject *parent, QTableWidget *somTable, QTableWidget *anomalies,
-                    QTableWidget *generatedRules, PacksReceiver *receiver, AnomalyTcpFrame *painter,
-                    AutomaticRules *automaticRules, int *limit, bool *generateRules,
-                    UnixSemaphore *settings);
+                    AnomalyProcessing &processing, AnomalyTcpFrame *painter,
+                    AnomalyProcessing::Settings settings);
 
   void start();
   void stop();
   void processPending();
-  std::unique_ptr<SampleSom> getSample(int row) const;
-  quint64 modelVersionForRow(int row) const;
 
 private:
+  void showScore(double score, int winner);
+
   QTableWidget *somTable;
   QTableWidget *anomalies;
-  QTableWidget *generatedRules;
-  PacksReceiver *receiver;
+  AnomalyProcessing &processing;
   AnomalyTcpFrame *painter;
-  AutomaticRules *automaticRules;
-  int *limit;
-  bool *generateRules;
-  UnixSemaphore *settings;
+  AnomalyProcessing::Settings settings;
   QTimer timer;
   int old_i = 0;
   int old_j = 0;

@@ -1,6 +1,7 @@
 #include "ADS/addruleform.h"
 #include "ADS/ads_settings_dialog.h"
 #include "ADS/anomaly_frame.h"
+#include "ADS/detector_training.h"
 #include "ADS/learning_flow_dialog.h"
 #include "ADS/learning_tcp_dialog.h"
 #include "ADS/rulesform.h"
@@ -209,12 +210,14 @@ private slots:
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
         PacksReceiver receiver;
-        LearningFlowDialog flow(nullptr, receiver);
+        FlowTraining flowTraining(receiver);
+        LearningFlowDialog flow(nullptr, flowTraining);
         flow.findChild<QPushButton *>("pushButton")->click();
         flow.show();
         QTest::keyClick(&flow, Qt::Key_Escape);
         QVERIFY(!receiver.getIsLearnFlow());
-        LearningTcpDialog tcp(nullptr, receiver);
+        TcpTraining tcpTraining(receiver);
+        LearningTcpDialog tcp(nullptr, tcpTraining);
         tcp.findChild<QPushButton *>("pushButton")->click();
         tcp.show();
         QVERIFY(tcp.close());
@@ -272,7 +275,8 @@ private slots:
         link.acknowledgement = false;
         QList<Rule *> users, automatic;
         UnixSemaphore lock;
-        RulesForm form(nullptr, &users, &automatic, &link.manager(), &lock);
+        PolicyOperations operations(&link.manager());
+        RulesForm form(nullptr, &users, &automatic, operations, &lock);
         QPointer<AddRuleForm> dialog;
         answerRuleEditor([&](AddRuleForm &editor) {
             dialog = &editor;
@@ -296,7 +300,8 @@ private slots:
         link.refuseRequest = 1;
         QList<Rule *> users, automatic;
         UnixSemaphore lock;
-        RulesForm form(nullptr, &users, &automatic, &link.manager(), &lock);
+        PolicyOperations operations(&link.manager());
+        RulesForm form(nullptr, &users, &automatic, operations, &lock);
         Rule rule = exampleRule();
         rule.ip_src = "source.test";
         answerRuleEditor([&](AddRuleForm &editor) { setRuleEditor(editor, rule); });
@@ -306,9 +311,9 @@ private slots:
         QCOMPARE(link.sentCommands().size(), 1);
         QCOMPARE(link.sentCommands().first().action, REPLACE_SAVED_RULES_COMMAND);
         QVERIFY(link.savedRules.isEmpty());
-        std::unique_ptr<QList<Rule *>> stored(DbManager::getRulesFromDb());
-        for (auto *r : *stored) QVERIFY(r->host_name_src != "source.test");
-        qDeleteAll(*stored);
+        const auto stored = operations.readSaved(false);
+        QVERIFY(stored.loaded);
+        QVERIFY(stored.rules.isEmpty());
     }
 
     void rejectedPauseKeepsThePreviousActionAndCanBeRetried() {
@@ -456,7 +461,8 @@ private slots:
         link.trackRules = true;
         QList<Rule *> users, automatic;
         UnixSemaphore lock;
-        RulesForm form(nullptr, &users, &automatic, &link.manager(), &lock);
+        PolicyOperations operations(&link.manager());
+        RulesForm form(nullptr, &users, &automatic, operations, &lock);
         auto *table = form.findChild<QTableWidget *>("tableWidget");
         auto expected = exampleRule();
         link.lostReplies = 2;
@@ -609,15 +615,16 @@ private slots:
             });
         };
         edited.port_dest = 8080;
-        bool pending = false;
-        DbManager::updateInDb(&edited, &link.manager(), &pending);
+        PolicyOperations operations(&link.manager());
+        const auto result = operations.edit(edited);
+        QCOMPARE(result.status, PolicyOperations::Status::Pending);
+        QVERIFY(!result.persisted);
         QVERIFY(externalEdit);
         QList<Rule> stored;
         QVERIFY(DbManager::loadBootPolicy("db_firewall.sqlite", stored));
         QCOMPARE(stored.size(), 2);
         QCOMPARE(stored.first().id_rule, unrelated.id_rule);
         QCOMPARE(stored.first().port_dest, 8443);
-        QVERIFY(pending);
     }
 
     void startupAndRefreshHoldThePolicyLockUntilKernelPublication() {
@@ -650,7 +657,8 @@ private slots:
         link.waitForReplacementReply = true;
         QList<Rule *> users, automatic;
         UnixSemaphore lock;
-        RulesForm form(nullptr, &users, &automatic, &link.manager(), &lock);
+        PolicyOperations operations(&link.manager());
+        RulesForm form(nullptr, &users, &automatic, operations, &lock);
         answerRuleEditor([&](AddRuleForm &editor) { setRuleEditor(editor, exampleRule()); });
         form.findChild<QPushButton *>("pushButton")->click();
         const bool sent = link.awaitingReply.tryAcquire(1, 2000);
@@ -676,7 +684,8 @@ private slots:
         NetlinkFixture link;
         link.acknowledgement = false;
         UnixSemaphore lock;
-        RulesForm form(nullptr, &users, &automatic, &link.manager(), &lock);
+        PolicyOperations operations(&link.manager());
+        RulesForm form(nullptr, &users, &automatic, operations, &lock);
         auto *table = form.findChild<QTableWidget *>("tableWidget");
         table->setCurrentCell(0, 1);
         const auto row = rowText(*table, 0);
@@ -1187,7 +1196,8 @@ private slots:
         QList<Rule *> users, automatic;
         NetlinkFixture link;
         UnixSemaphore lock;
-        RulesForm form(nullptr, &users, &automatic, &link.manager(), &lock);
+        PolicyOperations operations(&link.manager());
+        RulesForm form(nullptr, &users, &automatic, operations, &lock);
         for (const QString &source : {QStringLiteral("192.0.2.90"), QStringLiteral("source.test"),
                                       QStringLiteral("alias.test")}) {
             Rule rule = exampleRule();
@@ -2264,8 +2274,7 @@ private slots:
         packet.tcp(80, true, true, true, false, false, 1);
         packet.tcp(80, true, true, true, false, false, 2);
         QTRY_COMPARE(anomalies->rowCount(), 2);
-        QCOMPARE(anomalies->item(1, 6)->text(), QString("33"));
-        QCOMPARE(anomalies->item(1, 7)->text(), QString("1"));
+        QCOMPARE(anomalies->columnCount(), 6);
         const double before = anomalies->item(1, 1)->text().toDouble();
         anomalies->setCurrentCell(1, 1);
         falseAlarm->click();
@@ -2330,22 +2339,35 @@ private slots:
         const auto generatedId = link.dynamicRules.last().id_rule;
         QCOMPARE(generatedId, -11);
 
+        const QString correctionPath = flow ? "flow.samples" : "ssh.feedback";
+        const auto beforeCorrection = readFile(correctionPath);
         link.acknowledgement = false;
         alerts->setCurrentCell(0, 1);
         falseAlarm->click();
         QCOMPARE(alerts->rowCount(), 1);
         QCOMPARE(generated->rowCount(), 1);
         QTRY_VERIFY(window.statusBar()->currentMessage().contains("automatic rule"));
+        const auto savedCorrection = readFile(correctionPath);
+        QVERIFY(!savedCorrection.isEmpty());
+        QVERIFY(savedCorrection != beforeCorrection);
 
         link.acknowledgement = true;
         link.lostReplies = 2;
+        link.waitForRuleDeletionReply = true;
         falseAlarm->click();
+        QVERIFY(link.awaitingReply.tryAcquire(1, 1000));
+        bool eventProcessed = false;
+        QTimer::singleShot(0, &window, [&eventProcessed] { eventProcessed = true; });
+        QTRY_VERIFY(eventProcessed);
+        QCOMPARE(alerts->rowCount(), 1);
+        link.continueReply.release();
         QTRY_COMPARE(alerts->rowCount(), 0);
         QCOMPARE(generated->rowCount(), 0);
         QCOMPARE(link.dynamicRules.size(), 1);
         QCOMPARE(link.dynamicRules.first().id_rule, -10);
         QCOMPARE(link.sentCommands().last().action, GET_RULE_COMMAND);
         QCOMPARE(link.sentCommands().last().ruleId, generatedId);
+        QCOMPARE(readFile(correctionPath), savedCorrection);
     }
 
     void failedFalseAlarmWriteKeepsTheAlertAndItsAutomaticRule() {
@@ -2440,7 +2462,8 @@ private slots:
         QList<Rule *> users{&user};
         QList<Rule *> automaticRules{new Rule(automatic)};
         UnixSemaphore lock;
-        RulesForm form(nullptr, &users, &automaticRules, &fixture.manager(), &lock);
+        PolicyOperations operations(&fixture.manager());
+        RulesForm form(nullptr, &users, &automaticRules, operations, &lock);
         auto *userTable = form.findChild<QTableWidget *>("tableWidget");
         auto *dynamicTable = form.findChild<QTableWidget *>("tableWidget_2");
         QCOMPARE(userTable->rowCount(), 1);
@@ -2475,7 +2498,8 @@ private slots:
         QList<Rule *> users;
         QList<Rule *> automaticRules;
         UnixSemaphore lock;
-        RulesForm form(nullptr, &users, &automaticRules, &fixture.manager(), &lock);
+        PolicyOperations operations(&fixture.manager());
+        RulesForm form(nullptr, &users, &automaticRules, operations, &lock);
         auto *table = form.findChild<QTableWidget *>("tableWidget");
         QTimer::singleShot(0, [] {
             if (auto *editor = qobject_cast<AddRuleForm *>(QApplication::activeModalWidget())) {
@@ -2565,7 +2589,8 @@ private slots:
         Rule automatic = initial;
         automatic.id_rule = -3;
         QList<Rule *> users, dynamic{&automatic};
-        RulesForm first(nullptr, &users, &dynamic, &fixture.manager(), &lock);
+        PolicyOperations operations(&fixture.manager());
+        RulesForm first(nullptr, &users, &dynamic, operations, &lock);
         answerRuleEditor([&](AddRuleForm &editor) { setRuleEditor(editor, initial); });
         first.findChild<QPushButton *>("pushButton")->click();
         QTRY_VERIFY(!first.isOperationActive());
@@ -2575,7 +2600,7 @@ private slots:
         QCOMPARE(rowText(*table, 0), expected(initial, stored->id_rule));
         QCOMPARE(rowText(*first.findChild<QTableWidget *>("tableWidget_2"), 0), expected(initial, 3));
 
-        RulesForm reloaded(nullptr, &users, &dynamic, &fixture.manager(), &lock);
+        RulesForm reloaded(nullptr, &users, &dynamic, operations, &lock);
         table = reloaded.findChild<QTableWidget *>("tableWidget");
         QCOMPARE(rowText(*table, 0), expected(initial, stored->id_rule));
         table->setCurrentCell(0, 5);
@@ -2598,7 +2623,8 @@ private slots:
         NetlinkFixture link;
         UnixSemaphore lock;
         QList<Rule *> users{&first, &second}, dynamic;
-        RulesForm form(nullptr, &users, &dynamic, &link.manager(), &lock);
+        PolicyOperations operations(&link.manager());
+        RulesForm form(nullptr, &users, &dynamic, operations, &lock);
         auto *table = form.findChild<QTableWidget *>("tableWidget");
         table->sortItems(2, Qt::AscendingOrder);
         table->setCurrentCell(0, 2);
@@ -2620,7 +2646,8 @@ private slots:
         Rule rule = exampleRule();
         rule.id_rule = 4;
         QList<Rule *> users{&rule}, dynamic;
-        RulesForm form(nullptr, &users, &dynamic, &fixture.manager(), &lock);
+        PolicyOperations operations(&fixture.manager());
+        RulesForm form(nullptr, &users, &dynamic, operations, &lock);
         auto *table = form.findChild<QTableWidget *>("tableWidget");
         const auto before = rowText(*table, 0);
         form.findChild<QPushButton *>("pushButton_2")->click();
@@ -2655,7 +2682,8 @@ private slots:
         second.id_rule = 5;
         first.port_src = 8000;
         QList<Rule *> users{&first, &second}, dynamic;
-        RulesForm form(nullptr, &users, &dynamic, &fixture.manager(), &lock);
+        PolicyOperations operations(&fixture.manager());
+        RulesForm form(nullptr, &users, &dynamic, operations, &lock);
         auto *table = form.findChild<QTableWidget *>("tableWidget");
         const int row = table->findItems("4", Qt::MatchExactly).first()->row();
         const auto before = rowText(*table, row);
@@ -2692,7 +2720,8 @@ private slots:
         std::srand(1729);
         QVERIFY(writeReceiverFiles(receiverSettings));
         PacksReceiver receiver;
-        LearningFlowDialog dialog(nullptr, receiver);
+        FlowTraining training(receiver);
+        LearningFlowDialog dialog(nullptr, training);
         auto *start = dialog.findChild<QPushButton *>("pushButton");
         auto *stop = dialog.findChild<QPushButton *>("pushButton_2");
         auto *save = dialog.findChild<QPushButton *>("pushButton_3");
@@ -2721,7 +2750,8 @@ private slots:
         std::srand(1729);
         QVERIFY(writeReceiverFiles(receiverSettings));
         PacksReceiver receiver;
-        LearningTcpDialog dialog(nullptr, receiver);
+        TcpTraining training(receiver);
+        LearningTcpDialog dialog(nullptr, training);
         auto *start = dialog.findChild<QPushButton *>("pushButton");
         auto *stop = dialog.findChild<QPushButton *>("pushButton_2");
         auto *close = dialog.findChild<QPushButton *>("pushButton_3");
@@ -2751,7 +2781,8 @@ private slots:
         PacksReceiver receiver;
         PacksReceiverPacketFixture packet(receiver);
         receiver.setFlowPacksMaxCount(2);
-        LearningFlowDialog dialog(nullptr, receiver);
+        FlowTraining training(receiver);
+        LearningFlowDialog dialog(nullptr, training);
         dialog.findChild<QSlider *>("horizontalSlider")->setValue(42);
         dialog.findChild<QRadioButton *>("radioButton_5")->setChecked(true);
         dialog.findChild<QPushButton *>("pushButton")->click();
@@ -2772,7 +2803,8 @@ private slots:
         QVERIFY(writeReceiverFiles(receiverSettings));
         PacksReceiver receiver;
         PacksReceiverPacketFixture packet(receiver);
-        LearningTcpDialog dialog(nullptr, receiver);
+        TcpTraining training(receiver);
+        LearningTcpDialog dialog(nullptr, training);
         dialog.findChild<QRadioButton *>("radioButton")->setChecked(true);
         dialog.findChild<QRadioButton *>("radioButton_6")->setChecked(true);
         dialog.findChild<QPushButton *>("pushButton")->click();
@@ -2790,7 +2822,8 @@ private slots:
         PacksReceiver receiver;
         PacksReceiverPacketFixture packets(receiver);
         const auto previous = readFile("http.samples");
-        LearningTcpDialog dialog(nullptr, receiver);
+        TcpTraining training(receiver);
+        LearningTcpDialog dialog(nullptr, training);
         dialog.findChild<QRadioButton *>("radioButton")->setChecked(true);
         dialog.findChild<QRadioButton *>("radioButton_5")->setChecked(true);
         dialog.findChild<QPushButton *>("pushButton")->click();
@@ -2806,7 +2839,8 @@ private slots:
         QVERIFY(writeReceiverFiles(receiverSettings));
         PacksReceiver receiver;
         PacksReceiverPacketFixture packet(receiver);
-        LearningTcpDialog dialog(nullptr, receiver);
+        TcpTraining training(receiver);
+        LearningTcpDialog dialog(nullptr, training);
         dialog.findChild<QRadioButton *>("radioButton")->setChecked(true);
         dialog.findChild<QRadioButton *>("radioButton_5")->setChecked(true);
         const auto original = readFile("http.samples");
@@ -2853,7 +2887,8 @@ private slots:
         const auto oldFeedback = readFile("http.feedback");
         QVERIFY(!oldFeedback.isEmpty());
         PacksReceiverPacketFixture packets(receiver);
-        LearningTcpDialog dialog(nullptr, receiver);
+        TcpTraining training(receiver);
+        LearningTcpDialog dialog(nullptr, training);
         dialog.findChild<QRadioButton *>("radioButton")->setChecked(true);
         dialog.findChild<QRadioButton *>("radioButton_5")->setChecked(true);
         dialog.findChild<QPushButton *>("pushButton")->click();

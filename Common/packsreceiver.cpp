@@ -137,12 +137,48 @@ bool appendTcpFeedback(const QString &path, const QByteArray &record, QString &e
     error += QStringLiteral(". An incomplete record remains on disk.");
   return false;
 }
+
+FlowFeatures flowFeatures(const AnomalyNodeFlow &flow) {
+  const double scale = flow.referenceWindow > 0 && flow.packetCount > 0
+                           ? static_cast<double>(flow.referenceWindow) / flow.packetCount
+                           : 1.;
+  return {{flow.flow_size_average, static_cast<double>(flow.flow_diff_ip_src_count), flow.flow_icmp_count,
+           flow.flow_low_active_conn_count, scale * flow.flow_new_tcp_conn_count, flow.flow_udp_count,
+           scale * flow.flow_little_count, scale * flow.flow_big_count, flow.packetsPerSecond},
+          flow.dimension};
+}
+
+std::unique_ptr<SampleSom> makeFlowSample(const FlowFeatures &features, double label) {
+  auto sample = std::make_unique<SampleSom>(features.dimension);
+  sample->setAnomaly(label);
+  for (int i = 0; i < 8; ++i)
+    sample->setKoeff(i, features.values[i]);
+  if (features.dimension == 9)
+    sample->setKoeff(8, features.values[8]);
+  return sample;
+}
 } // namespace
 
-PacksReceiver::PacksReceiver() {
+PacksReceiver::PacksReceiver(DetectorScorers detectors) : scorers(std::move(detectors)) {
   loadSettings();
-  initPredictors();
-  installFlowModel(buildFlowModel(flow_packs_max_count, training));
+  tcpModels.load(training.tcpFeedback);
+  installFlowModel(FlowModelState::prepare(flow_packs_max_count, training));
+  if (!scorers.tcp) {
+    scorers.tcp = [this](const TcpSequence &input) {
+      return tcpModels.predictors[input.predictor - 1].scoreWindow(input.history, input.contextLength,
+                                                                   tcpFloor);
+    };
+  }
+  if (!scorers.flow) {
+    scorers.flow = [this](const FlowFeatures &features) -> std::optional<FlowScore> {
+      if (!flowState.trained)
+        return std::nullopt;
+      const auto sample = makeFlowSample(features, 0.);
+      FlowScore result{0., -1};
+      result.anomaly = flowState.map->score(sample.get(), &result.winner);
+      return result;
+    };
+  }
 }
 
 PacksReceiver::~PacksReceiver() {
@@ -593,19 +629,17 @@ void PacksReceiver::OutputThread::processTcp(const iphdr &ip, const tcphdr &tcp,
     }
   } else {
     const int predictor = predictorFor(srcPort, destPort);
-    auto &model = receiver->predictors[predictor - 1];
-    if (model.root) {
-      const auto history = std::string_view(connection.states.constData(), connection.states.size());
-      const double maximum = -std::log(tcpFloor) * window;
-      const double score = std::clamp(100. * model.logEval(history, preceding) / maximum, 0., 100.);
-      trace << " " << predictorNames[predictor - 1] << " score=" << score;
+    const auto history = std::string_view(connection.states.constData(), connection.states.size());
+    const auto score = receiver->scorers.tcp({history, static_cast<std::size_t>(preceding), predictor});
+    if (score) {
+      trace << " " << predictorNames[predictor - 1] << " score=" << *score;
       std::lock_guard<std::mutex> queueLock(receiver->anomalyMutex);
       if (receiver->anomalyQueueTcp.size() >= anomalyQueueLimit) {
         receiver->anomalyQueueTcp.pop();
         ++receiver->droppedAnomalies;
       }
-      receiver->anomalyQueueTcp.push({ip.saddr, ip.daddr, srcPort, destPort, _TCP,
-                                    score, predictor, states, direction, connection.states.left(preceding)});
+      receiver->anomalyQueueTcp.push({ip.saddr, ip.daddr, srcPort, destPort, _TCP, *score, predictor, states,
+                                      direction, connection.states.left(preceding)});
     }
   }
   if (tcp.fin && !connection.finEnd[side]) {
@@ -633,26 +667,12 @@ void PacksReceiver::OutputThread::processTcp(const iphdr &ip, const tcphdr &tcp,
 }
 
 std::unique_ptr<SampleSom> makeFlowSample(const AnomalyNodeFlow &flow) {
-  auto sample = std::make_unique<SampleSom>(flow.dimension);
-  const double scale = flow.referenceWindow > 0 && flow.packetCount > 0
-      ? static_cast<double>(flow.referenceWindow) / flow.packetCount : 1.;
-  sample->setAnomaly(flow.anomaly);
-  sample->setKoeff(0, flow.flow_size_average);
-  sample->setKoeff(1, flow.flow_diff_ip_src_count);
-  sample->setKoeff(2, flow.flow_icmp_count);
-  sample->setKoeff(3, flow.flow_low_active_conn_count);
-  sample->setKoeff(4, scale * flow.flow_new_tcp_conn_count);
-  sample->setKoeff(5, flow.flow_udp_count);
-  sample->setKoeff(6, scale * flow.flow_little_count);
-  sample->setKoeff(7, scale * flow.flow_big_count);
-  if (flow.dimension == 9)
-    sample->setKoeff(8, flow.packetsPerSecond);
-
-  return sample;
+  return makeFlowSample(flowFeatures(flow), flow.anomaly);
 }
 
 void PacksReceiver::OutputThread::finishFlowWindow(bool timedOut) {
-  const int activityWindow = receiver->referenceWindow > 0 ? receiver->referenceWindow : flow_cur_count;
+  const int activityWindow =
+      receiver->flowState.referenceWindow > 0 ? receiver->flowState.referenceWindow : flow_cur_count;
   const auto isLow = [this, activityWindow](int count) {
     return count * activityWindow < receiver->flow_min_count_packs_in_conn * flow_cur_count;
   };
@@ -668,9 +688,9 @@ void PacksReceiver::OutputThread::finishFlowWindow(bool timedOut) {
   flow.flow_size_average = static_cast<double>(flow_size) / flow_cur_count;
   flow.flow_diff_ip_src_count = static_cast<int>(sources.size());
   flow.packetCount = flow_cur_count;
-  flow.referenceWindow = receiver->referenceWindow;
-  flow.dimension = receiver->flowDimension;
-  flow.modelVersion = receiver->flowModelVersion;
+  flow.referenceWindow = receiver->flowState.referenceWindow;
+  flow.dimension = receiver->flowState.dimension;
+  flow.modelVersion = receiver->flowState.version;
   const auto duration = std::chrono::duration<double>(lastFlowPacket - firstFlowPacket).count();
   flow.packetsPerSecond = timedOut || duration <= 0.
       ? flow_cur_count / std::chrono::duration<double>(flowWindowDuration).count()
@@ -704,11 +724,11 @@ void PacksReceiver::OutputThread::finishFlowWindow(bool timedOut) {
     } else if (receiver->missedFlowLearningSamples < std::numeric_limits<unsigned>::max()) {
       ++receiver->missedFlowLearningSamples;
     }
-  } else if (receiver->flowModelTrained) {
-    const auto sample = makeFlowSample(flow);
-    auto &map = *receiver->som;
-    flow.anomaly = map.score(sample.get(), &flow.winner);
-    if (flow.winner >= 0) {
+  } else {
+    const auto score = receiver->scorers.flow(flowFeatures(flow));
+    if (score && score->winner >= 0) {
+      flow.anomaly = score->anomaly;
+      flow.winner = score->winner;
       std::lock_guard<std::mutex> queueLock(receiver->anomalyMutex);
       if (receiver->anomalyQueueFlow.size() >= anomalyQueueLimit) {
         receiver->anomalyQueueFlow.pop();
@@ -978,7 +998,7 @@ bool PacksReceiver::packCanLearned(unsigned int portDest, unsigned int portSrc) 
   return canLearnTcp(learnedProtocol, portDest, portSrc);
 }
 
-void PacksReceiver::initPredictors() {
+void PacksReceiver::TcpModels::load(double feedbackCoefficient) {
   for (size_t index = 0; index < predictorNames.size(); ++index) {
     const QString name = QString::fromLatin1(predictorNames[index]);
     Samples samples;
@@ -986,12 +1006,12 @@ void PacksReceiver::initPredictors() {
                                            &feedbackEpochs[index], '0', '0' + 63);
     if (count <= 0) {
       qWarning() << "No training sequences for TCP model" << name;
-      tcpModelErrors.append(name);
+      errors.append(name);
       continue;
     }
 
     auto &predictor = predictors[index];
-    predictor.init(64, .0001, 0., tcpFloor, 1.05, tcpModelOrder, training.tcpFeedback, '0');
+    predictor.init(64, .0001, 0., tcpFloor, 1.05, tcpModelOrder, feedbackCoefficient, '0');
     auto graph = AdsPaths::file(name + ".dot");
     graph.chop(4);
     predictor.setName(graph);
@@ -1020,7 +1040,7 @@ void PacksReceiver::initPredictors() {
         const auto history = prefix + states;
         predictor.retrainForSeq(std::string_view(history.constData(), history.size()), prefix.size());
       }
-      predictor.setRetrainCoefficient(training.tcpFeedback);
+      predictor.setRetrainCoefficient(feedbackCoefficient);
     } else if (feedback.exists()) {
       qWarning() << "Could not read TCP feedback" << feedback.fileName() << feedback.errorString();
     }
@@ -1067,17 +1087,17 @@ TrainingParameters PacksReceiver::trainingParameters() const {
 
 int PacksReceiver::sampleReferenceWindow() const {
   std::lock_guard<std::mutex> lock(processingMutex);
-  return referenceWindow > 0 ? referenceWindow : flow_packs_max_count;
+  return flowState.referenceWindow > 0 ? flowState.referenceWindow : flow_packs_max_count;
 }
 
 QString PacksReceiver::flowModelError() const {
   std::lock_guard<std::mutex> lock(processingMutex);
-  return trainingError;
+  return flowState.error;
 }
 
 std::shared_ptr<const SelfOrganizedMap> PacksReceiver::flowModel() const {
   std::lock_guard<std::mutex> lock(processingMutex);
-  return som;
+  return flowState.map;
 }
 
 void PacksReceiver::applySettings(int depth, int window, const TrainingParameters &parameters) {
@@ -1085,13 +1105,13 @@ void PacksReceiver::applySettings(int depth, int window, const TrainingParameter
   bool rebuild;
   {
     std::lock_guard<std::mutex> lock(processingMutex);
-    rebuild = !trainingError.isEmpty() || training.somIterations != parameters.somIterations ||
+    rebuild = !flowState.error.isEmpty() || training.somIterations != parameters.somIterations ||
               training.somRadius != parameters.somRadius || training.somRate != parameters.somRate ||
-              (flow_packs_max_count != count && referenceWindow == 0);
+              (flow_packs_max_count != count && flowState.referenceWindow == 0);
   }
-  std::optional<FlowModel> model;
+  std::optional<PreparedFlowModel> model;
   if (rebuild)
-    model = buildFlowModel(count, parameters);
+    model = FlowModelState::prepare(count, parameters);
 
   std::lock_guard<std::mutex> lock(processingMutex);
   if (flow_packs_max_count != count)
@@ -1099,7 +1119,7 @@ void PacksReceiver::applySettings(int depth, int window, const TrainingParameter
   states_count = std::clamp(depth, 2, 6);
   flow_packs_max_count = count;
   training = parameters;
-  for (auto &predictor : predictors)
+  for (auto &predictor : tcpModels.predictors)
     predictor.setRetrainCoefficient(training.tcpFeedback);
   if (model && installFlowModel(std::move(*model)))
     resetFlowBoundary();
@@ -1107,7 +1127,7 @@ void PacksReceiver::applySettings(int depth, int window, const TrainingParameter
 
 quint64 PacksReceiver::currentFlowModelVersion() {
   std::lock_guard<std::mutex> lock(processingMutex);
-  return flowModelVersion;
+  return flowState.version;
 }
 
 void PacksReceiver::reloadFlowModel() {
@@ -1118,14 +1138,15 @@ void PacksReceiver::reloadFlowModel() {
     parameters = training;
     window = flow_packs_max_count;
   }
-  auto model = buildFlowModel(window, parameters);
+  auto model = FlowModelState::prepare(window, parameters);
   std::lock_guard<std::mutex> lock(processingMutex);
   if (installFlowModel(std::move(model)))
     resetFlowBoundary();
 }
 
-PacksReceiver::FlowModel PacksReceiver::buildFlowModel(int window, const TrainingParameters &parameters) {
-  FlowModel result{nullptr, {}, 0, 9};
+PacksReceiver::PreparedFlowModel
+PacksReceiver::FlowModelState::prepare(int window, const TrainingParameters &parameters) {
+  PreparedFlowModel result{nullptr, {}, 0, 9};
   auto loaded = SampleSom::loadFromFile(AdsPaths::file("flow.samples"), &result.error, &result.referenceWindow);
   std::vector<std::unique_ptr<SampleSom>> samples;
   samples.reserve(loaded.size());
@@ -1148,15 +1169,21 @@ PacksReceiver::FlowModel PacksReceiver::buildFlowModel(int window, const Trainin
   return result;
 }
 
-bool PacksReceiver::installFlowModel(FlowModel model) {
-  trainingError = std::move(model.error);
-  if (!trainingError.isEmpty() && flowModelTrained)
+bool PacksReceiver::FlowModelState::install(PreparedFlowModel model) {
+  error = std::move(model.error);
+  if (!error.isEmpty() && trained)
     return false;
-  som = std::move(model.map);
-  flowModelTrained = trainingError.isEmpty();
+  map = std::move(model.map);
+  trained = error.isEmpty();
   referenceWindow = model.referenceWindow;
-  flowDimension = model.dimension;
-  ++flowModelVersion;
+  dimension = model.dimension;
+  ++version;
+  return true;
+}
+
+bool PacksReceiver::installFlowModel(PreparedFlowModel model) {
+  if (!flowState.install(std::move(model)))
+    return false;
   // Queued scores may still generate rules when the window reads them.
   std::lock_guard<std::mutex> lock(anomalyMutex);
   anomalyQueueFlow = {};
@@ -1200,18 +1227,17 @@ void PacksReceiver::setFlowPacksMaxCount(int max) {
 }
 
 bool PacksReceiver::retrainPredictor(const QByteArray &sequence, int predictor, const QByteArray &context) {
-  if (predictor < 1 || predictor > static_cast<int>(predictors.size()) ||
-      sequence.isEmpty() || sequence.size() > maximumRecordedTcpStates ||
-      context.size() > maximumRecordedTcpStates || !validTcpStates(sequence) ||
-      !validTcpStates(context))
+  if (predictor < 1 || predictor > static_cast<int>(tcpModels.predictors.size()) || sequence.isEmpty() ||
+      sequence.size() > maximumRecordedTcpStates || context.size() > maximumRecordedTcpStates ||
+      !validTcpStates(sequence) || !validTcpStates(context))
     return false;
   QString currentEpoch;
   double coefficient;
   {
     std::lock_guard<std::mutex> lock(processingMutex);
-    if (!predictors[predictor - 1].root)
+    if (!tcpModels.predictors[predictor - 1].root)
       return false;
-    currentEpoch = feedbackEpochs[predictor - 1];
+    currentEpoch = tcpModels.feedbackEpochs[predictor - 1];
     coefficient = training.tcpFeedback;
   }
   const auto name = QString::fromLatin1(predictorNames[predictor - 1]);
@@ -1230,7 +1256,7 @@ bool PacksReceiver::retrainPredictor(const QByteArray &sequence, int predictor, 
   }
   const auto history = context + sequence;
   std::lock_guard<std::mutex> lock(processingMutex);
-  auto &model = predictors[predictor - 1];
+  auto &model = tcpModels.predictors[predictor - 1];
   model.setRetrainCoefficient(coefficient);
   model.retrainForSeq(std::string_view(history.constData(), history.size()), context.size());
   model.setRetrainCoefficient(training.tcpFeedback);

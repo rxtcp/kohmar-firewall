@@ -24,6 +24,7 @@
 #include <QSpinBox>
 #include <QTimer>
 #include <cstdarg>
+#include <cstring>
 #include <fcntl.h>
 #endif
 

@@ -681,14 +681,15 @@ std::optional<QList<Rule>> readOnlyPolicy(const QString &path, bool refreshNames
   return rules;
 }
 
-void publishRules(NetLinkManager *kernel, const QList<Rule> &rules, bool &applied) {
+void publishRules(NetLinkManager *kernel, const QList<Rule> &rules,
+                  std::optional<NetLinkManager::PolicyResult> &publication) {
   if (!kernel)
     return;
   QList<Rule> desired;
   for (const auto &rule : rules)
     if (rule.id_rule > 0)
       desired.append(rule);
-  applied = kernel->replaceSavedRules(std::move(desired)) == NetLinkManager::PolicyResult::Applied;
+  publication = kernel->replaceSavedRules(std::move(desired));
 }
 }
 
@@ -741,8 +742,8 @@ bool DbManager::loadBootPolicy(const QString &path, QList<Rule> &rules, bool ref
 }
 
 namespace {
-std::optional<QList<Rule>> readPolicy(bool refreshNames, bool includeInactive,
-                                      NetLinkManager *kernel, bool &applied) {
+std::optional<QList<Rule>> readPolicy(bool refreshNames, bool includeInactive, NetLinkManager *kernel,
+                                      std::optional<NetLinkManager::PolicyResult> &publication) {
   const auto path = AdsPaths::database();
   const QFileInfo status(path);
   const bool readOnly = status.isFile() && !status.isWritable();
@@ -754,7 +755,7 @@ std::optional<QList<Rule>> readPolicy(bool refreshNames, bool includeInactive,
   if (readOnly) {
     auto snapshot = readOnlyPolicy(path, refreshNames, includeInactive);
     if (snapshot)
-      publishRules(kernel, *snapshot, applied);
+      publishRules(kernel, *snapshot, publication);
     return snapshot;
   }
 
@@ -791,14 +792,14 @@ std::optional<QList<Rule>> readPolicy(bool refreshNames, bool includeInactive,
     report("Database read error!", error);
     return std::nullopt;
   }
-  publishRules(kernel, rules, applied);
+  publishRules(kernel, rules, publication);
   return rules;
 }
 }
 
 DbManager::PolicySnapshot DbManager::synchronizePolicy(NetLinkManager *kernel, bool refreshNames) {
   PolicySnapshot result;
-  if (auto rules = readPolicy(refreshNames, true, kernel, result.applied)) {
+  if (auto rules = readPolicy(refreshNames, true, kernel, result.publication)) {
     result.rules = std::move(*rules);
     result.loaded = true;
   }
@@ -806,7 +807,7 @@ DbManager::PolicySnapshot DbManager::synchronizePolicy(NetLinkManager *kernel, b
 }
 
 QList<Rule *> *DbManager::getRulesFromDb(bool *success, bool refreshNames, bool includeInactive) {
-  bool unused = false;
+  std::optional<NetLinkManager::PolicyResult> unused;
   const auto rules = readPolicy(refreshNames, includeInactive, nullptr, unused);
   auto result = std::make_unique<QList<Rule *>>();
   if (success)

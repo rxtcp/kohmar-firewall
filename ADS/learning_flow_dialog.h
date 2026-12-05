@@ -12,8 +12,7 @@
 
 #include <stdio.h>
 
-#include "../Common/packsreceiver.h"
-#include "../Common/structs.h"
+class FlowTraining;
 
 namespace Ui {
 class LearningFlowDialog;
@@ -23,7 +22,7 @@ class LearningFlowDialog : public QDialog {
   Q_OBJECT
 
 public:
-  explicit LearningFlowDialog(QWidget *parent, PacksReceiver &receiver);
+  explicit LearningFlowDialog(QWidget *parent, FlowTraining &training);
   ~LearningFlowDialog();
 
   void reject() override;
@@ -36,13 +35,9 @@ private slots:
   void on_horizontalSlider_valueChanged(int value);
 
 private:
-  void cancelRecording();
   Ui::LearningFlowDialog *ui;
 
-  bool isLearn;
-  PacksReceiver *packs_receiver;
-  int cur_anomaly_level;
-  QList<SampleSom *> samples;
+  FlowTraining &training;
 };
 
 #endif // LEARNING_FLOW_DIALOG_H

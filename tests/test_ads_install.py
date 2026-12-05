@@ -71,6 +71,13 @@ with tempfile.TemporaryDirectory() as directory:
     database = user_data / "db_firewall.sqlite"
     previous = database.read_bytes()
     absent = work / "absent.sqlite"
+    result = subprocess.run([binaries / "ADS", "--check-policy", database], cwd=work,
+                            text=True, capture_output=True, timeout=8, env=headless)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    result = subprocess.run([binaries / "ADS", "--check-policy", absent], cwd=work,
+                            text=True, capture_output=True, timeout=8, env=headless)
+    assert result.returncode == 1, (result.stdout, result.stderr)
+    assert "Cannot open saved policy" in result.stderr, result.stderr
     for args, diagnostic in (
         (["--load-policy", database, "extra"], "Usage: ADS --load-policy"),
         (["--load-policy", absent], "Cannot open saved policy"),

@@ -23,6 +23,7 @@ struct SentNetlinkCommand {
     unsigned int wireLength;
     unsigned int addressFlags;
     unsigned int listOffset;
+    QByteArray replacementPayload;
 };
 
 class NetlinkFixture {
@@ -64,6 +65,7 @@ public:
     PageFault pageFault = PageFault::None;
     unsigned int listGeneration = 1;
     bool waitForRuleReply = false;
+    bool waitForRuleDeletionReply = false;
     bool waitForReplacementReply = false;
     bool waitForFirewallReply = false;
     std::function<void()> observeReplacement;

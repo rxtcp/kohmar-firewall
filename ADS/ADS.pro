@@ -17,6 +17,7 @@ SOURCES += main.cpp\
     ../Common/ads_paths.cpp \
     ../Common/utils/StdThread.cpp \
         mainwindow.cpp \
+        policy_operations.cpp \
     rulesform.cpp \
     addruleform.cpp \
     ../Common/adressresolver.cpp \
@@ -53,13 +54,18 @@ SOURCES += main.cpp\
     ../Common/ConnectionTree.cpp \
     anomaly_frame.cpp \
     ads_settings_dialog.cpp \
+    alert_history.cpp \
+    anomaly_processing.cpp \
     anomaly_reader_tcp.cpp \
+    automatic_rule_table.cpp \
     automatic_rules.cpp \
+    detector_training.cpp \
     learning_tcp_dialog.cpp \
     learning_flow_dialog.cpp \
     anomaly_reader_flow.cpp
 
 HEADERS  += mainwindow.h \
+        policy_operations.h \
     ../Common/ads_paths.h \
     ../Common/utils/StdThread.h \
     rulesform.h \
@@ -68,6 +74,7 @@ HEADERS  += mainwindow.h \
     ../Common/netlinkmanager.h \
     ../Common/packet_ring.h \
     ../Common/packsreceiver.h \
+    ../Common/detection_input.h \
     ../Common/dbmanager.h \
     ../PST/pst_node.h \
     ../PST/pst_context.h \
@@ -101,9 +108,14 @@ HEADERS  += mainwindow.h \
     ../Common/structs.h \
     anomaly_frame.h \
     ads_settings_dialog.h \
+    alert_history.h \
+    alert_table.h \
+    anomaly_processing.h \
     anomaly_reader_tcp.h \
+    automatic_rule_table.h \
     automatic_rules.h \
     background_task.h \
+    detector_training.h \
     learning_tcp_dialog.h \
     learning_flow_dialog.h \
     anomaly_reader_flow.h

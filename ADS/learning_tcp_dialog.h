@@ -10,8 +10,7 @@
 #include <QDialog>
 #include <QMessageBox>
 
-#include "../Common/packsreceiver.h"
-#include "../Common/structs.h"
+class TcpTraining;
 
 namespace Ui {
 class LearningTcpDialog;
@@ -21,7 +20,7 @@ class LearningTcpDialog : public QDialog {
   Q_OBJECT
 
 public:
-  explicit LearningTcpDialog(QWidget *parent, PacksReceiver &receiver);
+  explicit LearningTcpDialog(QWidget *parent, TcpTraining &training);
   ~LearningTcpDialog();
 
   void reject() override;
@@ -32,14 +31,10 @@ private slots:
   void on_pushButton_3_clicked();
 
 private:
-  void cancelRecording();
   void setProtocolSelectionEnabled(bool enabled);
   Ui::LearningTcpDialog *ui;
   int learned_protocol;
-  bool isLearn;
-  PacksReceiver *packs_receiver;
-
-
+  TcpTraining &training;
 };
 
 #endif // LEARNING_TCP_DIALOG_H

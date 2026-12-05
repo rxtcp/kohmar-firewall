@@ -189,6 +189,7 @@ ssize_t __wrap_sendmsg(int fd, const msghdr *message, int flags) {
     Command command{};
     std::memcpy(&command, payload, sizeof(command));
     QList<DynamicRuleFromKernel> replacement;
+    QByteArray replacementPayload;
     if (command.action == REPLACE_SAVED_RULES_COMMAND) {
         if (header->nlmsg_len < commandEnd + NLA_HDRLEN) {
             errno = EINVAL;
@@ -202,6 +203,7 @@ ssize_t __wrap_sendmsg(int fd, const msghdr *message, int flags) {
             errno = EINVAL;
             return -1;
         }
+        replacementPayload = QByteArray(reinterpret_cast<const char *>(extra) + NLA_HDRLEN, bytes);
         for (int offset = 0; offset < bytes; offset += sizeof(DynamicRuleFromKernel)) {
             DynamicRuleFromKernel rule{};
             std::memcpy(&rule, reinterpret_cast<const char *>(extra) + NLA_HDRLEN + offset, sizeof(rule));
@@ -229,6 +231,7 @@ ssize_t __wrap_sendmsg(int fd, const msghdr *message, int flags) {
     }
     snapshot.wireLength = header->nlmsg_len;
     snapshot.listOffset = command.list_offset;
+    snapshot.replacementPayload = std::move(replacementPayload);
     const auto sentCount = active->recordSentCommand(snapshot);
     if (active->familyError)
         return message->msg_iov[0].iov_len;
@@ -337,6 +340,11 @@ ssize_t __wrap_recvmsg(int fd, msghdr *message, int flags) {
     } else {
         if ((command.action == ADD_RULE_COMMAND && active->waitForRuleReply) ||
             (command.action == REPLACE_SAVED_RULES_COMMAND && active->waitForReplacementReply)) {
+            active->awaitingReply.release();
+            active->continueReply.tryAcquire(1, 2000);
+        }
+        if (command.action == DELETE_MATCHING_RULE_COMMAND && active->waitForRuleDeletionReply) {
+            active->waitForRuleDeletionReply = false;
             active->awaitingReply.release();
             active->continueReply.tryAcquire(1, 2000);
         }

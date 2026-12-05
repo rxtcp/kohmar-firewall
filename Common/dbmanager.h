@@ -9,16 +9,17 @@
 
 #include "QtSql"
 #include "adressresolver.h"
+#include "netlinkmanager.h"
 #include "structs.h"
 
-class NetLinkManager;
+#include <optional>
 
 class DbManager {
 public:
   struct PolicySnapshot {
     QList<Rule> rules;
     bool loaded = false;
-    bool applied = false;
+    std::optional<NetLinkManager::PolicyResult> publication;
   };
 
   DbManager();

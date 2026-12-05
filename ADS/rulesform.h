@@ -7,15 +7,13 @@
 #ifndef RULESFORM_H
 #define RULESFORM_H
 
-#include "../Common/dbmanager.h"
-#include "../Common/netlinkmanager.h"
 #include "../Common/structs.h"
 #include "../Common/utils/UnixSemaphore.h"
 #include "addruleform.h"
 #include "background_task.h"
+#include "policy_operations.h"
 #include <QDebug>
 #include <QWidget>
-#include <QtSql>
 #include <optional>
 
 class QLabel;
@@ -28,9 +26,8 @@ class RulesForm : public QWidget {
   Q_OBJECT
 
 public:
-  explicit RulesForm(QWidget *parent, QList<Rule *> *_user_rules,
-                     QList<Rule *> *_dyn_rules, NetLinkManager *mng,
-                     UnixSemaphore *_sem_dyn_rules);
+  explicit RulesForm(QWidget *parent, QList<Rule *> *_user_rules, QList<Rule *> *_dyn_rules,
+                     PolicyOperations &operations, UnixSemaphore *_sem_dyn_rules);
   ~RulesForm();
 
   void reloadDynamicRules();
@@ -62,7 +59,7 @@ private:
   Ui::RulesForm *ui;
   QList<Rule *> *user_rules;
   QList<Rule *> *dynamic_rules;
-  NetLinkManager *nlManager;
+  PolicyOperations &policy;
   UnixSemaphore *sem_dyn_rules;
   QList<Rule> kernelRules;
   std::optional<AdsFirewallState> firewall;

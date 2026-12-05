@@ -12,16 +12,13 @@
 #include <QTimer>
 
 #include "anomaly_frame.h"
-#include "../Common/packsreceiver.h"
-
-class AutomaticRules;
+#include "anomaly_processing.h"
 
 class AnomalyReaderTcp : public QObject {
   Q_OBJECT
 public:
-  AnomalyReaderTcp(QObject *parent, QTableWidget *anomalies, QTableWidget *generatedRules,
-                   PacksReceiver *receiver, AnomalyTcpFrame *painter, AutomaticRules *automaticRules,
-                   int *limit, bool *generateRules, UnixSemaphore *settings, int *dropPorts);
+  AnomalyReaderTcp(QObject *parent, QTableWidget *anomalies, AnomalyProcessing &processing,
+                   AnomalyTcpFrame *painter, AnomalyProcessing::Settings settings, const int &dropPorts);
 
   void start();
   void stop();
@@ -29,14 +26,10 @@ public:
 
 private:
   QTableWidget *anomalies;
-  QTableWidget *generatedRules;
-  PacksReceiver *receiver;
+  AnomalyProcessing &processing;
   AnomalyTcpFrame *painter;
-  AutomaticRules *automaticRules;
-  int *limit;
-  bool *generateRules;
-  UnixSemaphore *settings;
-  int *dropPorts;
+  AnomalyProcessing::Settings settings;
+  const int &dropPorts;
   QTimer timer;
 };
 

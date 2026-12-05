@@ -9,7 +9,6 @@
 
 #include <QDebug>
 #include <QFile>
-#include <QMessageBox>
 #include <QObject>
 #include <QTextStream>
 #include <QXmlStreamReader>

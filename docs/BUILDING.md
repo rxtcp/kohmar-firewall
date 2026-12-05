@@ -20,6 +20,16 @@ cmake --install build/ads --prefix /your/prefix
 
 The first run seeds the per-user state directory with the bundled settings, icon, training files, and an empty rules database. ADS uses an existing local database before the legacy `../Common/db_firewall.sqlite` in a working-directory setup. Set an explicit database with `ADS --database /path/to/db_firewall.sqlite`.
 
+## Build application operations without Qt Widgets
+
+Disable the Widgets targets to build `ads_application` and run its `QCoreApplication` tests with Qt Core, Network, Sql, and Test.
+
+```sh
+cmake -S ADS -B build/application-tests -DBUILD_TESTING=ON -DKOHMAR_BUILD_WIDGETS=OFF
+cmake --build build/application-tests --target test_anomaly_processing test_policy_operations
+ctest --test-dir build/application-tests -R '^test_(anomaly_processing|policy_operations)$' --output-on-failure
+```
+
 ## Build with qmake
 
 Point qmake at the project file from a fresh directory. On systems with multiple Qt versions, choose the executable reported by `qmake -v` for the intended version.

@@ -155,6 +155,8 @@ class DriverControlTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("system ADS --load-policy /test/policy.sqlite", operations)
         self.assertNotIn("write 431 sniffer", operations)
+        self.assertNotIn("write 431 drop_packets", operations)
+        self.assertNotIn("write 431 filter", operations)
         self.assertIn("system rmmod ads_netfilter", operations)
 
     def test_missing_mmap_device_rolls_back_after_configuring_logging_before_the_hook(self):

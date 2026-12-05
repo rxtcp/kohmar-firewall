@@ -16,12 +16,6 @@
 namespace {
 constexpr int statusColumn = 10;
 
-struct WriteResult {
-  bool saved = false;
-  bool pending = false;
-  QList<Rule> rows;
-};
-
 int rowForId(const QTableWidget &table, int id) {
   for (int row = 0; row < table.rowCount(); ++row)
     if (table.item(row, 0)->data(Qt::UserRole).toInt() == id)
@@ -56,10 +50,9 @@ void writeRow(QTableWidget *table, int row, const Rule &rule) {
 }
 }
 
-RulesForm::RulesForm(QWidget *parent, QList<Rule *> *_user_rules,
-                     QList<Rule *> *_dyn_rules, NetLinkManager *mng,
-                     UnixSemaphore *_sem_dyn_rules)
-    : QWidget(parent), ui(new Ui::RulesForm) {
+RulesForm::RulesForm(QWidget *parent, QList<Rule *> *_user_rules, QList<Rule *> *_dyn_rules,
+                     PolicyOperations &operations, UnixSemaphore *_sem_dyn_rules)
+    : QWidget(parent), ui(new Ui::RulesForm), policy(operations) {
   ui->setupUi(this);
   for (auto *table : {ui->tableWidget, ui->tableWidget_2}) {
     table->setColumnCount(statusColumn + 1);
@@ -83,7 +76,6 @@ RulesForm::RulesForm(QWidget *parent, QList<Rule *> *_user_rules,
   user_rules = _user_rules;
   dynamic_rules = _dyn_rules;
 
-  nlManager = mng;
   sem_dyn_rules = _sem_dyn_rules;
 
   ui->tableWidget->setColumnHidden(0, true);
@@ -227,32 +219,29 @@ void RulesForm::on_pushButton_clicked() {
   }
   setWriteActive(true);
   performing.commit();
-  writeTask.start(this, [kernel = nlManager, rows = std::move(desired)]() mutable {
-    WriteResult result;
-    QList<Rule *> inputs;
-    for (auto &row : rows)
-      inputs.append(&row);
-    result.saved = DbManager::addRules(inputs, kernel, &result.pending);
-    result.rows = std::move(rows);
-    return result;
-  }, [this](const std::optional<WriteResult> &result) {
-    setWriteActive(false);
-    if (result && result->pending)
-      emit policySyncPending();
-    if (!result || !result->saved) {
-      status->setText(tr("Could not apply the new rules."));
-      return;
-    }
-    for (const auto &rule : result->rows) {
-      auto *saved = new Rule(rule);
-      user_rules->append(saved);
-      const int row = ui->tableWidget->rowCount();
-      ui->tableWidget->insertRow(row);
-      writeRow(ui->tableWidget, row, *saved);
-    }
-    updateStatusCells();
-    status->setText(result->pending ? tr("Saved. Waiting for the kernel.") : QString());
-  });
+  writeTask.start(
+      this,
+      [operations = policy, rows = std::move(desired)]() mutable { return operations.add(std::move(rows)); },
+      [this](const std::optional<PolicyOperations::ChangeResult> &result) {
+        setWriteActive(false);
+        if (result && result->status == PolicyOperations::Status::Pending)
+          emit policySyncPending();
+        if (!result || !result->persisted) {
+          status->setText(tr("Could not apply the new rules."));
+          return;
+        }
+        for (const auto &rule : result->rows) {
+          auto *saved = new Rule(rule);
+          user_rules->append(saved);
+          const int row = ui->tableWidget->rowCount();
+          ui->tableWidget->insertRow(row);
+          writeRow(ui->tableWidget, row, *saved);
+        }
+        updateStatusCells();
+        status->setText(result->status == PolicyOperations::Status::Pending
+                            ? tr("Saved. Waiting for the kernel.")
+                            : QString());
+      });
 }
 
 void RulesForm::on_pushButton_2_clicked() {
@@ -284,26 +273,25 @@ void RulesForm::on_pushButton_2_clicked() {
   }
   setWriteActive(true);
   performing.commit();
-  writeTask.start(this, [kernel = nlManager, edited]() mutable {
-    WriteResult result;
-    result.saved = DbManager::updateInDb(&edited, kernel, &result.pending);
-    result.rows.append(std::move(edited));
-    return result;
-  }, [this, original](const std::optional<WriteResult> &result) {
-    setWriteActive(false);
-    if (result && result->pending)
-      emit policySyncPending();
-    if (!result || !result->saved) {
-      status->setText(tr("Could not apply the edit."));
-      return;
-    }
-    *original = result->rows.first();
-    const int row = rowForId(*ui->tableWidget, original->id_rule);
-    if (row >= 0)
-      writeRow(ui->tableWidget, row, *original);
-    updateStatusCells();
-    status->setText(result->pending ? tr("Saved. Waiting for the kernel.") : QString());
-  });
+  writeTask.start(
+      this, [operations = policy, edited] { return operations.edit(edited); },
+      [this, original](const std::optional<PolicyOperations::ChangeResult> &result) {
+        setWriteActive(false);
+        if (result && result->status == PolicyOperations::Status::Pending)
+          emit policySyncPending();
+        if (!result || !result->persisted) {
+          status->setText(tr("Could not apply the edit."));
+          return;
+        }
+        *original = result->rows.first();
+        const int row = rowForId(*ui->tableWidget, original->id_rule);
+        if (row >= 0)
+          writeRow(ui->tableWidget, row, *original);
+        updateStatusCells();
+        status->setText(result->status == PolicyOperations::Status::Pending
+                            ? tr("Saved. Waiting for the kernel.")
+                            : QString());
+      });
 }
 
 void RulesForm::on_pushButton_3_clicked() {
@@ -328,23 +316,23 @@ void RulesForm::on_pushButton_3_clicked() {
     return;
   setWriteActive(true);
   performing.commit();
-  writeTask.start(this, [kernel = nlManager, selected = *rule] {
-    WriteResult result;
-    result.saved = DbManager::removeFromDb(selected, kernel, &result.pending);
-    return result;
-  }, [this, rule](const std::optional<WriteResult> &result) {
-    setWriteActive(false);
-    if (result && result->pending)
-      emit policySyncPending();
-    if (!result || !result->saved) {
-      status->setText(tr("Could not remove the rule."));
-      return;
-    }
-    user_rules->removeOne(rule);
-    delete rule;
-    reloadUserRules();
-    status->setText(result->pending ? tr("Saved. Waiting for the kernel.") : QString());
-  });
+  writeTask.start(
+      this, [operations = policy, selected = *rule] { return operations.remove(selected); },
+      [this, rule](const std::optional<PolicyOperations::ChangeResult> &result) {
+        setWriteActive(false);
+        if (result && result->status == PolicyOperations::Status::Pending)
+          emit policySyncPending();
+        if (!result || !result->persisted) {
+          status->setText(tr("Could not remove the rule."));
+          return;
+        }
+        user_rules->removeOne(rule);
+        delete rule;
+        reloadUserRules();
+        status->setText(result->status == PolicyOperations::Status::Pending
+                            ? tr("Saved. Waiting for the kernel.")
+                            : QString());
+      });
 }
 
 bool RulesForm::isExist(Rule *toCheck) {
@@ -377,21 +365,22 @@ void RulesForm::on_pushButton_6_clicked() {
     return;
   setWriteActive(true);
   performing.commit();
-  writeTask.start(this, [kernel = nlManager, rule] {
-    return !kernel || kernel->deleteMatchingRuleFromKernel(rule);
-  }, [this, id](std::optional<bool> removed) {
-    setWriteActive(false);
-    if (!removed.value_or(false)) {
-      status->setText(tr("Could not remove the rule."));
-      return;
-    }
-    status->clear();
-    for (int i = 0; i < dynamic_rules->size(); ++i)
-      if (dynamic_rules->at(i)->id_rule == id) {
-        delete dynamic_rules->takeAt(i);
-        break;
-      }
-    reloadDynamicRules();
-    emit dynamicRuleRemoved(id);
-  });
+  writeTask.start(
+      this, [operations = policy, rule] { return operations.removeAutomatic(rule); },
+      [this, id](std::optional<PolicyOperations::Status> removed) {
+        setWriteActive(false);
+        using Status = PolicyOperations::Status;
+        if (removed != Status::Applied && removed != Status::SavedLocally) {
+          status->setText(tr("Could not remove the rule."));
+          return;
+        }
+        status->clear();
+        for (int i = 0; i < dynamic_rules->size(); ++i)
+          if (dynamic_rules->at(i)->id_rule == id) {
+            delete dynamic_rules->takeAt(i);
+            break;
+          }
+        reloadDynamicRules();
+        emit dynamicRuleRemoved(id);
+      });
 }

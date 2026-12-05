@@ -5,38 +5,25 @@
  */
 
 #include "learning_flow_dialog.h"
-#include "../Common/ads_paths.h"
+#include "detector_training.h"
 #include "ui_learning_flow_dialog.h"
 
-LearningFlowDialog::LearningFlowDialog(QWidget *parent,
-                                       PacksReceiver &receiver)
-    : QDialog(parent), ui(new Ui::LearningFlowDialog) {
+LearningFlowDialog::LearningFlowDialog(QWidget *parent, FlowTraining &training)
+    : QDialog(parent), ui(new Ui::LearningFlowDialog), training(training) {
   ui->setupUi(this);
 
   ui->pushButton->setEnabled(true);
   ui->pushButton_2->setEnabled(false);
   ui->pushButton_3->setEnabled(false);
-
-  packs_receiver = &receiver;
-  isLearn = false;
-}
-
-void LearningFlowDialog::cancelRecording() {
-  if (isLearn) {
-    packs_receiver->setIsLearnFlow(false);
-    packs_receiver->clearFlowLearningSamples();
-    isLearn = false;
-  }
 }
 
 void LearningFlowDialog::reject() {
-  cancelRecording();
+  training.cancel();
   QDialog::reject();
 }
 
 LearningFlowDialog::~LearningFlowDialog() {
-  cancelRecording();
-  qDeleteAll(samples);
+  training.cancel();
   delete ui;
 }
 
@@ -44,30 +31,13 @@ void LearningFlowDialog::on_pushButton_clicked() {
   ui->pushButton->setEnabled(false);
   ui->pushButton_2->setEnabled(true);
   ui->horizontalSlider->setEnabled(false);
-  cur_anomaly_level = ui->horizontalSlider->value();
-  isLearn = true;
-  packs_receiver->setCurFlowAnomaly(cur_anomaly_level);
-  packs_receiver->setIsLearnFlow(true);
+  training.start(ui->horizontalSlider->value());
 }
 
 void LearningFlowDialog::on_pushButton_2_clicked() {
   ui->pushButton_2->setEnabled(false);
 
-  isLearn = false;
-  packs_receiver->setIsLearnFlow(false);
-
-  QList<SampleSom *> cur_samples =
-      packs_receiver->getFlowLearningSamplesFromQueue();
-
-  bool skipped = packs_receiver->droppedFlowLearningSamples() != 0;
-  for (auto *sample : cur_samples) {
-    if (samples.size() < SampleSom::maximumTrainingRecords) {
-      samples.append(sample);
-    } else {
-      delete sample;
-      skipped = true;
-    }
-  }
+  const bool skipped = training.stop();
 
   ui->pushButton->setEnabled(true);
   ui->pushButton_3->setEnabled(true);
@@ -78,15 +48,11 @@ void LearningFlowDialog::on_pushButton_2_clicked() {
 
 void LearningFlowDialog::on_pushButton_3_clicked() {
   QMessageBox msgBox;
-  QString error;
-  if (!SampleSom::save(AdsPaths::file("flow.samples"), samples, packs_receiver->sampleReferenceWindow(),
-                       !ui->radioButton_5->isChecked(), false, error)) {
-    msgBox.setText(error);
+  if (const auto error = training.save(!ui->radioButton_5->isChecked())) {
+    msgBox.setText(*error);
     msgBox.exec();
     return;
   }
-  qDeleteAll(samples);
-  samples.clear();
 
   msgBox.setText(
       "The training set has been saved!\nFor the changes to take effect, "
@@ -96,7 +62,7 @@ void LearningFlowDialog::on_pushButton_3_clicked() {
 }
 
 void LearningFlowDialog::on_pushButton_4_clicked() {
-  if (isLearn) {
+  if (training.recording()) {
     QMessageBox msgBox;
     msgBox.setStandardButtons(QMessageBox::Ok | QMessageBox::Cancel);
     msgBox.setDefaultButton(QMessageBox::Ok);
@@ -108,9 +74,7 @@ void LearningFlowDialog::on_pushButton_4_clicked() {
       return;
       break;
     case QMessageBox::Ok: {
-      isLearn = false;
-      packs_receiver->setIsLearnFlow(false);
-      packs_receiver->clearFlowLearningSamples();
+      training.cancel();
       this->close();
     } break;
     default:

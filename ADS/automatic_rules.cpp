@@ -1,11 +1,9 @@
 #include "automatic_rules.h"
 
-#include <QTime>
 #include <algorithm>
 #include <limits>
 
 namespace {
-constexpr int ruleRole = Qt::UserRole + 1;
 constexpr size_t pendingLimit = 128;
 
 struct ObservedRules {
@@ -19,33 +17,14 @@ bool samePolicy(const Rule &a, const Rule &b) {
          a.action == b.action;
 }
 
-void addRow(QTableWidget &table, const Rule &rule, bool pending) {
-  const auto port = [](int value) {
-    return value == -1 ? QStringLiteral("Any") : QString::number(value);
-  };
-  const QStringList values{QString::number(-qint64(rule.id_rule)),
-                           QTime::currentTime().toString("hh:mm:ss"), rule.ip_src,
-                           port(rule.port_src), rule.ip_dest, port(rule.port_dest)};
-  const int row = table.rowCount();
-  table.insertRow(row);
-  for (int column = 0; column < values.size(); ++column) {
-    auto *item = new QTableWidgetItem(values.at(column));
-    item->setFlags(item->flags() & ~Qt::ItemIsEditable);
-    if (pending)
-      item->setToolTip(QObject::tr("Waiting for confirmation from the kernel"));
-    if (column == 0)
-      item->setData(Qt::UserRole, rule.id_rule);
-    table.setItem(row, column, item);
-  }
-}
-}
+} // namespace
 
 AutomaticRules::AutomaticRules(QList<Rule *> &rules, NetLinkManager *kernel, int &nextId, QObject *parent)
     : QObject(parent), rules(rules), kernel(kernel), nextId(nextId) {}
 
 AutomaticRules::~AutomaticRules() { stop(); }
 
-void AutomaticRules::enqueue(Rule rule, QTableWidgetItem &alert, QTableWidget &table) {
+void AutomaticRules::enqueue(Rule rule, AlertId alert, Origin origin) {
   if (!kernel)
     return;
   const Rule *existing = active && samePolicy(active->rule, rule) ? &active->rule : nullptr;
@@ -68,7 +47,7 @@ void AutomaticRules::enqueue(Rule rule, QTableWidgetItem &alert, QTableWidget &t
       existing = *installed;
   }
   if (existing) {
-    alert.setData(ruleRole, QVariant::fromValue(*existing));
+    linkedRules.insert_or_assign(alert, *existing);
     return;
   }
   if (pending.size() + unconfirmed.size() >= pendingLimit || nextId == std::numeric_limits<int>::min()) {
@@ -76,10 +55,12 @@ void AutomaticRules::enqueue(Rule rule, QTableWidgetItem &alert, QTableWidget &t
     return;
   }
   rule.id_rule = nextId--;
-  alert.setData(ruleRole, QVariant::fromValue(rule));
-  pending.push_back({std::move(rule), &table});
+  linkedRules.insert_or_assign(alert, rule);
+  pending.push_back({std::move(rule), origin});
   startNext();
 }
+
+void AutomaticRules::forgetAlert(AlertId alert) { linkedRules.erase(alert); }
 
 void AutomaticRules::startNext() {
   if (active || pending.empty() || revoking || refreshTask.running())
@@ -109,10 +90,8 @@ void AutomaticRules::finishActive() {
   if (finished->result == Result::Rejected)
     return;
   const bool pending = finished->result == Result::Pending;
-  if (finished->table) {
-    addRow(*finished->table, finished->rule, pending);
-    displayedRules.insert(finished->rule.id_rule, finished->table);
-  }
+  reportedRules.insert(finished->rule.id_rule);
+  emit ruleStatusChanged(finished->rule, finished->origin, pending);
   if (pending) {
     unconfirmed.append(*finished);
   } else {
@@ -121,16 +100,9 @@ void AutomaticRules::finishActive() {
   }
 }
 
-void AutomaticRules::removeDisplay(int id) {
-  auto table = displayedRules.take(id);
-  if (table) {
-    for (int row = 0; row < table->rowCount(); ++row) {
-      if (table->item(row, 0)->data(Qt::UserRole).toInt() == id) {
-        table->removeRow(row);
-        break;
-      }
-    }
-  }
+void AutomaticRules::clearRuleStatus(int id) {
+  if (reportedRules.remove(id))
+    emit ruleStatusCleared(id);
 }
 
 void AutomaticRules::refresh() {
@@ -153,12 +125,12 @@ void AutomaticRules::refresh() {
       };
       for (const auto *current : rules)
         if (!isPresent(*current))
-          removeDisplay(current->id_rule);
+          clearRuleStatus(current->id_rule);
       for (const auto &request : unconfirmed) {
-        removeDisplay(request.rule.id_rule);
-        if (request.table && isPresent(request.rule)) {
-          addRow(*request.table, request.rule, false);
-          displayedRules.insert(request.rule.id_rule, request.table);
+        clearRuleStatus(request.rule.id_rule);
+        if (isPresent(request.rule)) {
+          reportedRules.insert(request.rule.id_rule);
+          emit ruleStatusChanged(request.rule, request.origin, false);
         }
       }
       unconfirmed.clear();
@@ -177,10 +149,10 @@ void AutomaticRules::refresh() {
 
 void AutomaticRules::forgetRemovedRule(int id) {
   ++rulesVersion;
-  removeDisplay(id);
+  clearRuleStatus(id);
 }
 
-bool AutomaticRules::revoke(const QTableWidgetItem &alert, QTableWidget &) {
+bool AutomaticRules::revoke(AlertId alert) {
   QEventLoop loop;
   std::optional<bool> result;
   revokeAsync(alert, [&](bool removed) {
@@ -192,9 +164,9 @@ bool AutomaticRules::revoke(const QTableWidgetItem &alert, QTableWidget &) {
   return result.value_or(false);
 }
 
-void AutomaticRules::revokeAsync(const QTableWidgetItem &alert, std::function<void(bool)> finished) {
-  const auto associated = alert.data(ruleRole);
-  if (!associated.isValid()) {
+void AutomaticRules::revokeAsync(AlertId alert, std::function<void(bool)> finished) {
+  const auto associated = linkedRules.find(alert);
+  if (associated == linkedRules.end()) {
     finished(true);
     return;
   }
@@ -202,7 +174,7 @@ void AutomaticRules::revokeAsync(const QTableWidgetItem &alert, std::function<vo
     finished(false);
     return;
   }
-  const auto rule = associated.value<Rule>();
+  const auto rule = associated->second;
   const auto queued = std::find_if(pending.begin(), pending.end(), [&](const Request &r) {
     return r.rule.id_rule == rule.id_rule;
   });
@@ -232,7 +204,7 @@ void AutomaticRules::revokeAsync(const QTableWidgetItem &alert, std::function<vo
       for (int i = unconfirmed.size() - 1; i >= 0; --i)
         if (unconfirmed.at(i).rule.id_rule == rule.id_rule)
           unconfirmed.removeAt(i);
-      removeDisplay(rule.id_rule);
+      clearRuleStatus(rule.id_rule);
       emit revoked(rule.id_rule);
     }
     finished(removed.value_or(false));

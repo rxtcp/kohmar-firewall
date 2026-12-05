@@ -5,13 +5,12 @@
  */
 
 #include "../Common/ads_paths.h"
-#include "../Common/dbmanager.h"
 #include "../Common/netlinkmanager.h"
 #include "../Common/packsreceiver.h"
 #include "mainwindow.h"
+#include "policy_operations.h"
 #include <QApplication>
 #include <QFileInfo>
-#include <QLockFile>
 #include <QIcon>
 #include <cstdlib>
 #include <cstring>
@@ -25,24 +24,24 @@ int loadPolicy(int argc, char **argv, bool validateOnly) {
     return EXIT_FAILURE;
   }
   const auto path = argc == 3 ? QString::fromLocal8Bit(argv[2]) : AdsPaths::defaultDatabase();
-
-  QLockFile writer(QFileInfo(path).absoluteFilePath() + ".policy.lock");
-  if (!validateOnly && !writer.tryLock(0) &&
-      (QFileInfo(path).isWritable() || writer.error() != QLockFile::PermissionError)) {
-    qCritical("Cannot lock the saved firewall policy.");
-    return EXIT_FAILURE;
-  }
-  QList<Rule> rules;
-  if (!DbManager::loadBootPolicy(path, rules, true))
-    return EXIT_FAILURE;
   if (validateOnly)
+    return PolicyOperations::validateDatabase(path, true) ? EXIT_SUCCESS : EXIT_FAILURE;
+
+  using BootStatus = PolicyOperations::BootStatus;
+  switch (PolicyOperations::loadAtStartup(path)) {
+  case BootStatus::Applied:
     return EXIT_SUCCESS;
-  NetLinkManager kernel;
-  if (kernel.replaceSavedRules(rules) != NetLinkManager::PolicyResult::Applied) {
+  case BootStatus::LockFailed:
+    qCritical("Cannot lock the saved firewall policy.");
+    break;
+  case BootStatus::Rejected:
+  case BootStatus::Pending:
     qCritical("The kernel did not confirm the saved firewall policy.");
-    return EXIT_FAILURE;
+    break;
+  case BootStatus::InvalidDatabase:
+    break;
   }
-  return EXIT_SUCCESS;
+  return EXIT_FAILURE;
 }
 }
 
@@ -62,8 +61,7 @@ int main(int argc, char **argv) {
   QApplication app(argc, argv);
   QCoreApplication::setApplicationName("ADS");
   if (explicitDatabase) {
-    QList<Rule> rules;
-    if (!DbManager::loadBootPolicy(database, rules))
+    if (!PolicyOperations::validateDatabase(database, false))
       return EXIT_FAILURE;
     AdsPaths::setDatabase(database);
   }

@@ -3,7 +3,7 @@
 #include "receiver_files.h"
 #include "receiver_packet_fixture.h"
 
-#include <QApplication>
+#include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QUdpSocket>
 
@@ -396,7 +396,7 @@ void *__wrap_mmap(void *address, size_t length, int protection, int flags, int f
 }
 
 int main(int argc, char **argv) {
-    QApplication app(argc, argv);
+    QCoreApplication app(argc, argv);
     if (argc != 2)
         return 2;
     const QByteArray mode(argv[1]);

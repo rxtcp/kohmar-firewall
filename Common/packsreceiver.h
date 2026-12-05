@@ -71,6 +71,7 @@
 
 //#include "../Common/ConnectionTree.h"
 #include "../Common/structs.h"
+#include "detection_input.h"
 #include "packet_ring.h"
 
 #include "../PST/pst_predictor.h"
@@ -89,7 +90,7 @@ std::unique_ptr<SampleSom> makeFlowSample(const AnomalyNodeFlow &flow);
 class PacksReceiver : public StdThread {
   Q_OBJECT
 public:
-  explicit PacksReceiver();
+  explicit PacksReceiver(DetectorScorers scorers = {});
   ~PacksReceiver() override;
   void start();
   void run();
@@ -128,8 +129,8 @@ public:
   QString captureError();
   QString flowModelError() const;
   bool retrainPredictor(const QByteArray &sequence, int predictor, const QByteArray &context = {});
-  QString tcpModelError() const { return tcpModelErrors.join(", "); }
-  SelfOrganizedMap *getSOM() { return som.get(); }
+  QString tcpModelError() const { return tcpModels.errors.join(", "); }
+  SelfOrganizedMap *getSOM() { return flowState.map.get(); }
   std::shared_ptr<const SelfOrganizedMap> flowModel() const;
   static constexpr size_t anomalyQueueLimit = 1024;
   static constexpr int maximumRecordedTcpStates = 65536;
@@ -230,10 +231,35 @@ private:
     PacksReceiver *receiver;
   };
 
-  std::array<PstPredictor, 6> predictors;
-  std::array<QString, 6> feedbackEpochs;
-  QStringList tcpModelErrors;
-  std::shared_ptr<SelfOrganizedMap> som;
+  struct TcpModels {
+    std::array<PstPredictor, 6> predictors;
+    std::array<QString, 6> feedbackEpochs;
+    QStringList errors;
+    void load(double feedback);
+  };
+
+  struct PreparedFlowModel {
+    std::unique_ptr<SelfOrganizedMap> map;
+    QString error;
+    int referenceWindow;
+    int dimension;
+  };
+
+  struct FlowModelState {
+    std::shared_ptr<SelfOrganizedMap> map;
+    QString error;
+    bool trained = false;
+    int referenceWindow = 0;
+    int dimension = 8;
+    quint64 version = 0;
+
+    static PreparedFlowModel prepare(int window, const TrainingParameters &parameters);
+    bool install(PreparedFlowModel model);
+  };
+
+  TcpModels tcpModels;
+  FlowModelState flowState;
+  DetectorScorers scorers;
 
   // Owns connection state and serializes training with packet processing.
   mutable std::mutex processingMutex;
@@ -251,11 +277,6 @@ private:
   int tcp_drop_ports = TCP_DROP_ALL_PORTS;
   bool tcp_generate_rules = false;
   TrainingParameters training;
-  QString trainingError;
-  bool flowModelTrained = false;
-  int referenceWindow = 0;
-  int flowDimension = 8;
-  quint64 flowModelVersion = 0;
   QString captureFailure;
   void reportCaptureFailure(const QString &message);
   void requestCaptureStop();
@@ -300,15 +321,7 @@ private:
 
   const char *protocol_from_number(int n);
   void loadSettings();
-  void initPredictors();
-  struct FlowModel {
-    std::unique_ptr<SelfOrganizedMap> map;
-    QString error;
-    int referenceWindow;
-    int dimension;
-  };
-  static FlowModel buildFlowModel(int window, const TrainingParameters &parameters);
-  bool installFlowModel(FlowModel model);
+  bool installFlowModel(PreparedFlowModel model);
 };
 
 #endif // PACKSRECEIVER_H

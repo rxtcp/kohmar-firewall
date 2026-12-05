@@ -23,10 +23,12 @@ public:
   NetLinkManager &operator=(const NetLinkManager &) = delete;
 
   bool sendCommand(const Command &command);
+  PolicyResult setFiltering(bool enabled);
   bool sendRuleToKernel(const Rule *rule);
   PolicyResult addAutomaticRule(const Rule &rule);
   bool deleteRuleFromKernel(const Rule *rule);
   bool deleteMatchingRuleFromKernel(const Rule &rule);
+  PolicyResult removeAutomaticRule(const Rule &rule);
   bool updateRuleInKernel(const Rule *rule);
   bool getSavedRulesFromKernel(QList<Rule *> *rules);
   bool getDynamicRulesFromKernel(QList<Rule *> *rules);
@@ -51,6 +53,7 @@ private:
   QByteArray receiveAttribute(__u16 family, __u8 command, __u8 version, __u16 attribute);
   bool sendRequest(const Command &command, const QByteArray *rules = nullptr);
   QByteArray receiveReply();
+  PolicyResult sendFilteringCommand(const Command &command);
   PolicyResult sendRuleCommand(int action, const Rule &rule);
 };
 

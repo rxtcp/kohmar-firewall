@@ -7,6 +7,7 @@
 #include "pst_predictor.h"
 #include <QDebug>
 #include <QSaveFile>
+#include <algorithm>
 #include <limits>
 #include <unordered_map>
 
@@ -66,6 +67,14 @@ double PstPredictor::logEval(std::string_view sequence, size_t first) const {
     evaluation -= std::log(nodeFor(sequence, position)->probability(symbol));
   }
   return evaluation;
+}
+
+std::optional<double> PstPredictor::scoreWindow(std::string_view sequence, size_t first,
+                                                double probabilityFloor) const {
+  if (!root || first >= sequence.size())
+    return std::nullopt;
+  const double maximum = -std::log(probabilityFloor) * (sequence.size() - first);
+  return std::clamp(100. * logEval(sequence, first) / maximum, 0., 100.);
 }
 
 double PstPredictor::predict(char symbol, std::string_view context) const {

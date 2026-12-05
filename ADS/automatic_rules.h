@@ -2,12 +2,11 @@
 #define ADS_AUTOMATIC_RULES_H
 
 #include "../Common/netlinkmanager.h"
+#include "alert_history.h"
 #include "background_task.h"
 
 #include <QObject>
-#include <QHash>
-#include <QPointer>
-#include <QTableWidget>
+#include <QSet>
 #include <QThread>
 #include <deque>
 #include <functional>
@@ -16,14 +15,15 @@
 class AutomaticRules : public QObject {
   Q_OBJECT
 public:
-  static constexpr int alertHistoryLimit = 512;
+  enum class Origin { Tcp, Flow };
 
   AutomaticRules(QList<Rule *> &rules, NetLinkManager *kernel, int &nextId, QObject *parent = nullptr);
   ~AutomaticRules() override;
 
-  void enqueue(Rule rule, QTableWidgetItem &alert, QTableWidget &table);
-  bool revoke(const QTableWidgetItem &alert, QTableWidget &table);
-  void revokeAsync(const QTableWidgetItem &alert, std::function<void(bool)> finished);
+  void enqueue(Rule rule, AlertId alert, Origin origin);
+  void forgetAlert(AlertId alert);
+  bool revoke(AlertId alert);
+  void revokeAsync(AlertId alert, std::function<void(bool)> finished);
   void refresh();
   void forgetRemovedRule(int id);
   void clearKernelRules();
@@ -33,11 +33,13 @@ signals:
   void error(const QString &message);
   void changed();
   void revoked(int id);
+  void ruleStatusChanged(const Rule &rule, AutomaticRules::Origin origin, bool pending);
+  void ruleStatusCleared(int id);
 
 private:
   struct Request {
     Rule rule;
-    QPointer<QTableWidget> table;
+    Origin origin;
     NetLinkManager::PolicyResult result = NetLinkManager::PolicyResult::Rejected;
   };
 
@@ -46,7 +48,8 @@ private:
   int &nextId;
   std::deque<Request> pending;
   QList<Request> unconfirmed;
-  QHash<int, QPointer<QTableWidget>> displayedRules;
+  std::map<AlertId, Rule> linkedRules;
+  QSet<int> reportedRules;
   std::unique_ptr<Request> active;
   std::unique_ptr<QThread> worker;
   BackgroundTask refreshTask;
@@ -57,7 +60,7 @@ private:
 
   void startNext();
   void finishActive();
-  void removeDisplay(int id);
+  void clearRuleStatus(int id);
 };
 
 #endif

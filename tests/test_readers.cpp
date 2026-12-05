@@ -1,6 +1,8 @@
+#include "ADS/alert_table.h"
 #include "ADS/anomaly_reader_flow.h"
 #include "ADS/anomaly_reader_tcp.h"
-#include "ADS/automatic_rules.h"
+#include "ADS/automatic_rule_table.h"
+#include "Common/packsreceiver.h"
 #include "netlink_fixture.h"
 #include "receiver_files.h"
 
@@ -48,6 +50,7 @@ private slots:
         QVERIFY(writeReceiverFiles(receiverSettings));
         std::srand(1729);
         receiver = std::make_unique<PacksReceiver>();
+        processing = std::make_unique<AnomalyProcessing>(*receiver);
         clockMs = 0;
         clockStep = 200;
     }
@@ -55,6 +58,7 @@ private slots:
     void cleanup() {
         tcpQueue.clear();
         flowQueue.clear();
+        processing.reset();
         receiver.reset();
         directory.reset();
     }
@@ -73,12 +77,12 @@ private slots:
         QFETCH(int, sourcePort);
         QFETCH(int, destinationPort);
         char states[] = "121";
-        const AnomalyNodeTCP hit{inet_addr("192.0.2.1"), inet_addr("198.51.100.2"),
-                                 12345, 80, _TCP, 40., 1, states, 2};
+        const AnomalyNodeTCP hit{
+            inet_addr("192.0.2.1"), inet_addr("198.51.100.2"), 12345, 80, _TCP, 40., 1, states, 2, "2"};
         auto below = hit;
         below.anomaly = 39.;
         tcpQueue = {below, hit, hit};
-        QTableWidget anomalies(0, 8);
+        QTableWidget anomalies(0, 6);
         QTableWidget generated(0, 6);
         AnomalyTcpFrame graph(nullptr, 40);
         graph.resize(100, 100);
@@ -93,8 +97,9 @@ private slots:
         int threshold = 40, id = -1;
         bool generateRules = true;
         AutomaticRules controller(rules, &link.manager(), id);
-        AnomalyReaderTcp reader(nullptr, &anomalies, &generated, receiver.get(), &graph,
-                                &controller, &threshold, &generateRules, &settingsLock, &dropPorts);
+        useAutomaticRules(controller, generated, AutomaticRules::Origin::Tcp);
+        AnomalyReaderTcp reader(nullptr, &anomalies, *processing, &graph,
+                                {threshold, generateRules, settingsLock}, dropPorts);
         reader.processPending();
         QCOMPARE(anomalies.rowCount(), 2);
         QCOMPARE(anomalies.item(0, 1)->text(), QString("40"));
@@ -102,8 +107,13 @@ private slots:
         QCOMPARE(anomalies.item(0, 3)->text(), QString("12345"));
         QCOMPARE(anomalies.item(0, 4)->text(), QString("198.51.100.2"));
         QCOMPARE(anomalies.item(0, 5)->text(), QString("80"));
-        QCOMPARE(anomalies.item(0, 6)->text(), QString("121"));
-        QCOMPARE(anomalies.item(0, 7)->text(), QString("1"));
+        const auto firstId = alertIdAt(anomalies, 0);
+        const auto *alert = processing->history().tcp(firstId);
+        QVERIFY(alert);
+        QVERIFY(firstId != alertIdAt(anomalies, 1));
+        QCOMPARE(alert->result.states, QByteArray("121"));
+        QCOMPARE(alert->result.context, QByteArray("2"));
+        QCOMPARE(alert->result.predictor, 1);
         QTRY_COMPARE(generated.rowCount(), 1);
         QCOMPARE(generated.item(0, 0)->text(), QString("1"));
         QCOMPARE(rules.size(), int(otherRules.size()) + 1);
@@ -133,11 +143,12 @@ private slots:
         clockStep = 600;
         flowQueue = {{20., tcpConnections, 10., icmpPercentage, 2, 30., 1, 4, 40., 4,
                       {protocol ? 1u : 0u, inet_addr("10.0.0.1"), inet_addr("10.0.0.2"), protocol}}};
+        flowQueue.first().modelVersion = 27;
         QTableWidget som(2, 3);
         for (int row = 0; row < som.rowCount(); ++row)
             for (int column = 0; column < som.columnCount(); ++column)
                 som.setItem(row, column, new QTableWidgetItem);
-        QTableWidget anomalies(0, 3);
+        QTableWidget anomalies(0, 2);
         QTableWidget generated(0, 6);
         AnomalyTcpFrame graph(nullptr, 40);
         graph.resize(100, 100);
@@ -147,14 +158,17 @@ private slots:
         int threshold = 40, id = -1;
         bool generateRules = true;
         AutomaticRules controller(rules, &link.manager(), id);
-        AnomalyReaderFlow reader(nullptr, &som, &anomalies, &generated, receiver.get(),
-                                 &graph, &controller, &threshold, &generateRules, &settingsLock);
+        useAutomaticRules(controller, generated, AutomaticRules::Origin::Flow);
+        AnomalyReaderFlow reader(nullptr, &som, &anomalies, *processing, &graph,
+                                 {threshold, generateRules, settingsLock});
         reader.processPending();
         QCOMPARE(som.item(1, 1)->text(), QString("*"));
         QCOMPARE(anomalies.rowCount(), 1);
         QCOMPARE(anomalies.item(0, 1)->text(), QString("40"));
-        const auto sample = reader.getSample(0);
-        QVERIFY(sample);
+        const auto *alert = processing->history().flow(alertIdAt(anomalies, 0));
+        QVERIFY(alert);
+        QCOMPARE(alert->result.modelVersion, quint64(27));
+        const auto sample = makeFlowSample(alert->result);
         QCOMPARE(sample->getAnomaly(), 40.);
         QCOMPARE(sample->getDimension(), 8);
         const double features[]{20., 2., icmpPercentage, 30., double(tcpConnections), 10., 1., 4.};
@@ -192,7 +206,7 @@ private slots:
         low.anomaly = 39.;
         flowQueue = {low, high};
 
-        QTableWidget som(2, 3), anomalies(0, 3), generated(0, 6);
+        QTableWidget som(2, 3), anomalies(0, 2), generated(0, 6);
         AnomalyTcpFrame graph(nullptr, 40);
         NetlinkFixture link;
         UnixSemaphore settingsLock;
@@ -205,22 +219,23 @@ private slots:
 
         int threshold = 40, id = -1;
         AutomaticRules controller(rules, &link.manager(), id);
-        AnomalyReaderFlow reader(nullptr, &som, &anomalies, &generated, receiver.get(),
-                                 &graph, &controller, &threshold, &generate, &settingsLock);
+        useAutomaticRules(controller, generated, AutomaticRules::Origin::Flow);
+        AnomalyReaderFlow reader(nullptr, &som, &anomalies, *processing, &graph,
+                                 {threshold, generate, settingsLock});
         reader.processPending();
         QCOMPARE(anomalies.rowCount(), 1);
         QCOMPARE(anomalies.item(0, 1)->text(), QString("55"));
         QCOMPARE(generated.rowCount(), 0);
         QVERIFY(link.sentCommands().isEmpty());
-        const auto sample = reader.getSample(0);
-        QVERIFY(sample);
-        QCOMPARE(sample->getAnomaly(), 55.);
+        const auto *alert = processing->history().flow(alertIdAt(anomalies, 0));
+        QVERIFY(alert);
+        QCOMPARE(alert->result.anomaly, 55.);
     }
 
     void flowRuleCanRetryAfterRefusalAndSharesEndpointsWithOtherProtocols() {
         AnomalyNodeFlow event{20., 0, 100., 0., 1, 0., 0, 20, 70., 1,
                               {2, inet_addr("10.0.0.1"), inet_addr("10.0.0.2"), 2}};
-        QTableWidget som(0, 0), anomalies(0, 3), generated(0, 6);
+        QTableWidget som(0, 0), anomalies(0, 2), generated(0, 6);
         AnomalyTcpFrame graph(nullptr, 40);
         NetlinkFixture link;
         UnixSemaphore settingsLock;
@@ -229,8 +244,9 @@ private slots:
         int threshold = 40, id = -1;
         bool generate = true;
         AutomaticRules controller(rules, &link.manager(), id);
-        AnomalyReaderFlow reader(nullptr, &som, &anomalies, &generated, receiver.get(), &graph,
-                                 &controller, &threshold, &generate, &settingsLock);
+        useAutomaticRules(controller, generated, AutomaticRules::Origin::Flow);
+        AnomalyReaderFlow reader(nullptr, &som, &anomalies, *processing, &graph,
+                                 {threshold, generate, settingsLock});
         QSignalSpy failure(&controller, &AutomaticRules::error);
         link.acknowledgement = false;
         flowQueue = {event};
@@ -252,7 +268,7 @@ private slots:
         const AnomalyNodeTCP event{inet_addr("10.0.0.1"), inet_addr("10.0.0.2"),
                                    443, 50100, _TCP, 75., 3, "12", 1};
         tcpQueue = {event};
-        QTableWidget anomalies(0, 8), generated(0, 6);
+        QTableWidget anomalies(0, 6), generated(0, 6);
         AnomalyTcpFrame graph(nullptr, 40);
         NetlinkFixture link;
         UnixSemaphore settingsLock;
@@ -260,8 +276,9 @@ private slots:
         int threshold = 40, id = -1, ports = TCP_DROP_ALL_PORTS;
         bool generate = true;
         AutomaticRules controller(rules, &link.manager(), id);
-        AnomalyReaderTcp reader(nullptr, &anomalies, &generated, receiver.get(), &graph,
-                                &controller, &threshold, &generate, &settingsLock, &ports);
+        useAutomaticRules(controller, generated, AutomaticRules::Origin::Tcp);
+        AnomalyReaderTcp reader(nullptr, &anomalies, *processing, &graph, {threshold, generate, settingsLock},
+                                ports);
         QSignalSpy failure(&controller, &AutomaticRules::error);
         link.acknowledgement = false;
         reader.processPending();
@@ -280,7 +297,7 @@ private slots:
         char states[] = "1";
         tcpQueue = {{inet_addr("192.0.2.1"), inet_addr("198.51.100.2"),
                      12345, 80, _TCP, 55., 1, states}};
-        QTableWidget anomalies(0, 8), generated(0, 6);
+        QTableWidget anomalies(0, 6), generated(0, 6);
         AnomalyTcpFrame graph(nullptr, 40);
         NetlinkFixture link;
         UnixSemaphore settingsLock;
@@ -288,8 +305,9 @@ private slots:
         int threshold = 40, id = -1, dropPorts = TCP_DROP_ALL_PORTS;
         bool generate = false;
         AutomaticRules controller(rules, &link.manager(), id);
-        AnomalyReaderTcp reader(nullptr, &anomalies, &generated, receiver.get(), &graph,
-                                &controller, &threshold, &generate, &settingsLock, &dropPorts);
+        useAutomaticRules(controller, generated, AutomaticRules::Origin::Tcp);
+        AnomalyReaderTcp reader(nullptr, &anomalies, *processing, &graph, {threshold, generate, settingsLock},
+                                dropPorts);
         reader.processPending();
         QCOMPARE(anomalies.rowCount(), 1);
         QVERIFY(rules.isEmpty());
@@ -300,7 +318,7 @@ private slots:
         const AnomalyNodeTCP event{inet_addr("192.0.2.1"), inet_addr("198.51.100.2"),
                                    443, 50100, _TCP, 75., 3, "12", 1};
         tcpQueue = {event};
-        QTableWidget anomalies(0, 8), generated(0, 6);
+        QTableWidget anomalies(0, 6), generated(0, 6);
         AnomalyTcpFrame graph(nullptr, 40);
         NetlinkFixture link;
         link.waitForRuleReply = true;
@@ -309,8 +327,9 @@ private slots:
         int threshold = 40, id = -1, ports = TCP_DROP_ALL_PORTS;
         bool generate = true;
         AutomaticRules controller(rules, &link.manager(), id);
-        AnomalyReaderTcp reader(nullptr, &anomalies, &generated, receiver.get(), &graph,
-                                &controller, &threshold, &generate, &settings, &ports);
+        useAutomaticRules(controller, generated, AutomaticRules::Origin::Tcp);
+        AnomalyReaderTcp reader(nullptr, &anomalies, *processing, &graph, {threshold, generate, settings},
+                                ports);
         reader.processPending();
         QVERIFY(link.awaitingReply.tryAcquire(1, 1000));
         QCOMPARE(generated.rowCount(), 0);
@@ -328,7 +347,7 @@ private slots:
         AnomalyNodeTCP event{inet_addr("192.0.2.1"), inet_addr("198.51.100.2"),
                              443, 50100, _TCP, 75., 3, "12", 1};
         tcpQueue = {event};
-        QTableWidget anomalies(0, 8), generated(0, 6);
+        QTableWidget anomalies(0, 6), generated(0, 6);
         AnomalyTcpFrame graph(nullptr, 40);
         NetlinkFixture link;
         link.trackRules = true;
@@ -340,8 +359,9 @@ private slots:
         bool generate = true;
         AutomaticRules controller(rules, &link.manager(), id);
         QSignalSpy failure(&controller, &AutomaticRules::error);
-        AnomalyReaderTcp reader(nullptr, &anomalies, &generated, receiver.get(), &graph,
-                                &controller, &threshold, &generate, &settings, &ports);
+        useAutomaticRules(controller, generated, AutomaticRules::Origin::Tcp);
+        AnomalyReaderTcp reader(nullptr, &anomalies, *processing, &graph, {threshold, generate, settings},
+                                ports);
         reader.processPending();
         QTRY_COMPARE(failure.size(), 1);
         QCOMPARE(generated.rowCount(), 1);
@@ -359,14 +379,14 @@ private slots:
         QTRY_COMPARE(rules.size(), 2);
         for (int row = 0; row < generated.rowCount(); ++row)
             QVERIFY(generated.item(row, 0)->toolTip().isEmpty());
-        QVERIFY(controller.revoke(*anomalies.item(0, 0), generated));
+        QVERIFY(controller.revoke(alertIdAt(anomalies, 0)));
         QCOMPARE(link.dynamicRules.size(), 1);
         QCOMPARE(link.dynamicRules.first().id_rule, -2);
         qDeleteAll(rules);
     }
 
     void repeatedAlertsRetainTheRuleAfterTheFirstAlertLeavesHistory() {
-        QTableWidget anomalies(0, 8), generated(0, 6);
+        QTableWidget anomalies(0, 6), generated(0, 6);
         AnomalyTcpFrame graph(nullptr, 40);
         NetlinkFixture link;
         link.trackRules = true;
@@ -375,35 +395,49 @@ private slots:
         int threshold = 40, id = -1, ports = TCP_DROP_ALL_PORTS;
         bool generate = true;
         AutomaticRules controller(rules, &link.manager(), id);
-        AnomalyReaderTcp reader(nullptr, &anomalies, &generated, receiver.get(), &graph,
-                               &controller, &threshold, &generate, &settings, &ports);
-        for (int i = 0; i <= AutomaticRules::alertHistoryLimit; ++i)
+        useAutomaticRules(controller, generated, AutomaticRules::Origin::Tcp);
+        AnomalyReaderTcp reader(nullptr, &anomalies, *processing, &graph, {threshold, generate, settings},
+                                ports);
+        for (int i = 0; i <= AlertHistory::limit; ++i)
             tcpQueue.append({inet_addr("192.0.2.1"), inet_addr("198.51.100.2"),
                              12345, 80, _TCP, 55., 1, "12", 1});
+        reader.processPending();
+        const auto oldest = alertIdAt(anomalies, 0);
         while (!tcpQueue.isEmpty())
             reader.processPending();
         QTRY_COMPARE(generated.rowCount(), 1);
-        QCOMPARE(anomalies.rowCount(), AutomaticRules::alertHistoryLimit);
-        QVERIFY(controller.revoke(*anomalies.item(0, 0), generated));
+        QCOMPARE(anomalies.rowCount(), AlertHistory::limit);
+        QCOMPARE(link.dynamicRules.size(), 1);
+        QVERIFY(controller.revoke(oldest));
+        QCOMPARE(link.sentCommands().size(), 1);
+        QCOMPARE(link.dynamicRules.size(), 1);
+        QVERIFY(controller.revoke(alertIdAt(anomalies, 0)));
         QCOMPARE(generated.rowCount(), 0);
         QVERIFY(link.dynamicRules.isEmpty());
     }
 
     void alertHistoryRetainsOnlyRecentRowsAndTheirOwnFlowSamples() {
-        QTableWidget tcp(0, 8), flow(0, 3), som(0, 0), generated(0, 6);
+        QTableWidget tcp(0, 6), flow(0, 2), som(0, 0);
         AnomalyTcpFrame tcpGraph, flowGraph;
         UnixSemaphore settings;
         int threshold = 40, ports = TCP_DROP_ALL_PORTS;
         bool generate = false;
-        AnomalyReaderTcp tcpReader(nullptr, &tcp, &generated, receiver.get(), &tcpGraph,
-                                   nullptr, &threshold, &generate, &settings, &ports);
-        AnomalyReaderFlow flowReader(nullptr, &som, &flow, &generated, receiver.get(), &flowGraph,
-                                     nullptr, &threshold, &generate, &settings);
-        const int limit = AutomaticRules::alertHistoryLimit;
+        AnomalyReaderTcp tcpReader(nullptr, &tcp, *processing, &tcpGraph, {threshold, generate, settings},
+                                   ports);
+        AnomalyReaderFlow flowReader(nullptr, &som, &flow, *processing, &flowGraph,
+                                     {threshold, generate, settings});
+        const int limit = AlertHistory::limit;
         for (int i = 0; i < limit + 12; ++i) {
             tcpQueue.append({inet_addr("192.0.2.1"), inet_addr("198.51.100.2"), i, 80, _TCP, 55., 1, "12"});
             flowQueue.append({double(i), 1, 10., 10., 2, 30., 1, 4, 55., 4});
         }
+        tcpReader.processPending();
+        flowReader.processPending();
+        const auto firstTcpId = alertIdAt(tcp, 0);
+        const auto firstFlowId = alertIdAt(flow, 0);
+        QVERIFY(firstTcpId != firstFlowId);
+        QVERIFY(processing->history().tcp(firstTcpId));
+        QVERIFY(processing->history().flow(firstFlowId));
         while (!tcpQueue.isEmpty() || !flowQueue.isEmpty()) {
             tcpReader.processPending();
             flowReader.processPending();
@@ -411,26 +445,28 @@ private slots:
         QCOMPARE(tcp.rowCount(), limit);
         QCOMPARE(flow.rowCount(), limit);
         QCOMPARE(tcp.item(0, 3)->text(), QString("12"));
-        const auto oldest = flowReader.getSample(0);
+        QVERIFY(!processing->history().tcp(firstTcpId));
+        QVERIFY(!processing->history().flow(firstFlowId));
+        const auto *oldest = processing->history().flow(alertIdAt(flow, 0));
         QVERIFY(oldest);
-        QCOMPARE(oldest->getKoeff(0), 12.);
+        QCOMPARE(oldest->result.flow_size_average, 12.);
         flow.removeRow(0);
-        const auto next = flowReader.getSample(0);
+        const auto *next = processing->history().flow(alertIdAt(flow, 0));
         QVERIFY(next);
-        QCOMPARE(next->getKoeff(0), 13.);
-        QVERIFY(!flowReader.getSample(limit - 1));
+        QCOMPARE(next->result.flow_size_average, 13.);
+        QVERIFY(!processing->history().flow(alertIdAt(flow, limit - 1)));
     }
 
     void readerTimersUpdateTablesOnTheGuiThreadAndStop() {
-        QTableWidget tcp(0, 8), flow(0, 3), som(2, 3), generated(0, 6);
+        QTableWidget tcp(0, 6), flow(0, 2), som(2, 3);
         AnomalyTcpFrame tcpGraph, flowGraph;
         UnixSemaphore settingsLock;
         int threshold = 40, dropPorts = TCP_DROP_ALL_PORTS;
         bool generate = false;
-        AnomalyReaderTcp tcpReader(nullptr, &tcp, &generated, receiver.get(), &tcpGraph,
-                                   nullptr, &threshold, &generate, &settingsLock, &dropPorts);
-        AnomalyReaderFlow flowReader(nullptr, &som, &flow, &generated, receiver.get(),
-                                     &flowGraph, nullptr, &threshold, &generate, &settingsLock);
+        AnomalyReaderTcp tcpReader(nullptr, &tcp, *processing, &tcpGraph, {threshold, generate, settingsLock},
+                                   dropPorts);
+        AnomalyReaderFlow flowReader(nullptr, &som, &flow, *processing, &flowGraph,
+                                     {threshold, generate, settingsLock});
         bool tcpInGui = false, flowInGui = false;
         auto checkThread = [&](QTableWidget &table, bool &inGui) {
             connect(table.model(), &QAbstractItemModel::rowsInserted, this,
@@ -493,6 +529,11 @@ private slots:
     }
 
 private:
+  void useAutomaticRules(AutomaticRules &rules, QTableWidget &table, AutomaticRules::Origin origin) {
+      processing = std::make_unique<AnomalyProcessing>(*receiver, &rules);
+      bindAutomaticRuleTable(rules, table, origin);
+  }
+
     static std::array<Rule, 7> differentRules(const Rule &candidate) {
         std::array<Rule, 7> result{};
         result.fill(candidate);
@@ -508,6 +549,7 @@ private:
 
     std::unique_ptr<TemporaryWorkingDirectory> directory;
     std::unique_ptr<PacksReceiver> receiver;
+    std::unique_ptr<AnomalyProcessing> processing;
 };
 
 QTEST_MAIN(ReaderTest)

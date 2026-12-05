@@ -17,8 +17,11 @@
 
 #include "ads_settings_dialog.h"
 #include "anomaly_frame.h"
+#include "anomaly_processing.h"
+#include "detector_training.h"
 #include "learning_flow_dialog.h"
 #include "learning_tcp_dialog.h"
+#include "policy_operations.h"
 #include "rulesform.h"
 
 #include "anomaly_reader_flow.h"
@@ -65,27 +68,24 @@ private:
   // QSqlDatabase dBase;
   QList<Rule *> *user_rules;
   QList<Rule *> *ads_rules;
-  NetLinkManager *nlManager;
   PacksReceiver *packs_receiver;
+  PolicyOperations policy;
   void refreshSomColors();
   void synchronizePolicy(bool refreshNames);
   void updateFirewallView(std::optional<AdsFirewallState> status, std::optional<QList<Rule>> saved);
   void refreshVisibleRules();
-  void retireAlert(QTableWidget &table, QTableWidgetItem &alert, AnomalyReaderTcp *tcpReader,
-                   AnomalyReaderFlow *flowReader, const QString &message = {});
+  void correctAlert(QTableWidget &table, bool flow);
   std::optional<AdsFirewallState> firewallSnapshot;
   std::optional<QList<Rule>> installedSavedRules;
-  std::optional<int> queuedFirewallAction;
+  std::optional<bool> queuedFirewallAction;
   QLabel *firewallStatus = nullptr;
   QLabel *flowModelStatus = nullptr;
   QPointer<RulesForm> rulesForm;
   BackgroundTask policyRefresh;
   BackgroundTask firewallRefresh;
-  BackgroundTask settingsTask;
+  DetectionSettings detectionSettings;
   bool policyPending = false;
   bool ruleOperation = false;
-  bool feedbackInProgress = false;
-  bool isLearnTcp;
   bool run_pause;
 
   AnomalyReaderTcp *tcp_anomaly_reader;
@@ -96,20 +96,10 @@ private:
   QGridLayout *tcp_layout;
 
   UnixSemaphore *sem_dynamic_rules;
-  UnixSemaphore *sem_settings_tcp;
-
-  int tcp_depth;
-  int tcp_anomaly_limit;
-  int tcp_drop_ports;
-  bool tcp_gen_rules;
-
-  int flow_packs_max_count;
-  int flow_min_count_packs_in_conn;
-  int flow_anomaly_limit;
-  bool flow_gen_rules;
 
   int id_rule_dynamic;
   std::unique_ptr<AutomaticRules> automaticRules;
+  std::unique_ptr<AnomalyProcessing> anomalyProcessing;
 };
 
 #endif // MAINWINDOW_H

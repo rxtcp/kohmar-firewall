@@ -2,6 +2,8 @@ find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Test)
 find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
 
 get_filename_component(REPOSITORY "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+set(KOHMAR_TEST_QPA_PLATFORM "offscreen" CACHE STRING "Qt platform for headless tests")
+set(qpa_environment "QT_QPA_PLATFORM=${KOHMAR_TEST_QPA_PLATFORM}")
 
 function(add_characterization_test name)
     add_executable(${name} ${ARGN})
@@ -10,7 +12,7 @@ function(add_characterization_test name)
     target_link_libraries(${name} PRIVATE Qt${QT_VERSION_MAJOR}::Test)
     add_test(NAME ${name} COMMAND ${name})
     set_tests_properties(${name} PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        ENVIRONMENT "${qpa_environment}"
         TIMEOUT 20
     )
 endfunction()
@@ -55,7 +57,7 @@ function(add_gui_startup_test component main_source)
     add_test(NAME ${target}
         COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_gui_startup.py"
                 $<TARGET_FILE:${target}> ${component} ${ARGN})
-    set_tests_properties(${target} PROPERTIES TIMEOUT 15)
+    set_tests_properties(${target} PROPERTIES ENVIRONMENT "${qpa_environment}" TIMEOUT 15)
 endfunction()
 
 add_gui_startup_test(som ../SOM/main.cpp "${REPOSITORY}/SOM")
@@ -73,21 +75,30 @@ add_test(NAME test_ads_install
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_ads_install.py"
             "${CMAKE_COMMAND}" "${PROJECT_BINARY_DIR}" $<TARGET_FILE:test_ads_startup>
             "${CMAKE_INSTALL_BINDIR}" "${ads_install_data}" "$<CONFIG>")
-set_tests_properties(test_ads_install PROPERTIES LABELS integration TIMEOUT 25)
+set_tests_properties(test_ads_install PROPERTIES ENVIRONMENT "${qpa_environment}" LABELS integration TIMEOUT 25)
 
 find_program(KOHMAR_MAKE NAMES make gmake)
 if(TARGET Qt${QT_VERSION_MAJOR}::qmake AND KOHMAR_MAKE)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        # qmake parses the compiler's search paths using the selected mkspec.
+        set(qmake_spec -spec linux-clang)
+    endif()
     add_test(NAME test_som_qmake_package
         COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_build_artifacts.py" som
-                $<TARGET_FILE:Qt${QT_VERSION_MAJOR}::qmake> "${KOHMAR_MAKE}" "${CMAKE_CXX_COMPILER}")
-    set_tests_properties(test_som_qmake_package PROPERTIES LABELS integration PROCESSORS 2 TIMEOUT 120)
+                $<TARGET_FILE:Qt${QT_VERSION_MAJOR}::qmake> "${KOHMAR_MAKE}" "${CMAKE_CXX_COMPILER}" ${qmake_spec})
+    set_tests_properties(test_som_qmake_package PROPERTIES LABELS "integration;qmake" PROCESSORS 2 TIMEOUT 120)
     add_test(NAME test_ads_qmake_package
         COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_build_artifacts.py" ads
-                $<TARGET_FILE:Qt${QT_VERSION_MAJOR}::qmake> "${KOHMAR_MAKE}" "${CMAKE_CXX_COMPILER}")
-    set_tests_properties(test_ads_qmake_package PROPERTIES LABELS integration PROCESSORS 2 TIMEOUT 240)
+                $<TARGET_FILE:Qt${QT_VERSION_MAJOR}::qmake> "${KOHMAR_MAKE}" "${CMAKE_CXX_COMPILER}" ${qmake_spec})
+    set_tests_properties(test_ads_qmake_package PROPERTIES LABELS "integration;qmake" PROCESSORS 2 TIMEOUT 240)
 endif()
 add_test(NAME test_cleanup_scope
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_build_artifacts.py" clean)
+add_test(NAME test_cpp_analysis_gate
+    COMMAND Python3::Interpreter -m unittest discover -s tests -p test_cpp_analysis_gate.py)
+set_tests_properties(test_cpp_analysis_gate PROPERTIES WORKING_DIRECTORY "${REPOSITORY}" TIMEOUT 10)
+add_test(NAME test_coverage_diagnostics
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_coverage_diagnostics.py")
 
 add_executable(pst_demo ../PST/main.cpp)
 target_link_libraries(pst_demo PRIVATE ads_common)
@@ -119,7 +130,7 @@ target_link_options(receiver_ring_test PRIVATE -Wl,--wrap=open,--wrap=mmap,--wra
 foreach(mode IN ITEMS fixture overrun queue-pressure incompatible missing recovery read-only stop-idle)
     add_test(NAME test_receiver_ring_${mode} COMMAND receiver_ring_test "${mode}")
     set_tests_properties(test_receiver_ring_${mode} PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        ENVIRONMENT "${qpa_environment}"
         LABELS integration
         TIMEOUT 10)
 endforeach()
@@ -131,7 +142,7 @@ if(KOHMAR_NETFILTER_STAND)
     add_test(NAME test_receiver_ring_stand COMMAND receiver_ring_test live)
     set_tests_properties(test_netfilter_stand PROPERTIES LABELS kernel TIMEOUT 15)
     set_tests_properties(test_receiver_ring_stand PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        ENVIRONMENT "${qpa_environment}"
         LABELS "kernel;integration"
         RUN_SERIAL TRUE
         TIMEOUT 15)
@@ -148,15 +159,19 @@ set_tests_properties(test_legacy_reader_cli PROPERTIES TIMEOUT 15)
 add_executable(daemon_test_process daemon_fixture.cpp)
 target_include_directories(daemon_test_process PRIVATE "${REPOSITORY}")
 target_link_libraries(daemon_test_process PRIVATE ads_common)
-target_link_options(daemon_test_process PRIVATE -Wl,--wrap=open,--wrap=fork,--wrap=ftruncate)
+target_link_options(daemon_test_process PRIVATE -Wl,--wrap=open,--wrap=fork,--wrap=ftruncate,--wrap=pipe2,--wrap=setsid)
 add_test(NAME test_daemon
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_daemon.py"
             $<TARGET_FILE:daemon_test_process>)
 set_tests_properties(test_daemon PROPERTIES TIMEOUT 15)
 
 if(KOHMAR_COVERAGE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    foreach(target IN ITEMS daemon_test_process test_common test_legacy_reader)
+        target_sources(${target} PRIVATE coverage_exit_fixture.cpp)
+        target_link_options(${target} PRIVATE -Wl,--wrap=_Exit)
+    endforeach()
     get_property(test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
-    set(coverage_objects "$<TARGET_FILE:ADS>\n")
+    set(coverage_objects "$<TARGET_FILE:ADS>\n$<TARGET_FILE:kohmar-reader>\n")
     foreach(target IN LISTS test_targets)
         get_target_property(kind "${target}" TYPE)
         if(kind STREQUAL "EXECUTABLE")

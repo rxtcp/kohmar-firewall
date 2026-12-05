@@ -17,6 +17,7 @@ namespace {
 std::string directory;
 std::string operation;
 bool started = false;
+int daemonForks = 0;
 
 void record(const std::string &name) {
     std::ofstream(directory + '/' + name) << getpid() << '\n';
@@ -45,6 +46,8 @@ int stopWorker() {
 }
 
 int reloadWorker() {
+    if (operation == "bad-worker-config")
+        return 1;
     if (started) {
         record("worker-reloaded");
     } else if (operation == "restart") {
@@ -65,8 +68,14 @@ extern "C" {
 int __real_open(const char *, int, ...);
 pid_t __real_fork();
 int __real_ftruncate(int, off_t);
+int __real_pipe2(int *, int);
+pid_t __real_setsid();
 
 int __wrap_open(const char *path, int flags, ...) {
+    if (operation == "no-null" && std::strcmp(path, "/dev/null") == 0) {
+        errno = EACCES;
+        return -1;
+    }
     std::string redirected;
     if (std::strcmp(path, "/var/run/kohmar-test.pid") == 0)
         redirected = directory + "/daemon.pid";
@@ -84,11 +93,28 @@ int __wrap_open(const char *path, int flags, ...) {
 }
 
 pid_t __wrap_fork() {
-    if (operation == "no-fork") {
+    if (operation == "no-fork" || operation == "no-launch" ||
+        (operation == "no-detach" && ++daemonForks == 2)) {
         errno = EAGAIN;
         return -1;
     }
     return __real_fork();
+}
+
+int __wrap_pipe2(int *fds, int flags) {
+    if (operation == "no-pipe") {
+        errno = EMFILE;
+        return -1;
+    }
+    return __real_pipe2(fds, flags);
+}
+
+pid_t __wrap_setsid() {
+    if (operation == "no-session") {
+        errno = EPERM;
+        return -1;
+    }
+    return __real_setsid();
 }
 
 int __wrap_ftruncate(int fd, off_t size) {
@@ -118,6 +144,8 @@ int main(int argc, char **argv) {
             service.stopWorker();
         } else if (operation == "reload") {
             service.sendUserSignalToWorker();
+        } else if (operation == "publish-pid") {
+            return platform.checkRunningAndSavePID("kohmar-test_worker") ? 1 : 0;
         } else if (operation == "empty-pid") {
             const auto before = descriptors();
             for (int i = 0; i < 50; ++i)
@@ -133,9 +161,13 @@ int main(int argc, char **argv) {
             }
             return 1;
         } else if (operation == "no-fork" || operation == "restart" || operation == "monitor" ||
-                   operation == "crash-loop") {
-            return service.startWithMonitoring(startWorker, stopWorker, reloadWorker);
-        } else if (operation == "daemon" || operation == "failed-start") {
+                   operation == "crash-loop" || operation == "no-start-handler" ||
+                   operation == "bad-worker-config") {
+            return service.startWithMonitoring(operation == "no-start-handler" ? nullptr : startWorker,
+                                               stopWorker, reloadWorker);
+        } else if (operation == "daemon" || operation == "failed-start" || operation == "no-pipe" ||
+                   operation == "no-launch" || operation == "no-detach" || operation == "no-session" ||
+                   operation == "no-null") {
             service.setup();
             return service.startWithMonitoring(startWorker, stopWorker, reloadWorker);
         } else {

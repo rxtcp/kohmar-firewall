@@ -1,0 +1,146 @@
+name: Code quality
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  QUALITY_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
+
+jobs:
+  style:
+    name: Formatting and script lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install format and lint tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-format-18 shellcheck
+      - name: Check changed C++ lines
+        run: |
+          base="$QUALITY_BASE"
+          if [[ "$base" == 0000000000000000000000000000000000000000 ]]; then
+            base=HEAD^
+          fi
+          git diff --check "$base" HEAD
+          git-clang-format-18 --binary clang-format-18 --extensions cpp,h --diff "$base" HEAD -- \
+            ADS Common PST SOM drvctl tests config.h ':!tests/kernel'
+      - name: Check shell scripts
+        run: git ls-files -z -- '*.sh' | xargs -0 -r shellcheck
+      - name: Check Python
+        run: pipx run --spec ruff==0.15.6 ruff check tests tools
+
+  userspace:
+    name: Userspace (${{ matrix.preset }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [quality, asan-ubsan, tsan, coverage]
+    env:
+      CC: clang-18
+      CXX: clang++-18
+      QUALITY_PRESET: ${{ matrix.preset }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install userspace dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang-18 libclang-rt-18-dev ninja-build \
+            qtbase5-dev qt5-qmake libqt5sql5-sqlite
+          printf '%s\n' /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+      - name: Install static analyzers
+        if: matrix.preset == 'quality'
+        run: sudo apt-get install -y --no-install-recommends clang-tidy-18 clang-tools-18 clazy
+      - name: Install coverage tools
+        if: matrix.preset == 'coverage'
+        run: sudo apt-get install -y --no-install-recommends llvm-18
+      - name: Use an address layout supported by LLVM 18 ThreadSanitizer
+        if: matrix.preset == 'tsan'
+        run: |
+          # This runs only on the disposable GitHub-hosted VM.
+          aslr_bits=$(sysctl -n vm.mmap_rnd_bits)
+          if (( aslr_bits > 28 )); then
+            sudo sysctl -w vm.mmap_rnd_bits=28
+          fi
+      - name: Configure and build
+        working-directory: ADS
+        run: |
+          cmake --preset "$QUALITY_PRESET"
+          cmake --build --preset "$QUALITY_PRESET" --parallel 2
+      - name: Run CTest
+        if: matrix.preset != 'coverage'
+        working-directory: ADS
+        run: ctest --preset "$QUALITY_PRESET" --parallel 2
+      - name: Build the real driver controller
+        if: matrix.preset == 'quality'
+        run: make -C drvctl -j2
+      - name: Run clang-tidy and Clazy
+        if: matrix.preset == 'quality'
+        run: python3 tools/check_cpp.py build/quality --tidy-runner /usr/lib/llvm-18/bin/run-clang-tidy
+      - name: Enforce 80% branch coverage
+        if: matrix.preset == 'coverage'
+        run: python3 tests/run_branch_coverage.py build/coverage
+      - name: Upload coverage report
+        if: ${{ !cancelled() && matrix.preset == 'coverage' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: branch-coverage
+          path: |
+            build/coverage/branch-coverage/coverage.json
+            build/coverage/branch-coverage/html/
+          if-no-files-found: ignore
+
+  kernel:
+    name: Kernel build and static checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install kernel headers and Sparse
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential linux-headers-generic sparse
+          headers=$(printf '%s\n' /usr/src/linux-headers-*-generic | sort -V | tail -n 1)
+          test -f "$headers/Makefile"
+          printf 'KOHMAR_KERNEL_HEADERS=%s\n' "$headers" >> "$GITHUB_ENV"
+      - name: Build and analyze kernel modules
+        run: |
+          make -C netfilter KDIR="$KOHMAR_KERNEL_HEADERS" C=2 CF=-Wsparse-error
+          make -C "$KOHMAR_KERNEL_HEADERS" M="$PWD/tests/kernel" C=2 CF=-Wsparse-error modules
+      - name: Check kernel patch style
+        run: |
+          base="$QUALITY_BASE"
+          if [[ "$base" == 0000000000000000000000000000000000000000 ]]; then
+            base=HEAD^
+          fi
+          patch="$RUNNER_TEMP/netfilter.patch"
+          git diff --no-color "$base" HEAD -- 'netfilter/*.c' 'netfilter/*.h' 'tests/kernel/*.c' 'tests/kernel/*.h' > "$patch"
+          if [[ -s "$patch" ]]; then
+            perl "${KOHMAR_KERNEL_HEADERS%-generic}/scripts/checkpatch.pl" --no-tree --no-signoff "$patch"
+          fi

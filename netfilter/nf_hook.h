@@ -8,7 +8,7 @@
 #define NF_HOOK_H_
 
 #include "ipv4_packet.h"
-#if __has_include(<net/gso.h>)
+#ifdef ADS_HAS_NET_GSO_H
 #include <net/gso.h>
 #endif
 

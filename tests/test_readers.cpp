@@ -31,7 +31,9 @@ __wrap__ZN13PacksReceiver23getFlowAnomalyFromQueueEP15AnomalyNodeFlow(PacksRecei
     return true;
 }
 
-extern "C" QDateTime __wrap__ZN9QDateTime15currentDateTimeEv() {
+QDateTime currentTestTime() asm("__wrap__ZN9QDateTime15currentDateTimeEv");
+
+QDateTime currentTestTime() {
     clockMs += clockStep;
     return QDateTime::fromMSecsSinceEpoch(clockMs, Qt::UTC);
 }

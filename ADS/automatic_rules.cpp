@@ -249,6 +249,8 @@ void AutomaticRules::stop() {
 }
 
 void AutomaticRules::clearKernelRules() {
-  if (submitted && kernel && !kernel->sendCommand(Command{CLEAR_AUTOMATIC_RULES_COMMAND}))
+  Command command{};
+  command.action = CLEAR_AUTOMATIC_RULES_COMMAND;
+  if (submitted && kernel && !kernel->sendCommand(command))
     qWarning("Could not confirm removal of automatic rules.");
 }

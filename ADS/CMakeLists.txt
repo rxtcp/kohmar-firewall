@@ -49,7 +49,6 @@ add_library(ads_common STATIC
     ../Common/netlinkmanager.cpp ../Common/netlinkmanager.h
     ../Common/packet_ring.h
     ../Common/packsreceiver.cpp ../Common/packsreceiver.h
-    ../Common/rb_connection_tree.h
     ../Common/structs.h
     ../Common/utils/ConfigReader.cpp
     ../Common/utils/DaemonService.cpp ../Common/utils/DaemonService.h

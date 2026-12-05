@@ -7,7 +7,8 @@
 #ifndef DEBUG_UTILS_H_
 #define DEBUG_UTILS_H_
 
-char *protocol_from_number(int n) {
+static const char *protocol_from_number(int n)
+{
   switch (n) {
   case 0:
     return "tcp_dummy";
@@ -66,9 +67,8 @@ char *protocol_from_number(int n) {
   return "unknown";
 }
 
-void print_packet(struct sk_buff *skb) {
-  int dadd, sadd, bit1, bit2, bit3, bit4;
-
+static void __maybe_unused print_packet(struct sk_buff *skb)
+{
   struct iphdr *ip_header = (struct iphdr *)skb_network_header(skb);
   printk("len=%d ", skb->len);
   printk("data_len=%d ", skb->data_len);
@@ -86,20 +86,8 @@ void print_packet(struct sk_buff *skb) {
            tc->ack, tc->ack_seq, tc->doff, tc->fin, tc->seq, tc->syn);
   }
 
-  dadd = ip_header->daddr;
-  sadd = ip_header->saddr;
-  bit1 = 255 & sadd;
-  bit2 = (0xff00 & sadd) >> 8;
-  bit3 = (0xff0000 & sadd) >> 16;
-  bit4 = (0xff000000 & sadd) >> 24;
-  printk(" %d.%d.%d.%d -> ", bit1, bit2, bit3, bit4);
-  bit1 = 255 & dadd;
-  bit2 = (0xff00 & dadd) >> 8;
-  bit3 = (0xff0000 & dadd) >> 16;
-  bit4 = (0xff000000 & dadd) >> 24;
-  // tcp_header = tcp_hdr(skb);
-  printk("-> %d.%d.%d.%d  proto %s\n", bit1, bit2, bit3, bit4,
-         protocol_from_number(ip_header->protocol));
+	pr_info(" %pI4 -> %pI4  proto %s\n", &ip_header->saddr, &ip_header->daddr,
+		protocol_from_number(ip_header->protocol));
 }
 
 #endif /* DEBUG_UTILS_H_ */

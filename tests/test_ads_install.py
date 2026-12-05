@@ -37,7 +37,8 @@ with tempfile.TemporaryDirectory() as directory:
     shutil.copy2(probe, installed_probe)
     data_home = work / "user-data"
     user_data = data_home / "ADS"
-    env = os.environ | {"XDG_DATA_HOME": str(data_home), "QT_QPA_PLATFORM": "offscreen"}
+    env = os.environ | {"XDG_DATA_HOME": str(data_home)}
+    env.setdefault("QT_QPA_PLATFORM", "offscreen")
     for launch in range(3):
         if launch == 2:
             shutil.copyfile(defaults / "readerd.conf", work / "readerd.conf")

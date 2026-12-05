@@ -4,6 +4,11 @@
 
 obj-m := ads_netfilter.o
 
+# Detect the split-out GSO header for both the compiler and Sparse.
+ifneq ($(wildcard $(srctree)/include/net/gso.h),)
+ccflags-y += -DADS_HAS_NET_GSO_H
+endif
+
 #EXTRA_CFLAGS := -O2
 
 # KDIR is the location of the kernel source.  The current standard is

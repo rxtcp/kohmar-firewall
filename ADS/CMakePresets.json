@@ -1,0 +1,69 @@
+{
+  "version": 2,
+  "configurePresets": [
+    {
+      "name": "quality",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/../build/${presetName}",
+      "cacheVariables": {
+        "BUILD_TESTING": true,
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true
+      }
+    },
+    {
+      "name": "asan-ubsan",
+      "inherits": "quality",
+      "cacheVariables": {
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer",
+        "KOHMAR_TEST_QPA_PLATFORM": "minimal"
+      }
+    },
+    {
+      "name": "tsan",
+      "inherits": "quality",
+      "cacheVariables": {
+        "CMAKE_CXX_FLAGS": "-fsanitize=thread -fno-omit-frame-pointer -O1"
+      }
+    },
+    {
+      "name": "coverage",
+      "inherits": "quality",
+      "cacheVariables": {
+        "KOHMAR_COVERAGE": true
+      }
+    }
+  ],
+  "buildPresets": [
+    {"name": "quality", "configurePreset": "quality"},
+    {"name": "asan-ubsan", "configurePreset": "asan-ubsan"},
+    {"name": "tsan", "configurePreset": "tsan", "targets": ["test_receiver", "receiver_ring_test"]},
+    {"name": "coverage", "configurePreset": "coverage"}
+  ],
+  "testPresets": [
+    {
+      "name": "quality",
+      "configurePreset": "quality",
+      "output": {"outputOnFailure": true},
+      "filter": {"exclude": {"label": "^kernel$"}},
+      "execution": {"noTestsAction": "error"}
+    },
+    {
+      "name": "asan-ubsan",
+      "inherits": "quality",
+      "configurePreset": "asan-ubsan",
+      "filter": {"exclude": {"label": "^(kernel|qmake)$"}},
+      "environment": {"UBSAN_OPTIONS": "print_stacktrace=1"}
+    },
+    {
+      "name": "tsan",
+      "inherits": "quality",
+      "configurePreset": "tsan",
+      "filter": {
+        "include": {"name": "^test_receiver(_ring_.*)?$"},
+        "exclude": {"label": "^kernel$"}
+      },
+      "environment": {"TSAN_OPTIONS": "halt_on_error=1"}
+    }
+  ]
+}

@@ -102,7 +102,9 @@ struct FirewallInspection {
 
 FirewallInspection inspectFirewall(NetLinkManager &kernel, std::optional<int> action = std::nullopt) {
   FirewallInspection result;
-  result.confirmed = !action || kernel.sendCommand(Command{*action});
+  Command command{};
+  command.action = action.value_or(0);
+  result.confirmed = !action || kernel.sendCommand(command);
   AdsFirewallState status{};
   if (!kernel.getFirewallState(status))
     return result;

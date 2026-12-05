@@ -26,8 +26,6 @@ struct packet_ring_buffer {
   atomic_t pending;
 };
 
-struct packet_ring_buffer tx_ring;
-
 struct pkt_mmap {
   struct tpacket_req *req;
   int order;

@@ -1,10 +1,13 @@
 import fcntl
+import os
 import pathlib
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+
+from process_exit import wait_for_process_exit
 
 BINARY = pathlib.Path(sys.argv.pop(1)).resolve()
 
@@ -28,6 +31,7 @@ class DaemonTest(unittest.TestCase):
             started = self.run_case("daemon", directory)
             self.assertEqual(started.returncode, 0, started.stderr)
             pid = self.wait_for(directory, "worker-started")
+            monitor = int((pathlib.Path(directory) / "daemon.pid").read_text().split()[0])
             try:
                 duplicate = self.run_case("daemon", directory)
                 self.assertNotEqual(duplicate.returncode, 0)
@@ -38,6 +42,7 @@ class DaemonTest(unittest.TestCase):
                 stopped = self.run_case("stop", directory)
             self.assertEqual(stopped.returncode, 0, stopped.stderr)
             self.assertEqual(self.wait_for(directory, "worker-stopped"), pid)
+            wait_for_process_exit(monitor)
 
     def test_parent_reports_worker_start_error(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -45,6 +50,30 @@ class DaemonTest(unittest.TestCase):
             self.assertNotEqual(failed.returncode, 0)
             self.assertIn("Daemon did not start", failed.stderr)
             self.assertFalse((pathlib.Path(directory) / "worker-started").exists())
+
+    def test_setup_errors_reach_the_caller(self):
+        failures = {
+            "no-pipe": "Cannot create daemon startup pipe",
+            "no-launch": "Cannot fork daemon",
+            "no-detach": "Cannot detach daemon",
+            "no-session": "Cannot create daemon session",
+            "no-null": "Cannot open /dev/null",
+        }
+        for operation, message in failures.items():
+            with self.subTest(operation=operation), tempfile.TemporaryDirectory() as directory:
+                result = self.run_case(operation, directory)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertFalse((pathlib.Path(directory) / "worker-started").exists())
+
+    def test_monitor_reports_missing_start_handler_and_unreadable_worker_settings(self):
+        for operation, message in (("no-start-handler", "Cannot start daemon worker"),
+                                   ("bad-worker-config", "Cannot read the daemon worker configuration")):
+            with self.subTest(operation=operation), tempfile.TemporaryDirectory() as directory:
+                result = self.run_case(operation, directory)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(message, result.stdout)
+                self.assertFalse((pathlib.Path(directory) / "worker-started").exists())
 
     def test_monitor_reports_fork_error_without_publishing_a_worker(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -80,6 +109,7 @@ class DaemonTest(unittest.TestCase):
                 monitor.wait(timeout=5)
                 try:
                     self.assertEqual(self.wait_for(directory, "worker-stopped"), worker)
+                    wait_for_process_exit(worker)
                 finally:
                     if not (pathlib.Path(directory) / "worker-stopped").exists():
                         self.run_case("stop", directory)
@@ -103,7 +133,8 @@ class DaemonTest(unittest.TestCase):
     def test_stale_and_invalid_pid_files_are_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "worker.pid"
-            for value in ("", "999999999999999 1\n", "not a pid\n"):
+            for value in ("", "9" * 128, "123 456", "123\n", "1 20\n", "10x 20\n", "123 \n",
+                          "123 x\n", "2147483647 20\n", "999999999999999 1\n", "not a pid\n"):
                 with self.subTest(value=value), path.open("w") as file:
                     fcntl.flock(file, fcntl.LOCK_EX)
                     file.write(value)
@@ -111,6 +142,31 @@ class DaemonTest(unittest.TestCase):
                     result = self.run_case("stop", directory)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("not running", result.stderr)
+
+    def test_pid_file_must_be_private_and_cannot_be_a_link(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            path = root / "worker.pid"
+            def rejects_file():
+                result = self.run_case("publish-pid", directory)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("Cannot open PID file", result.stderr)
+                self.assertIn("not running", self.run_case("stop", directory).stderr)
+
+            path.mkdir()
+            rejects_file()
+            path.rmdir()
+            other = root / "other.pid"
+            other.write_text("1 0\n")
+            path.symlink_to(other)
+            rejects_file()
+            path.unlink()
+            os.link(other, path)
+            rejects_file()
+            other.unlink()
+            path.chmod(0o666)
+            rejects_file()
+            self.assertEqual(path.read_text(), "1 0\n")
 
 
 if __name__ == "__main__":

@@ -7,6 +7,8 @@ import tempfile
 import time
 import unittest
 
+from process_exit import wait_for_process_exit
+
 BINARY = pathlib.Path(sys.argv.pop(1)).resolve()
 STANDALONE = pathlib.Path(sys.argv.pop(1)).resolve()
 CONFIG = "sniffer_memory_map_size=8192\nmax_buffer_memory=8192\nbuffer_delay=5\n"
@@ -19,6 +21,22 @@ class LegacyReaderCliTest(unittest.TestCase):
                                     capture_output=True, text=True, timeout=5)
             self.assertEqual(result.returncode, 2)
             self.assertIn("Usage: reader", result.stderr)
+
+    def test_extra_cli_arguments_are_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run([STANDALONE, "console", "extra"], cwd=directory,
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("Usage: reader", result.stderr)
+
+    def test_invalid_configuration_prevents_starting_the_reader(self):
+        invalid = ("max_buffer_memory=1\n", "logging=maybe\n", "buffer_delay=-1\n")
+        for config in invalid:
+            with self.subTest(config=config), tempfile.TemporaryDirectory() as directory:
+                (pathlib.Path(directory) / "readerd.conf").write_text(CONFIG + config)
+                result = self.invoke("console", directory)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("Invalid readerd.conf", result.stderr)
 
     def invoke(self, argument, directory, **environment):
         return subprocess.run([BINARY, "--legacy-run", argument], cwd=directory,
@@ -55,6 +73,7 @@ class LegacyReaderCliTest(unittest.TestCase):
             ring.write_bytes(frames)
             started = self.invoke("daemon", directory, KOHMAR_TEST_REAL_DAEMON="1")
             self.assertEqual(started.returncode, 0, started.stderr)
+            monitor = int((path / "daemon.pid").read_text().split()[0])
             try:
                 # Publish a small synthetic observation after the parent has reported readiness.
                 struct.pack_into("=IIQQ", frames, 0, 1, 3, 1, 0)
@@ -78,6 +97,7 @@ class LegacyReaderCliTest(unittest.TestCase):
             finally:
                 stopped = self.invoke("stop", directory)
             self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            wait_for_process_exit(monitor)
 
     def test_daemon_mode_stops_if_fork_fails(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -54,6 +54,12 @@ qrc_*.cpp
 /netfilter/.tmp_versions/
 /netfilter/Module.symvers
 /netfilter/modules.order
+/tests/kernel/*.mod
+/tests/kernel/*.mod.c
+/tests/kernel/.*.cmd
+/tests/kernel/.tmp_versions/
+/tests/kernel/Module.symvers
+/tests/kernel/modules.order
 
 # Test, coverage and runtime artifacts
 __pycache__/

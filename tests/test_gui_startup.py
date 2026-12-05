@@ -41,9 +41,9 @@ with tempfile.TemporaryDirectory() as directory:
         for name in ("flow.samples", "toRecognize.dat"):
             shutil.copyfile(pathlib.Path(sys.argv[3]) / name, runtime / name)
 
-    result = subprocess.run([binary], cwd=path, text=True, capture_output=True,
-                            timeout=8, env=os.environ | {"QT_QPA_PLATFORM": "offscreen",
-                                                        "XDG_DATA_HOME": str(root / "state")})
+    env = os.environ | {"XDG_DATA_HOME": str(root / "state")}
+    env.setdefault("QT_QPA_PLATFORM", "offscreen")
+    result = subprocess.run([binary], cwd=path, text=True, capture_output=True, timeout=8, env=env)
     if result.returncode != 0 or "visible main window with 15x15 SOM grid" not in result.stdout:
         sys.exit(f"{binary.name} exited with {result.returncode}\n{result.stdout}\n{result.stderr}")
 

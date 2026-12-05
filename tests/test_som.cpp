@@ -3,6 +3,7 @@
 
 #include <QtTest>
 #include <QLockFile>
+#include <QScopeGuard>
 #include <climits>
 #include <cmath>
 #include <cstdlib>
@@ -123,6 +124,9 @@ private slots:
 
     void invalidTrainingMetadataAndFeaturesRejectTheWholeFile_data() {
         QTest::addColumn<QByteArray>("input");
+        QTest::newRow("missing-dimension") << QByteArray();
+        QTest::newRow("missing-reference-window") << QByteArray("9\n#window\n");
+        QTest::newRow("missing-label") << QByteArray("1\nlabel\n");
         QTest::newRow("noninteger-dimension") << QByteArray("8x\n");
         QTest::newRow("zero-dimension") << QByteArray("0\n");
         QTest::newRow("excessive-dimension") << QByteArray("1025\n");
@@ -227,6 +231,30 @@ private slots:
         QVERIFY(!SampleSom::save(path, {&value}, 20, true, false, error));
         QVERIFY(!error.isEmpty());
         QCOMPARE(readFile(path), original);
+    }
+
+    void appendCreatesAHeaderAndPreservesCompatibleRecords() {
+        QTemporaryDir directory;
+        const auto path = directory.filePath("training.samples");
+        SampleSom sample(1);
+        sample.setAnomaly(85.);
+        sample.setKoeff(0, 7.);
+        QString error;
+        QVERIFY(SampleSom::save(path, {&sample}, 0, true, false, error));
+        QVERIFY(SampleSom::save(path, {&sample}, 0, true, true, error));
+        auto loaded = SampleSom::loadFromFile(path, &error);
+        const auto deleteSamples = qScopeGuard([&] { qDeleteAll(loaded); });
+        QCOMPARE(loaded.size(), 2);
+        QCOMPARE(loaded.first()->getAnomaly(), 85.);
+        QCOMPARE(loaded.last()->getAnomaly(), 0.);
+        QCOMPARE(loaded.last()->getKoeff(0), 7.);
+
+        const auto empty = directory.filePath("empty.samples");
+        QVERIFY(writeFile(empty, {}));
+        QVERIFY(SampleSom::save(empty, {&sample}, 0, true, false, error));
+        QCOMPARE(readFile(empty), QByteArray("1\n\n85\n7\n\n"));
+        QVERIFY(!SampleSom::save(directory.path(), {&sample}, 0, false, false, error));
+        QVERIFY(!error.isEmpty());
     }
 
     void trainingFilePreservesFractionalFeaturesAcrossRestart() {

@@ -947,6 +947,36 @@ private slots:
         UnixLowLevelSocket socket;
         QVERIFY_EXCEPTION_THROWN(socket.setSendBufSize(4096), SocketException);
         QVERIFY_EXCEPTION_THROWN(socket.setRcvBufSize(4096), SocketException);
+        QVERIFY_EXCEPTION_THROWN(socket.setReceiveTimeout(5), SocketException);
+        QVERIFY_EXCEPTION_THROWN(socket.setUnblocking(true), SocketException);
+        QVERIFY(!socket.peerIsSameUser());
+
+        socket.setReuse(true);
+        QVERIFY_EXCEPTION_THROWN(socket.connect("127.0.0.1", 80, LowLevelSocket::AF_INET_), SocketException);
+        QVERIFY_EXCEPTION_THROWN(socket.bindAndListen("127.0.0.1", 0, LowLevelSocket::AF_INET_, 1),
+                                 SocketException);
+        QVERIFY_EXCEPTION_THROWN(
+            socket.bindAndListen(LowLevelSocket::INADDR_ANY_, 0, LowLevelSocket::AF_INET_, 1),
+            SocketException);
+    }
+
+    void socketRejectsInvalidEndpointsAndReceiveBuffers() {
+        UnixLowLevelSocket socket;
+        socket.initialize(LowLevelSocket::AF_INET_, LowLevelSocket::SOCK_STREAM_, 0);
+        socket.setReuse(true);
+        QVERIFY_EXCEPTION_THROWN(socket.connect("127.0.0.1", -1, LowLevelSocket::AF_INET_), SocketException);
+        QVERIFY_EXCEPTION_THROWN(socket.connect("127.0.0.1", 65536, LowLevelSocket::AF_INET_),
+                                 SocketException);
+        QVERIFY_EXCEPTION_THROWN(socket.connect("", 0, LowLevelSocket::AF_UNIX_), SocketException);
+        QVERIFY_EXCEPTION_THROWN(socket.connect(std::string("a\0b", 3), 0, LowLevelSocket::AF_UNIX_),
+                                 SocketException);
+        QVERIFY_EXCEPTION_THROWN(socket.receive(nullptr, 1), SocketException);
+        char buffer{};
+        QVERIFY_EXCEPTION_THROWN(socket.receive(&buffer, 0), SocketException);
+        QVERIFY(socket.getAddress().empty());
+        socket.bindAndListen(inet_addr("127.0.0.1"), 0, LowLevelSocket::AF_INET_, 1);
+        socket.setUnblocking(true);
+        QVERIFY_EXCEPTION_THROWN(socket.accept(), SocketException);
     }
 
     void senderCanSignalTwiceAndReleaseItsSockets() {

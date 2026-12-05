@@ -640,7 +640,8 @@ bool copyPolicy(QSqlDatabase &db, const QString &path) {
       !query.exec("UPDATE rule_sequence SET next_id=(SELECT COALESCE(MAX(id_rule),0)+1 FROM rule)"))
     return false;
   if (!sourceColumns(db, "rule_sequence").isEmpty() &&
-      !query.exec("UPDATE rule_sequence SET next_id=MAX(next_id, COALESCE((SELECT next_id FROM persisted.rule_sequence WHERE singleton=1),next_id))"))
+      !query.exec("UPDATE rule_sequence SET next_id=MAX(next_id, COALESCE((SELECT seq.next_id "
+                  "FROM persisted.rule_sequence AS seq WHERE seq.singleton=1),next_id))"))
     return false;
   const auto groups = sourceColumns(db, "dns_group");
   if (!groups.isEmpty() &&
@@ -711,6 +712,8 @@ bool DbManager::removeFromDb(const Rule &rule, NetLinkManager *kernel, bool *pen
 
 bool DbManager::loadBootPolicy(const QString &path, QList<Rule> &rules, bool refreshNames) {
   if (refreshNames) {
+    if (!QFileInfo::exists(path))
+      return report("Cannot open saved policy " + path, {});
     auto fresh = readOnlyPolicy(path, true, false);
     if (!fresh)
       return report("Invalid saved policy " + path, {});

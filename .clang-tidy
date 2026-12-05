@@ -1,0 +1,13 @@
+Checks: >-
+  -*,
+  clang-analyzer-core.*,
+  clang-analyzer-cplusplus.*,
+  clang-analyzer-unix.Malloc,
+  clang-analyzer-unix.MismatchedDeallocator,
+  bugprone-dangling-handle,
+  bugprone-infinite-loop,
+  bugprone-parent-virtual-call,
+  bugprone-sizeof-expression,
+  bugprone-suspicious-memset-usage,
+  bugprone-use-after-move
+HeaderFilterRegex: '(^|/)(ADS|Common|PST|SOM|drvctl)/|(^|/)config\.h$'

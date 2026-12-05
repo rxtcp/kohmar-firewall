@@ -73,10 +73,9 @@ static bool isSniffer;
 static int active_ifindex;
 static int setup_major;
 
-char ifdev[IFNAMSIZ];
+static char ifdev[IFNAMSIZ];
 
-long buf_size = 3 * 1024 * 1024;
-long resender_buf_size = 3 * 1024 * 1024;
+static long buf_size = 3 * 1024 * 1024;
 
 static bool run_pause = true;
 
@@ -202,31 +201,39 @@ static int select_setting(const char *text, const struct named_setting *settings
 
 static int init_run_sniffer(bool capture);
 
-int sniffer_dev_open(struct inode *inode, struct file *filep);
-int sniffer_dev_release(struct inode *inode, struct file *filep);
-ssize_t sniffer_dev_read(struct file *filep, char *buff, size_t count,
-                         loff_t *offp);
-ssize_t sniffer_dev_write(struct file *filep, const char *buff, size_t count,
-                          loff_t *offp);
+static ssize_t sniffer_dev_write(struct file *filep, const char __user *buff,
+				size_t count, loff_t *offp);
 
-struct file_operations dev_fops = {
-  open : sniffer_dev_open,
-  read : sniffer_dev_read,
-  write : sniffer_dev_write,
-  release : sniffer_dev_release,
-  .owner = THIS_MODULE,
+static int sniffer_dev_open(struct inode *inode, struct file *filep)
+{
+	return 0;
+}
+
+static int sniffer_dev_release(struct inode *inode, struct file *filep)
+{
+	return 0;
+}
+
+static ssize_t sniffer_dev_read(struct file *filep, char __user *buff,
+			       size_t count, loff_t *offp)
+{
+	return 0;
+}
+
+static const struct file_operations dev_fops = {
+	.open = sniffer_dev_open,
+	.read = sniffer_dev_read,
+	.write = sniffer_dev_write,
+	.release = sniffer_dev_release,
+	.owner = THIS_MODULE,
 };
-
-int sniffer_dev_open(struct inode *inode, struct file *filep) { return 0; }
-int sniffer_dev_release(struct inode *inode, struct file *filep) { return 0; }
-ssize_t sniffer_dev_read(struct file *filep, char *buff, size_t count,
-                         loff_t *offp) { return 0; }
 
 /*
  * Handles parameters passing: user echo ... >/dev/ads_sniffer
  */
-ssize_t sniffer_dev_write(struct file *filep, const char *buff, size_t count,
-                          loff_t *offp) {
+static ssize_t sniffer_dev_write(struct file *filep, const char __user *buff,
+				size_t count, loff_t *offp)
+{
   char user_data[80] = {};
   char *argument;
   size_t length;

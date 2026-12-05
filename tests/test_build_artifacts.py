@@ -1,16 +1,17 @@
 import pathlib
+import shlex
 import subprocess
 import sys
 import tempfile
 import shutil
 
 
-def check_som_package(qmake, make, compiler):
+def check_som_package(qmake, make, compiler, *qmake_spec):
     source = pathlib.Path(__file__).resolve().parents[1] / "SOM"
     with tempfile.TemporaryDirectory(prefix="som-qmake-") as directory:
         build = pathlib.Path(directory)
         subprocess.run(
-            [qmake, source / "SOM.pro", f"QMAKE_CXX={compiler}", f"QMAKE_LINK={compiler}"],
+            [qmake, source / "SOM.pro", *qmake_spec, f"QMAKE_CXX={compiler}", f"QMAKE_LINK={compiler}"],
             cwd=build, check=True,
         )
         subprocess.run([make, "-j2"], cwd=build, check=True)
@@ -19,12 +20,13 @@ def check_som_package(qmake, make, compiler):
             assert (build / name).read_bytes() == (source / name).read_bytes(), name
 
 
-def check_ads_package(qmake, make, compiler):
+def check_ads_package(qmake, make, compiler, *qmake_spec):
     source = pathlib.Path(__file__).resolve().parents[1] / "ADS"
     with tempfile.TemporaryDirectory(prefix="ads-qmake-") as directory:
         build = pathlib.Path(directory)
+        qmake_args = shlex.join([*qmake_spec, f"QMAKE_CXX={compiler}", f"QMAKE_LINK={compiler}"])
         subprocess.run([make, "-C", source, f"QMAKE={qmake}", f"BUILD_DIR={build}",
-                        f"QMAKE_ARGS=QMAKE_CXX={compiler} QMAKE_LINK={compiler}", "-j2"],
+                        f"QMAKE_ARGS={qmake_args}", "-j2"],
                        check=True)
         assert (build / "ADS").is_file()
         for name in ("ads.settings", "flow.samples", "ssh.samples"):
@@ -60,7 +62,7 @@ def check_coverage_manifests(directory, current, *configurations):
         suffix = f"-{config}" if config else ""
         manifest = build / f"llvm-coverage-objects{suffix}.txt"
         paths = {pathlib.Path(line) for line in manifest.read_text().splitlines() if line}
-        assert {"ADS", "test_ads", "test_common", "pst_demo"} <= {path.name for path in paths}, manifest
+        assert {"ADS", "kohmar-reader", "test_ads", "test_common", "pst_demo"} <= {path.name for path in paths}, manifest
         if config:
             assert all(path.parent.name == config for path in paths), manifest
         if not config or config == current:

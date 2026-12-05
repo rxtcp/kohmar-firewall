@@ -47,8 +47,13 @@ static_assert(!std::is_constructible_v<LearningTcpDialog, QWidget *, std::nullpt
 static_assert(!std::is_default_constructible_v<RulesForm>);
 static_assert(!std::is_default_constructible_v<AdsSettingsDialog>);
 static std::function<void()> observeRotatingLookup;
-extern "C" std::optional<QList<QHostAddress>> __real__ZN14AdressResolver7resolveE7QString(QString);
-extern "C" std::optional<QList<QHostAddress>> __wrap__ZN14AdressResolver7resolveE7QString(QString host) {
+// Name the linker wrappers explicitly while retaining the C++ calling convention.
+std::optional<QList<QHostAddress>>
+resolveNormally(QString host) asm("__real__ZN14AdressResolver7resolveE7QString");
+std::optional<QList<QHostAddress>>
+resolveForTest(QString host) asm("__wrap__ZN14AdressResolver7resolveE7QString");
+
+std::optional<QList<QHostAddress>> resolveForTest(QString host) {
     if (host == "rotating.test") {
         if (observeRotatingLookup)
             observeRotatingLookup();
@@ -67,7 +72,7 @@ extern "C" std::optional<QList<QHostAddress>> __wrap__ZN14AdressResolver7resolve
         return QList<QHostAddress>{};
     if (host == "temporary.test" || host == "ya.ru")
         return std::nullopt;
-    return __real__ZN14AdressResolver7resolveE7QString(host);
+    return resolveNormally(host);
 }
 
 namespace {
@@ -1684,6 +1689,73 @@ private slots:
         qDeleteAll(*migrated);
         QVERIFY(ok);
         QCOMPARE(migratedCount, 3);
+    }
+
+    void bootPolicyRejectsDamagedTableWithoutChangingTheSnapshot_data() {
+        QTest::addColumn<QString>("change");
+        QTest::newRow("missing-rules") << QString("DROP TABLE rule");
+        QTest::newRow("bad-saved-port") << QString("UPDATE rule SET port_src=65536");
+        QTest::newRow("missing-sequence-column")
+            << QString("ALTER TABLE rule_sequence RENAME COLUMN next_id TO old");
+        QTest::newRow("missing-selector-key")
+            << QString("ALTER TABLE dns_group RENAME COLUMN group_key TO old");
+        QTest::newRow("missing-exclusion-source")
+            << QString("ALTER TABLE dns_exclusion RENAME COLUMN src TO old");
+        QTest::newRow("missing-endpoint-side")
+            << QString("ALTER TABLE dns_endpoint RENAME COLUMN side TO old");
+    }
+
+    void bootPolicyRejectsDamagedTableWithoutChangingTheSnapshot() {
+        QFETCH(QString, change);
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        Rule existing = exampleRule();
+        QVERIFY(DbManager::addToDb(&existing));
+        const QString path = "db_firewall.sqlite";
+        QVERIFY(executeSql(path, {change}));
+        const auto damaged = readFile(path);
+        QList<Rule> previous{existing};
+        QVERIFY(!DbManager::loadBootPolicy(path, previous, true));
+        QCOMPARE(previous.size(), 1);
+        QCOMPARE(previous.first().id_rule, existing.id_rule);
+        QCOMPARE(readFile(path), damaged);
+    }
+
+    void failingRuleBatchLeavesTheSavedAndActivePoliciesIntact_data() {
+        QTest::addColumn<QString>("failure");
+        QTest::newRow("invalid-next-id") << QString("UPDATE rule_sequence SET next_id=0");
+        QTest::newRow("id-space-exhausted") << QString("UPDATE rule_sequence SET next_id=2147483648");
+        QTest::newRow("sequence-write-rejected")
+            << QString("CREATE TRIGGER fail_update BEFORE UPDATE ON rule_sequence "
+                       "BEGIN SELECT RAISE(ABORT,'sequence not writable'); END");
+        QTest::newRow("second-rule-rejected")
+            << QString("CREATE TRIGGER fail_insert BEFORE INSERT ON rule WHEN NEW.port_src=1234 "
+                       "BEGIN SELECT RAISE(ABORT,'rule not writable'); END");
+    }
+
+    void failingRuleBatchLeavesTheSavedAndActivePoliciesIntact() {
+        QFETCH(QString, failure);
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        NetlinkFixture link;
+        Rule existing = exampleRule();
+        QVERIFY(DbManager::addRules({&existing}, &link.manager()));
+        const QString path = "db_firewall.sqlite";
+        QVERIFY(executeSql(path, {failure}));
+        Rule first = exampleRule(), second = exampleRule();
+        first.port_src = 1233;
+        second.port_src = 1234;
+        link.clearSentCommands();
+        QVERIFY(!DbManager::addRules({&first, &second}, &link.manager()));
+        QVERIFY(link.sentCommands().isEmpty());
+        QCOMPARE(first.id_rule, 0);
+        QCOMPARE(second.id_rule, 0);
+        QList<Rule> saved;
+        QVERIFY(DbManager::loadBootPolicy(path, saved));
+        QCOMPARE(saved.size(), 1);
+        QCOMPARE(saved.first().id_rule, existing.id_rule);
+        QCOMPARE(link.savedRules.size(), 1);
+        QCOMPARE(link.savedRules.first().id_rule, existing.id_rule);
     }
 
     void tooManySavedRulesAreRejectedAsOnePolicy() {

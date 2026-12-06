@@ -5,12 +5,24 @@ get_filename_component(REPOSITORY "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 set(KOHMAR_TEST_QPA_PLATFORM "offscreen" CACHE STRING "Qt platform for headless tests")
 set(qpa_environment "QT_QPA_PLATFORM=${KOHMAR_TEST_QPA_PLATFORM}")
 
+option(KOHMAR_TSAN_QTTEST_GDB "Use GDB for the Qt Test receiver fixtures under ThreadSanitizer" OFF)
+if(KOHMAR_TSAN_QTTEST_GDB)
+    find_program(KOHMAR_GDB gdb REQUIRED)
+endif()
+
 function(add_characterization_test name)
     add_executable(${name} ${ARGN})
     target_compile_features(${name} PRIVATE cxx_std_17)
     target_include_directories(${name} PRIVATE "${REPOSITORY}")
     target_link_libraries(${name} PRIVATE Qt${QT_VERSION_MAJOR}::Test)
-    add_test(NAME ${name} COMMAND ${name})
+    if(KOHMAR_TSAN_QTTEST_GDB AND name MATCHES "^test_receiver(_capture|_tcp)?$")
+        # Qt Test skips its watchdog under a debugger. CTest still enforces the fixture timeout.
+        add_test(NAME ${name} COMMAND "${KOHMAR_GDB}" -q -nx -batch --return-child-result
+            -iex "set debuginfod enabled off" -ex "set disable-randomization off" -ex run
+            --args $<TARGET_FILE:${name}>)
+    else()
+        add_test(NAME ${name} COMMAND ${name})
+    endif()
     set_tests_properties(${name} PROPERTIES
         ENVIRONMENT "${qpa_environment}"
         TIMEOUT 20
@@ -22,6 +34,11 @@ foreach(component IN ITEMS pst som common common_sockets packet_ring receiver re
 endforeach()
 target_link_libraries(test_pst PRIVATE pst_model)
 target_link_libraries(test_som PRIVATE som_model)
+add_executable(detection_evaluation detection_evaluation.cpp)
+target_include_directories(detection_evaluation PRIVATE "${REPOSITORY}")
+target_link_libraries(detection_evaluation PRIVATE pst_model som_model)
+add_test(NAME test_detection_evaluation COMMAND detection_evaluation)
+set_tests_properties(test_detection_evaluation PROPERTIES TIMEOUT 30)
 target_link_libraries(test_common PRIVATE packet_capture dns_resolution)
 target_link_libraries(test_common_sockets PRIVATE ads_platform)
 target_link_libraries(test_receiver PRIVATE packet_capture Qt${QT_VERSION_MAJOR}::Network)
@@ -61,13 +78,13 @@ target_compile_definitions(policy_test_support PRIVATE KOHMAR_SOURCE_DIR="${REPO
 target_link_libraries(policy_test_support PRIVATE sqlite_policy dns_resolution Qt${QT_VERSION_MAJOR}::Sql
     Qt${QT_VERSION_MAJOR}::Network)
 target_link_libraries(test_policy_operations PRIVATE policy_test_support dns_resolution)
-target_link_options(test_policy_operations PRIVATE -Wl,--wrap=_ZN11DnsResolver7resolveE7QString)
+target_link_options(test_policy_operations PRIVATE -Wl,--wrap=_ZN11DnsResolver6lookupE7QStringi)
 set_tests_properties(test_policy_operations PROPERTIES LABELS integration)
 foreach(component IN ITEMS sqlite_policy netlink_transport)
     add_characterization_test(test_${component} test_${component}.cpp netlink_fixture.cpp)
     target_link_libraries(test_${component} PRIVATE policy_test_support sqlite_policy dns_resolution netlink_transport Qt${QT_VERSION_MAJOR}::Sql
         Qt${QT_VERSION_MAJOR}::Network)
-    target_link_options(test_${component} PRIVATE -Wl,--wrap=_ZN11DnsResolver7resolveE7QString)
+    target_link_options(test_${component} PRIVATE -Wl,--wrap=_ZN11DnsResolver6lookupE7QStringi)
     set_tests_properties(test_${component} PROPERTIES LABELS integration)
 endforeach()
 set(architecture_graph "${PROJECT_BINARY_DIR}/architecture-links.txt")
@@ -130,7 +147,7 @@ if(KOHMAR_BUILD_WIDGETS)
             ads_components packet_capture sqlite_policy
             netlink_transport dns_resolution ads_data_paths)
         target_compile_definitions(${target} PRIVATE KOHMAR_SOURCE_DIR="${REPOSITORY}")
-        target_link_options(${target} PRIVATE -Wl,--wrap=open,--wrap=_ZN11DnsResolver7resolveE7QString)
+        target_link_options(${target} PRIVATE -Wl,--wrap=open,--wrap=_ZN11DnsResolver6lookupE7QStringi)
         set_tests_properties(${target} PROPERTIES TIMEOUT 150)
     endforeach()
     add_characterization_test(test_readers test_readers.cpp netlink_fixture.cpp)
@@ -201,6 +218,9 @@ add_test(NAME test_cleanup_scope
 add_test(NAME test_cpp_analysis_gate
     COMMAND Python3::Interpreter -m unittest discover -s tests -p test_cpp_analysis_gate.py)
 set_tests_properties(test_cpp_analysis_gate PROPERTIES WORKING_DIRECTORY "${REPOSITORY}" TIMEOUT 10)
+add_test(NAME test_kernel_patch
+    COMMAND Python3::Interpreter -m unittest discover -s tests -p test_kernel_patch.py)
+set_tests_properties(test_kernel_patch PROPERTIES WORKING_DIRECTORY "${REPOSITORY}" TIMEOUT 10)
 add_test(NAME test_coverage_diagnostics
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_coverage_diagnostics.py")
 
@@ -209,21 +229,17 @@ add_test(NAME test_pst_cli
             $<TARGET_FILE:pst_demo>)
 set_tests_properties(test_pst_cli PROPERTIES TIMEOUT 15)
 
-add_drvctl_program(drvctl_test_process drvctl_fixture.cpp)
-target_compile_definitions(drvctl_test_process PRIVATE
-    ADS_PROC_DEVICES_PATH="proc-devices.fixture" ADS_DRVCTL_LOCK_PATH="drvctl.fixture.lock")
-target_link_options(drvctl_test_process PRIVATE
-    -Wl,--wrap=posix_spawnp,--wrap=waitpid,--wrap=open,--wrap=mknod,--wrap=lstat,--wrap=chmod,--wrap=write,--wrap=unlink,--wrap=sleep,--wrap=close,--wrap=access)
-add_test(NAME test_drvctl
-    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_drvctl.py"
-            $<TARGET_FILE:drvctl_test_process>)
-set_tests_properties(test_drvctl PROPERTIES TIMEOUT 20)
+include(DrvctlTest.cmake)
+
+add_executable(capture_benchmark EXCLUDE_FROM_ALL capture_benchmark.cpp)
+target_include_directories(capture_benchmark PRIVATE "${REPOSITORY}")
+target_link_libraries(capture_benchmark PRIVATE packet_capture)
 
 add_executable(receiver_ring_test test_receiver_ring.cpp)
 target_include_directories(receiver_ring_test PRIVATE "${REPOSITORY}")
 target_link_libraries(receiver_ring_test PRIVATE ads_runtime packet_capture netlink_transport Qt${QT_VERSION_MAJOR}::Network)
 target_link_options(receiver_ring_test PRIVATE -Wl,--wrap=open,--wrap=mmap,--wrap=recvmsg)
-foreach(mode IN ITEMS fixture overrun queue-pressure incompatible missing recovery read-only stop-idle application application-idle)
+foreach(mode IN ITEMS fixture overrun queue-pressure scorer-failure incompatible missing recovery read-only stop-idle application application-idle)
     add_test(NAME test_receiver_ring_${mode} COMMAND receiver_ring_test "${mode}")
     set_tests_properties(test_receiver_ring_${mode} PROPERTIES
         ENVIRONMENT "${qpa_environment}"
@@ -267,6 +283,7 @@ if(KOHMAR_COVERAGE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         target_link_options(${target} PRIVATE -Wl,--wrap=_Exit)
     endforeach()
     get_property(test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    list(REMOVE_ITEM test_targets capture_benchmark)
     set(coverage_objects "")
     foreach(target IN ITEMS ADS SOM pst_demo kohmar-reader ads_drvctl)
         if(TARGET ${target})

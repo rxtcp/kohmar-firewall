@@ -161,7 +161,7 @@ private slots:
         });
         QVERIFY(QMetaObject::invokeMethod(&window, "showSettings"));
         QCOMPARE(live.flowWindowPacketLimit(), 20);
-        QVERIFY(window.statusBar()->currentMessage().contains("Could not save"));
+        QTRY_VERIFY(window.statusBar()->currentMessage().contains("Could not save"));
     }
 
     void settingsAcceptanceWritesValuesAndCancellationKeepsThem() {

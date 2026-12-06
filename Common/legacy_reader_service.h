@@ -67,11 +67,12 @@ struct LegacyReaderSession {
   std::atomic<std::size_t> droppedPackets{0};
   OutputWakeup outputWakeup;
   pthread_mutex_t captureWaitMutex = PTHREAD_MUTEX_INITIALIZER;
-  pthread_cond_t captureWait = PTHREAD_COND_INITIALIZER;
+  pthread_cond_t captureWait{};
 
   std::unique_ptr<LegacyBatchQueue> outputQueue;
 
 private:
+  bool captureWaitReady = false;
   std::unique_ptr<OutputThread> outputWorker;
   std::unique_ptr<KernelDataReaderThread> captureWorker;
 };

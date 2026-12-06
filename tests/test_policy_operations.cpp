@@ -1,4 +1,5 @@
 #include "Policy/application/policy_operations.h"
+#include "Runtime/compose.h"
 #include "Common/dbmanager.h"
 #include "Common/policy_backend.h"
 #include "netlink_fixture.h"
@@ -12,8 +13,12 @@ namespace {
 class TestNameResolver final : public PolicyNameResolver {
   public:
     std::function<std::optional<QList<std::uint32_t>>(const QString &)> answer;
-    std::optional<QList<std::uint32_t>> lookupIpv4(const QString &name) const override {
-        return answer(name);
+    std::function<Lookup(const QString &, int)> timedAnswer;
+    Clock::time_point time{};
+
+    Clock::time_point now() const override { return time; }
+    Lookup lookupIpv4(const QString &name, int milliseconds) const override {
+        return timedAnswer ? timedAnswer(name, milliseconds) : Lookup{answer(name)};
     }
 };
 } // namespace
@@ -110,6 +115,95 @@ class PolicyOperationsTest : public QObject {
         QCOMPARE(created.rows.at(1).rule.match.source, std::optional{0xc000025bu});
         QCOMPARE(created.rows.at(0).rule.priority.value, created.rows.at(1).rule.priority.value);
         QCOMPARE(created.rows.at(0).sourceName, input.sourceName);
+    }
+
+    void periodicDnsRefreshTriesEveryNameAndKeepsAddressesOnTemporaryFailure() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        TestNameResolver resolver;
+        PolicyOperations operations(sqlitePolicyStore(), {}, &resolver);
+        auto rule = *ruleCriteria(exampleRule());
+        QList<policy::CreateRule> rules;
+        for (int i = 0; i < 4; ++i) {
+            rule.sourceName = QString("host%1.test").arg(i);
+            rule.match.source = 0xc000025au + i;
+            rules.append(rule);
+        }
+        QVERIFY(operations.add(rules).persisted);
+        const auto initial = operations.readSaved(false);
+        QVERIFY(initial.loaded());
+        QStringList attempts;
+        resolver.timedAnswer = [&](const QString &name, int milliseconds) -> PolicyNameResolver::Lookup {
+            attempts.append(name);
+            resolver.time += std::chrono::milliseconds(milliseconds);
+            return {};
+        };
+        for (int i = 0; i < 2; ++i) {
+            const auto saved = operations.synchronize(true);
+            QVERIFY(saved.loaded());
+            QCOMPARE(saved.rules.size(), initial.rules.size());
+            for (int j = 0; j < saved.rules.size(); ++j) {
+                QCOMPARE(saved.rules.at(j).rule.id.value, initial.rules.at(j).rule.id.value);
+                QCOMPARE(saved.rules.at(j).rule.match, initial.rules.at(j).rule.match);
+            }
+        }
+        QCOMPARE(QSet<QString>(attempts.begin(), attempts.end()).size(), 4);
+        QVERIFY(!attempts.mid(0, 3).contains(attempts.at(3)));
+    }
+
+    void dnsSchedulingDeduplicatesNamesAndKeepsDeferredNamesFirst() {
+        TestNameResolver resolver;
+        QStringList attempted;
+        bool saturated = true;
+        resolver.timedAnswer = [&](const QString &name, int) -> PolicyNameResolver::Lookup {
+            if (saturated)
+                return {std::nullopt, true};
+            attempted.append(name);
+            return {QList<std::uint32_t>{}};
+        };
+        QStringList schedule;
+        const QStringList input{"ONE.test", "one.test", "two.test"};
+        QVERIFY(resolver.resolveNames(input, &schedule).isEmpty());
+        saturated = false;
+        const auto answers = resolver.resolveNames(input, &schedule);
+        QCOMPARE(attempted, (QStringList{"one.test", "two.test"}));
+        QCOMPARE(answers.size(), 2);
+        QVERIFY(answers.value("one.test") && answers.value("one.test")->isEmpty());
+    }
+
+    void creationBudgetRejectsTheEntireBatchBeforeWriting() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        NetlinkFixture link;
+        TestNameResolver resolver;
+        PolicyOperations operations(sqlitePolicyStore(), bindPolicyKernel(&link.manager()), &resolver);
+        auto rule = *ruleCriteria(exampleRule());
+        rule.match.source.reset();
+        QList<policy::CreateRule> rules;
+        for (int i = 0; i < 10; ++i) {
+            rule.sourceName = QString("host%1.test").arg(i);
+            rules.append(rule);
+        }
+        QList<int> timeouts;
+        bool slow = true;
+        resolver.timedAnswer = [&](const QString &, int milliseconds) -> PolicyNameResolver::Lookup {
+            timeouts.append(milliseconds);
+            if (slow)
+                resolver.time += std::chrono::milliseconds(milliseconds);
+            return {QList<std::uint32_t>{0xc000025au}};
+        };
+        const auto timeout = operations.add(rules);
+        QCOMPARE(timeout.error, std::optional{policy::RuleChangeError::DnsBudgetExceeded});
+        QCOMPARE(timeouts, (QList<int>{1000, 1000, 1000}));
+        QVERIFY(!timeout.persisted);
+        timeouts.clear();
+        slow = false;
+        const auto exhausted = operations.add(rules);
+        QCOMPARE(exhausted.error, timeout.error);
+        QCOMPARE(timeouts.size(), 8);
+        QVERIFY(!exhausted.persisted);
+        QVERIFY(operations.readSaved(false).rules.isEmpty());
+        QVERIFY(link.sentCommands().isEmpty());
     }
 
     void duplicateIntroducedDuringDnsLookupIsRejectedAtCommit() {
@@ -237,7 +331,8 @@ class PolicyOperationsTest : public QObject {
         QCOMPARE(payloads.size(), 2);
         QCOMPARE(payloads.first().size(), int(3 * sizeof(DynamicRuleFromKernel)));
         QCOMPARE(payloads.first(), payloads.last());
-        QCOMPARE(sent.last().action, GET_SAVED_RULES_COMMAND);
+        QCOMPARE(sent.at(sent.size() - 2).action, GET_SAVED_RULES_COMMAND);
+        QCOMPARE(sent.last().action, GET_FIREWALL_STATE_COMMAND);
 
         QCOMPARE(created.rows.first().rule.priority.value, created.rows.last().rule.priority.value);
         QVERIFY(created.rows.last().rule.id.value > created.rows.at(1).rule.id.value);
@@ -425,6 +520,19 @@ class PolicyOperationsTest : public QObject {
         const PolicyOperations operations(sqlitePolicyStore(), bindPolicyKernel(&link.manager()));
         QVERIFY(operations.add({*ruleCriteria(exampleRule())}).persisted);
         QVERIFY(durable);
+    }
+
+    void bootThroughSymlinkSharesTheWritersLock() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(initializePolicyFile("db_firewall.sqlite"));
+        QVERIFY(QFile::link(QFileInfo("db_firewall.sqlite").absoluteFilePath(), "alias.sqlite"));
+        QLockFile writer(QFileInfo("db_firewall.sqlite").absoluteFilePath() + ".policy.lock");
+        QVERIFY(writer.tryLock());
+        const auto result = loadPolicyAtStartup("alias.sqlite");
+        QCOMPARE(result.status, PolicyOperations::BootStatus::LockFailed);
+        QVERIFY(result.issue);
+        QCOMPARE(result.issue->reason, policy::PublicationReason::StorageBusy);
     }
 
     void rejectedPolicyDoesNotRollBackAConcurrentExternalSqliteEdit() {

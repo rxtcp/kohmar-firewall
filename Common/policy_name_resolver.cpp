@@ -5,15 +5,15 @@
 namespace {
 class SystemNameResolver final : public PolicyNameResolver {
 public:
-  std::optional<QList<std::uint32_t>> lookupIpv4(const QString &name) const override {
-    const auto answer = DnsResolver::resolve(name);
-    if (!answer)
-      return std::nullopt;
+  Lookup lookupIpv4(const QString &name, int milliseconds) const override {
+    const auto answer = DnsResolver::lookup(name, milliseconds);
+    if (!answer.addresses)
+      return {std::nullopt, answer.deferred};
     QList<std::uint32_t> addresses;
-    for (const auto &address : *answer)
+    for (const auto &address : *answer.addresses)
       if (address.protocol() == QAbstractSocket::IPv4Protocol)
         addresses.append(address.toIPv4Address());
-    return addresses;
+    return {std::move(addresses)};
   }
 };
 } // namespace

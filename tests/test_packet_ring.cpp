@@ -142,6 +142,36 @@ class PacketRingTest : public QObject {
         QCOMPARE(reader.readAvailable(stopping, receive), 0ULL);
         QCOMPARE(payload, QByteArray("A"));
     }
+
+    void slotsAcceptOnlyCommittedFramesWithinThePayloadCapacity_data() {
+        QTest::addColumn<int>("state");
+        QTest::addColumn<int>("size");
+        QTest::addColumn<int>("available");
+        QTest::newRow("reserved") << 2 << 1 << 0;
+        QTest::newRow("oversize") << 1 << int(ADS_CAPTURE_BYTES + 1) << 0;
+        QTest::newRow("capacity") << 1 << int(ADS_CAPTURE_BYTES) << int(ADS_CAPTURE_BYTES);
+    }
+
+    void slotsAcceptOnlyCommittedFramesWithinThePayloadCapacity() {
+        QFETCH(int, state);
+        QFETCH(int, size);
+        QFETCH(int, available);
+        alignas(AdsRingControl) char memory[2 * ADS_FRAME_BYTES]{};
+        const AdsRingControl control{1, ADS_RING_VERSION, {1, 0}, {}, 0};
+        std::memcpy(memory, &control, sizeof(control));
+        auto *frame = memory + ADS_FRAME_BYTES;
+        const NewPacketHeader header{state, size};
+        std::memcpy(frame, &header, sizeof(header));
+        const __u64 sequence = 1;
+        std::memcpy(frame + ADS_FRAME_SEQUENCE_OFFSET, &sequence, sizeof(sequence));
+        PacketRingReader reader(memory, 2);
+        std::atomic<bool> stopping{false};
+        int delivered = 0;
+        const auto skipped = reader.readAvailable(
+            stopping, [&](const char *, int length, AdsCaptureInfo, __u64) { delivered += length; });
+        QCOMPARE(delivered, available);
+        QCOMPARE(skipped, __u64(available == 0));
+    }
 };
 
 QTEST_GUILESS_MAIN(PacketRingTest)

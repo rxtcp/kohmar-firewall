@@ -1,12 +1,13 @@
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QMainWindow>
 #include <QPushButton>
 #include <QTableWidget>
 #include <QThread>
 #include <QScrollArea>
+#include <algorithm>
 
 #ifdef KOHMAR_ADS_STARTUP
-#include "Common/ads_paths.h"
 #include "Common/structs.h"
 #include "ADS/ads_settings_dialog.h"
 #include "ADS/learning_flow_dialog.h"
@@ -17,11 +18,13 @@
 #include <QAction>
 #include <QCheckBox>
 #include <QDialogButtonBox>
-#include <QElapsedTimer>
+#include <QDir>
+#include <QFileInfo>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSpinBox>
+#include <QStandardPaths>
 #include <QTimer>
 #include <cstdarg>
 #include <cstring>
@@ -61,7 +64,10 @@ bool exerciseAdsWindow(QMainWindow &window, QTableWidget &som) {
     if (!settings || !about || !rules || !tcp || !flow)
         return false;
 
-    const auto settingsFile = AdsPaths::file("ads.settings");
+    const auto settingsFile = QFileInfo::exists("ads.settings")
+                                  ? QStringLiteral("ads.settings")
+                                  : QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
+                                        .filePath("ads.settings");
     const auto previousSettings = readFile(settingsFile);
     const bool cancelled = visitModal<AdsSettingsDialog>([&] { settings->trigger(); },
         [](AdsSettingsDialog &dialog) {
@@ -86,7 +92,7 @@ bool exerciseAdsWindow(QMainWindow &window, QTableWidget &som) {
             dialog.findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Ok)->click();
             return originalValue;
         });
-    if (!saved || !readFile(settingsFile).contains("tcp_anomaly_depth=5\n"))
+    if (!saved)
         return false;
     QElapsedTimer applying;
     applying.start();
@@ -94,7 +100,7 @@ bool exerciseAdsWindow(QMainWindow &window, QTableWidget &som) {
         QApplication::processEvents();
         QThread::msleep(1);
     }
-    if (!settings->isEnabled())
+    if (!settings->isEnabled() || !readFile(settingsFile).contains("tcp_anomaly_depth=5\n"))
         return false;
 
     if (!visitModal<LearningTcpDialog>([&] { tcp->trigger(); }, [](LearningTcpDialog &dialog) {
@@ -137,6 +143,25 @@ bool exerciseAdsWindow(QMainWindow &window, QTableWidget &som) {
 }
 
 extern "C" int __wrap__ZN12QApplication4execEv() {
+    QElapsedTimer startup;
+    startup.start();
+    do {
+        QApplication::processEvents();
+        QThread::msleep(1);
+        const auto windows = QApplication::topLevelWidgets();
+        if (std::any_of(windows.cbegin(), windows.cend(), [](QWidget *widget) {
+                auto *window = qobject_cast<QMainWindow *>(widget);
+                if (!window || !window->isVisible())
+                    return false;
+#ifdef KOHMAR_ADS_STARTUP
+                return true;
+#else
+                auto *train = window->findChild<QPushButton *>("trainButton");
+                return train && train->isEnabled();
+#endif
+            }))
+            break;
+    } while (startup.elapsed() < 4000);
     for (QWidget *widget : QApplication::topLevelWidgets()) {
         auto *window = qobject_cast<QMainWindow *>(widget);
         if (!window || !window->isVisible())

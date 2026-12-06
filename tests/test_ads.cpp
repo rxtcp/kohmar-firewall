@@ -231,7 +231,7 @@ private slots:
         const double previous = alerts->item(0, 1)->text().toDouble();
         alerts->setCurrentCell(0, 1);
         window.findChild<QPushButton *>("pushButtonFalseAlarmFlow")->click();
-        QCOMPARE(alerts->rowCount(), 0);
+        QTRY_COMPARE(alerts->rowCount(), 0);
         int windowSize = 0;
         const auto stored = loadSomSamples("flow.samples", nullptr, &windowSize);
         QCOMPARE(windowSize, 20);
@@ -490,7 +490,7 @@ private slots:
         const double before = anomalies->item(1, 1)->text().toDouble();
         anomalies->setCurrentCell(1, 1);
         falseAlarm->click();
-        QCOMPARE(anomalies->rowCount(), 1);
+        QTRY_COMPARE(anomalies->rowCount(), 1);
 
         // A separate connection uses the same HTTP predictor and packet states.
         packet.tcp(8080, true, true, true, false, false, 1);
@@ -607,7 +607,7 @@ private slots:
         window.findChild<QPushButton *>("pushButtonFalseAlarm")->click();
         QCOMPARE(alerts->rowCount(), 1);
         QCOMPARE(link.dynamicRules.size(), 1);
-        QVERIFY(window.statusBar()->currentMessage().contains("Could not save"));
+        QTRY_VERIFY(window.statusBar()->currentMessage().contains("Could not save"));
     }
 
     void alertFromAnEarlierSomCanWithdrawItsRuleWithoutEditingTheNewSampleFile() {

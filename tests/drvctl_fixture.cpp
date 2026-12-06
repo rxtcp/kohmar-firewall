@@ -16,6 +16,7 @@ const char *lastTool = nullptr;
 bool enabled(const char *name) { return std::getenv(name) != nullptr; }
 bool interruptedWait = false;
 bool interruptedWrite = false;
+bool terminated = false;
 }
 
 extern "C" {
@@ -34,18 +35,47 @@ int __wrap_access(const char *path, int mode) {
     return 0;
 }
 
-int __wrap_posix_spawnp(pid_t *child, const char *tool, const posix_spawn_file_actions_t *,
-                        const posix_spawnattr_t *, char *const argv[], char *const []) {
+int spawn(pid_t *child, const char *tool, char *const argv[]) {
     std::printf("operation system %s", tool);
+    if (std::strcmp(tool, argv[0]))
+        std::printf(" %s", argv[0]);
     for (int i = 1; argv[i]; ++i)
         std::printf(" %s", argv[i]);
     std::puts("");
-    lastTool = tool;
-    if (enabled("DRVCTL_SPAWN_FAIL") && !std::strcmp(tool, "insmod"))
+    lastTool = !std::strcmp(tool, "/usr/bin/kmod") ? argv[0] : std::strrchr(tool, '/');
+    if (lastTool == nullptr)
+        lastTool = tool;
+    else if (*lastTool == '/')
+        ++lastTool;
+    if (enabled("DRVCTL_SPAWN_FAIL") && !std::strcmp(lastTool, "insmod"))
         return ENOENT;
     *child = 431;
     return 0;
 }
+
+int __wrap_posix_spawnp(pid_t *child, const char *tool, const posix_spawn_file_actions_t *,
+                        const posix_spawnattr_t *, char *const argv[], char *const[]) {
+    return spawn(child, tool, argv);
+}
+
+int __wrap_posix_spawn(pid_t *child, const char *tool, const posix_spawn_file_actions_t *,
+                       const posix_spawnattr_t *attributes, char *const argv[], char *const environment[]) {
+    short flags{};
+    posix_spawnattr_getflags(attributes, &flags);
+    if (enabled("DRVCTL_CHECK_ENV") &&
+        (!environment || !environment[0] || !environment[1] ||
+         std::strcmp(environment[0], "PATH=/usr/sbin:/usr/bin") ||
+         std::strcmp(environment[1], "LC_ALL=C.UTF-8") || environment[2] || !(flags & POSIX_SPAWN_SETPGROUP)))
+        return EINVAL;
+    return spawn(child, tool, argv);
+}
+
+int __wrap_kill(pid_t group, int signal) {
+    std::printf("operation kill %d\n", group);
+    terminated = group == -431 && signal == SIGKILL;
+    return terminated ? 0 : -1;
+}
+
 pid_t __wrap_waitpid(pid_t child, int *status, int) {
     if (enabled("DRVCTL_WAIT_INTERRUPTED") && !interruptedWait) {
         interruptedWait = true;
@@ -60,6 +90,12 @@ pid_t __wrap_waitpid(pid_t child, int *status, int) {
         *status = SIGTERM;
         return child;
     }
+    if (enabled("DRVCTL_POLICY_TIMEOUT") && !std::strcmp(lastTool, "ADS")) {
+        if (!terminated)
+            return 0;
+        *status = SIGKILL;
+        return child;
+    }
     const bool fail = enabled("DRVCTL_SYSTEM_FAIL") ||
                       (enabled("DRVCTL_INSMOD_FAIL") && !std::strcmp(lastTool, "insmod")) ||
                       (enabled("DRVCTL_POLICY_FAIL") && !std::strcmp(lastTool, "ADS"));
@@ -70,7 +106,26 @@ pid_t __wrap_waitpid(pid_t child, int *status, int) {
 int __real_lstat(const char *, struct stat *);
 int __wrap_lstat(const char *path, struct stat *info) {
     const bool setup = std::strcmp(path, "/dev/ads_drv_setup") == 0;
-    if (!setup && std::strcmp(path, "/dev/ads_sniff_mmap")) return __real_lstat(path, info);
+    if (!setup && std::strcmp(path, "/dev/ads_sniff_mmap")) {
+        const char *fixtureDirectory = std::getenv("DRVCTL_FIXTURE_DIR");
+        const auto testPath = [&](const char *candidate) { return !std::strcmp(path, candidate); };
+        *info = {};
+        if (testPath("/usr") || testPath("/usr/bin") || testPath("/test") || testPath("/test/module") ||
+            testPath("/test/bin") || testPath("/tmp")) {
+            info->st_mode = S_IFDIR | 0755;
+            return 0;
+        }
+        if (testPath("/usr/bin/kmod") || testPath("/test/bin/ADS") || testPath("/test/policy.sqlite") ||
+            testPath("/test/module/ads_netfilter.ko")) {
+            info->st_mode = S_IFREG | 0755;
+            return 0;
+        }
+        const int result = __real_lstat(path, info);
+        if (result == 0 && fixtureDirectory &&
+            !std::strncmp(path, fixtureDirectory, std::strlen(fixtureDirectory)))
+            info->st_uid = testPath(fixtureDirectory) && enabled("DRVCTL_FOREIGN_PARENT") ? 1000 : 0;
+        return result;
+    }
     const char *entry = std::getenv(setup ? "DRVCTL_EXISTING" : "DRVCTL_CAPTURE_EXISTING");
     *info = {};
     if (!entry) { errno = ENOENT; return -1; }
@@ -138,11 +193,6 @@ int __wrap_unlink(const char *path) {
         errno = EACCES;
         return -1;
     }
-    return 0;
-}
-
-unsigned __wrap_sleep(unsigned duration) {
-    std::printf("operation sleep %u\n", duration);
     return 0;
 }
 

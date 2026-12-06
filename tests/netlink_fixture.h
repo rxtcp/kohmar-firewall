@@ -70,6 +70,7 @@ public:
     bool waitForReplacementReply = false;
     bool waitForFirewallReply = false;
     std::function<void()> observeReplacement;
+    std::function<void()> observeSavedRead;
     QSemaphore awaitingReply, continueReply;
     unsigned int sequence = 0;
     Command request{};

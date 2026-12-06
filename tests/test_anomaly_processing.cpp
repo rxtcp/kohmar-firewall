@@ -14,8 +14,10 @@
 #include <QtTest>
 #include <QFileInfo>
 #include <QLockFile>
+#include <QSemaphore>
 #include <algorithm>
 #include <cmath>
+#include <future>
 #include <thread>
 
 using CorrectionStatus = AlertCorrectionStatus;
@@ -56,6 +58,15 @@ class AnomalyProcessingTest : public QObject {
         QTRY_COMPARE(status, std::optional{CorrectionStatus::Corrected});
         QVERIFY(link.dynamicRules.isEmpty());
         QCOMPARE(application.alertHistory(fixtureDetector).front().id, alerts.back().id);
+        const auto firstWithdrawal = link.sentCommands().last();
+        QCOMPARE(firstWithdrawal.action, DELETE_MATCHING_RULE_COMMAND);
+        status.reset();
+        application.correct(alerts.back().id, [&](const auto &result) { status = result.status; });
+        QTRY_COMPARE(status, std::optional{CorrectionStatus::Corrected});
+        QCOMPARE(link.sentCommands().last().action, DELETE_MATCHING_RULE_COMMAND);
+        QCOMPARE(link.sentCommands().last().ruleId, firstWithdrawal.ruleId);
+        QVERIFY(link.dynamicRules.isEmpty());
+        QVERIFY(application.alertHistory(fixtureDetector).empty());
     }
 
     void registeredDetectorUsesTheApplicationAlertAndCorrectionPath_data() {
@@ -168,6 +179,70 @@ class AnomalyProcessingTest : public QObject {
         QVERIFY(link.dynamicRules.isEmpty());
     }
 
+    void oversizedExtensionFeedbackKeepsTheScoreWithoutAStoredCorrection() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        auto detector = testDetector(true);
+        detector.policy = {0., false};
+        detector.scorer = DetectorScorers::ExtensionTcp{[](const TcpSequence &) {
+            DetectorOutput scored{42.};
+            scored.feedback = QByteArray(DetectorScorers::maximumFeedbackBytes + 1, 'a');
+            return scored;
+        }};
+        DetectorScorers scorers;
+        QVERIFY(scorers.registerDetector(std::move(detector)));
+        PacketReceiver capture(std::move(scorers));
+        PacketReceiverFixture packets(capture);
+        const auto application = bindAdsApplication(capture, nullptr);
+        packets.tcp(80, true, false);
+        application->pollTcp();
+        const auto alerts = application->alertHistory(fixtureDetector);
+        QCOMPARE(alerts.size(), std::size_t(1));
+        QCOMPARE(alerts.front().result.output.score, 42.);
+        QVERIFY(!alerts.front().canCorrect());
+    }
+
+    void applicationStopWaitsForAcceptedFeedbackAndCancelsItsNotification() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        QSemaphore writing, resume;
+        auto detector = testDetector(true);
+        detector.policy.automaticReaction = false;
+        detector.writeFeedback = [&](const QByteArray &record) -> std::optional<QString> {
+            writing.release();
+            if (!resume.tryAcquire(1, 2000) || !writeFile("extension.feedback", record))
+                return QStringLiteral("Cannot write the test feedback.");
+            return std::nullopt;
+        };
+        DetectorScorers scorers;
+        QVERIFY(scorers.registerDetector(std::move(detector)));
+        PacketReceiver capture(std::move(scorers));
+        PacketReceiverFixture packets(capture);
+        const auto application = bindAdsApplication(capture, nullptr);
+        packets.tcp(80, true, false);
+        packets.tcp(80, false, true);
+        application->pollTcp();
+        const auto alerts = application->alertHistory(fixtureDetector);
+        QCOMPARE(alerts.size(), std::size_t(1));
+        bool notified = false;
+        application->correct(alerts.front().id, [&](const auto &) { notified = true; });
+        QVERIFY(writing.tryAcquire(1, 1000));
+        QVERIFY(!QFileInfo::exists("extension.feedback"));
+        const auto release = std::async(std::launch::async, [&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            resume.release();
+        });
+        QElapsedTimer elapsed;
+        elapsed.start();
+        application->stop();
+        QVERIFY(elapsed.elapsed() < 1500);
+        QCOMPARE(readFile("extension.feedback"), QByteArray("12"));
+        QCoreApplication::processEvents();
+        QVERIFY(!notified);
+    }
+
     void clearingAutomaticRulesLeavesRulesOutsideThisSocket() {
         NetlinkFixture link;
         link.trackRules = true;
@@ -203,12 +278,13 @@ class AnomalyProcessingTest : public QObject {
             packets.udp();
 
         auto processing = PacketReceiverFixture::holdProcessing(receiver);
-        std::optional<bool> applied;
-        QVERIFY(!settings.apply(requested, [&](bool result) { applied = result; }));
-        QCOMPARE(settings.values().flowWindow, 20);
+        std::optional<detection::SettingsUpdate> applied;
+        QVERIFY(!settings.apply(requested, [&](auto result) { applied = result; }));
+        QCOMPARE(readFile("ads.settings"), receiverSettings);
         QVERIFY(!applied);
         processing.unlock();
-        QTRY_COMPARE(applied, std::optional{true});
+        QTRY_VERIFY(applied.has_value());
+        QVERIFY(applied->applied());
         QCOMPARE(settings.values().flowWindow, 40);
         QCOMPARE(receiver.getTcpDepth(), 5);
         QCOMPARE(receiver.flowWindowPacketLimit(), 40);
@@ -241,13 +317,57 @@ class AnomalyProcessingTest : public QObject {
         requested.flowWindow = 40;
         QLockFile blocker("ads.settings.lock");
         QVERIFY(blocker.tryLock());
-        bool completed = false;
-        QVERIFY(settings.apply(requested, [&](bool) { completed = true; }));
+        const auto version = settings.active().modelVersion;
+        std::optional<detection::SettingsUpdate> completed;
+        QVERIFY(!settings.apply(requested, [&](auto result) { completed = result; }));
+        QTRY_VERIFY(completed.has_value());
+        QVERIFY(!completed->applied());
+        QCOMPARE(completed->modelVersion, version);
+        QVERIFY(completed->error.contains("in use"));
         QCOMPARE(receiver.flowWindowPacketLimit(), 20);
         QCOMPARE(settings.values().flowWindow, 20);
         QCOMPARE(readFile("ads.settings"), receiverSettings);
         QVERIFY(!settings.applying());
-        QVERIFY(!completed);
+    }
+
+    void flowCorrectionCannotWriteAnObservationFromBeforeAnInFlightSettingsUpdate() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        PacketReceiver receiver;
+        PacketReceiverFixture packets(receiver);
+        CaptureDetection detectors(receiver);
+        const auto before = detectors.somMap();
+        FlowObservation observation{};
+        for (int i = 0; i < before.settings.flowWindow; ++i)
+            packets.udp();
+        QVERIFY(receiver.takeFlowObservation(&observation));
+        auto requested = before.settings;
+        ++requested.training.somIterations;
+        QSemaphore prepared, commit;
+        auto application = std::async(std::launch::async, [&] {
+            return receiver.applySettings(requested, [&]() -> std::optional<QString> {
+                prepared.release();
+                if (!commit.tryAcquire(1, 2000))
+                    return QString("Test did not release the update");
+                return {};
+            });
+        });
+        QVERIFY(prepared.tryAcquire(1, 2000));
+        packets.udp();
+        QCOMPARE(detectors.somMap().version, before.version);
+        auto correction =
+            std::async(std::launch::async, [&] { return detectors.saveFlowCorrection(observation); });
+        commit.release();
+        const auto applied = application.get();
+        QVERIFY(applied.applied());
+        const auto after = detectors.somMap();
+        QCOMPARE(after.version, applied.modelVersion);
+        QVERIFY(after.version != before.version);
+        QCOMPARE(after.settings.training.somIterations, requested.training.somIterations);
+        const auto failure = correction.get();
+        QVERIFY(failure && failure->contains("earlier SOM model"));
+        QCOMPARE(readFile("flow.samples"), QByteArray("8\n25 0 0 0 0 0 0 0 0\n"));
     }
 
     void trainingSavesRecordedWindowsAndReloadsAtTheNextBoundary() {
@@ -536,7 +656,7 @@ class AnomalyProcessingTest : public QObject {
         QVERIFY(writeFile("ssh.samples",
                           "#feedback-epoch 33f52b70-30c1-4b95-8fc6-8b2b478752f2\n" + initialSamples));
         reactions.correct(processing, id, finished);
-        QCOMPARE(status, std::optional{CorrectionStatus::SaveFailed});
+        QTRY_COMPARE(status, std::optional{CorrectionStatus::SaveFailed});
         QVERIFY(link.sentCommands().isEmpty());
         QVERIFY(!QFileInfo::exists("ssh.feedback"));
         QVERIFY(writeFile("ssh.samples", initialSamples));
@@ -544,7 +664,7 @@ class AnomalyProcessingTest : public QObject {
         status.reset();
         QVERIFY(QDir().mkdir("ssh.feedback"));
         reactions.correct(processing, id, finished);
-        QCOMPARE(status, std::optional{CorrectionStatus::SaveFailed});
+        QTRY_COMPARE(status, std::optional{CorrectionStatus::SaveFailed});
         QCOMPARE(processing.history().find(id)->correction, AlertHistory::CorrectionPhase::Open);
         QVERIFY(link.sentCommands().isEmpty());
         QCOMPARE(link.dynamicRules.size(), 1);

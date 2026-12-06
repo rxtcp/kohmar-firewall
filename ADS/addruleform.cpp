@@ -84,6 +84,12 @@ void AddRuleForm::finishCreation(const PolicyOperations::PreparedRules &result) 
     case Error::DestinationLookupFailed:
       message = tr("Destination address could not be resolved. Try again.");
       break;
+    case Error::DnsBudgetExceeded:
+      message = tr("DNS lookup exceeded the time or request limit. Submit fewer names at a time.");
+      break;
+    case Error::DnsBusy:
+      message = tr("The DNS resolver is busy. Try again.");
+      break;
     case Error::RuleLimit:
       message = tr("The name resolves to too many address pairs.");
       break;

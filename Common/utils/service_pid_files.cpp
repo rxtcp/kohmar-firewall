@@ -131,6 +131,8 @@ void ServicePidFiles::signalProcess(const std::string &processName, int signal) 
   if (!record)
     throw ServiceException(processName + " is not running");
   const Descriptor process{int(syscall(SYS_pidfd_open, record->pid, 0))};
+  if (process.fd < 0 && errno != ESRCH)
+    throw ServiceException("Cannot open a process handle for " + processName + ". " + strerror(errno));
   if (process.fd < 0 || processStartTime(record->pid) != record->startTime)
     throw ServiceException(processName + " is not running");
   if (syscall(SYS_pidfd_send_signal, process.fd, signal, nullptr, 0) < 0)

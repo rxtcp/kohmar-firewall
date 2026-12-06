@@ -15,6 +15,8 @@
 #endif
 
 namespace {
+constexpr qint64 maximumRecognitionBytes = 64 * 1024;
+
 QString dataFile(const QString &name) {
   if (QFileInfo::exists(name))
     return name;
@@ -65,12 +67,17 @@ SomDemoSession::LoadResult SomDemoSession::load() {
     referenceWindow = configured >= 20 && configured <= SomTrainingSample::maximumWindow ? configured : 30;
 
   QFile file(dataFile("toRecognize.dat"));
-  if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+  if (!QFileInfo(file.fileName()).isFile() || !file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    result.recognitionError =
+        QCoreApplication::translate("MainWindow", "Cannot open the recognition vector %1.")
+            .arg(file.fileName());
+  } else if (file.size() > maximumRecognitionBytes) {
+    result.recognitionError =
+        QCoreApplication::translate("MainWindow", "The recognition vector exceeds 64 KiB.");
+  } else {
     QTextStream stream(&file);
     recognitionInput = readRecognitionSample(stream, samples.first().getDimension(), referenceWindow,
                                              result.recognitionError);
-  } else {
-    qDebug() << "Couldn't open the file.";
   }
 
   currentMap = createMap();
@@ -84,9 +91,19 @@ std::unique_ptr<SelfOrganizedMap> SomDemoSession::createMap() const {
                                             SelfOrganizedMap::flowScales(dimension, referenceWindow));
 }
 
-bool SomDemoSession::train() {
-  currentMap = createMap();
-  currentMap->learn(samples);
+std::unique_ptr<SelfOrganizedMap> SomDemoSession::train(QString &error,
+                                                        const std::atomic_bool &stopping) const {
+  auto candidate = createMap();
+  if (!candidate->learn(samples, &stopping)) {
+    error = QCoreApplication::translate("MainWindow", "The SOM training work budget was exceeded.");
+    return {};
+  }
+  error.clear();
+  return candidate;
+}
+
+bool SomDemoSession::install(std::unique_ptr<SelfOrganizedMap> map) {
+  currentMap = std::move(map);
   return recognitionInput.has_value();
 }
 

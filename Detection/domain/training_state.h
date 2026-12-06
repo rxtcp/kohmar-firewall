@@ -14,6 +14,10 @@ namespace detection {
 
 inline constexpr int minimumTcpThreshold = 6;
 inline constexpr int minimumFlowWindow = 20;
+inline constexpr SettingRange<int> tcpDepthRange{2, 6};
+inline constexpr SettingRange<int> tcpDropPortsRange{1, 3};
+inline constexpr SettingRange<double> tcpFeedbackRange{0., 99.99};
+inline constexpr SettingRange<int> flowThresholdRange{0, 100};
 
 enum class LearnProtocol : int { Http = 1, Https = 2, Ftp = 3, Ssh = 4, Telnet = 5, All = 6, Other = 7 };
 
@@ -43,6 +47,23 @@ struct Settings {
   DetectorPolicy pstPolicy() const { return {double(tcpThreshold), tcpRules}; }
   DetectorPolicy somPolicy() const { return {double(flowThreshold), flowRules}; }
   bool valid(int minTcpThreshold, int minFlowWindow, int maxFlowWindow) const;
+};
+
+struct SettingsUpdate {
+  FlowModelVersion modelVersion;
+  QString error;
+
+  bool applied() const { return error.isEmpty(); }
+};
+
+struct ActiveSettings {
+  Settings values;
+  FlowModelVersion modelVersion;
+};
+
+struct FlowModelReload {
+  FlowModelVersion version;
+  QString error;
 };
 
 class FlowModelLifecycle {

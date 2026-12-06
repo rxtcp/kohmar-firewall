@@ -26,6 +26,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QElapsedTimer>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -39,12 +40,14 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QScopedValueRollback>
+#include <QSemaphore>
 #include <QTableWidget>
 #include <QSlider>
 #include <QTimer>
 #include <csignal>
 #include <linux/genetlink.h>
 #include <sys/resource.h>
+#include <thread>
 
 #include "ads_widget_fixture.h"
 
@@ -68,6 +71,45 @@ class AdsPolicyTest : public QObject {
     Q_OBJECT
 
 private slots:
+  void applicationStopWaitsForAnAcceptedDnsRule() {
+      TemporaryWorkingDirectory directory;
+      QVERIFY(directory.enter());
+      QVERIFY(writeReceiverFiles(receiverSettings));
+      QScopedValueRollback addresses(rotatingAddresses, {QHostAddress("192.0.2.90")});
+      QSemaphore resolving, resume;
+      QScopedValueRollback observer(observeRotatingLookup, std::function<void()>([&] {
+                                        resolving.release();
+                                        resume.tryAcquire(1, 1500);
+                                    }));
+      NetlinkFixture link;
+      link.trackRules = true;
+      PacketReceiver capture;
+      const auto application = bindAdsApplication(capture, &link.manager());
+      auto create = runtime_client_fixture::manualRule;
+      create.match.source.reset();
+      create.sourceName = "rotating.test";
+      auto client = std::make_unique<QObject>();
+      bool notified = false;
+      QVERIFY(application->submitPolicyChange(QList<policy::CreateRule>{create}, *client,
+                                              [&](const auto &) { notified = true; }));
+      QVERIFY(resolving.tryAcquire(1, 1000));
+      client.reset();
+      std::jthread unblock([&] {
+          QThread::msleep(25);
+          resume.release();
+      });
+      QElapsedTimer elapsed;
+      elapsed.start();
+      application->stop();
+      QVERIFY(elapsed.elapsed() < 1500);
+      QCOMPARE(link.savedRules.size(), 1);
+      const auto persisted = readPolicyRows(nullptr, false);
+      QCOMPARE(persisted.size(), 1);
+      QCOMPARE(persisted.first().host_name_src, QString("rotating.test"));
+      QCoreApplication::processEvents();
+      QVERIFY(!notified);
+  }
+
     void rejectedManualRuleDoesNotEnterTheDatabaseOrGrid() {
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter("ADS"));
@@ -280,7 +322,7 @@ private slots:
         QVERIFY(id > 0);
         QCOMPARE(link.savedRules.size(), 1);
         QCOMPARE(link.savedRules.first().id_rule, id);
-        QCOMPARE(link.sentCommands().last().action, GET_SAVED_RULES_COMMAND);
+        QCOMPARE(link.sentCommands().last().action, GET_FIREWALL_STATE_COMMAND);
 
         table->setCurrentCell(0, 1);
         expected.port_dest = 443;
@@ -291,7 +333,7 @@ private slots:
         QCOMPARE(table->item(0, 0)->text().toInt(), id);
         QCOMPARE(table->item(0, 5)->text(), QString("443"));
         QCOMPARE(link.savedRules.first().dest_port, 443);
-        QCOMPARE(link.sentCommands().last().action, GET_SAVED_RULES_COMMAND);
+        QCOMPARE(link.sentCommands().last().action, GET_FIREWALL_STATE_COMMAND);
         auto edited = readPolicyRows();
         const auto row = std::find_if(edited.cbegin(), edited.cend(),
                                       [id](const SqliteRuleRow &r) { return r.id_rule == id; });
@@ -306,7 +348,7 @@ private slots:
         QCOMPARE(table->rowCount(), 0);
         QVERIFY(users.isEmpty());
         QVERIFY(link.savedRules.isEmpty());
-        QCOMPARE(link.sentCommands().last().action, GET_SAVED_RULES_COMMAND);
+        QCOMPARE(link.sentCommands().last().action, GET_FIREWALL_STATE_COMMAND);
         auto after = readPolicyRows();
         const bool persisted = std::any_of(after.cbegin(), after.cend(),
                                            [id](const SqliteRuleRow &r) { return r.id_rule == id; });
@@ -937,12 +979,16 @@ private slots:
         auto *table = form->findChild<QTableWidget *>("savedRulesTable");
         QVERIFY(!table->findItems(QString::number(persisted.id_rule), Qt::MatchExactly).isEmpty());
 
+        fixture.clearSentCommands();
         auto newRule = exampleRule();
         newRule.port_dest = 8443;
         answerRuleEditor([&](AddRuleForm &editor) { setRuleEditor(editor, newRule); });
         form->findChild<QPushButton *>("addRuleButton")->click();
         QTRY_VERIFY(!form->isOperationActive());
-        QCOMPARE(fixture.sentCommands().last().action, REPLACE_SAVED_RULES_COMMAND);
+        const auto commands = fixture.sentCommands();
+        QVERIFY(std::any_of(commands.cbegin(), commands.cend(), [](const auto &command) {
+            return command.action == REPLACE_SAVED_RULES_COMMAND;
+        }));
         QCOMPARE(fixture.savedRules.last().dest_port, 8443);
     }
 

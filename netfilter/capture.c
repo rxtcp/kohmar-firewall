@@ -24,6 +24,11 @@ struct new_packet_header {
 	int size;
 };
 
+static_assert(sizeof(struct new_packet_header) == ADS_FRAME_HEADER_BYTES);
+static_assert(__alignof__(struct new_packet_header) == 4);
+static_assert(offsetof(struct new_packet_header, flag_ready) == 0);
+static_assert(offsetof(struct new_packet_header, size) == 4);
+
 struct packet_ring_buffer {
 	char **pg_vec;
 	unsigned int frames_per_block;

@@ -16,6 +16,12 @@
 class DnsResolver {
 public:
   DnsResolver();
+  struct Lookup {
+    std::optional<QList<QHostAddress>> addresses;
+    bool deferred = false;
+  };
+
+  static Lookup lookup(QString hostName, int milliseconds);
   // An empty answer is authoritative. A resolver failure leaves the result unset.
   static std::optional<QList<QHostAddress>> resolve(QString hostName);
 };

@@ -11,13 +11,19 @@
 
 AdsSettingsDialog::AdsSettingsDialog(QWidget *parent, detection::Settings &settings, int maximumFlowWindow)
     : QDialog(parent), ui(new Ui::AdsSettingsDialog), settings(settings) {
+  using namespace detection;
   ui->setupUi(this);
   const auto &training = settings.training;
+  ui->doubleSpinBoxAddCoeff->setRange(tcpFeedbackRange.minimum, tcpFeedbackRange.maximum);
+  ui->spinBoxTrainingIt->setRange(somIterationsRange.minimum, somIterationsRange.maximum);
+  ui->doubleSpinBoxInitTrainCoeff->setRange(somRateRange.minimum, somRateRange.maximum);
+  ui->spinBoxModRadius->setRange(somRadiusRange.minimum, somRadiusRange.maximum);
   ui->doubleSpinBoxAddCoeff->setValue(training.tcpFeedback);
   ui->spinBoxTrainingIt->setValue(training.somIterations);
   ui->doubleSpinBoxInitTrainCoeff->setValue(training.somRate);
   ui->spinBoxModRadius->setValue(training.somRadius);
 
+  ui->spinBoxDepth->setRange(tcpDepthRange.minimum, tcpDepthRange.maximum);
   ui->spinBoxDepth->setValue(settings.tcpDepth);
   ui->spinBoxAnomalyThr->setMinimum(detection::minimumTcpThreshold);
   ui->spinBoxAnomalyThr->setValue(settings.tcpThreshold);
@@ -25,6 +31,7 @@ AdsSettingsDialog::AdsSettingsDialog(QWidget *parent, detection::Settings &setti
 
   ui->spinBoxStreamSize->setRange(detection::minimumFlowWindow, maximumFlowWindow);
   ui->spinBoxStreamSize->setValue(settings.flowWindow);
+  ui->spinBoxFlowAnomTh->setRange(flowThresholdRange.minimum, flowThresholdRange.maximum);
   ui->spinBoxFlowAnomTh->setValue(settings.flowThreshold);
   ui->checkBoxGenRuleFlow->setChecked(settings.flowRules);
 

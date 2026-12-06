@@ -37,9 +37,12 @@ enum class RuleChangeError {
   SourceHasNoAddress,
   DestinationLookupFailed,
   DestinationHasNoAddress,
+  DnsBudgetExceeded,
+  DnsBusy,
   RuleLimit,
   Duplicate,
   Busy,
+  StorageBusy,
   Storage
 };
 

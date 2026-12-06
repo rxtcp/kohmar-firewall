@@ -61,7 +61,10 @@ void FirewallRulesView::show() {
     return;
   }
   auto *form =
-      new RulesForm(&window, userRules, application.policyOperations(), &application.automaticPolicy());
+      new RulesForm(&window, userRules, application.policyOperations(), &application.automaticPolicy(),
+                    [this](policy::PolicyChange change, QObject &client, auto complete) {
+                      return application.submitPolicyChange(std::move(change), client, std::move(complete));
+                    });
   rulesForm = form;
   form->setPolicyRefreshActive(application.policyRefreshActive());
   form->setAttribute(Qt::WA_DeleteOnClose);
@@ -75,7 +78,9 @@ void FirewallRulesView::show() {
 
 void FirewallRulesView::updateSavedPolicy(const std::optional<PolicyOperations::SavedPolicy> &result) {
   if (!result || !result->loaded()) {
-    window.statusBar()->showMessage(tr("Could not refresh the saved firewall policy."));
+    savedPolicyNotice = result && result->issue ? PolicyOperations::publicationMessage(*result->issue)
+                                                : tr("Could not refresh the saved firewall policy.");
+    window.statusBar()->showMessage(savedPolicyNotice);
     return;
   }
   userRules.clear();
@@ -85,12 +90,15 @@ void FirewallRulesView::updateSavedPolicy(const std::optional<PolicyOperations::
     userRules.append(rule_table::project(selector));
   if (rulesForm)
     rulesForm->reloadUserRules();
-  if (result->status == PolicyOperations::Status::Rejected)
-    window.statusBar()->showMessage(tr("The kernel rejected the saved firewall policy."));
-  else if (result->status == PolicyOperations::Status::Pending)
-    window.statusBar()->showMessage(tr("Saved firewall policy is awaiting synchronization."));
-  else if (window.statusBar()->currentMessage() == tr("Saved firewall policy is awaiting synchronization."))
+  if (result->issue) {
+    savedPolicyNotice = PolicyOperations::publicationMessage(*result->issue);
+    if (result->status == PolicyOperations::Status::Pending)
+      savedPolicyNotice += tr(" Synchronization is pending.");
+    window.statusBar()->showMessage(savedPolicyNotice);
+  } else if (window.statusBar()->currentMessage() == savedPolicyNotice) {
     window.statusBar()->clearMessage();
+    savedPolicyNotice.clear();
+  }
 }
 
 void FirewallRulesView::updateFirewall(const std::optional<PolicyOperations::FirewallView> &inspection,

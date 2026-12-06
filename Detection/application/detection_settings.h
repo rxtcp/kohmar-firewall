@@ -12,15 +12,20 @@ public:
 
   explicit DetectionSettings(DetectionSettingsPort &detectors);
 
-  Values values() const { return current; }
+  Values values() const { return active().values; }
+  detection::ActiveSettings active() const { return detectors.readSettings(); }
   int maximumFlowWindow() const { return detectors.maximumFlowWindow(); }
   bool applying() const { return applyingTask.running(); }
-  void wait() { applyingTask.wait(); }
-  std::optional<QString> apply(const Values &requested, std::function<void(bool)> finished);
+  void stop() {
+    accepting = false;
+    applyingTask.wait();
+  }
+  std::optional<QString> apply(const Values &requested,
+                               std::function<void(detection::SettingsUpdate)> finished);
 
 private:
   DetectionSettingsPort &detectors;
-  Values current;
+  bool accepting = true;
   BackgroundTask applyingTask;
 };
 

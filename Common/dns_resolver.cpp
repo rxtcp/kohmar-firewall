@@ -47,13 +47,15 @@ std::optional<std::vector<uint32_t>> resolveIpv4(const char *name) {
 }
 } // namespace
 
-std::optional<QList<QHostAddress>> DnsResolver::resolve(QString hostName) {
+DnsResolver::Lookup DnsResolver::lookup(QString hostName, int milliseconds) {
+  if (milliseconds <= 0)
+    return {std::nullopt, true};
   const auto name = QUrl::toAce(hostName).toStdString();
   if (name.empty())
-    return QList<QHostAddress>{};
+    return {QList<QHostAddress>{}};
   if (pendingLookups.fetch_add(1) >= maxPendingLookups) {
     --pendingLookups;
-    return std::nullopt;
+    return {std::nullopt, true};
   }
 
   std::future<std::optional<std::vector<uint32_t>>> result;
@@ -67,25 +69,29 @@ std::optional<QList<QHostAddress>> DnsResolver::resolve(QString hostName) {
     }).detach();
   } catch (const std::exception &) {
     --pendingLookups;
-    return std::nullopt;
+    return {};
   }
   // Blocking NSS providers can outlive the caller. The detached operation
   // owns its input, and the process-wide limit bounds unfinished requests.
-  if (result.wait_for(std::chrono::seconds(1)) != std::future_status::ready)
-    return std::nullopt;
+  if (result.wait_for(std::chrono::milliseconds(milliseconds)) != std::future_status::ready)
+    return {};
   std::optional<std::vector<uint32_t>> addresses;
   try {
     addresses = result.get();
   } catch (const std::exception &) {
-    return std::nullopt;
+    return {};
   }
   if (!addresses)
-    return std::nullopt;
+    return {};
   QList<QHostAddress> converted;
   for (const auto value : *addresses) {
     const QHostAddress address(value);
     if (!converted.contains(address))
       converted.append(address);
   }
-  return converted;
+  return {std::move(converted)};
+}
+
+std::optional<QList<QHostAddress>> DnsResolver::resolve(QString hostName) {
+  return lookup(std::move(hostName), 1000).addresses;
 }

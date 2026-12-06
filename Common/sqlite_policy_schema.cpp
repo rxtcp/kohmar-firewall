@@ -2,6 +2,7 @@
 #include "../Policy/domain/dns_selector.h"
 
 #include <QFileInfo>
+#include <QDebug>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSet>
@@ -9,6 +10,7 @@
 #include <QSqlQuery>
 #include <QUuid>
 #include <QUrl>
+#include <optional>
 
 namespace sqlite_policy {
 Connection::Connection(const QString &path, Mode mode)
@@ -27,6 +29,23 @@ Connection::~Connection() {
 }
 
 namespace {
+constexpr int currentVersion = 1;
+
+std::optional<int> schemaVersion(QSqlDatabase &db, const QString &attached = {}) {
+  QSqlQuery query(db);
+  if (!query.exec(attached.isEmpty() ? "PRAGMA user_version" : "PRAGMA persisted.user_version") ||
+      !query.next())
+    return std::nullopt;
+  const int version = query.value(0).toInt();
+  if (version < 0 || version > currentVersion) {
+    qWarning().noquote() << "Unsupported saved policy schema version" << version << "in"
+                         << (attached.isEmpty() ? db.databaseName() : attached) << "(supports through"
+                         << currentVersion << ")";
+    return std::nullopt;
+  }
+  return version;
+}
+
 bool normalizeSelectorKeys(QSqlDatabase &db) {
   QSqlQuery read(db);
   if (!read.exec("SELECT group_key FROM dns_group"))
@@ -97,9 +116,7 @@ QSet<QString> sourceColumns(QSqlDatabase &db, const QString &table) {
       columns.insert(query.value(1).toString());
   return columns;
 }
-} // namespace
-
-bool ensureTables(QSqlDatabase &db) {
+bool migrateUnversioned(QSqlDatabase &db) {
   QSqlQuery q(db);
   return q.exec("CREATE TABLE IF NOT EXISTS rule (id_rule INTEGER PRIMARY KEY, in_out INTEGER NOT NULL,"
                 " ip_src TEXT NOT NULL, ip_dest TEXT NOT NULL, port_src INTEGER NOT NULL, port_dest INTEGER "
@@ -116,7 +133,15 @@ bool ensureTables(QSqlDatabase &db) {
                 " PRIMARY KEY(group_key,src,dst))") &&
          q.exec("CREATE TABLE IF NOT EXISTS dns_endpoint (group_key TEXT, side INTEGER, address TEXT,"
                 " PRIMARY KEY(group_key,side,address))") &&
-         normalizeSelectorKeys(db);
+         normalizeSelectorKeys(db) && q.exec("PRAGMA user_version=1");
+}
+} // namespace
+
+bool supportedSchema(QSqlDatabase &db) { return schemaVersion(db).has_value(); }
+
+bool ensureTables(QSqlDatabase &db) {
+  const auto version = schemaVersion(db);
+  return version && (*version == currentVersion || migrateUnversioned(db));
 }
 
 bool copyPolicy(QSqlDatabase &db, const QString &path) {
@@ -124,7 +149,10 @@ bool copyPolicy(QSqlDatabase &db, const QString &path) {
   query.prepare("ATTACH DATABASE ? AS persisted");
   query.addBindValue(QUrl::fromLocalFile(QFileInfo(path).absoluteFilePath()).toString(QUrl::FullyEncoded) +
                      "?mode=ro");
-  if (!query.exec() || !db.transaction() || !ensureTables(db))
+  if (!query.exec() || !db.transaction())
+    return false;
+  const auto version = schemaVersion(db, path);
+  if (!version || !ensureTables(db))
     return false;
   const auto columns =
       QStringLiteral("id_rule,in_out,ip_src,ip_dest,port_src,port_dest,proto,action,dest_name,src_name");
@@ -148,6 +176,7 @@ bool copyPolicy(QSqlDatabase &db, const QString &path) {
   if (!sourceColumns(db, "dns_exclusion").isEmpty() &&
       !query.exec("INSERT INTO dns_exclusion SELECT group_key,src,dst FROM persisted.dns_exclusion"))
     return false;
-  return normalizeSelectorKeys(db) && db.commit() && query.exec("DETACH DATABASE persisted");
+  return (*version != 0 || normalizeSelectorKeys(db)) && db.commit() &&
+         query.exec("DETACH DATABASE persisted");
 }
 } // namespace sqlite_policy

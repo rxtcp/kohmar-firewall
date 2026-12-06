@@ -17,8 +17,9 @@
 #include <algorithm>
 
 RulesForm::RulesForm(QWidget *parent, QList<rule_table::Row> &userRules, PolicyOperations &operations,
-                     AutomaticPolicy *automatic)
-    : QWidget(parent), ui(new Ui::RulesForm), userRules(userRules), policy(operations), automatic(automatic) {
+                     AutomaticPolicy *automatic, SubmitWrite submitWrite)
+    : QWidget(parent), ui(new Ui::RulesForm), userRules(userRules), policy(operations), automatic(automatic),
+      submitWrite(std::move(submitWrite)) {
   ui->setupUi(this);
   rule_table::configureStatus(*ui->savedRulesTable);
   rule_table::configureStatus(*ui->automaticRulesTable);
@@ -92,7 +93,7 @@ void RulesForm::updateStatusCells() {
 }
 
 void RulesForm::closeEvent(QCloseEvent *event) {
-  if (operationActive) {
+  if (operationActive && !applicationWrite) {
     event->ignore();
     return;
   }
@@ -106,7 +107,26 @@ void RulesForm::setPolicyRefreshActive(bool active) {
 
 void RulesForm::setWriteActive(bool active) {
   operationActive = active;
+  if (!active)
+    applicationWrite = false;
   updateWriteControls();
+}
+
+void RulesForm::writePolicy(policy::PolicyChange change, WriteCompletion complete) {
+  if (submitWrite) {
+    applicationWrite = true;
+    if (!submitWrite(std::move(change), *this, std::move(complete))) {
+      setWriteActive(false);
+      status->setText(tr("A policy operation is already in progress."));
+    }
+    return;
+  }
+  writeTask.start(
+      this,
+      [operations = policy, change = std::move(change)]() mutable {
+        return operations.execute(std::move(change));
+      },
+      std::move(complete));
 }
 
 void RulesForm::updateWriteControls() {
@@ -127,35 +147,30 @@ void RulesForm::on_addRuleButton_clicked() {
     return;
   setWriteActive(true);
   performing.commit();
-  writeTask.start(
-      this,
-      [operations = policy, rows = editor.takeAdditions()]() mutable {
-        return operations.execute(std::move(rows));
-      },
-      [this](const std::optional<PolicyOperations::ChangeResult> &result) {
-        setWriteActive(false);
-        if (result && result->error == policy::RuleChangeError::Duplicate) {
-          QMessageBox::information(this, tr("Rules"), tr("The rule already exists!"));
-          return;
-        }
-        if (!result || !result->persisted) {
-          status->setText(tr("Could not apply the new rules."));
-          return;
-        }
-        for (const auto &rule : result->rows) {
-          if (rule_table::rowForId(*ui->savedRulesTable, rule.rule.id.value) >= 0)
-            continue;
-          const auto saved = rule_table::project(rule);
-          userRules.append(saved);
-          const int row = ui->savedRulesTable->rowCount();
-          ui->savedRulesTable->insertRow(row);
-          rule_table::writeRow(ui->savedRulesTable, row, saved);
-        }
-        updateStatusCells();
-        status->setText(result->status == PolicyOperations::Status::Pending
-                            ? tr("Saved. Waiting for the kernel.")
-                            : QString());
-      });
+  writePolicy(editor.takeAdditions(), [this](const std::optional<PolicyOperations::ChangeResult> &result) {
+    setWriteActive(false);
+    if (result && result->error == policy::RuleChangeError::Duplicate) {
+      QMessageBox::information(this, tr("Rules"), tr("The rule already exists!"));
+      return;
+    }
+    if (!result || !result->persisted) {
+      status->setText(result && result->issue ? PolicyOperations::publicationMessage(*result->issue)
+                                              : tr("Could not apply the new rules."));
+      return;
+    }
+    for (const auto &rule : result->rows) {
+      if (rule_table::rowForId(*ui->savedRulesTable, rule.rule.id.value) >= 0)
+        continue;
+      const auto saved = rule_table::project(rule);
+      userRules.append(saved);
+      const int row = ui->savedRulesTable->rowCount();
+      ui->savedRulesTable->insertRow(row);
+      rule_table::writeRow(ui->savedRulesTable, row, saved);
+    }
+    updateStatusCells();
+    status->setText(result->status == PolicyOperations::Status::Pending ? tr("Saved. Waiting for the kernel.")
+                                                                        : QString());
+  });
 }
 
 void RulesForm::on_editRuleButton_clicked() {
@@ -180,16 +195,16 @@ void RulesForm::on_editRuleButton_clicked() {
     return;
   setWriteActive(true);
   performing.commit();
-  writeTask.start(
-      this, [operations = policy, edit = *editor.editedRule()] { return operations.execute(edit); },
-      [this, id](const std::optional<PolicyOperations::ChangeResult> &result) {
+  writePolicy(
+      *editor.editedRule(), [this, id](const std::optional<PolicyOperations::ChangeResult> &result) {
         setWriteActive(false);
         if (result && result->error == policy::RuleChangeError::Duplicate) {
           QMessageBox::information(this, tr("Rules"), tr("The rule already exists!"));
           return;
         }
         if (!result || !result->persisted) {
-          status->setText(tr("Could not apply the edit."));
+          status->setText(result && result->issue ? PolicyOperations::publicationMessage(*result->issue)
+                                                  : tr("Could not apply the edit."));
           return;
         }
         const auto current = std::find_if(userRules.begin(), userRules.end(),
@@ -235,22 +250,20 @@ void RulesForm::on_removeRuleButton_clicked() {
     return;
   setWriteActive(true);
   performing.commit();
-  writeTask.start(
-      this, [operations = policy, selectedRule] { return operations.execute(selectedRule); },
-      [this, matches](const std::optional<PolicyOperations::ChangeResult> &result) {
-        setWriteActive(false);
-        if (!result || !result->persisted) {
-          status->setText(tr("Could not remove the rule."));
-          return;
-        }
-        const auto current = std::find_if(userRules.begin(), userRules.end(), matches);
-        if (current != userRules.end())
-          userRules.erase(current);
-        reloadUserRules();
-        status->setText(result->status == PolicyOperations::Status::Pending
-                            ? tr("Saved. Waiting for the kernel.")
-                            : QString());
-      });
+  writePolicy(selectedRule, [this, matches](const std::optional<PolicyOperations::ChangeResult> &result) {
+    setWriteActive(false);
+    if (!result || !result->persisted) {
+      status->setText(result && result->issue ? PolicyOperations::publicationMessage(*result->issue)
+                                              : tr("Could not remove the rule."));
+      return;
+    }
+    const auto current = std::find_if(userRules.begin(), userRules.end(), matches);
+    if (current != userRules.end())
+      userRules.erase(current);
+    reloadUserRules();
+    status->setText(result->status == PolicyOperations::Status::Pending ? tr("Saved. Waiting for the kernel.")
+                                                                        : QString());
+  });
 }
 
 void RulesForm::on_revokeRuleButton_clicked() {

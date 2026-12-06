@@ -1,26 +1,33 @@
 #include "policy_monitoring.h"
-#include "../Common/ads_paths.h"
 #include "../Policy/application/automatic_rules.h"
 
 #include <QFileInfo>
 #include <QScopeGuard>
+#include <algorithm>
 #include <utility>
 
 namespace {
 using Status = PolicyOperations::Status;
+using Clock = AdsApplication::PolicySynchronization::Clock;
+constexpr int firstRetryMs = 3000;
+constexpr int longestRetryMs = 30000;
 }
 
 PolicyMonitoring::PolicyMonitoring(AdsApplication &application, PolicyOperations &policy,
-                                   AutomaticRules &automaticRules)
-    : application(application), policy(policy), automaticRules(automaticRules) {
+                                   AutomaticRules &automaticRules, QString databasePath)
+    : application(application), policy(policy), automaticRules(automaticRules),
+      databasePath(std::move(databasePath)) {
   reconcileTimer.setInterval(3000);
   dnsTimer.setInterval(60000);
-  retryTimer.setInterval(3000);
   retryTimer.setSingleShot(true);
   QObject::connect(&dnsTimer, &QTimer::timeout, &application, [this] { synchronizePolicy(true); });
   QObject::connect(&retryTimer, &QTimer::timeout, &application, [this] {
+    {
+      std::lock_guard lock(activityMutex);
+      state.nextAttempt.reset();
+    }
     if (refreshActive())
-      retryTimer.start();
+      scheduleRetry();
     else
       synchronizePolicy(false);
   });
@@ -42,6 +49,7 @@ void PolicyMonitoring::stopScheduling() {
   {
     std::lock_guard lock(activityMutex);
     stopped = true;
+    state.nextAttempt.reset();
   }
   reconcileTimer.stop();
   dnsTimer.stop();
@@ -51,6 +59,7 @@ void PolicyMonitoring::stopScheduling() {
 void PolicyMonitoring::wait() {
   policyRefresh.wait();
   firewallRefresh.wait();
+  policyWrite.wait();
   std::unique_lock lock(activityMutex);
   activityChanged.wait(lock, [this] { return activeOperation != Operation::Mutation; });
   activeOperation = Operation::Idle;
@@ -61,11 +70,29 @@ bool PolicyMonitoring::refreshActive() const {
   return activeOperation != Operation::Idle;
 }
 
+AdsApplication::PolicySynchronization PolicyMonitoring::synchronization() const {
+  std::lock_guard lock(activityMutex);
+  return state;
+}
+
+void PolicyMonitoring::recordPublication(Status status, const std::optional<policy::SavedPolicy> &desired,
+                                         const std::optional<policy::PublicationIssue> &issue) {
+  std::lock_guard lock(activityMutex);
+  if (desired)
+    state.desired = desired;
+  if (status == Status::Applied && desired) {
+    state.lastConfirmed = desired;
+    state.confirmedAt = Clock::now();
+  }
+  state.issue = issue;
+}
+
 bool PolicyMonitoring::begin(Operation operation) {
   std::unique_lock lock(activityMutex);
   if (stopped || activeOperation != Operation::Idle)
     return false;
   activeOperation = operation;
+  operationStarted = Clock::now();
   const bool immediate = operation != Operation::Mutation && QThread::currentThread() == application.thread();
   if (immediate)
     lock.unlock();
@@ -77,8 +104,18 @@ void PolicyMonitoring::finish(std::optional<bool> pending) {
   std::unique_lock lock(activityMutex);
   const bool immediate =
       activeOperation != Operation::Mutation && QThread::currentThread() == application.thread();
-  if (pending)
+  if (activeOperation == Operation::Refresh || activeOperation == Operation::Mutation)
+    state.lastOperationDuration =
+        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - operationStarted);
+  if (pending) {
+    if (*pending && policyPending && activeOperation == Operation::Refresh)
+      retryDelay = std::min(retryDelay * 2, longestRetryMs);
+    else
+      retryDelay = firstRetryMs;
     policyPending = *pending;
+    if (!policyPending)
+      state.nextAttempt.reset();
+  }
   activeOperation = Operation::Idle;
   activityChanged.notify_all();
   if (immediate)
@@ -86,20 +123,30 @@ void PolicyMonitoring::finish(std::optional<bool> pending) {
   notifyActivity(immediate ? Qt::DirectConnection : Qt::QueuedConnection);
 }
 
+void PolicyMonitoring::scheduleRetry() {
+  std::lock_guard lock(activityMutex);
+  if (stopped || !policyPending)
+    return;
+  state.nextAttempt = Clock::now() + std::chrono::milliseconds(retryDelay);
+  retryTimer.start(retryDelay);
+}
+
 void PolicyMonitoring::notifyActivity(Qt::ConnectionType delivery) {
   QMetaObject::invokeMethod(
       &application,
       [this] {
-        if (stopped)
-          return;
         bool pending, active;
+        int delay;
         {
           std::lock_guard lock(activityMutex);
+          if (stopped)
+            return;
           pending = policyPending;
           active = activeOperation != Operation::Idle;
+          delay = retryDelay;
         }
-        if (pending && !retryTimer.isActive())
-          retryTimer.start();
+        if (pending && (!retryTimer.isActive() || retryTimer.interval() != delay))
+          scheduleRetry();
         else if (!pending)
           retryTimer.stop();
         emit application.policyRefreshActivity(active);
@@ -113,9 +160,47 @@ PolicyOperations::ChangeResult PolicyMonitoring::mutate(const PolicyOperations::
   std::optional<bool> pending;
   const auto release = qScopeGuard([&] { finish(pending); });
   const auto result = mutation();
+  recordPublication(result.status, result.desired, result.issue);
   if (result.status != Status::Rejected)
     pending = result.status == Status::Pending;
   return result;
+}
+
+bool PolicyMonitoring::submit(policy::PolicyChange change, QObject &client,
+                              AdsApplication::PolicyCompletion complete) {
+  if (policyWrite.running() || !begin(Operation::Mutation))
+    return false;
+  using Result = std::pair<PolicyOperations::ChangeResult, std::optional<PolicyOperations::SavedPolicy>>;
+  policyWrite.start(
+      &application,
+      [this, operations = policy.withMutationRunner({}), change = std::move(change)]() mutable -> Result {
+        std::optional<bool> pending;
+        const auto release = qScopeGuard([&] { finish(pending); });
+        auto result = operations.execute(std::move(change));
+        recordPublication(result.status, result.desired, result.issue);
+        std::optional<PolicyOperations::SavedPolicy> saved;
+        if (result.status != Status::Rejected) {
+          pending = result.status == Status::Pending;
+          saved = operations.readSaved(false);
+          if (saved->loaded()) {
+            saved->status = result.status;
+            saved->issue = result.issue;
+          }
+        }
+        return {std::move(result), std::move(saved)};
+      },
+      [this, client = QPointer<QObject>(&client),
+       complete = std::move(complete)](std::optional<Result> result) {
+        if (stopped)
+          return;
+        if (result && result->second) {
+          emit application.savedPolicyUpdated(result->second);
+          refreshFirewallStatus();
+        }
+        if (client && complete)
+          complete(result ? std::optional{std::move(result->first)} : std::nullopt);
+      });
+  return true;
 }
 
 AdsApplication::InitialPolicy PolicyMonitoring::initialize() {
@@ -126,8 +211,9 @@ AdsApplication::InitialPolicy PolicyMonitoring::initialize() {
   const auto release = qScopeGuard([&] { finish(pending); });
   if (stopped)
     return initial;
-  if (policy.hasKernel() || QFileInfo::exists(AdsPaths::database()))
+  if (policy.hasKernel() || QFileInfo::exists(databasePath))
     initial.saved = runResponsive([this] { return policy.synchronize(true); });
+  recordPublication(initial.saved.status, initial.saved.desired, initial.saved.issue);
   if (policy.hasKernel()) {
     pending = initial.saved.loaded() && initial.saved.status != Status::Applied;
     initial.automaticLoaded = automaticRules.loadInitial();
@@ -148,6 +234,8 @@ void PolicyMonitoring::synchronizePolicy(bool refreshNames) {
       [this](const std::optional<PolicyOperations::SavedPolicy> &result) {
         if (stopped)
           return;
+        if (result)
+          recordPublication(result->status, result->desired, result->issue);
         finish(result && result->loaded() ? std::optional{result->status != Status::Applied} : std::nullopt);
         emit application.savedPolicyUpdated(result);
         refreshFirewallStatus();

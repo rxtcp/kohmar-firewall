@@ -1,29 +1,35 @@
 #include "packet_receiver_impl.h"
 #include "../PST/pst_dot.h"
-#include "ads_paths.h"
 
 #include <QFile>
+#include <QFileInfo>
 #include <QLockFile>
 #include <QUuid>
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <iomanip>
 
 namespace {
+constexpr qint64 feedbackLimit = 16 * 1024 * 1024;
+constexpr int feedbackRecordLimit = PacketReceiver::maximumRecordedTcpStates * 4 + 128;
+
 bool validTcpStates(const QByteArray &states) {
   return std::all_of(states.begin(), states.end(),
                      [](unsigned char symbol) { return symbol >= '0' && symbol <= '0' + 63; });
 }
 
 std::optional<QString> tcpTrainingEpoch(const QString &path) {
+  if (!QFileInfo(path).isFile())
+    return std::nullopt;
   std::ifstream input(QFile::encodeName(path).constData());
   std::string marker;
-  if (!(input >> marker))
+  if (!(input >> std::setw(65) >> marker))
     return std::nullopt;
   if (marker != "#feedback-epoch")
     return QString{};
   std::string identifier;
-  if (!(input >> identifier))
+  if (!(input >> std::setw(65) >> identifier))
     return std::nullopt;
   const QUuid epoch(QString::fromStdString(identifier));
   return epoch.isNull() ? std::nullopt : std::optional<QString>(epoch.toString(QUuid::WithoutBraces));
@@ -36,11 +42,19 @@ bool appendTcpFeedback(const QString &path, const QByteArray &record, QString &e
     return false;
   }
   QFile journal(path);
+  if (journal.exists() && !QFileInfo(path).isFile()) {
+    error = QString("Not a regular feedback file: %1").arg(path);
+    return false;
+  }
   if (!journal.open(QIODevice::ReadWrite | QIODevice::Unbuffered)) {
     error = journal.errorString();
     return false;
   }
   const auto size = journal.size();
+  if (size > feedbackLimit) {
+    error = QStringLiteral("TCP feedback journal exceeds 16 MiB");
+    return false;
+  }
   qint64 complete = size;
   char last = '\n';
   if (size && (!journal.seek(size - 1) || !journal.getChar(&last))) {
@@ -48,7 +62,7 @@ bool appendTcpFeedback(const QString &path, const QByteArray &record, QString &e
     return false;
   }
   if (last != '\n') {
-    const auto start = std::max<qint64>(0, size - PacketReceiver::maximumRecordedTcpStates * 4 - 128);
+    const auto start = std::max<qint64>(0, size - feedbackRecordLimit);
     if (!journal.seek(start)) {
       error = journal.errorString();
       return false;
@@ -60,6 +74,10 @@ bool appendTcpFeedback(const QString &path, const QByteArray &record, QString &e
       return false;
     }
     complete = start + boundary + 1;
+  }
+  if (record.size() > feedbackLimit - complete) {
+    error = QStringLiteral("TCP feedback journal exceeds 16 MiB");
+    return false;
   }
   if (complete != size && !journal.resize(complete)) {
     error = journal.errorString();
@@ -82,14 +100,15 @@ bool appendTcpFeedback(const QString &path, const QByteArray &record, QString &e
 }
 } // namespace
 
-void PacketReceiver::Impl::TcpModels::load(double feedbackCoefficient) {
+void PacketReceiver::Impl::TcpModels::load(const QHash<QString, QString> &files, double feedbackCoefficient) {
   for (size_t index = 0; index < names.size(); ++index) {
     const QString name = QString::fromLatin1(names[index]);
     Samples samples;
-    const int count = samples.loadFromFile(QFile::encodeName(AdsPaths::file(name + ".samples")).constData(),
-                                           &feedbackEpochs[index], '0', '0' + 63);
+    QString error;
+    const int count = samples.loadFromFile(QFile::encodeName(files.value(name + ".samples")).constData(),
+                                           &feedbackEpochs[index], '0', '0' + 63, &error);
     if (count <= 0) {
-      qWarning() << "No training sequences for TCP model" << name;
+      qWarning() << "No training sequences for TCP model" << name << error;
       errors.append(name);
       continue;
     }
@@ -97,13 +116,21 @@ void PacketReceiver::Impl::TcpModels::load(double feedbackCoefficient) {
     auto &predictor = predictors[index];
     predictor.init(64, .0001, 0., scoreFloor, 1.05, order, feedbackCoefficient, '0');
     predictor.learn(&samples);
-    writePstDot(predictor.root.get(), AdsPaths::file(name + ".dot"));
-    QFile feedback(AdsPaths::file(name + ".feedback"));
-    if (feedback.open(QIODevice::ReadOnly)) {
+    writePstDot(predictor.root.get(), files.value(name + ".dot"));
+    QFile feedback(files.value(name + ".feedback"));
+    if (QFileInfo(feedback.fileName()).isFile() && feedback.open(QIODevice::ReadOnly)) {
+      if (feedback.size() > feedbackLimit) {
+        qWarning() << "TCP feedback journal exceeds 16 MiB" << feedback.fileName();
+        errors.append(name);
+        continue;
+      }
       while (!feedback.atEnd()) {
-        const auto line = feedback.readLine();
-        if (!line.endsWith('\n'))
+        const auto line = feedback.readLine(feedbackRecordLimit + 1);
+        if (!line.endsWith('\n')) {
+          if (!feedback.atEnd())
+            qWarning() << "TCP feedback record exceeds its limit" << feedback.fileName();
           break;
+        }
         const auto fields = line.simplified().split(' ');
         const auto epoch =
             feedbackEpochs[index].isEmpty() ? QByteArray("-") : feedbackEpochs[index].toLatin1();
@@ -146,11 +173,11 @@ bool PacketReceiver::Impl::retrainPredictor(const QByteArray &sequence, int pred
     coefficient = training.tcpFeedback;
   }
   const auto name = QString::fromLatin1(TcpModels::names[predictor - 1]);
-  const auto samples = AdsPaths::file(name + ".samples");
+  const auto samples = dataFiles.value(name + ".samples");
   QLockFile sampleLock(samples + ".lock");
   if (!sampleLock.tryLock(0) || tcpTrainingEpoch(samples) != currentEpoch)
     return false;
-  const auto path = AdsPaths::file(name + ".feedback");
+  const auto path = dataFiles.value(name + ".feedback");
   const auto epoch = currentEpoch.isEmpty() ? QByteArray("-") : currentEpoch.toLatin1();
   const auto prefix = context.isEmpty() ? QByteArray("-") : context.toHex();
   const auto record =

@@ -27,7 +27,7 @@ std::optional<ModuleSettings> loadSettings(const std::string &path) {
       "min_packet_size", "sniffer",       "drop_packets",    "logging"};
   for (const auto &[key, value] : properties) {
     if (std::find(keys.begin(), keys.end(), key) == keys.end()) {
-      std::cerr << "Invalid configuration in module.conf: unknown key " << key << '\n';
+      std::cerr << "Invalid configuration in " << path << ": unknown key " << key << '\n';
       return std::nullopt;
     }
   }
@@ -60,11 +60,11 @@ std::optional<ModuleSettings> loadSettings(const std::string &path) {
       std::find(targets.begin(), targets.end(), settings.target) == targets.end() ||
       std::find(priorities.begin(), priorities.end(), settings.priority) == priorities.end() ||
       settings.directory.empty() || settings.interfaceName.empty()) {
-    std::cerr << "Invalid configuration in module.conf\n";
+    std::cerr << "Invalid configuration in " << path << '\n';
     return std::nullopt;
   }
   if (settings.drop && (settings.policyDatabase.empty() || settings.policyLoader.empty())) {
-    std::cerr << "Filtering requires policy_database and a policy_loader in module.conf\n";
+    std::cerr << "Filtering requires policy_database and a policy_loader in " << path << '\n';
     return std::nullopt;
   }
   return settings;

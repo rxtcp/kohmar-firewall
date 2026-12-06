@@ -42,11 +42,10 @@ public:
   virtual ~AlertFeedback() = default;
 
   virtual FlowModelVersion flowVersion() = 0;
-  virtual int referenceWindow() const = 0;
   virtual bool saveTcpCorrection(const TcpCorrection &result) = 0;
-  virtual std::optional<QString> saveFlowCorrection(const FlowObservation &result, int window) = 0;
+  virtual std::optional<QString> saveFlowCorrection(const FlowObservation &result) = 0;
   virtual std::optional<QString> saveDetectorFeedback(DetectorId detector, const QByteArray &data) = 0;
-  virtual void reloadFlowModel() = 0;
+  virtual detection::FlowModelReload reloadFlowModel() = 0;
 };
 
 class AlertProcessingPort : public AlertObservations, public AlertFeedback {};
@@ -76,9 +75,8 @@ class DetectionSettingsPort {
 public:
   virtual ~DetectionSettingsPort() = default;
   virtual int maximumFlowWindow() const = 0;
-  virtual detection::Settings readSettings() = 0;
-  virtual std::optional<QString> saveSettings(const detection::Settings &settings) = 0;
-  virtual void applySettings(const detection::Settings &settings) = 0;
+  virtual detection::ActiveSettings readSettings() const = 0;
+  virtual detection::SettingsUpdate applySettings(const detection::Settings &settings) = 0;
 };
 
 #endif

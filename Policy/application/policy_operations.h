@@ -4,6 +4,7 @@
 #include "policy_ports.h"
 
 #include <functional>
+#include <mutex>
 
 class PolicyOperations {
 public:
@@ -14,6 +15,8 @@ public:
     bool persisted;
     QList<policy::ResolvedRule> rows;
     std::optional<policy::RuleChangeError> error = std::nullopt;
+    std::optional<policy::PublicationIssue> issue = std::nullopt;
+    std::optional<policy::SavedPolicy> desired = std::nullopt;
   };
 
   struct SavedPolicy {
@@ -21,6 +24,7 @@ public:
     QList<policy::InactiveDnsSelector> inactive;
     std::optional<policy::SavedPolicy> desired;
     Status status = Status::Rejected;
+    std::optional<policy::PublicationIssue> issue = std::nullopt;
 
     bool loaded() const { return desired.has_value(); }
   };
@@ -32,6 +36,10 @@ public:
   };
 
   enum class BootStatus { Applied, Rejected, Pending, LockFailed, InvalidDatabase };
+  struct BootResult {
+    BootStatus status;
+    std::optional<policy::PublicationIssue> issue = std::nullopt;
+  };
 
   using PreparedRules = std::variant<QList<policy::CreateRule>, policy::RuleChangeError>;
   using Mutation = std::function<ChangeResult()>;
@@ -42,6 +50,11 @@ public:
       : store(store), kernel(std::move(kernel)), resolver(resolver), runMutation(std::move(runMutation)) {}
 
   bool hasKernel() const { return kernel != nullptr; }
+  PolicyOperations withMutationRunner(RunMutation runner) const {
+    auto copy = *this;
+    copy.runMutation = std::move(runner);
+    return copy;
+  }
   PreparedRules prepareCreation(const QList<policy::CreateRule> &rules) const;
   SavedPolicy readSaved(bool refreshNames) const;
   SavedPolicy synchronize(bool refreshNames) const;
@@ -52,16 +65,23 @@ public:
   FirewallView inspect(std::optional<bool> enableFiltering = std::nullopt) const;
 
   bool validateDatabase(const QString &path, bool refreshNames) const;
-  BootStatus
+  BootResult
   loadAtStartup(const QString &path,
-                const std::function<policy::PublicationResult(const policy::SavedPolicy &)> &publish) const;
+                const std::function<policy::PublicationReport(const policy::SavedPolicy &)> &publish) const;
+  static QString publicationMessage(const policy::PublicationIssue &issue);
 
 private:
+  struct NameRefreshSchedule {
+    std::mutex mutex;
+    QStringList names;
+  };
+
   ChangeResult changeSavedRules(const policy::PolicyChange &change) const;
-  PolicyNameResolver::Refresh nameRefresh(bool enabled) const;
+  PolicyNameResolver::Refresh nameRefresh(bool enabled, bool periodic = false) const;
   const PolicyStore &store;
   std::shared_ptr<const PolicyKernel> kernel;
   const PolicyNameResolver *resolver;
+  std::shared_ptr<NameRefreshSchedule> refreshSchedule = std::make_shared<NameRefreshSchedule>();
   RunMutation runMutation;
 };
 

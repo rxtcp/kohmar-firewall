@@ -238,6 +238,8 @@ ssize_t __wrap_sendmsg(int fd, const msghdr *message, int flags) {
     active->refused = !active->acknowledgement || sentCount == active->refuseRequest;
     if (command.action == REPLACE_SAVED_RULES_COMMAND && active->observeReplacement)
         active->observeReplacement();
+    if (command.action == GET_SAVED_RULES_COMMAND && active->observeSavedRead)
+        active->observeSavedRead();
     if (!active->refused) {
         if (command.action == REPLACE_SAVED_RULES_COMMAND && !active->discardReplacement) {
             active->savedRules = replacement;
@@ -286,7 +288,7 @@ ssize_t __wrap_recvmsg(int fd, msghdr *message, int flags) {
         header->nlmsg_seq = active->sequence;
         return header->nlmsg_len;
     } else if (command.action == GET_FIREWALL_STATE_COMMAND) {
-        if (active->waitForFirewallReply) {
+        if (std::exchange(active->waitForFirewallReply, false)) {
             active->awaitingReply.release();
             active->continueReply.tryAcquire(1, 2000);
         }

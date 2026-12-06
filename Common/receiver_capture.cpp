@@ -1,7 +1,7 @@
 #include "packet_receiver_impl.h"
-#include "ads_paths.h"
 
 #include <QFile>
+#include <QFileInfo>
 #include <QScopeGuard>
 #include <algorithm>
 #include <cstring>
@@ -16,9 +16,14 @@ void PacketReceiver::Impl::start() {
 }
 
 void PacketReceiver::Impl::run() {
-  ConfigReader config(QFile::encodeName(AdsPaths::file("readerd.conf")).constData());
+  const auto configPath = dataFiles.value("readerd.conf");
+  if (!QFileInfo(configPath).isFile()) {
+    reportCaptureFailure(QString("Cannot read readerd.conf (%1)").arg(configPath));
+    return;
+  }
+  ConfigReader config(QFile::encodeName(configPath).constData());
   if (!config.isOk()) {
-    reportCaptureFailure("Cannot read readerd.conf");
+    reportCaptureFailure(QString("Cannot read readerd.conf (%1)").arg(configPath));
     return;
   }
 
@@ -28,7 +33,8 @@ void PacketReceiver::Impl::run() {
     // The ring now advertises its size. Older installations still have this key.
     if (key != "max_buffer_memory" && key != "buffer_delay" && key != "logging" &&
         key != "sniffer_memory_map_size") {
-      reportCaptureFailure(QString("Unknown readerd.conf option: %1").arg(QString::fromStdString(key)));
+      reportCaptureFailure(
+          QString("Unknown readerd.conf option: %1 (%2)").arg(QString::fromStdString(key), configPath));
       return;
     }
   }
@@ -39,15 +45,15 @@ void PacketReceiver::Impl::run() {
   capture.pollDelay = number("buffer_delay", 100);
   const auto logging = config.getGlobalProperty("logging", "on");
   if (bufferLength < static_cast<int>(sizeof(CapturedPacket)) || bufferLength > ADS_MAX_RING_BYTES) {
-    reportCaptureFailure("Invalid max_buffer_memory in readerd.conf");
+    reportCaptureFailure(QString("Invalid max_buffer_memory in readerd.conf (%1)").arg(configPath));
     return;
   }
   if (capture.pollDelay < 1 || capture.pollDelay > 60000) {
-    reportCaptureFailure("Invalid buffer_delay in readerd.conf");
+    reportCaptureFailure(QString("Invalid buffer_delay in readerd.conf (%1)").arg(configPath));
     return;
   }
   if (logging != "on" && logging != "off") {
-    reportCaptureFailure("Invalid logging in readerd.conf");
+    reportCaptureFailure(QString("Invalid logging in readerd.conf (%1)").arg(configPath));
     return;
   }
   try {
@@ -233,7 +239,7 @@ void PacketReceiver::Impl::KernelDataReaderThread::run() {
       continue;
     }
     if (observed->dropped >= producerLosses)
-      pipeline.dropped += observed->dropped - producerLosses;
+      pipeline.kernelLosses += observed->dropped - producerLosses;
     producerLosses = observed->dropped;
     const auto skipped =
         ring.readAvailable(*observed, pipeline.stopping,
@@ -242,7 +248,7 @@ void PacketReceiver::Impl::KernelDataReaderThread::run() {
                                std::lock_guard<std::mutex> lock(pipeline.mutex);
                                auto &queue = pipeline.packets;
                                if (pipeline.queued == queue.size()) {
-                                 ++pipeline.dropped;
+                                 ++pipeline.queueLosses;
                                  return;
                                }
                                auto &packet = queue[(pipeline.head + pipeline.queued) % queue.size()];
@@ -254,7 +260,7 @@ void PacketReceiver::Impl::KernelDataReaderThread::run() {
                              }
                              pipeline.ready.notify_one();
                            });
-    pipeline.dropped += skipped;
+    pipeline.ringLosses += skipped;
     {
       std::lock_guard<std::mutex> lock(pipeline.mutex);
       pipeline.readThrough = ring.consumedSequence();

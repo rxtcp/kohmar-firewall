@@ -12,6 +12,7 @@
 
 #include <QByteArray>
 #include <QList>
+#include <chrono>
 #include <linux/netlink.h>
 #include <mutex>
 #include <sys/socket.h>
@@ -34,6 +35,8 @@ public:
   PolicyResult removeAutomaticRule(const policy::AutomaticRule &rule);
   bool clearAutomaticRules();
   PolicyResult publishSavedPolicy(const policy::SavedPolicy &snapshot);
+  policy::PublicationReport publishSavedPolicyWithStatus(const policy::SavedPolicy &snapshot);
+  policy::PolicyObservation inspectSavedPolicy();
   std::optional<policy::AppliedPolicy> readAppliedPolicy();
   std::optional<policy::AppliedPolicy> readAutomaticPolicy();
   std::optional<policy::FilterState> readFilterState();
@@ -42,10 +45,12 @@ public:
 private:
   int socketFd = -1;
   int kernelError = 0;
+  int transportError = 0;
   __u32 localPort = 0;
   unsigned int sequence = 0;
   __u16 familyId = 0;
   std::mutex exchangeMutex;
+  std::chrono::steady_clock::time_point exchangeDeadline = std::chrono::steady_clock::time_point::max();
 
   std::optional<policy::AppliedPolicy> readAppliedRules(int action);
   bool readRules(int action, QList<AdsListedRule> &rules);

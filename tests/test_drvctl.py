@@ -37,11 +37,20 @@ START_WITHOUT_SNIFFER = [
 
 
 class DriverControlTest(unittest.TestCase):
-    def invoke(self, *arguments, config=CONFIG, devices="243 ads_sniffer\n241 ads_sniff_mmap\n", locked=False, **env):
-        with tempfile.TemporaryDirectory() as directory:
+    def invoke(self, *arguments, config=CONFIG, devices="243 ads_sniffer\n241 ads_sniff_mmap\n", locked=False,
+               lab=True, config_mode=0o600, config_symlink=False, **env):
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             path = pathlib.Path(directory)
+            settings = path / "module.conf"
             if config is not None:
-                (path / "module.conf").write_text(config)
+                target = path / "alternate.conf" if config_symlink else settings
+                target.write_text(config)
+                target.chmod(config_mode)
+                if config_symlink:
+                    settings.symlink_to(target)
+            arguments = [str(settings) if arg == "{config}" else arg for arg in arguments]
+            if lab and arguments:
+                arguments.append("--lab")
             (path / "proc-devices.fixture").write_text(devices)
             environment = {key: value for key, value in os.environ.items()
                            if not key.startswith("DRVCTL_")}
@@ -49,7 +58,8 @@ class DriverControlTest(unittest.TestCase):
                 if locked:
                     fcntl.flock(lock, fcntl.LOCK_EX)
                 result = subprocess.run([BINARY, *arguments], cwd=directory, text=True,
-                                        capture_output=True, timeout=5, env=environment | env)
+                                        capture_output=True, timeout=5,
+                                        env=environment | {"DRVCTL_FIXTURE_DIR": directory} | env)
         operations = [line.removeprefix("operation ") for line in result.stdout.splitlines()
                       if line.startswith("operation ")]
         return result, operations
@@ -61,6 +71,52 @@ class DriverControlTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertIn("Usage ads_drvctl start|stop|restart", result.stdout)
                 self.assertEqual(operations, [])
+
+    def test_start_rejects_an_implicit_working_directory_config(self):
+        result, operations = self.invoke("start", lab=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--config", result.stdout)
+        self.assertEqual(operations, [])
+
+    def test_installed_start_rejects_writable_or_symlink_configuration(self):
+        for options in ({"config_mode": 0o662}, {"config_symlink": True}, {"DRVCTL_FOREIGN_PARENT": "1"}):
+            with self.subTest(options=options):
+                result, operations = self.invoke("start", "--config", "{config}", lab=False, **options)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Untrusted path", result.stderr)
+                self.assertEqual(operations, [])
+
+    def test_installed_filter_uses_absolute_tools_and_a_clean_environment(self):
+        config = (CONFIG.replace("drop_packets=off", "drop_packets=on") +
+                  "policy_loader=/test/bin/ADS\npolicy_database=/test/policy.sqlite\n")
+        result, operations = self.invoke("start", "--config", "{config}", lab=False, config=config,
+                                         DRVCTL_CHECK_ENV="1", QT_PLUGIN_PATH="/fixture/plugins")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(operations[:2], [
+            "system /usr/bin/kmod modprobe nf_defrag_ipv4",
+            "system /usr/bin/kmod insmod /test/module/ads_netfilter.ko",
+        ])
+        self.assertLess(operations.index("system /test/bin/ADS --load-policy /test/policy.sqlite"),
+                        operations.index("write 431 drop_packets"))
+        for config_override in ("path_to_ads_drv=relative\n", "policy_loader=ADS\n",
+                                "policy_database=../policy.sqlite\n"):
+            result, operations = self.invoke("start", "--config", "{config}", lab=False,
+                                             config=config + config_override)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("Untrusted path", result.stderr)
+            self.assertEqual(operations, [])
+
+    def test_timed_out_policy_load_does_not_activate_filter_and_cleans_up(self):
+        config = CONFIG.replace("drop_packets=off", "drop_packets=on") + "policy_database=/test/policy.sqlite\n"
+        result, operations = self.invoke("start", config=config, DRVCTL_POLICY_TIMEOUT="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("timed out", result.stderr)
+        self.assertIn("kill -431", operations)
+        self.assertNotIn("write 431 drop_packets", operations)
+        self.assertEqual(operations[-2:], SHUTDOWN[:2])
+        retried, operations = self.invoke("start", config=config)
+        self.assertEqual(retried.returncode, 0, retried.stderr)
+        self.assertIn("write 431 drop_packets", operations)
 
     def test_start_configures_devices_and_emits_commands_in_order(self):
         result, operations = self.invoke("start")
@@ -261,6 +317,12 @@ class DriverControlTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("Unable to unload module!", result.stdout)
         self.assertEqual(operations, SHUTDOWN[:1])
+
+    def test_failed_replacement_after_unload_does_not_activate_filter(self):
+        result, operations = self.invoke("restart", DRVCTL_INSMOD_FAIL="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("exited with status 1", result.stderr)
+        self.assertEqual(operations, SHUTDOWN[:1] + START_WITHOUT_SNIFFER[:2])
 
 
 if __name__ == "__main__":

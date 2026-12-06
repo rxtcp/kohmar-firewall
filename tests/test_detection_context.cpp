@@ -1,5 +1,6 @@
 #include "Detection/application/anomaly_processing.h"
 #include "Detection/application/detector_training.h"
+#include "Detection/application/detector_registry.h"
 
 #include <QtTest>
 
@@ -25,14 +26,13 @@ class TestAlertPort final : public AlertProcessingPort {
     }
     std::optional<DetectorScore> takeDetectorScore() override { return {}; }
     FlowModelVersion flowVersion() override { return FlowModelVersion::Unknown; }
-    int referenceWindow() const override { return 20; }
     bool saveTcpCorrection(const TcpCorrection &correction) override {
         corrections.append(correction.states);
         return true;
     }
-    std::optional<QString> saveFlowCorrection(const FlowObservation &, int) override { return {}; }
+    std::optional<QString> saveFlowCorrection(const FlowObservation &) override { return {}; }
     std::optional<QString> saveDetectorFeedback(DetectorId, const QByteArray &) override { return {}; }
-    void reloadFlowModel() override {}
+    detection::FlowModelReload reloadFlowModel() override { return {FlowModelVersion::Unknown, {}}; }
 
     std::optional<TcpObservation> tcp;
     std::optional<FlowObservation> flow;
@@ -65,6 +65,56 @@ class DetectionContextTest : public QObject {
     Q_OBJECT
 
   private slots:
+    void settingsRejectEachInvalidRangeAndAcceptTheBoundaries() {
+        using detection::Settings;
+        const Settings original{2, 6, 1, false, 20, 0, false, {{20, 1, .01}, 0.}};
+        QVERIFY(original.valid(6, 20, 300));
+        const Settings maximum{6, 100, 3, true, 300, 100, true, {{1000, 99, 1.}, 99.99}};
+        QVERIFY(maximum.valid(6, 20, 300));
+        const struct {
+            const char *name;
+            void (*makeInvalid)(Settings &);
+        } settings[]{
+            {"TCP depth", [](Settings &s) { s.tcpDepth = 1; }},
+            {"TCP threshold", [](Settings &s) { s.tcpThreshold = 101; }},
+            {"reaction ports", [](Settings &s) { s.tcpDropPorts = 0; }},
+            {"flow window", [](Settings &s) { s.flowWindow = 301; }},
+            {"flow threshold", [](Settings &s) { s.flowThreshold = -1; }},
+            {"feedback", [](Settings &s) { s.training.tcpFeedback = 100.; }},
+            {"training iterations", [](Settings &s) { s.training.somIterations = 19; }},
+            {"training radius", [](Settings &s) { s.training.somRadius = 100; }},
+            {"training rate", [](Settings &s) { s.training.somRate = 0.; }},
+        };
+        for (const auto &[name, makeInvalid] : settings) {
+            auto requested = original;
+            makeInvalid(requested);
+            QVERIFY2(!requested.valid(6, 20, 300), name);
+        }
+        auto requested = original.training;
+        requested.somRadius = 2;
+        QVERIFY(detection::FlowModelLifecycle::rebuildRequired(original.training, requested, false, false));
+        requested = original.training;
+        requested.somRate = .02;
+        QVERIFY(detection::FlowModelLifecycle::rebuildRequired(original.training, requested, false, false));
+    }
+
+    void extensionRegistrationRejectsReservedIdentifiersAndMissingScorers() {
+        DetectorScorers scorers;
+        int observations = 0;
+        DetectorScorers::ExtensionTcp scorer = [](const TcpSequence &) -> std::optional<DetectorOutput> {
+            return std::nullopt;
+        };
+        for (auto id : {DetectorId{}, DetectorId::Pst, DetectorId::Som})
+            QVERIFY(!scorers.registerDetector({id, scorer}));
+        const DetectorId id{98};
+        QVERIFY(!scorers.registerDetector({id, DetectorScorers::ExtensionFlow{}}));
+        QVERIFY(!scorers.find(id));
+        QVERIFY(scorers.registerDetector({id, scorer}));
+        QVERIFY(!scorers.registerDetector({id, scorer}));
+        scorers.scoreAdditional(TcpSequence{}, [&](const DetectorScore &) { ++observations; });
+        QCOMPARE(observations, 0);
+    }
+
     void bothNativeDetectorsPublishToTheCommonObservers() {
         TestAlertPort port;
         QList<DetectorScore> scores;
@@ -116,9 +166,14 @@ class DetectionContextTest : public QObject {
         QCOMPARE(observed, (QList<double>{39, 40}));
         QVERIFY(alert);
         using Status = AnomalyProcessing::CorrectionStatus;
-        QCOMPARE(processing.prepareCorrection(*alert).status, Status::Prepared);
+        std::optional<Status> status;
+        const auto finished = [&](const auto &result) { status = result.status; };
+        processing.prepareCorrection(*alert, finished);
+        QTRY_COMPARE(status, std::optional{Status::Prepared});
         processing.finishCorrection(false);
-        QCOMPARE(processing.prepareCorrection(*alert).status, Status::Prepared);
+        status.reset();
+        processing.prepareCorrection(*alert, finished);
+        QTRY_COMPARE(status, std::optional{Status::Prepared});
         processing.finishCorrection(true);
         QCOMPARE(port.corrections, QList<QByteArray>{"122"});
         QVERIFY(!processing.history().find(*alert));

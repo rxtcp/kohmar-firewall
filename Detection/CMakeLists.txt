@@ -1,4 +1,5 @@
 add_library(detection_domain STATIC
+    domain/capture_statistics.h
     domain/alert_history.cpp domain/alert_history.h
     domain/detection_input.h
     domain/detector_results.h

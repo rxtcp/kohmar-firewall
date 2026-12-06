@@ -79,8 +79,7 @@ static void configure_filter(bool enabled)
 	ads_policy_configure_filter(enabled);
 #if DEBUG
 	if (logging_enabled)
-		printk(KERN_DEFAULT "[ads_drv] %s packets drop\n",
-		       enabled ? "enabled" : "disabled");
+		pr_info("[ads_drv] %s packets drop\n", enabled ? "enabled" : "disabled");
 #endif
 }
 

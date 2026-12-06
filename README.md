@@ -1,52 +1,26 @@
 # kohmar-firewall
 
-The build guide covers Qt userspace builds, installation, and headless tests. [Build guide](docs/BUILDING.md)
+A research system for observing IPv4 traffic and detecting anomalies. ADS uses a variable-order
+Markov model for TCP state sequences and a self-organizing map for flow features. Capture and
+filtering run in a Linux kernel module. ADS and the SOM demonstrator use Qt.
 
-MVP: Anomaly Detection System for network traffic in real-time using Markov chains and Kohonen SOM
+## Build and observe traffic
 
+```sh
+cmake -S . -B build/ads -DBUILD_TESTING=ON
+cmake --build build/ads
+ctest --test-dir build/ads --output-on-failure
+```
 
-Variable-order Markov chain is used to represent TCP traffic states.
-SOM model is used to obtain traffic blurring using some metrics, than cluster it and compare 
-anomaly score with pretrained information. 
+Run the first capture on a disposable Linux VM. Build the matching kernel module and controller
+from the same revision, set the interface to `lo` and use `drop_packets=off`. The live stand
+checks capture, policy publication, verdicts and cleanup. An installed controller takes an
+explicit administrative configuration. [Build guide](docs/BUILDING.md),
+[live stand](tests/README.md#запуск-на-стенде-netfilter), [operations](docs/OPERATIONS.md)
 
-To obtain the traffic, it used self high-performance solution comprising a kernel module, packet_mmap and queues/threads 
-to process the new packets. 
-
-The code does not use any external library, so all the ideas of traffic processing and anomaly detection and UI were implemented in presented C/C++ files.
-
-Initially developed for x86_64, but now it was tested only with Ubuntu/ARM64 and 5.13.0-32-generic Linux Kernel.
-
-Work with my student Roman Сudоv. 
-Currently it is only in a research state. Probably, I will add some other detectors/metrics/UI and make proper evaluation of it,
-but I have almost no time to work on it. Also I am interesting on some formalization of the logics and prove some theories on it.
-
-
-Software architecture was presented at <a href = "https://www.icin-conference.org">ICIN 22 conference</a>.
-<a href = "https://ieeexplore.ieee.org/document/9758121"> Software architecture in the IEEE paper</a>
-
-Full paper was published at <a href = "https://www.fruct.org/sites/default/files/files/FRUCT32_Program.pdf">FRUCT conference</a>
-
-Link to <a href="https://www.fruct.org/publications/volume-32/fruct32/files/Sta.pdf">Paper PDF</a> <a href = "https://youtu.be/8jUGZxco73o">Video presentation</a>
+[Kernel ABI and verified profiles](docs/KERNEL-ABI.md)
 
 <img src="kohmar_screen.png" width="400" />
-
-
-Installation and running: 
-1. make the .ko module in ./netfilter using make 
-(to build for ARM I had to run in addition: sudo cp /sys/kernel/btf/vmlinux /lib/modules/`uname -r`/build; sudo apt install dwarves)
-3. Build the controller from the repository root with `make -C drvctl`.
-4. Configure ADS with `cmake -S . -B build/ads` and build it with `cmake --build build/ads`. The build guide also gives the qmake commands for ADS and the SOM demonstrator. [qmake builds](docs/BUILDING.md#build-with-qmake)
-5. Use the runtime data copied by qmake or CMake when building ADS.
-6. edit ./drvctl/module.conf to specify a network interface 
-7. Run `sudo ./ads_drvctl start` from `drvctl/`.
-8. Run the built ADS with access to the capture device and the required network capability.
-9. ping the specified interface, debug output should scroll. Run youtube/etc to test. Anomaly graph should paint points.
-10. To apply saved rules, set `drop_packets=on` and point `policy_database` at the ADS database.
-11. it comes with very simple training sets. Record your training sets using a menu (especially for SOM). 
-
-
-
-
 
 ### Installed applications
 
@@ -81,3 +55,10 @@ Each detection queue holds the latest 1024 results, separate from the capture-lo
 ### Characterization tests
 
 See [tests/README.md](tests/README.md) for the test matrix, coverage commands and isolated netfilter test setup.
+
+### Research references
+
+The architecture was presented at ICIN 2022 and the full paper at FRUCT 32.
+[IEEE paper](https://ieeexplore.ieee.org/document/9758121),
+[FRUCT paper](https://www.fruct.org/publications/volume-32/fruct32/files/Sta.pdf),
+[video presentation](https://youtu.be/8jUGZxco73o)

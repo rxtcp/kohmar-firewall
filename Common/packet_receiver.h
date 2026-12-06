@@ -8,6 +8,7 @@
 #define PACKSRECEIVER_H
 
 #include "../Detection/application/detector_registry.h"
+#include "../Detection/domain/capture_statistics.h"
 #include "../Detection/domain/training_state.h"
 #include "utils/StdThread.h"
 #include "../SOM/som_training_sample.h"
@@ -17,11 +18,13 @@
 #include <memory>
 
 class SelfOrganizedMap;
+class AdsPaths;
 
 class PacketReceiver : public StdThread {
   Q_OBJECT
 public:
   explicit PacketReceiver(DetectorScorers scorers = {});
+  PacketReceiver(DetectorScorers scorers, const AdsPaths &paths);
   ~PacketReceiver() override;
   void start();
   void run();
@@ -56,7 +59,13 @@ public:
 
   TrainingParameters trainingParameters() const;
   void applySettings(int depth, int window, const TrainingParameters &parameters);
-  void reloadFlowModel();
+  detection::ActiveSettings activeSettings() const;
+  QString dataFile(const QString &name) const;
+  detection::SettingsUpdate applySettings(const detection::Settings &settings,
+                                          const std::function<std::optional<QString>()> &save);
+  std::optional<QString> saveFlowSamples(const QList<SomTrainingSample> &samples, bool append,
+                                         std::optional<FlowModelVersion> correctionVersion = std::nullopt);
+  detection::FlowModelReload reloadFlowModel();
   FlowModelVersion currentFlowModelVersion();
   int sampleReferenceWindow() const;
   QString captureError();
@@ -67,6 +76,7 @@ public:
   struct FlowModelSnapshot {
     std::shared_ptr<const SelfOrganizedMap> map;
     FlowModelVersion version;
+    detection::Settings settings;
   };
   FlowModelSnapshot flowModelSnapshot() const;
   static constexpr size_t anomalyQueueLimit = 1024;
@@ -75,6 +85,7 @@ public:
   static constexpr int minimumTcpThreshold = detection::minimumTcpThreshold;
   quint64 droppedAnomalyCount();
   quint64 droppedCaptureCount() const;
+  detection::CaptureStatistics captureStatistics() const;
   unsigned droppedFlowLearningSamples() const;
 
 signals:

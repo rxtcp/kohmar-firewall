@@ -1,11 +1,13 @@
 #include "packet_receiver_impl.h"
 #include "../SOM/som_sample_file.h"
-#include "ads_paths.h"
+
+#include <QLockFile>
 
 PacketReceiver::Impl::PreparedFlowModel
-PacketReceiver::Impl::FlowModelState::prepare(int window, const TrainingParameters &parameters) {
+PacketReceiver::Impl::FlowModelState::prepare(const QString &path, int window,
+                                              const TrainingParameters &parameters) {
   PreparedFlowModel result{nullptr, {}, 0, 9};
-  auto loaded = loadSomSamples(AdsPaths::file("flow.samples"), &result.error, &result.referenceWindow);
+  auto loaded = loadSomSamples(path, &result.error, &result.referenceWindow);
   if (!loaded.isEmpty()) {
     result.dimension = loaded.first().getDimension();
     if (result.dimension != 8 && result.dimension != 9) {
@@ -14,12 +16,12 @@ PacketReceiver::Impl::FlowModelState::prepare(int window, const TrainingParamete
     }
   }
   const int reference = result.referenceWindow > 0 ? result.referenceWindow : window;
-  result.map = std::make_unique<SelfOrganizedMap>(15, 15, result.dimension, parameters.somIterations,
+  result.map = std::make_shared<SelfOrganizedMap>(15, 15, result.dimension, parameters.somIterations,
                                                   parameters.somRadius, 1., parameters.somRate,
                                                   SelfOrganizedMap::flowScales(result.dimension, reference));
-  if (result.error.isEmpty())
-    result.map->learn(loaded);
-  else
+  if (result.error.isEmpty() && !result.map->learn(loaded))
+    result.error = QStringLiteral("flow.samples exceeds the SOM training work budget");
+  if (!result.error.isEmpty())
     result.referenceWindow = window;
   return result;
 }
@@ -54,7 +56,17 @@ std::shared_ptr<const SelfOrganizedMap> PacketReceiver::Impl::flowModel() const 
 
 PacketReceiver::Impl::FlowModelSnapshot PacketReceiver::Impl::flowModelSnapshot() const {
   std::lock_guard<std::mutex> lock(processingMutex);
-  return flowState.snapshot();
+  return flowState.snapshot(settingsLocked());
+}
+
+detection::Settings PacketReceiver::Impl::settingsLocked() const {
+  return {states_count,         tcp_anomaly_limit,  tcp_drop_ports,      tcp_generate_rules,
+          flow_packs_max_count, flow_anomaly_limit, flow_generate_rules, training};
+}
+
+detection::ActiveSettings PacketReceiver::Impl::activeSettings() const {
+  std::lock_guard lock(processingMutex);
+  return {settingsLocked(), flowState.metadata().version};
 }
 
 FlowModelVersion PacketReceiver::Impl::currentFlowModelVersion() {
@@ -62,7 +74,15 @@ FlowModelVersion PacketReceiver::Impl::currentFlowModelVersion() {
   return flowState.metadata().version;
 }
 
-void PacketReceiver::Impl::reloadFlowModel() {
+detection::FlowModelReload PacketReceiver::Impl::reloadFlowModel() {
+  std::lock_guard update(flowModelUpdates);
+  const auto path = dataFiles.value("flow.samples");
+  QLockFile samplesLock(path + ".lock");
+  if (!samplesLock.tryLock(0)) {
+    std::lock_guard lock(processingMutex);
+    flowState.recordFailure(tr("The SOM training file is in use."));
+    return {flowState.metadata().version, flowState.failure()};
+  }
   TrainingParameters parameters;
   int window;
   {
@@ -70,10 +90,87 @@ void PacketReceiver::Impl::reloadFlowModel() {
     parameters = training;
     window = flow_packs_max_count;
   }
-  auto model = FlowModelState::prepare(window, parameters);
+  auto model = FlowModelState::prepare(path, window, parameters);
   std::lock_guard<std::mutex> lock(processingMutex);
   if (installFlowModel(std::move(model)))
     resetFlowBoundary();
+  return {flowState.metadata().version, flowState.failure()};
+}
+
+void PacketReceiver::Impl::applySettings(int depth, int window, const TrainingParameters &parameters) {
+  std::lock_guard update(flowModelUpdates);
+  auto requested = activeSettings().values;
+  requested.tcpDepth = std::clamp(depth, 2, 6);
+  requested.flowWindow = std::clamp(window, minimumFlowWindow, SomTrainingSample::maximumWindow);
+  requested.training = parameters;
+  applySettingsLocked(requested, {});
+}
+
+detection::SettingsUpdate
+PacketReceiver::Impl::applySettings(const detection::Settings &settings,
+                                    const std::function<std::optional<QString>()> &save) {
+  std::lock_guard update(flowModelUpdates);
+  return applySettingsLocked(settings, save);
+}
+
+detection::SettingsUpdate
+PacketReceiver::Impl::applySettingsLocked(const detection::Settings &requested,
+                                          const std::function<std::optional<QString>()> &save) {
+  const auto current = activeSettings();
+  bool rebuild;
+  {
+    std::lock_guard lock(processingMutex);
+    rebuild = flowState.rebuildRequired(current.values.training, requested.training,
+                                        current.values.flowWindow != requested.flowWindow);
+  }
+  std::optional<PreparedFlowModel> model;
+  const auto path = dataFiles.value("flow.samples");
+  QLockFile samplesLock(path + ".lock");
+  if (rebuild) {
+    if (!samplesLock.tryLock(0))
+      return {current.modelVersion, tr("The SOM training file is in use.")};
+    model = FlowModelState::prepare(path, requested.flowWindow, requested.training);
+    if (!model->error.isEmpty()) {
+      std::lock_guard lock(processingMutex);
+      flowState.recordFailure(model->error);
+      return {current.modelVersion, model->error};
+    }
+  }
+  if (save) {
+    if (auto error = save())
+      return {current.modelVersion, std::move(*error)};
+  }
+
+  std::lock_guard lock(processingMutex);
+  if (flow_packs_max_count != requested.flowWindow)
+    resetFlowBoundary();
+  states_count = requested.tcpDepth;
+  tcp_anomaly_limit = requested.tcpThreshold;
+  tcp_drop_ports = requested.tcpDropPorts;
+  tcp_generate_rules = requested.tcpRules;
+  flow_packs_max_count = requested.flowWindow;
+  flow_anomaly_limit = requested.flowThreshold;
+  flow_generate_rules = requested.flowRules;
+  training = requested.training;
+  for (auto &predictor : tcpModels.predictors)
+    predictor.setRetrainCoefficient(training.tcpFeedback);
+  if (model && installFlowModel(std::move(*model)))
+    resetFlowBoundary();
+  return {flowState.metadata().version, {}};
+}
+
+std::optional<QString>
+PacketReceiver::Impl::saveFlowSamples(const QList<SomTrainingSample> &samples, bool append,
+                                      std::optional<FlowModelVersion> correctionVersion) {
+  std::lock_guard update(flowModelUpdates);
+  if (correctionVersion && *correctionVersion != FlowModelVersion::Unknown &&
+      *correctionVersion != currentFlowModelVersion())
+    return tr("The observation belongs to an earlier SOM model.");
+  QString error;
+  if (saveSomSamples(dataFiles.value("flow.samples"), samples, sampleReferenceWindow(), append,
+                     correctionVersion.has_value(), error))
+    return std::nullopt;
+  return error;
 }
 
 bool PacketReceiver::Impl::FlowModelState::install(PreparedFlowModel model) {

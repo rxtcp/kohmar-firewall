@@ -49,6 +49,7 @@
 // previously unused padding describes truncated captures and the observed hook.
 #define ADS_FRAME_BYTES 2048
 #define ADS_CAPTURE_BYTES 2000
+#define ADS_FRAME_HEADER_BYTES 8
 #define ADS_CAPTURE_DEVICE "/dev/ads_sniff_mmap"
 #define ADS_RING_VERSION 3
 #define ADS_MAX_RING_BYTES (64 * 1024 * 1024)

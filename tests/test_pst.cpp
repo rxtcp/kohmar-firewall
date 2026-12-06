@@ -289,6 +289,19 @@ private slots:
         QCOMPARE(QByteArray(samples.getSample(0)), QByteArray("12"));
     }
 
+    void sampleRecordsAtTheLimitLoadAndLongerRecordsPreserveTheCollection() {
+        QTemporaryDir directory;
+        const auto path = directory.filePath("http.samples");
+        const QByteArray record(65536, '1');
+        QVERIFY(writeFile(path, record + '\n'));
+        Samples samples;
+        QCOMPARE(samples.loadFromFile(QFile::encodeName(path)), 1);
+        QCOMPARE(samples.sizeSample(0), record.size());
+        QVERIFY(writeFile(path, record + "1\n"));
+        QCOMPARE(samples.loadFromFile(QFile::encodeName(path)), -1);
+        QCOMPARE(samples.numOfSamples(), 1);
+    }
+
     void sampleEpochIsOnlyUpdatedByACompleteValidFile() {
         QTemporaryDir directory;
         const auto path = directory.filePath("http.samples");
@@ -304,6 +317,43 @@ private slots:
             QCOMPARE(loadedEpoch, epoch);
             QCOMPARE(samples.numOfSamples(), 1);
         }
+    }
+
+    void fileStateAndRecordLimitsProtectThePreviousSamples() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = directory.filePath("bounded.samples");
+        const QByteArray record(Samples::maximumRecordBytes, '1');
+        const auto states = (record + '\n').repeated(16);
+        const auto records = QByteArray("1\n").repeated(65536);
+        QString error;
+        Samples samples;
+        samples.add("12");
+        for (const auto &input : {records, states}) {
+            QVERIFY(writeFile(path, input + "1\n"));
+            QCOMPARE(samples.loadFromFile(QFile::encodeName(path), nullptr, '0', '3', &error), -1);
+            QVERIFY(error.contains("budget"));
+            QVERIFY(writeFile(path, input));
+            QVERIFY(!Samples::save(path, {"1"}, true, error));
+            QCOMPARE(readFile(path), input);
+        }
+        QVERIFY(!Samples::save(path, {record + '1'}, false, error));
+        QVERIFY(error.contains("65536"));
+
+        QFile oversized(path);
+        QVERIFY(oversized.open(QIODevice::WriteOnly));
+        QVERIFY(oversized.resize(8 * 1024 * 1024 + 1));
+        oversized.close();
+        QCOMPARE(samples.loadFromFile(QFile::encodeName(path), nullptr, '0', '3', &error), -1);
+        QVERIFY(error.contains("8 MiB"));
+        QVERIFY(!Samples::save(path, {"1"}, true, error));
+        QCOMPARE(QFileInfo(path).size(), qint64(8 * 1024 * 1024 + 1));
+
+        QVERIFY(writeFile(path, "14\n"));
+        QCOMPARE(samples.loadFromFile(QFile::encodeName(path), nullptr, '0', '3', &error), -1);
+        QVERIFY(error.contains("invalid state"));
+        QCOMPARE(samples.numOfSamples(), 1);
+        QCOMPARE(QByteArray(samples.getSample(0)), QByteArray("12"));
     }
 
     void emptySamplesDoNotProduceAModel() {

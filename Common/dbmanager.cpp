@@ -249,9 +249,14 @@ public:
   bool lock() { return writer.tryLock(0); }
   bool begin() {
     auto &db = database();
-    return QSqlQuery(db).exec("BEGIN IMMEDIATE") && sqlite_policy::ensureTables(db) &&
-           (!keepPrevious || backupRules(db));
+    QSqlQuery query(db);
+    if (!query.exec("BEGIN IMMEDIATE")) {
+      beginError = query.lastError();
+      return false;
+    }
+    return sqlite_policy::ensureTables(db) && (!keepPrevious || backupRules(db));
   }
+  QSqlError transactionError() const { return beginError; }
 
   bool commit(const QString &message) {
     auto &db = database();
@@ -275,6 +280,7 @@ public:
   }
 
 private:
+  QSqlError beginError;
   sqlite_policy::Connection connection;
   QLockFile writer;
   const bool keepPrevious;
@@ -292,22 +298,61 @@ QList<SqliteRuleRow> DbManager::CommittedChange::takeRows() { return std::move(r
 
 bool DbManager::CommittedChange::restore() { return write->restore(); }
 
-DbManager::Commit DbManager::commitChange(Change action, const QList<SqliteRuleRow> &rules,
-                                          bool keepPrevious) {
-  auto write = std::make_unique<CommittedChange::Write>(AdsPaths::database(), keepPrevious);
+QString DbManager::databaseIdentity(const QString &path) {
+  if (path.isEmpty())
+    return {};
+  const QFileInfo file(path);
+  const auto identity = file.canonicalFilePath();
+  if (!identity.isEmpty())
+    return identity;
+  if (file.isSymLink() || file.fileName().isEmpty())
+    return {};
+  const auto parent = file.dir().canonicalPath();
+  return parent.isEmpty() ? QString{} : QDir(parent).filePath(file.fileName());
+}
+
+bool DbManager::initializePolicy(const QString &path) {
+  const auto identity = databaseIdentity(path);
+  if (identity.isEmpty())
+    return report("Cannot resolve policy database path " + path, {});
+  CommittedChange::Write write(identity, false);
+  if (!write.lock())
+    return report("Saved firewall policy is in use.", {});
+  if (!write.database().open())
+    return report("Cannot open saved policy " + identity, write.database().lastError());
+  if (!write.begin())
+    return report("Cannot initialize saved policy " + identity, write.transactionError());
+  return write.commit("Cannot commit the initial policy schema.");
+}
+
+DbManager::Commit DbManager::commitChange(Change action, const QList<SqliteRuleRow> &rules, bool keepPrevious,
+                                          const QString &database) {
+  const auto selectedPath = database.isEmpty() ? AdsPaths{}.database() : database;
+  const auto path = databaseIdentity(selectedPath);
+  if (path.isEmpty()) {
+    report("Cannot resolve policy database path " + selectedPath, {});
+    return ChangeError::Storage;
+  }
+  auto write = std::make_unique<CommittedChange::Write>(path, keepPrevious);
   auto &db = write->database();
   const QString error = action == Change::Add ? "DB insert error!" :
                         action == Change::Edit ? "Database update error!" : "Deletion error from database!";
-  const auto fail = [&](const QString &message) {
-    report(message, db.lastError());
+  const auto fail = [&](const QString &message, const QSqlError &failure = {}) {
+    const auto detail = failure.isValid() ? failure : db.lastError();
+    report(message, detail);
+    const auto code = detail.nativeErrorCode();
+    if (code == "5" || code == "6")
+      return ChangeError::StorageBusy;
     return ChangeError::Storage;
   };
-  if (!write->lock())
-    return fail("Saved firewall policy is in use.");
+  if (!write->lock()) {
+    report("Saved firewall policy is in use.", {});
+    return ChangeError::StorageBusy;
+  }
   if (!db.open())
     return fail(action == Change::Remove ? "Error connecting to database" : "Error connecting to database!");
   if (!write->begin())
-    return fail(error);
+    return fail(error, write->transactionError());
 
   QList<SqliteRuleRow> before, changed;
   if (!readRules(db, before))
@@ -508,7 +553,7 @@ std::optional<QStringList> groupAddresses(QSqlDatabase &db, const QString &key, 
   if (!endpoint.usesDns())
     return endpoint.addresses({}, {}, {}).values;
   std::optional<QStringList> lookup;
-  if (const auto answer = resolved.value(endpoint.name)) {
+  if (const auto answer = resolved.value(policy::DnsEndpoint::canonicalName(endpoint.name))) {
     lookup.emplace();
     for (const auto address : *answer)
       lookup->append(QHostAddress(address).toString());
@@ -688,8 +733,8 @@ std::optional<DbManager::StoredPolicy> DbManager::readBootPolicy(const QString &
   }
   const auto schema = db.record("rule");
   QList<SqliteRuleRow> loaded;
-  if (schema.isEmpty() || !readRules(db, loaded, schema.indexOf("priority") == -1) ||
-      loaded.size() > ADS_MAX_SAVED_RULES) {
+  if (!sqlite_policy::supportedSchema(db) || schema.isEmpty() ||
+      !readRules(db, loaded, schema.indexOf("priority") == -1) || loaded.size() > ADS_MAX_SAVED_RULES) {
     report("Invalid saved policy " + path, db.lastError());
     return std::nullopt;
   }
@@ -705,8 +750,14 @@ std::optional<DbManager::StoredPolicy> DbManager::readBootPolicy(const QString &
 }
 
 std::optional<DbManager::StoredPolicy> DbManager::readSavedPolicy(const PolicyNameResolver::Refresh &refresh,
-                                                                  bool includeInactive) {
-  const auto path = AdsPaths::database();
+                                                                  bool includeInactive,
+                                                                  const QString &database) {
+  const auto selectedPath = database.isEmpty() ? AdsPaths{}.database() : database;
+  const auto path = databaseIdentity(selectedPath);
+  if (path.isEmpty()) {
+    report("Cannot resolve policy database path " + selectedPath, {});
+    return std::nullopt;
+  }
   const QFileInfo status(path);
   const bool readOnly = status.isFile() && !status.isWritable();
   auto writer = std::make_unique<QLockFile>(path + ".policy.lock");

@@ -6,6 +6,7 @@ import errno
 import mmap
 import os
 import pathlib
+import shutil
 import socket
 import sqlite3
 import stat
@@ -62,6 +63,14 @@ def module_settings(original_dir, overrides):
     return settings
 
 
+def write_policy_database(path, port):
+    with contextlib.closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE rule (id_rule INTEGER PRIMARY KEY, in_out INTEGER, "
+                   "ip_src TEXT, ip_dest TEXT, port_src INTEGER, port_dest INTEGER, "
+                   "proto INTEGER, action INTEGER, dest_name TEXT, src_name TEXT)")
+        db.execute("INSERT INTO rule VALUES (1,1,'-','-',-1,?,2,0,'-','-')", (port,))
+
+
 class NetfilterStandTest(unittest.TestCase):
     @staticmethod
     def publication(ring):
@@ -83,7 +92,7 @@ class NetfilterStandTest(unittest.TestCase):
 
     def test_capture_can_enable_filtering_only_after_a_policy_is_installed(self):
         with self.configure_module(drop_packets="off") as (controller, work):
-            subprocess.run([controller, "start"], cwd=work, check=True)
+            subprocess.run([controller, "start", "--lab"], cwd=work, check=True)
             with self.policy_client() as link, open(SETUP_DEVICE, "wb", buffering=0) as setup:
                 with self.assertRaises(OSError) as failure:
                     setup.write(b"drop_packets\n")
@@ -102,7 +111,7 @@ class NetfilterStandTest(unittest.TestCase):
             self.skipTest("the test VM does not provide dummy interfaces")
         try:
             with self.configure_module(iface=interface) as (controller, work):
-                subprocess.run([controller, "start"], cwd=work, check=True)
+                subprocess.run([controller, "start", "--lab"], cwd=work, check=True)
                 with self.policy_client() as link:
                     self.assertEqual(struct.unpack("=IIIII", self.request(link, GET_FIREWALL_STATE))[-1], 1)
                     subprocess.run(["ip", "link", "delete", interface], check=True)
@@ -136,7 +145,7 @@ class NetfilterStandTest(unittest.TestCase):
 
     def test_small_ring_request_reserves_at_least_one_native_page(self):
         with self.configure_module(sniffer_memory_map_size=2 * FRAME_SIZE) as (controller, work):
-            subprocess.run([controller, "start"], cwd=work, check=True)
+            subprocess.run([controller, "start", "--lab"], cwd=work, check=True)
             with open(RING_DEVICE, "r+b", buffering=0) as device:
                 version, size = struct.unpack("=II", device.read(8))
                 self.assertEqual(version, RING_VERSION)
@@ -162,7 +171,7 @@ class NetfilterStandTest(unittest.TestCase):
 
     def test_local_both_observes_loopback_once_and_reports_both_priorities(self):
         with self.configure_module(target="local_both", priority="first") as (controller, work):
-            subprocess.run([controller, "start"], cwd=work, check=True)
+            subprocess.run([controller, "start", "--lab"], cwd=work, check=True)
             params = pathlib.Path("/sys/module/ads_netfilter/parameters")
             inbound = int((params / "active_priority").read_text())
             outbound = int((params / "active_output_priority").read_text())
@@ -304,17 +313,17 @@ class NetfilterStandTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             pathlib.Path(work, "module.conf").write_text(
                 "".join(f"{key}={value}\n" for key, value in settings.items()))
-            subprocess.run([controller, "stop"], cwd=original_dir, check=True)
+            subprocess.run([controller, "stop", "--lab"], cwd=original_dir, check=True)
             try:
                 yield controller, work
             finally:
                 if pathlib.Path("/sys/module/ads_netfilter").exists():
-                    subprocess.run([controller, "stop"], cwd=work, check=True)
-                subprocess.run([controller, "start"], cwd=original_dir, check=True)
+                    subprocess.run([controller, "stop", "--lab"], cwd=work, check=True)
+                subprocess.run([controller, "start", "--lab"], cwd=original_dir, check=True)
 
     def test_configured_hook_and_priority_control_actual_capture(self):
         with self.configure_module(target="local_out", priority="filter") as (controller, work):
-            subprocess.run([controller, "start"], cwd=work, check=True)
+            subprocess.run([controller, "start", "--lab"], cwd=work, check=True)
             priority = pathlib.Path("/sys/module/ads_netfilter/parameters/active_priority")
             self.assertEqual(int(priority.read_text()), 0)
             with (open(RING_DEVICE, "r+b", buffering=0) as device,
@@ -328,7 +337,7 @@ class NetfilterStandTest(unittest.TestCase):
 
     def test_missing_interface_fails_start_and_removes_created_devices(self):
         with self.configure_module(iface="adsabsent0") as (controller, work):
-            result = subprocess.run([controller, "start"], cwd=work, capture_output=True, text=True,
+            result = subprocess.run([controller, "start", "--lab"], cwd=work, capture_output=True, text=True,
                                     env=os.environ | {"LC_ALL": "C"})
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("No such device", result.stderr)
@@ -361,16 +370,11 @@ class NetfilterStandTest(unittest.TestCase):
             receiver.bind(("127.0.0.1", 0))
             receiver.settimeout(.2)
             database = pathlib.Path(state, "policy.sqlite")
-            with contextlib.closing(sqlite3.connect(database)) as db, db:
-                db.execute("CREATE TABLE rule (id_rule INTEGER PRIMARY KEY, in_out INTEGER, "
-                           "ip_src TEXT, ip_dest TEXT, port_src INTEGER, port_dest INTEGER, "
-                           "proto INTEGER, action INTEGER, dest_name TEXT, src_name TEXT)")
-                db.execute("INSERT INTO rule VALUES (1,1,'-','-',-1,?,2,0,'-','-')",
-                           (receiver.getsockname()[1],))
+            write_policy_database(database, receiver.getsockname()[1])
             loader = pathlib.Path(os.environ.get("KOHMAR_POLICY_LOADER", self.module_directory() / "ADS"))
             with self.configure_module(drop_packets="on", sniffer="off", policy_database=database,
                                        policy_loader=loader) as (controller, work):
-                subprocess.run([controller, "start"], cwd=work, check=True)
+                subprocess.run([controller, "start", "--lab"], cwd=work, check=True)
                 self.assertFalse(pathlib.Path(RING_DEVICE).exists())
                 sender.sendto(b"blocked using saved policy", receiver.getsockname())
                 with self.assertRaises(socket.timeout):
@@ -379,6 +383,44 @@ class NetfilterStandTest(unittest.TestCase):
                     self.assertEqual(self.list_rules(link, GET_SAVED_RULES)[0][0], 1)
                     page = self.request(link, GET_SAVED_RULES)
                     self.assertEqual(LISTED_RULE.unpack_from(page, 12)[-2:], (1, 0))
+
+    def test_installed_controller_keeps_filter_on_rejected_restart_and_removes_devices_on_stop(self):
+        original_dir = self.module_directory()
+        settings = module_settings(original_dir, {})
+        loader = pathlib.Path(os.environ.get("KOHMAR_POLICY_LOADER", original_dir / "ADS"))
+        with tempfile.TemporaryDirectory(dir="/run") as state, self.configure_module() as (controller, work):
+            root = pathlib.Path(state)
+            shutil.copyfile(settings["path_to_ads_drv"] / "ads_netfilter.ko", root / "ads_netfilter.ko")
+            shutil.copy2(loader, root / "ADS")
+            database = root / "policy.sqlite"
+            write_policy_database(database, 31415)
+            settings.update(path_to_ads_drv=root, policy_loader=root / "ADS",
+                            policy_database=database, drop_packets="on", sniffer="on")
+            config = root / "module.conf"
+            config.write_text("".join(f"{key}={value}\n" for key, value in settings.items()))
+
+            def assert_applied():
+                with self.policy_client() as link:
+                    self.family = self.family_id(link)
+                    flags = struct.unpack("=IIIII", self.request(link, GET_FIREWALL_STATE))
+                    self.assertEqual(flags[:3], (1, 1, 1))
+                    self.assertEqual(self.list_rules(link, GET_SAVED_RULES)[0][0], 1)
+                self.test_capture_devices_are_private()
+
+            subprocess.run([controller, "start", "--config", config], cwd=work, check=True)
+            assert_applied()
+            config.chmod(0o666)
+            result = subprocess.run([controller, "restart", "--config", config], cwd=work,
+                                    capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("Untrusted path", result.stderr)
+            assert_applied()
+            config.chmod(0o600)
+            subprocess.run([controller, "restart", "--config", config], cwd=work, check=True)
+            assert_applied()
+            subprocess.run([controller, "stop"], cwd=work, check=True)
+            for path in ("/sys/module/ads_netfilter", SETUP_DEVICE, RING_DEVICE):
+                self.assertFalse(pathlib.Path(path).exists())
 
     def test_setup_rejects_unrecognized_commands_and_inactive_mime_settings(self):
         with open(SETUP_DEVICE, "wb", buffering=0) as setup:
@@ -507,7 +549,7 @@ class NetfilterStandTest(unittest.TestCase):
         with self.configure_module(target="pre_routing", priority="first") as (controller, work):
             subprocess.run(["ip", "link", "set", "lo", "mtu", "600"], check=True)
             try:
-                subprocess.run([controller, "start"], cwd=work, check=True)
+                subprocess.run([controller, "start", "--lab"], cwd=work, check=True)
                 priority = pathlib.Path("/sys/module/ads_netfilter/parameters/active_priority")
                 self.assertGreater(int(priority.read_text()), -400)
                 with (open(RING_DEVICE, "r+b", buffering=0) as device,
@@ -784,7 +826,7 @@ class NetfilterStandTest(unittest.TestCase):
         worker.start()
         try:
             self.assertTrue(reading.wait(2))
-            subprocess.run([controller, "stop"], cwd=original_dir, check=True)
+            subprocess.run([controller, "stop", "--lab"], cwd=original_dir, check=True)
             self.assertTrue(unregistered.wait(2), errors)
             with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_GENERIC) as link:
                 link.bind((0, 0))
@@ -796,7 +838,7 @@ class NetfilterStandTest(unittest.TestCase):
             stop.set()
             worker.join(3)
             if not pathlib.Path("/sys/module/ads_netfilter").exists():
-                subprocess.run([controller, "start"], cwd=original_dir, check=True)
+                subprocess.run([controller, "start", "--lab"], cwd=original_dir, check=True)
         self.assertFalse(worker.is_alive())
         self.assertFalse(errors)
         with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_GENERIC) as link:

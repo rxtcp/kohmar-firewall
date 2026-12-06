@@ -16,6 +16,8 @@ private slots:
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         MainWindow window;
+        auto *initial = window.findChild<QListWidget *>("initialWeights");
+        QTRY_VERIFY(initial->item(0)->text().contains("Cannot open"));
         QVERIFY(!window.findChild<QPushButton *>("trainButton")->isEnabled());
         QVERIFY(!window.findChild<QPushButton *>("recognizeButton")->isEnabled());
     }
@@ -26,7 +28,10 @@ private slots:
         QVERIFY(writeFile("flow.samples", "2\n30 1 2\n"));
         QVERIFY(writeFile("toRecognize.dat", "3\ninvalid\n"));
         MainWindow window;
-        window.findChild<QPushButton *>("trainButton")->click();
+        auto *train = window.findChild<QPushButton *>("trainButton");
+        QTRY_VERIFY(train->isEnabled());
+        train->click();
+        QTRY_VERIFY(train->isEnabled());
         QVERIFY(!window.findChild<QPushButton *>("recognizeButton")->isEnabled());
     }
 
@@ -36,7 +41,10 @@ private slots:
         QVERIFY(writeFile("flow.samples", "8\n#window 20\n0 28 1 0 0 0 100 20 0\n"));
         QVERIFY(writeFile("toRecognize.dat", "28 1 0 0 0 100 20 1\n"));
         MainWindow window;
-        window.findChild<QPushButton *>("trainButton")->click();
+        auto *train = window.findChild<QPushButton *>("trainButton");
+        QTRY_VERIFY(train->isEnabled());
+        train->click();
+        QTRY_VERIFY(train->isEnabled());
         QVERIFY(!window.findChild<QPushButton *>("recognizeButton")->isEnabled());
     }
 
@@ -55,7 +63,7 @@ private slots:
         QVERIFY(grid && initial && trained && result);
         QCOMPARE(grid->rowCount(), 15);
         QCOMPARE(grid->columnCount(), 15);
-        QCOMPARE(initial->count(), 225);
+        QTRY_COMPARE(initial->count(), 225);
 
         window.show();
         auto *train = window.findChild<QPushButton *>("trainButton");
@@ -64,7 +72,7 @@ private slots:
         train->setFocus();
         QTRY_VERIFY(train->hasFocus());
         QTest::keyClick(train, Qt::Key_Space);
-        QVERIFY(recognize->isEnabled());
+        QTRY_VERIFY(recognize->isEnabled());
         QCOMPARE(trained->count(), 225);
         recognize->setFocus();
         QTRY_VERIFY(recognize->hasFocus());
@@ -88,10 +96,33 @@ private slots:
         QVERIFY(std::abs(details.toDouble() - 25.) < .01);
 
         const auto learned = trained->item(0)->text();
-        window.findChild<QPushButton *>("trainButton")->click();
+        train->click();
+        QVERIFY(!train->isEnabled());
         QCOMPARE(trained->item(0)->text(), learned);
+        QTRY_VERIFY(train->isEnabled());
         QCOMPARE(result->count(), 0);
         QVERIFY(grid->findItems("w", Qt::MatchExactly).isEmpty());
+    }
+
+    void closingDuringTrainingCancelsTheCandidate() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QByteArray samples("1\n");
+        for (int i = 0; i < 8000; ++i)
+            samples.append("25 0.25\n");
+        QVERIFY(writeFile("flow.samples", samples));
+        QVERIFY(writeFile("toRecognize.dat", "0.25\n"));
+        auto window = std::make_unique<MainWindow>();
+        window->show();
+        auto *train = window->findChild<QPushButton *>("trainButton");
+        QTRY_VERIFY(train->isEnabled());
+        train->click();
+        QVERIFY(!train->isEnabled());
+        QElapsedTimer elapsed;
+        elapsed.start();
+        QVERIFY(window->close());
+        window.reset();
+        QVERIFY(elapsed.elapsed() < 1500);
     }
 
     void demonstratorAndAdsScoreTheSameHeldOutVectorWithWindowMetadata() {
@@ -107,9 +138,14 @@ private slots:
         PacketReceiver ads;
         const auto expected = ads.flowModel()->score(&input);
         MainWindow demo;
-        demo.findChild<QPushButton *>("trainButton")->click();
-        demo.findChild<QPushButton *>("recognizeButton")->click();
+        auto *train = demo.findChild<QPushButton *>("trainButton");
+        auto *recognize = demo.findChild<QPushButton *>("recognizeButton");
+        QTRY_VERIFY(train->isEnabled());
+        train->click();
+        QTRY_VERIFY(recognize->isEnabled());
+        recognize->click();
         auto *result = demo.findChild<QListWidget *>("recognitionResult");
+        QVERIFY(result->count() >= 2);
         QCOMPARE(result->item(1)->text(), "Anomaly = " + QString::number(expected));
     }
 };

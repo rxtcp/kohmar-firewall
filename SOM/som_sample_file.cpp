@@ -8,6 +8,7 @@
 
 #include <QDebug>
 #include <QFile>
+#include <QFileInfo>
 #include <QLockFile>
 #include <QLocale>
 #include <QSaveFile>
@@ -16,10 +17,13 @@
 #include <charconv>
 #include <cmath>
 #include <fstream>
+#include <iomanip>
 #include <limits>
 #include <utility>
 
 namespace {
+constexpr auto maximumSampleBytes = 64 * 1024 * 1024;
+
 int recordLimit(int dimension) {
   constexpr int maximumCoefficients = 2 * 1024 * 1024;
   return std::min(SomTrainingSample::maximumTrainingRecords, maximumCoefficients / dimension);
@@ -27,7 +31,7 @@ int recordLimit(int dimension) {
 
 bool readInteger(std::istream &file, int &value) {
   std::string token;
-  if (!(file >> token))
+  if (!(file >> std::setw(33) >> token) || token.size() > 32)
     return false;
   const auto end = token.data() + token.size();
   const auto result = std::from_chars(token.data(), end, value);
@@ -48,9 +52,14 @@ QList<SomTrainingSample> loadSomSamples(const QString &fileName, QString *error,
     error->clear();
   if (referenceWindow)
     *referenceWindow = 0;
-  std::ifstream file(QFile::encodeName(fileName).constData());
-  if (!file)
+  if (!QFileInfo(fileName).isFile())
     return fail("Cannot open training sample");
+  std::ifstream file(QFile::encodeName(fileName).constData(), std::ios::binary | std::ios::ate);
+  if (!file || file.tellg() < 0)
+    return fail("Cannot open training sample");
+  if (file.tellg() > maximumSampleBytes)
+    return fail("Training sample exceeds 64 MiB");
+  file.seekg(0);
   file.imbue(std::locale::classic());
   int dimension = 0, window = 0;
   if (!readInteger(file, dimension) || dimension < 1 || dimension > 1024)
@@ -59,7 +68,7 @@ QList<SomTrainingSample> loadSomSamples(const QString &fileName, QString *error,
   file >> std::ws;
   if (file.peek() == '#') {
     std::string tag;
-    if (!(file >> tag) || tag != "#window" || !readInteger(file, window) || window < 1 ||
+    if (!(file >> std::setw(8) >> tag) || tag != "#window" || !readInteger(file, window) || window < 1 ||
         window > SomTrainingSample::maximumWindow)
       return fail("Invalid reference window");
   }
@@ -182,6 +191,10 @@ bool saveSomSamples(const QString &path, const QList<SomTrainingSample> &samples
   for (const auto &sample : samples)
     writeSample(sample, normalLabel);
   out.flush();
+  if (file.pos() > maximumSampleBytes) {
+    error = "Training sample exceeds 64 MiB";
+    return false;
+  }
   if (out.status() != QTextStream::Ok || !file.commit()) {
     error = file.errorString();
     return false;

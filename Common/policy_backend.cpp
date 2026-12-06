@@ -15,6 +15,8 @@ std::optional<policy::ResolvedRule> readResolvedRule(const SqliteRuleRow &row) {
 }
 
 class SqlitePolicyStore final : public PolicyStore {
+  const QString database;
+
   class Read final : public Snapshot {
   public:
     Read(DbManager::StoredPolicy saved, QList<policy::ResolvedRule> rules,
@@ -59,6 +61,8 @@ class SqlitePolicyStore final : public PolicyStore {
   }
 
 public:
+  explicit SqlitePolicyStore(QString database = {}) : database(std::move(database)) {}
+
   Commit commit(const policy::PolicyChange &request, bool keepPrevious) const override {
     using Error = policy::RuleChangeError;
     using Change = policy::SavedRuleChange;
@@ -90,7 +94,7 @@ public:
         rules.append(toSqliteRow(std::get<policy::InactiveDnsSelector>(remove)));
       }
     }
-    auto result = DbManager::commitChange(action, rules, keepPrevious);
+    auto result = DbManager::commitChange(action, rules, keepPrevious, database);
     if (const auto *error = std::get_if<Error>(&result))
       return *error;
     auto &change = std::get<DbManager::CommittedChange>(result);
@@ -105,20 +109,25 @@ public:
   }
 
   std::unique_ptr<Snapshot> read(const PolicyNameResolver::Refresh &refresh) const override {
-    auto saved = DbManager::readSavedPolicy(refresh);
+    auto saved = DbManager::readSavedPolicy(refresh, true, database);
     return saved ? readSnapshot(std::move(*saved)) : nullptr;
   }
+
+  bool initialize(const QString &path) const override { return DbManager::initializePolicy(path); }
 
   bool validate(const QString &path, const PolicyNameResolver::Refresh &refresh) const override {
     return DbManager::readBootPolicy(path, refresh).has_value();
   }
 
   BootRead readForBoot(const QString &path, const PolicyNameResolver::Refresh &refresh) const override {
-    const QFileInfo database(path);
-    auto writer = std::make_unique<QLockFile>(database.absoluteFilePath() + ".policy.lock");
+    const auto identity = DbManager::databaseIdentity(path);
+    if (identity.isEmpty())
+      return BootError::InvalidDatabase;
+    const QFileInfo database(identity);
+    auto writer = std::make_unique<QLockFile>(identity + ".policy.lock");
     if (!writer->tryLock(0) && (database.isWritable() || writer->error() != QLockFile::PermissionError))
       return BootError::LockFailed;
-    auto saved = DbManager::readBootPolicy(path, refresh);
+    auto saved = DbManager::readBootPolicy(identity, refresh);
     if (!saved)
       return BootError::InvalidDatabase;
     saved->writer = std::move(writer);
@@ -133,12 +142,11 @@ class NetlinkPolicy final : public PolicyKernel {
 public:
   explicit NetlinkPolicy(NetLinkManager &link) : link(link) {}
 
-  policy::PublicationResult publishSavedPolicy(const policy::SavedPolicy &saved) const override {
-    return link.publishSavedPolicy(saved);
+  policy::PublicationReport publishSavedPolicy(const policy::SavedPolicy &saved) const override {
+    return link.publishSavedPolicyWithStatus(saved);
   }
   policy::PublicationResult setFiltering(bool enabled) const override { return link.setFiltering(enabled); }
-  std::optional<policy::FilterState> readFilterState() const override { return link.readFilterState(); }
-  std::optional<policy::AppliedPolicy> readAppliedPolicy() const override { return link.readAppliedPolicy(); }
+  policy::PolicyObservation inspectSavedPolicy() const override { return link.inspectSavedPolicy(); }
   std::optional<policy::AppliedPolicy> readAutomaticPolicy() const override {
     return link.readAutomaticPolicy();
   }
@@ -158,6 +166,12 @@ private:
 const PolicyStore &sqlitePolicyStore() {
   static const SqlitePolicyStore store;
   return store;
+}
+
+std::unique_ptr<const PolicyStore> sqlitePolicyStoreFor(const QString &database) {
+  const auto identity = DbManager::databaseIdentity(database);
+  return std::make_unique<SqlitePolicyStore>(identity.isEmpty() ? QFileInfo(database).absoluteFilePath()
+                                                                : identity);
 }
 
 std::shared_ptr<const PolicyKernel> bindPolicyKernel(NetLinkManager *link) {

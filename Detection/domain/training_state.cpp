@@ -9,12 +9,12 @@ std::optional<SampleWrite> tcpSampleWrite(int longestSequence, bool append) {
 }
 
 bool Settings::valid(int minTcpThreshold, int minFlowWindow, int maxFlowWindow) const {
-  const auto inRange = [](auto value, auto min, auto max) { return value >= min && value <= max; };
-  return inRange(tcpDepth, 2, 6) && inRange(tcpThreshold, minTcpThreshold, 100) &&
-         inRange(tcpDropPorts, 1, 3) && inRange(flowWindow, minFlowWindow, maxFlowWindow) &&
-         inRange(flowThreshold, 0, 100) && inRange(training.tcpFeedback, 0., 99.99) &&
-         inRange(training.somIterations, 20, 1000) && inRange(training.somRadius, 1, 99) &&
-         inRange(training.somRate, .01, 1.);
+  return tcpDepthRange.contains(tcpDepth) && SettingRange<int>{minTcpThreshold, 100}.contains(tcpThreshold) &&
+         tcpDropPortsRange.contains(tcpDropPorts) &&
+         SettingRange<int>{minFlowWindow, maxFlowWindow}.contains(flowWindow) &&
+         flowThresholdRange.contains(flowThreshold) && tcpFeedbackRange.contains(training.tcpFeedback) &&
+         somIterationsRange.contains(training.somIterations) && somRadiusRange.contains(training.somRadius) &&
+         somRateRange.contains(training.somRate);
 }
 
 bool FlowModelLifecycle::install(bool trainedCandidate) {

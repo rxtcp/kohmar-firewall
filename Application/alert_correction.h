@@ -1,7 +1,7 @@
 #ifndef APPLICATION_ALERT_CORRECTION_H
 #define APPLICATION_ALERT_CORRECTION_H
 
-#include <QString>
+#include "../Detection/domain/training_state.h"
 
 enum class AlertCorrectionStatus {
   Corrected,
@@ -15,6 +15,8 @@ enum class AlertCorrectionStatus {
 struct AlertCorrectionResult {
   AlertCorrectionStatus status;
   QString error;
+  bool feedbackSaved = false;
+  std::optional<detection::FlowModelReload> flowModel = std::nullopt;
 };
 
 #endif

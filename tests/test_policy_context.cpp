@@ -36,6 +36,7 @@ class Store final : public PolicyStore {
         return std::make_unique<Write>(*this, policy::SavedRule{{7}, {4}, created->first().match});
     }
     std::unique_ptr<Snapshot> read(const PolicyNameResolver::Refresh &) const override { return {}; }
+    bool initialize(const QString &) const override { return false; }
     bool validate(const QString &, const PolicyNameResolver::Refresh &) const override { return false; }
     BootRead readForBoot(const QString &, const PolicyNameResolver::Refresh &) const override {
         return BootError::InvalidDatabase;
@@ -50,16 +51,15 @@ class Kernel final : public PolicyKernel {
   public:
     explicit Kernel(const Store &store) : store(store) {}
 
-    policy::PublicationResult publishSavedPolicy(const policy::SavedPolicy &snapshot) const override {
+    policy::PublicationReport publishSavedPolicy(const policy::SavedPolicy &snapshot) const override {
         publishedWhileLocked = store.locked;
         sent = snapshot.rules();
-        return result;
+        return {result};
     }
     policy::PublicationResult setFiltering(bool) const override {
         return policy::PublicationResult::Rejected;
     }
-    std::optional<policy::FilterState> readFilterState() const override { return {}; }
-    std::optional<policy::AppliedPolicy> readAppliedPolicy() const override { return {}; }
+    policy::PolicyObservation inspectSavedPolicy() const override { return {}; }
     std::optional<policy::AppliedPolicy> readAutomaticPolicy() const override { return {}; }
     policy::PublicationResult addAutomaticRule(const policy::AutomaticRule &) const override {
         return policy::PublicationResult::Rejected;

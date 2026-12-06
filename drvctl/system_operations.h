@@ -12,7 +12,12 @@
 
 namespace drvctl {
 
-bool runTool(const char *tool, const std::vector<std::string> &arguments);
+enum class LaunchMode { Installed, Laboratory };
+enum class FileRequirement { Regular, Executable, Optional };
+
+bool trustedFile(const std::string &path, FileRequirement requirement = FileRequirement::Regular);
+bool runTool(LaunchMode mode, const char *stage, const std::string &tool,
+             const std::vector<std::string> &arguments, const char *commandName = nullptr);
 bool createDevice(const char *path, int majorNumber, std::vector<const char *> &configured);
 bool removeDevice(const char *path);
 bool removeRegisteredDevice(const char *path, int majorNumber);

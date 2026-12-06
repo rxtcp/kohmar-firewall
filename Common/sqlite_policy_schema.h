@@ -23,6 +23,7 @@ private:
 
 // The caller owns the transaction for schema preparation.
 bool ensureTables(QSqlDatabase &db);
+bool supportedSchema(QSqlDatabase &db);
 // Copy the saved policy into an in-memory connection with URI support.
 bool copyPolicy(QSqlDatabase &db, const QString &path);
 } // namespace sqlite_policy

@@ -3,6 +3,7 @@
 
 #include <QHostAddress>
 #include <QtTest>
+#include <QLockFile>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -119,6 +120,37 @@ private slots:
         QCOMPARE(openBeforeAppend.readAll(), stored);
         PacketReceiver restarted;
         QCOMPARE(score(restarted), 100.);
+    }
+
+    void journalBeyondItsBudgetLeavesThePredictorUsableAndRejectsAnAppend() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        constexpr qint64 limit = 16 * 1024 * 1024;
+        QFile journal("http.feedback");
+        QVERIFY(journal.open(QIODevice::WriteOnly));
+        QVERIFY(journal.resize(limit + 1));
+        journal.close();
+        PacketReceiver receiver;
+        QVERIFY(receiver.tcpModelError().contains("http"));
+        QVERIFY(!receiver.retrainPredictor("1", 1));
+        QCOMPARE(journal.size(), limit + 1);
+
+        QVERIFY(journal.open(QIODevice::WriteOnly));
+        QVERIFY(journal.resize(limit));
+        QVERIFY(journal.seek(limit - 1));
+        QCOMPARE(journal.write("\n"), qint64(1));
+        journal.close();
+        QVERIFY(!receiver.retrainPredictor("1", 1));
+        QCOMPARE(journal.size(), limit);
+        QVERIFY(journal.remove());
+
+        QLockFile lock("http.feedback.lock");
+        QVERIFY(lock.tryLock(0));
+        QVERIFY(!receiver.retrainPredictor("1", 1));
+        lock.unlock();
+        QVERIFY(receiver.retrainPredictor("1", 1, "2"));
+        QVERIFY(readFile("http.feedback").endsWith(" 32 31\n"));
     }
 
     void tcpTrainingCanStartWithTheServerHalfOfAHandshake() {

@@ -7,6 +7,7 @@
 
 #include "som_training_sample.h"
 #include "som_cell.h"
+#include <atomic>
 #include <QList>
 #include <QHash>
 #include <QVector>
@@ -18,7 +19,7 @@ public:
   explicit SelfOrganizedMap(int rows, int columns, int dimension, int iterations = 100,
                             double radius = 2., double lambda = 2., double learningRate = .1,
                             const QVector<double> &scales = {});
-  void learn(const QList<SomTrainingSample> &samples);
+  bool learn(const QList<SomTrainingSample> &samples, const std::atomic_bool *stopping = nullptr);
   int recognize(const SomTrainingSample *sample, double *distanceToWinner = nullptr) const;
   double score(const SomTrainingSample *sample, int *winner = nullptr) const;
   SomCell *cell(int row, int column) const;

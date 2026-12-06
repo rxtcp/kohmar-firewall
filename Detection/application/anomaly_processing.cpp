@@ -1,7 +1,6 @@
 #include "anomaly_processing.h"
 
 #include "alert_reaction.h"
-#include "../../Common/utils/background_task.h"
 #include "detection_port.h"
 
 namespace {
@@ -74,55 +73,75 @@ void AnomalyProcessing::processDetectorScores() {
   }
 }
 
-AnomalyProcessing::CorrectionResult
-AnomalyProcessing::prepareCorrection(AlertId id, const std::function<void()> &flowModelReloaded) {
+void AnomalyProcessing::prepareCorrection(AlertId id, std::function<void(CorrectionResult)> finished,
+                                          const std::function<void()> &flowModelReloaded) {
+  if (!acceptingCorrections) {
+    finished({CorrectionStatus::Unavailable, {}});
+    return;
+  }
   const auto started = alerts.startCorrection(id);
-  if (started == AlertHistory::CorrectionStart::Busy)
-    return {CorrectionStatus::Busy, {}};
-  if (started == AlertHistory::CorrectionStart::Unavailable)
-    return {CorrectionStatus::Unavailable, {}};
+  if (started != AlertHistory::CorrectionStart::Started) {
+    finished({started == AlertHistory::CorrectionStart::Busy ? CorrectionStatus::Busy
+                                                             : CorrectionStatus::Unavailable,
+              {}});
+    return;
+  }
 
   const auto work = alerts.correctionWork(alerts.flowCorrectionPending() ? feedback.flowVersion()
                                                                          : FlowModelVersion::Unknown);
   if (!work) {
     alerts.finishCorrection(false);
-    return {CorrectionStatus::Unavailable, {}};
+    finished({CorrectionStatus::Unavailable, {}});
+    return;
   }
   using Recorded = AlertHistory::CorrectionRecorded;
-  if (const auto *recorded = std::get_if<Recorded>(&*work))
-    return {*recorded == Recorded::PreviousFlowModel ? CorrectionStatus::PreviousFlowModel
-                                                     : CorrectionStatus::Prepared,
-            {}};
-  if (const auto *tcp = std::get_if<TcpCorrection>(&*work)) {
-    const bool saved = runResponsive([this, result = *tcp] { return feedback.saveTcpCorrection(result); });
-    if (!saved) {
-      alerts.finishCorrection(false);
-      return {CorrectionStatus::SaveFailed, {}};
-    }
-    alerts.markCorrectionSaved();
-  } else if (const auto *flow = std::get_if<FlowObservation>(&*work)) {
-    const int referenceWindow = feedback.referenceWindow();
-    auto error = runResponsive([this, referenceWindow, result = *flow] {
-      return feedback.saveFlowCorrection(result, referenceWindow);
-    });
-    if (error) {
-      alerts.finishCorrection(false);
-      return {CorrectionStatus::SaveFailed, *error};
-    }
-    alerts.markCorrectionSaved();
-    runResponsive([this] { feedback.reloadFlowModel(); });
-    if (flowModelReloaded)
-      flowModelReloaded();
-  } else if (const auto *recorded = std::get_if<AlertHistory::DetectorFeedback>(&*work)) {
-    const auto error = runResponsive([this, recorded = *recorded] {
-      return feedback.saveDetectorFeedback(recorded.detector, recorded.data);
-    });
-    if (error) {
-      alerts.finishCorrection(false);
-      return {CorrectionStatus::SaveFailed, *error};
-    }
-    alerts.markCorrectionSaved();
+  if (const auto *recorded = std::get_if<Recorded>(&*work)) {
+    finished({*recorded == Recorded::PreviousFlowModel ? CorrectionStatus::PreviousFlowModel
+                                                       : CorrectionStatus::Prepared,
+              {},
+              *recorded == Recorded::AlreadySaved});
+    return;
   }
+  correctionTask.start(
+      this, [this, work = *work] { return saveCorrection(work); },
+      [this, finished = std::move(finished), flowModelReloaded](std::optional<CorrectionResult> saved) {
+        if (!acceptingCorrections)
+          return;
+        const auto result = saved.value_or(CorrectionResult{CorrectionStatus::SaveFailed, {}});
+        if (result.feedbackSaved)
+          alerts.markCorrectionSaved();
+        else
+          alerts.finishCorrection(false);
+        if (result.flowModel && flowModelReloaded)
+          flowModelReloaded();
+        finished(result);
+      });
+}
 
-  return {CorrectionStatus::Prepared, {}};
+AnomalyProcessing::CorrectionResult
+AnomalyProcessing::saveCorrection(const AlertHistory::CorrectionWork &work) {
+  std::optional<detection::FlowModelReload> model;
+  if (const auto *tcp = std::get_if<TcpCorrection>(&work)) {
+    if (!feedback.saveTcpCorrection(*tcp))
+      return {CorrectionStatus::SaveFailed, {}};
+  } else if (const auto *flow = std::get_if<FlowObservation>(&work)) {
+    if (const auto error = feedback.saveFlowCorrection(*flow))
+      return {CorrectionStatus::SaveFailed, *error};
+    try {
+      model = feedback.reloadFlowModel();
+    } catch (const std::exception &error) {
+      model = detection::FlowModelReload{FlowModelVersion::Unknown, QString::fromLocal8Bit(error.what())};
+    }
+  } else {
+    const auto &recorded = std::get<AlertHistory::DetectorFeedback>(work);
+    if (const auto error = feedback.saveDetectorFeedback(recorded.detector, recorded.data))
+      return {CorrectionStatus::SaveFailed, *error};
+  }
+  return {CorrectionStatus::Prepared, {}, true, std::move(model)};
+}
+
+void AnomalyProcessing::stop() {
+  acceptingCorrections = false;
+  correctionTask.wait();
+  alerts.finishCorrection(false);
 }

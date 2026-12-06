@@ -52,23 +52,28 @@ void AlertReactions::withdraw(AlertId alert, std::function<void(bool)> finished)
 void AlertReactions::correct(AnomalyProcessing &processing, AlertId alert,
                              std::function<void(const AlertCorrectionResult &)> finished,
                              const std::function<void()> &flowModelReloaded) {
-  using Status = AnomalyProcessing::CorrectionStatus;
-  const auto prepared = processing.prepareCorrection(alert, flowModelReloaded);
-  const AlertCorrectionResult result{correctionStatus(prepared.status), prepared.error};
-  if (prepared.status != Status::Prepared && prepared.status != Status::PreviousFlowModel) {
-    finished(result);
-    return;
-  }
-  withdraw(alert, [this, detection = QPointer<AnomalyProcessing>(&processing), alert, result,
-                   finished = std::move(finished)](bool removed) {
-    if (!detection)
-      return;
-    detection->finishCorrection(removed);
-    if (removed) {
-      forget(alert);
-      finished(result);
-    } else {
-      finished({AlertCorrectionStatus::RuleRemovalPending, {}});
-    }
-  });
+  processing.prepareCorrection(
+      alert,
+      [this, detection = QPointer<AnomalyProcessing>(&processing), alert,
+       finished = std::move(finished)](AnomalyProcessing::CorrectionResult prepared) mutable {
+        using Status = AnomalyProcessing::CorrectionStatus;
+        AlertCorrectionResult result{correctionStatus(prepared.status), std::move(prepared.error),
+                                     prepared.feedbackSaved, std::move(prepared.flowModel)};
+        if (prepared.status != Status::Prepared && prepared.status != Status::PreviousFlowModel) {
+          finished(result);
+          return;
+        }
+        withdraw(alert, [this, detection, alert, result = std::move(result),
+                         finished = std::move(finished)](bool removed) mutable {
+          if (!detection)
+            return;
+          detection->finishCorrection(removed);
+          if (removed)
+            forget(alert);
+          else
+            result.status = AlertCorrectionStatus::RuleRemovalPending;
+          finished(result);
+        });
+      },
+      flowModelReloaded);
 }

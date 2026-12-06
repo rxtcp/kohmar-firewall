@@ -24,7 +24,8 @@ public:
 
   LoadResult load();
   const SelfOrganizedMap *map() const { return currentMap.get(); }
-  bool train();
+  std::unique_ptr<SelfOrganizedMap> train(QString &error, const std::atomic_bool &stopping) const;
+  bool install(std::unique_ptr<SelfOrganizedMap> map);
   std::optional<Recognition> recognize() const;
 
 private:

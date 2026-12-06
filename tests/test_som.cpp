@@ -14,6 +14,17 @@ class SomTest : public QObject {
     Q_OBJECT
 
 private slots:
+  void trainingOverTheWorkBudgetKeepsTheMap() {
+      SelfOrganizedMap map(1, 1, 1, std::numeric_limits<int>::max(), 1., 1., .1);
+      const auto initial = map.cell(0, 0)->coefficient(0);
+      SomTrainingSample sample(1);
+      QList<SomTrainingSample> records;
+      for (int i = 0; i < 12; ++i)
+          records.append(sample);
+      QVERIFY(!map.learn(records));
+      QCOMPARE(map.cell(0, 0)->coefficient(0), initial);
+  }
+
     void preciseTrainingVectorsRetainIndependentLabels() {
         SelfOrganizedMap map(1, 2, 1);
         SomTrainingSample normal(1), unusual(1);
@@ -128,6 +139,7 @@ private slots:
         QTest::newRow("missing-reference-window") << QByteArray("9\n#window\n");
         QTest::newRow("missing-label") << QByteArray("1\nlabel\n");
         QTest::newRow("noninteger-dimension") << QByteArray("8x\n");
+        QTest::newRow("overlong-dimension") << QByteArray(33, '1');
         QTest::newRow("zero-dimension") << QByteArray("0\n");
         QTest::newRow("excessive-dimension") << QByteArray("1025\n");
         QTest::newRow("unknown-metadata") << QByteArray("8\n#unknown 20\n");
@@ -206,6 +218,27 @@ private slots:
         QCOMPARE(loaded.first().getAnomaly(), 85.);
         QCOMPARE(loaded.first().coefficient(6), 20.);
         QCOMPARE(loaded.last().coefficient(0), 40.);
+    }
+
+    void sampleFileAndAppendBudgetsPreserveTrainingOnFailure() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = directory.filePath("bounded.samples");
+        const auto valid = "1\n" + QByteArray("0 1\n").repeated(SomTrainingSample::maximumTrainingRecords);
+        QVERIFY(writeFile(path, valid));
+        QString error;
+        QVERIFY(!saveSomSamples(path, {SomTrainingSample(1)}, 0, true, false, error));
+        QVERIFY(error.contains("record limit"));
+        QCOMPARE(readFile(path), valid);
+
+        QFile large(path);
+        QVERIFY(large.open(QIODevice::WriteOnly));
+        QVERIFY(large.resize(64 * 1024 * 1024 + 1));
+        large.close();
+        QVERIFY(loadSomSamples(path, &error).isEmpty());
+        QVERIFY(error.contains("64 MiB"));
+        QVERIFY(!saveSomSamples(path, {SomTrainingSample(1)}, 0, true, false, error));
+        QCOMPARE(QFileInfo(path).size(), qint64(64 * 1024 * 1024 + 1));
     }
 
     void rejectedTrainingSavesLeaveThePreviousFileReadable() {

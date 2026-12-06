@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <random>
 #include <stdexcept>
@@ -50,10 +51,16 @@ QByteArray SelfOrganizedMap::sampleKey(const SomTrainingSample &sample) const {
   return key;
 }
 
-void SelfOrganizedMap::learn(const QList<SomTrainingSample> &samples) {
+bool SelfOrganizedMap::learn(const QList<SomTrainingSample> &samples, const std::atomic_bool *stopping) {
+  // The estimate bounds one distance pass over the map per record and iteration.
+  constexpr std::int64_t maximumTrainingWork = 24'000'000'000;
+  if (samples.size() > maximumTrainingWork / rows / columns / dimension / iterations)
+    return false;
   std::vector<const SomTrainingSample *> ordered;
   ordered.reserve(samples.size());
   for (const auto &sample : samples) {
+    if (stopping && stopping->load())
+      return false;
     if (sample.getDimension() != dimension || !sample.isValid())
       continue;
     knownLabels.insert(sampleKey(sample), sample.getAnomaly());
@@ -72,6 +79,8 @@ void SelfOrganizedMap::learn(const QList<SomTrainingSample> &samples) {
     const double rate = learningRate * std::pow(.25, progress);
     const double neighborhood = radius > 1. ? radius * std::pow(1. / radius, progress) : radius;
     for (const auto *sample : ordered) {
+      if (stopping && stopping->load())
+        return false;
       const int winner = recognize(sample);
       if (winner < 0)
         continue;
@@ -88,6 +97,7 @@ void SelfOrganizedMap::learn(const QList<SomTrainingSample> &samples) {
       }
     }
   }
+  return true;
 }
 
 int SelfOrganizedMap::recognize(const SomTrainingSample *sample, double *distanceToWinner) const {

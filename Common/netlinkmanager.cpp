@@ -9,6 +9,8 @@
 #include "../Policy/domain/automatic_rule_set.h"
 
 #include <QDebug>
+#include <QScopedValueRollback>
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <linux/genetlink.h>
@@ -19,6 +21,36 @@
 
 namespace {
 constexpr int socketTimeoutMs = 250;
+constexpr auto policyExchangeBudget = std::chrono::seconds(2);
+using Clock = std::chrono::steady_clock;
+using Stage = policy::PublicationStage;
+using Reason = policy::PublicationReason;
+
+bool setTimeout(int socket, int option, Clock::time_point deadline) {
+  const auto remaining = std::chrono::ceil<std::chrono::microseconds>(deadline - Clock::now()).count();
+  if (remaining <= 0) {
+    errno = ETIMEDOUT;
+    return false;
+  }
+  const timeval timeout{remaining / 1000000, remaining % 1000000};
+  return setsockopt(socket, SOL_SOCKET, option, &timeout, sizeof(timeout)) == 0;
+}
+
+policy::FilterState filterState(const AdsFirewallState &state) {
+  return {state.configured != 0, state.enabled != 0, state.policy_ready != 0, state.hooks_active != 0};
+}
+
+std::optional<policy::AppliedPolicy> decodeListedRules(const QList<AdsListedRule> &listed, bool saved) {
+  policy::AppliedPolicy result;
+  result.reserve(listed.size());
+  for (const auto &entry : listed) {
+    const auto decoded = netlink_codec::decodeAppliedRule(entry, saved);
+    if (!decoded)
+      return std::nullopt;
+    result.push_back(*decoded);
+  }
+  return result;
+}
 
 bool staleFamily(int error) {
   return error == ENOENT || error == EOPNOTSUPP || error == EINVAL;
@@ -44,6 +76,7 @@ bool NetLinkManager::openSocket() {
     return true;
   socketFd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_GENERIC);
   if (socketFd < 0) {
+    transportError = errno;
     qWarning() << "Netlink socket:" << strerror(errno);
     return false;
   }
@@ -55,12 +88,14 @@ bool NetLinkManager::openSocket() {
       setsockopt(socketFd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0 ||
       setsockopt(socketFd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) < 0 ||
       getsockname(socketFd, reinterpret_cast<sockaddr *>(&local), &addressLength) < 0) {
+    transportError = errno;
     qWarning() << "Could not initialize Netlink socket:" << strerror(errno);
     close(socketFd);
     socketFd = -1;
     return false;
   }
   if (addressLength != sizeof(local) || local.nl_family != AF_NETLINK || !local.nl_pid) {
+    transportError = EPROTO;
     qWarning() << "Invalid local Netlink address";
     close(socketFd);
     socketFd = -1;
@@ -94,27 +129,30 @@ bool NetLinkManager::sendAttribute(__u16 family, __u8 command, __u8 version, __u
   message.msg_iov = &io;
   message.msg_iovlen = 1;
   ssize_t sent;
+  const auto deadline = std::min(exchangeDeadline, Clock::now() + std::chrono::milliseconds(socketTimeoutMs));
   do {
+    if (!setTimeout(socketFd, SO_SNDTIMEO, deadline)) {
+      transportError = errno;
+      return false;
+    }
     sent = sendmsg(socketFd, &message, 0);
   } while (sent < 0 && errno == EINTR);
+  if (sent < 0)
+    transportError = errno;
   if (sent < 0 && family != GENL_ID_CTRL && staleFamily(errno))
     familyId = 0;
   return sent == static_cast<ssize_t>(data.size());
 }
 
 QByteArray NetLinkManager::receiveAttribute(__u16 family, __u8 command, __u8 version, __u16 attribute) {
-  using Clock = std::chrono::steady_clock;
-  using namespace std::chrono;
   kernelError = 0;
-  const auto deadline = Clock::now() + milliseconds(socketTimeoutMs);
+  const auto deadline = std::min(exchangeDeadline, Clock::now() + std::chrono::milliseconds(socketTimeoutMs));
   // A retry can leave the old reply on the socket. Ignore replies for other sequences.
   for (int ignored = 0; ignored < 64; ++ignored) {
-    const auto remaining = ceil<microseconds>(deadline - Clock::now()).count();
-    if (remaining <= 0)
-      break;
-    const timeval timeout{remaining / 1000000, remaining % 1000000};
-    if (setsockopt(socketFd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0)
+    if (!setTimeout(socketFd, SO_RCVTIMEO, deadline)) {
+      transportError = errno;
       return {};
+    }
     alignas(nlmsghdr) char buffer[8192];
     sockaddr_nl sender{};
     iovec data{buffer, sizeof(buffer)};
@@ -127,8 +165,10 @@ QByteArray NetLinkManager::receiveAttribute(__u16 family, __u8 command, __u8 ver
     const auto length = recvmsg(socketFd, &message, 0);
     if (length < 0 && errno == EINTR)
       continue;
-    if (length < NLMSG_HDRLEN)
+    if (length < NLMSG_HDRLEN || Clock::now() >= exchangeDeadline) {
+      transportError = length < 0 ? errno : (length < NLMSG_HDRLEN ? EPROTO : ETIMEDOUT);
       return {};
+    }
     if (message.msg_namelen != sizeof(sender) || sender.nl_family != AF_NETLINK || sender.nl_pid != 0)
       continue;
 
@@ -167,6 +207,8 @@ bool NetLinkManager::findFamily() {
 }
 
 bool NetLinkManager::sendRequest(const Command &command, const QByteArray *rules) {
+  transportError = 0;
+  kernelError = 0;
   return findFamily() && sendAttribute(familyId, ADS_GENL_REQUEST, ADS_GENL_VERSION,
                                        ADS_GENL_ATTR_COMMAND, &command, sizeof(command), rules);
 }
@@ -278,19 +320,12 @@ std::optional<policy::AppliedPolicy> NetLinkManager::readAutomaticPolicy() {
 
 std::optional<policy::AppliedPolicy> NetLinkManager::readAppliedRules(int action) {
   std::lock_guard<std::mutex> lock(exchangeMutex);
+  QScopedValueRollback budget(exchangeDeadline, Clock::now() + policyExchangeBudget);
   QList<AdsListedRule> loaded;
   if (!readRules(action, loaded))
     return std::nullopt;
 
-  policy::AppliedPolicy result;
-  result.reserve(loaded.size());
-  for (const auto &entry : loaded) {
-    const auto decoded = netlink_codec::decodeAppliedRule(entry, action == GET_SAVED_RULES_COMMAND);
-    if (!decoded)
-      return std::nullopt;
-    result.push_back(*decoded);
-  }
-  return result;
+  return decodeListedRules(loaded, action == GET_SAVED_RULES_COMMAND);
 }
 
 bool NetLinkManager::readRules(int action, QList<AdsListedRule> &rules) {
@@ -343,17 +378,40 @@ std::optional<policy::FilterState> NetLinkManager::readFilterState() {
   AdsFirewallState state{};
   if (!getFirewallState(state))
     return std::nullopt;
-  return policy::FilterState{state.configured != 0, state.enabled != 0, state.policy_ready != 0,
-                             state.hooks_active != 0};
+  return filterState(state);
 }
 
 NetLinkManager::PolicyResult NetLinkManager::publishSavedPolicy(const policy::SavedPolicy &snapshot) {
+  return publishSavedPolicyWithStatus(snapshot).status;
+}
+
+policy::PolicyObservation NetLinkManager::inspectSavedPolicy() {
+  std::lock_guard lock(exchangeMutex);
+  QScopedValueRollback budget(exchangeDeadline, Clock::now() + policyExchangeBudget);
+  AdsFirewallState before{}, after{};
+  if (!readFirewallState(before))
+    return {};
+  QList<AdsListedRule> listed;
+  if (!readRules(GET_SAVED_RULES_COMMAND, listed) || !readFirewallState(after))
+    return {filterState(before), std::nullopt};
+  if (before.owner_port != after.owner_port || before.enabled != after.enabled ||
+      before.policy_ready != after.policy_ready || before.configured != after.configured ||
+      before.hooks_active != after.hooks_active)
+    return {filterState(after), std::nullopt};
+  return {filterState(after), decodeListedRules(listed, true)};
+}
+
+policy::PublicationReport NetLinkManager::publishSavedPolicyWithStatus(const policy::SavedPolicy &snapshot) {
+  const auto issue = [](PolicyResult status, Stage stage, Reason reason, int error = 0) {
+    return policy::PublicationReport{status, policy::PublicationIssue{stage, reason, error}};
+  };
   const auto &rules = snapshot.rules();
   if (rules.size() > ADS_MAX_SAVED_RULES)
-    return PolicyResult::Rejected;
+    return issue(PolicyResult::Rejected, Stage::Encode, Reason::InvalidSnapshot);
   const auto payload = netlink_codec::encodeSavedRules(rules);
 
   std::lock_guard<std::mutex> lock(exchangeMutex);
+  QScopedValueRollback budget(exchangeDeadline, Clock::now() + policyExchangeBudget);
   Command command{};
   command.action = REPLACE_SAVED_RULES_COMMAND;
   bool uncertain = false;
@@ -362,24 +420,39 @@ NetLinkManager::PolicyResult NetLinkManager::publishSavedPolicy(const policy::Sa
       continue;
     const auto response = receiveReply();
     if (response == QByteArray(1, '\1'))
-      return PolicyResult::Applied;
+      return {PolicyResult::Applied};
     if (response == QByteArray(1, '\0') || kernelDenied(kernelError)) {
       if (!uncertain)
-        return PolicyResult::Rejected;
+        return issue(PolicyResult::Rejected, Stage::Acknowledge, Reason::KernelRejected, kernelError);
       break;
     }
     uncertain = true;
   }
+  if (!uncertain) {
+    return issue(PolicyResult::Pending, Stage::Send,
+                 Clock::now() >= exchangeDeadline ? Reason::DeadlineExceeded : Reason::TransportUnavailable,
+                 transportError ? transportError : kernelError);
+  }
   QList<AdsListedRule> current;
   AdsFirewallState state{};
-  if (uncertain && readFirewallState(state) && readRules(GET_SAVED_RULES_COMMAND, current) &&
-      state.policy_ready && state.owner_port == localPort && size_t(current.size()) == rules.size()) {
+  if (readFirewallState(state) && readRules(GET_SAVED_RULES_COMMAND, current)) {
+    if (state.owner_port != localPort)
+      return issue(PolicyResult::Pending, Stage::Readback, Reason::OwnerChanged);
     QByteArray observed;
-    observed.reserve(payload.size());
-    for (const auto &entry : current)
-      observed.append(reinterpret_cast<const char *>(&entry.rule), sizeof(entry.rule));
-    if (observed == payload)
-      return PolicyResult::Applied;
+    if (state.policy_ready && size_t(current.size()) == rules.size()) {
+      observed.reserve(payload.size());
+      for (const auto &entry : current)
+        observed.append(reinterpret_cast<const char *>(&entry.rule), sizeof(entry.rule));
+      AdsFirewallState after{};
+      if (observed == payload && readFirewallState(after)) {
+        if (after.owner_port != localPort)
+          return issue(PolicyResult::Pending, Stage::Readback, Reason::OwnerChanged);
+        if (after.policy_ready)
+          return {PolicyResult::Applied};
+      }
+    }
   }
-  return PolicyResult::Pending;
+  return issue(PolicyResult::Pending, Stage::Readback,
+               Clock::now() >= exchangeDeadline ? Reason::DeadlineExceeded : Reason::UnconfirmedSnapshot,
+               transportError ? transportError : kernelError);
 }

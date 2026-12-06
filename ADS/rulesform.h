@@ -26,8 +26,11 @@ class RulesForm : public QWidget {
   Q_OBJECT
 
 public:
+  using WriteCompletion = std::function<void(const std::optional<PolicyOperations::ChangeResult> &)>;
+  using SubmitWrite = std::function<bool(policy::PolicyChange, QObject &, WriteCompletion)>;
+
   explicit RulesForm(QWidget *parent, QList<rule_table::Row> &userRules, PolicyOperations &operations,
-                     AutomaticPolicy *automatic = nullptr);
+                     AutomaticPolicy *automatic = nullptr, SubmitWrite submitWrite = {});
   ~RulesForm();
 
   void reloadDynamicRules();
@@ -45,15 +48,18 @@ private slots:
 private:
   void closeEvent(QCloseEvent *event) override;
   void setWriteActive(bool active);
+  void writePolicy(policy::PolicyChange change, WriteCompletion complete);
   void updateWriteControls();
   QLabel *status;
   bool operationActive = false;
   bool policyRefreshActive = false;
+  bool applicationWrite = false;
   BackgroundTask writeTask;
   Ui::RulesForm *ui;
   QList<rule_table::Row> &userRules;
   PolicyOperations &policy;
   AutomaticPolicy *automatic;
+  SubmitWrite submitWrite;
   policy::AppliedPolicy kernelRules;
   std::optional<policy::FilterState> firewall;
   void updateStatusCells();

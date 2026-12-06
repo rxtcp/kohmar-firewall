@@ -1,8 +1,11 @@
 #ifndef ADS_ANOMALY_PROCESSING_H
 #define ADS_ANOMALY_PROCESSING_H
 
+#include "../domain/training_state.h"
+
 #include "../domain/alert_history.h"
 #include "../domain/detection_input.h"
+#include "../../Common/utils/background_task.h"
 
 #include <QObject>
 #include <functional>
@@ -45,6 +48,8 @@ public:
   struct CorrectionResult {
     CorrectionStatus status;
     QString error;
+    bool feedbackSaved = false;
+    std::optional<detection::FlowModelReload> flowModel = std::nullopt;
   };
 
   explicit AnomalyProcessing(AlertProcessingPort &detectors, AlertReaction *reaction = nullptr,
@@ -58,8 +63,10 @@ public:
 
   const AlertHistory &history() const { return alerts; }
   bool correctionPending() const { return alerts.correctionPending(); }
-  CorrectionResult prepareCorrection(AlertId id, const std::function<void()> &flowModelReloaded = {});
+  void prepareCorrection(AlertId id, std::function<void(CorrectionResult)> finished,
+                         const std::function<void()> &flowModelReloaded = {});
   void finishCorrection(bool completed) { alerts.finishCorrection(completed); }
+  void stop();
 
 private:
   AlertObservations &observations;
@@ -67,6 +74,9 @@ private:
   AlertReaction *reaction;
   Observers observers;
   AlertHistory alerts;
+  bool acceptingCorrections = true;
+  BackgroundTask correctionTask;
+  CorrectionResult saveCorrection(const AlertHistory::CorrectionWork &work);
   void publish(const DetectorScore &result, const std::function<void(const AlertUpdate &)> &alert = {});
 };
 Q_DECLARE_METATYPE(AnomalyProcessing::DetectorAlert)

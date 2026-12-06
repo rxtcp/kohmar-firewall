@@ -11,6 +11,8 @@
 
 class DetectorScorers {
 public:
+  static constexpr int maximumFeedbackBytes = 64 * 1024;
+
   // Inputs are borrowed for the synchronous call made by the packet processor.
   using Tcp = std::function<std::optional<double>(const TcpSequence &)>;
   using Flow = std::function<std::optional<FlowScore>(const FlowFeatures &)>;
@@ -54,7 +56,8 @@ public:
       const auto *score = std::get_if<Scorer>(&detector.scorer);
       if (score)
         if (auto result = (*score)(input)) {
-          if (!detector.writeFeedback)
+          if (!detector.writeFeedback ||
+              (result->feedback && result->feedback->size() > maximumFeedbackBytes))
             result->feedback.reset();
           publish(DetectorScore{detector.id, source, std::move(*result), detector.policy});
         }

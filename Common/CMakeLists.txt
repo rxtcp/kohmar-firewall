@@ -1,4 +1,5 @@
 add_library(ads_platform STATIC
+    utils/ip_protocol_names.h
     utils/ConfigReader.cpp utils/ConfigReader.h
     utils/DaemonService.cpp utils/DaemonService.h
     utils/Logger.cpp utils/Logger.h

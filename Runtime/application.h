@@ -5,11 +5,13 @@
 #include "../Detection/application/anomaly_processing.h"
 #include "../Detection/application/detection_settings.h"
 #include "../Detection/application/detector_training.h"
+#include "../Detection/domain/capture_statistics.h"
 #include "../Detection/domain/som_view.h"
 #include "../Policy/application/policy_operations.h"
 
 #include "../Policy/application/automatic_policy.h"
 
+#include <chrono>
 #include <memory>
 
 class AdsApplication : public QObject {
@@ -19,6 +21,22 @@ public:
     PolicyOperations::SavedPolicy saved;
     std::optional<PolicyOperations::FirewallView> firewall;
     bool automaticLoaded = false;
+  };
+
+  struct PolicySynchronization {
+    using Clock = std::chrono::steady_clock;
+    std::optional<policy::SavedPolicy> desired;
+    std::optional<policy::SavedPolicy> lastConfirmed;
+    std::optional<Clock::time_point> confirmedAt;
+    std::optional<Clock::time_point> nextAttempt;
+    std::optional<std::chrono::milliseconds> lastOperationDuration;
+    std::optional<policy::PublicationIssue> issue;
+
+    std::optional<std::chrono::milliseconds> confirmationAge() const {
+      if (!confirmedAt)
+        return std::nullopt;
+      return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - *confirmedAt);
+    }
   };
 
   ~AdsApplication() override = default;
@@ -43,12 +61,17 @@ public:
   virtual QString captureError() const = 0;
   virtual quint64 droppedAnomalyCount() const = 0;
   virtual quint64 droppedCaptureCount() const = 0;
+  virtual detection::CaptureStatistics captureStatistics() const = 0;
   virtual std::vector<AlertHistory::Alert> alertHistory(DetectorId detector) const = 0;
 
   virtual InitialPolicy initializePolicy() = 0;
+  using PolicyCompletion = std::function<void(const std::optional<PolicyOperations::ChangeResult> &)>;
+  virtual bool submitPolicyChange(policy::PolicyChange change, QObject &client,
+                                  PolicyCompletion complete) = 0;
   virtual PolicyOperations &policyOperations() = 0;
   virtual AutomaticPolicy &automaticPolicy() = 0;
   virtual bool policyRefreshActive() const = 0;
+  virtual PolicySynchronization policySynchronization() const = 0;
   virtual void synchronizePolicy(bool refreshNames) = 0;
   virtual void refreshFirewallStatus() = 0;
   virtual bool setFiltering(bool enabled) = 0;

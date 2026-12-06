@@ -45,6 +45,7 @@ private:
   std::optional<policy::FilterState> firewallSnapshot;
   std::optional<policy::AppliedPolicy> installedSavedRules;
   QLabel *firewallStatus = nullptr;
+  QString savedPolicyNotice;
   QPointer<RulesForm> rulesForm;
   bool filteringPaused = true;
 };

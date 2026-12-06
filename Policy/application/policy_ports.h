@@ -5,6 +5,7 @@
 #include "../domain/rule_commands.h"
 
 #include <QMap>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <utility>
@@ -12,13 +13,19 @@
 
 class PolicyNameResolver {
 public:
+  using Clock = std::chrono::steady_clock;
   using Answers = QMap<QString, std::optional<QList<std::uint32_t>>>;
   using Refresh = std::function<Answers(const QStringList &)>;
+  struct Lookup {
+    std::optional<QList<std::uint32_t>> addresses;
+    bool deferred = false;
+  };
 
   virtual ~PolicyNameResolver() = default;
-  // No result indicates a temporary failure. An empty answer is authoritative.
-  virtual std::optional<QList<std::uint32_t>> lookupIpv4(const QString &name) const = 0;
-  Answers resolveNames(const QStringList &names) const;
+  virtual Clock::time_point now() const { return Clock::now(); }
+  // An empty address list is authoritative. A deferred query used no resolver slot.
+  virtual Lookup lookupIpv4(const QString &name, int milliseconds) const = 0;
+  Answers resolveNames(const QStringList &names, QStringList *schedule = nullptr) const;
 };
 
 class PolicyStore {
@@ -49,6 +56,7 @@ public:
   // Keep the write lock until publication finishes or restoration is decided.
   virtual Commit commit(const policy::PolicyChange &change, bool keepPrevious) const = 0;
   virtual std::unique_ptr<Snapshot> read(const PolicyNameResolver::Refresh &refresh) const = 0;
+  virtual bool initialize(const QString &path) const = 0;
   virtual bool validate(const QString &path, const PolicyNameResolver::Refresh &refresh) const = 0;
   virtual BootRead readForBoot(const QString &path, const PolicyNameResolver::Refresh &refresh) const = 0;
 };
@@ -56,10 +64,9 @@ public:
 class PolicyKernel {
 public:
   virtual ~PolicyKernel() = default;
-  virtual policy::PublicationResult publishSavedPolicy(const policy::SavedPolicy &saved) const = 0;
+  virtual policy::PublicationReport publishSavedPolicy(const policy::SavedPolicy &saved) const = 0;
   virtual policy::PublicationResult setFiltering(bool enabled) const = 0;
-  virtual std::optional<policy::FilterState> readFilterState() const = 0;
-  virtual std::optional<policy::AppliedPolicy> readAppliedPolicy() const = 0;
+  virtual policy::PolicyObservation inspectSavedPolicy() const = 0;
   virtual std::optional<policy::AppliedPolicy> readAutomaticPolicy() const = 0;
   virtual policy::PublicationResult addAutomaticRule(const policy::AutomaticRule &rule) const = 0;
   virtual policy::PublicationResult removeAutomaticRule(const policy::AutomaticRule &rule) const = 0;

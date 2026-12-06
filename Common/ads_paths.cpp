@@ -11,14 +11,9 @@
 #define ADS_INSTALLED_DATA "../share/kohmar-firewall"
 #endif
 
-namespace {
-QString dataDirectory;
-QString databasePath;
-
-bool editableWorkingDirectory() {
-  return QFileInfo::exists("ads.settings") || QFileInfo::exists("readerd.conf");
-}
-}
+AdsPaths::AdsPaths()
+    : workingDirectory(QDir::currentPath()),
+      workingOverride(workingDirectory.exists("ads.settings") || workingDirectory.exists("readerd.conf")) {}
 
 bool AdsPaths::initialize(QString &error) {
   const QDir binary(QCoreApplication::applicationDirPath());
@@ -26,7 +21,7 @@ bool AdsPaths::initialize(QString &error) {
   if (!defaults.exists())
     defaults = QDir(binary.filePath(QStringLiteral(ADS_INSTALLED_DATA)));
   if (!defaults.exists()) {
-    if (QFileInfo::exists("ads.settings") && QFileInfo::exists("readerd.conf"))
+    if (workingDirectory.exists("ads.settings") && workingDirectory.exists("readerd.conf"))
       return true;
     error = "Cannot find the ADS runtime data directory";
     return false;
@@ -46,8 +41,9 @@ bool AdsPaths::initialize(QString &error) {
                            "http.samples", "https.samples", "ftp.samples", "ssh.samples",
                            "telnet.samples", "common.samples", "icon.png"};
   for (const auto &name : assets) {
-    if (editableWorkingDirectory() && (QFileInfo::exists(name) ||
-        (name == "db_firewall.sqlite" && QFileInfo::exists("../Common/db_firewall.sqlite"))))
+    if (workingOverride &&
+        (workingDirectory.exists(name) ||
+         (name == "db_firewall.sqlite" && workingDirectory.exists("../Common/db_firewall.sqlite"))))
       continue;
     const auto target = state.filePath(name);
     if (QFileInfo::exists(target))
@@ -66,41 +62,39 @@ bool AdsPaths::initialize(QString &error) {
   return true;
 }
 
-QString AdsPaths::file(const QString &name) {
-  if (editableWorkingDirectory()) {
-    if (QFileInfo::exists(name))
-      return name;
+QString AdsPaths::file(const QString &name) const {
+  if (workingOverride) {
+    if (workingDirectory.exists(name))
+      return workingDirectory.filePath(name);
     if ((name.endsWith(".feedback") || name.endsWith(".dot")) &&
-        QFileInfo::exists(name.left(name.lastIndexOf('.')) + ".samples"))
-      return name;
+        workingDirectory.exists(name.left(name.lastIndexOf('.')) + ".samples"))
+      return workingDirectory.filePath(name);
   }
-  return dataDirectory.isEmpty() ? name : QDir(dataDirectory).filePath(name);
+  return dataDirectory.isEmpty() ? workingDirectory.filePath(name) : QDir(dataDirectory).filePath(name);
 }
 
-QString AdsPaths::database() {
-  if (!databasePath.isEmpty())
-    return databasePath;
+QString AdsPaths::database() const {
   if (!dataDirectory.isEmpty())
     return defaultDatabase();
 
   // Library callers that have no application data directory use their local database.
   const QString legacy = "../Common/db_firewall.sqlite";
-  return QFileInfo::exists("db_firewall.sqlite") || !QFileInfo::exists(legacy)
-      ? QStringLiteral("db_firewall.sqlite") : legacy;
+  return workingDirectory.filePath(workingDirectory.exists("db_firewall.sqlite") ||
+                                           !workingDirectory.exists(legacy)
+                                       ? QStringLiteral("db_firewall.sqlite")
+                                       : legacy);
 }
 
-QString AdsPaths::defaultDatabase() {
+QString AdsPaths::defaultDatabase() const {
   const QString name = QStringLiteral("db_firewall.sqlite");
-  if (editableWorkingDirectory()) {
-    if (QFileInfo::exists(name))
-      return name;
+  if (workingOverride) {
+    if (workingDirectory.exists(name))
+      return workingDirectory.filePath(name);
     const QString legacy = "../Common/db_firewall.sqlite";
-    if (QFileInfo::exists(legacy))
-      return legacy;
+    if (workingDirectory.exists(legacy))
+      return workingDirectory.filePath(legacy);
   }
-  return QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).filePath(name);
-}
-
-void AdsPaths::setDatabase(const QString &path) {
-  databasePath = path;
+  return QDir(dataDirectory.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+                                      : dataDirectory)
+      .filePath(name);
 }

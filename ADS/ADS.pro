@@ -118,10 +118,12 @@ HEADERS  += mainwindow.h \
     ../Policy/domain/dns_selector.h \
     ../Policy/domain/rule_commands.h \
     ../Common/packet_ring.h \
+    ../Common/utils/ip_protocol_names.h \
     ../Common/packet_receiver.h \
     ../Common/packet_receiver_impl.h \
     ../Common/flow_samples.h \
     ../Detection/domain/detection_input.h \
+    ../Detection/domain/capture_statistics.h \
     ../Common/dbmanager.h \
     ../Common/sqlite_policy_schema.h \
     ../PST/pst_node.h \

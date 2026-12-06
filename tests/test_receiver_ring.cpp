@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstring>
+#include <stdexcept>
 
 namespace {
 using receiver_fixture::frameSize;
@@ -25,7 +26,18 @@ using receiver_fixture::ringSize;
 using receiver_fixture::writeRing;
 
 enum class Device {
-    File, Overrun, QueuePressure, Incompatible, Missing, Recovery, ReadOnly, Kernel, Idle, Application, ApplicationIdle
+    File,
+    Overrun,
+    QueuePressure,
+    Incompatible,
+    Missing,
+    Recovery,
+    ReadOnly,
+    Kernel,
+    Idle,
+    Application,
+    ApplicationIdle,
+    ScorerFailure
 };
 enum class Mapping { Pending, OpenFailed, MapFailed, Ready };
 
@@ -49,7 +61,9 @@ public:
                                        "sniffer_memory_map_size=8192\n"
                                        "buffer_delay=60000\nlogging=off\n")))
             return fail("could not create idle ring");
-        if ((device == Device::File || device == Device::ReadOnly || device == Device::Application) && !writeRing())
+        if ((device == Device::File || device == Device::ReadOnly || device == Device::Application ||
+             device == Device::ScorerFailure) &&
+            !writeRing())
             return fail("could not create ring file");
         if ((device == Device::Overrun || device == Device::QueuePressure) && !writeRing(true))
             return fail("could not create a ring containing four publications");
@@ -74,6 +88,13 @@ public:
                      return DetectorOutput{double(input.history.size())};
                  }}}))
             return fail("could not register the application fixture detector");
+        if (device == Device::ScorerFailure &&
+            !scorers.registerDetector(
+                {DetectorId{71},
+                 DetectorScorers::ExtensionTcp{[](const TcpSequence &) -> std::optional<DetectorOutput> {
+                     throw std::runtime_error("test scorer failed");
+                 }}}))
+            return fail("could not register the throwing detector");
         PacketReceiver receiver(std::move(scorers));
         receiver.setFlowWindowPacketLimit(2);
         if (device == Device::Application || device == Device::ApplicationIdle)
@@ -108,12 +129,22 @@ public:
         if (device == Device::Incompatible)
             return waitFor([&] { return receiver.captureError().contains("Incompatible"); })
                 ? 0 : fail("a legacy kernel ring must cause a capture error");
+        if (device == Device::ScorerFailure) {
+            const auto diagnosed =
+                waitFor([&] { return receiver.captureError().contains("test scorer failed"); });
+            receiver.stop();
+            return diagnosed ? 0 : fail("the capture worker did not report the exception");
+        }
         if (device == Device::Overrun)
             return checkOverrun(receiver);
         if (device == Device::QueuePressure) {
             const bool lost = waitFor([&] { return receiver.droppedCaptureCount() >= 2; });
             paused.unlock();
-            return lost ? 0 : fail("the memory budget must count queue slots as well as payloads");
+            const auto stats = receiver.captureStatistics();
+            return lost && stats.ringSlotsSkipped == 1 && stats.captureQueueLosses > 0 &&
+                           stats.kernelCaptureLosses == 0
+                       ? 0
+                       : fail("capture statistics must distinguish ring overruns and queue drops");
         }
         return device == Device::Kernel ? checkLoopback(receiver) : checkPackets(receiver);
     }
@@ -448,6 +479,8 @@ int main(int argc, char **argv) {
         device = Device::Overrun;
     else if (mode == "queue-pressure")
         device = Device::QueuePressure;
+    else if (mode == "scorer-failure")
+        device = Device::ScorerFailure;
     else if (mode == "incompatible")
         device = Device::Incompatible;
     else if (mode == "application")

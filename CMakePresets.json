@@ -23,7 +23,8 @@
       "name": "tsan",
       "inherits": "quality",
       "cacheVariables": {
-        "CMAKE_CXX_FLAGS": "-fsanitize=thread -fno-omit-frame-pointer -O1"
+        "CMAKE_CXX_FLAGS": "-fsanitize=thread -fno-omit-frame-pointer -O1",
+        "KOHMAR_TSAN_QTTEST_GDB": true
       }
     },
     {

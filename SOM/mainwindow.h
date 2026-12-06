@@ -2,6 +2,7 @@
 #define SOM_MAIN_WINDOW_H
 
 #include "som_demo_session.h"
+#include "../Common/utils/background_task.h"
 
 #include <QMainWindow>
 #include <memory>
@@ -24,8 +25,12 @@ private slots:
   void on_recognizeButton_clicked();
 
 private:
+  void showLoadedModel(const SomDemoSession::LoadResult &loaded);
+  void showTrainedModel();
   std::unique_ptr<Ui::MainWindow> ui;
   SomDemoSession session;
+  std::atomic_bool stopping{false};
+  BackgroundTask operation;
 };
 
 #endif

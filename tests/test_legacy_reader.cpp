@@ -31,6 +31,7 @@ int waitCalls = 0;
 bool trackWaits = false;
 bool trackCaptureWait = false;
 bool captureWaiting = false;
+bool monotonicDeadline = false;
 LegacyReaderSession *session = nullptr;
 
 void setFrame(char *memory, int slot, int protocol) {
@@ -124,6 +125,9 @@ int __wrap_pthread_cond_timedwait(pthread_cond_t *condition, pthread_mutex_t *mu
     if (session && condition == &session->captureWait) {
         std::lock_guard<std::mutex> lock(waitMutex);
         if (trackCaptureWait) {
+            timespec now{};
+            monotonicDeadline = clock_gettime(CLOCK_MONOTONIC, &now) == 0 && deadline->tv_sec >= now.tv_sec &&
+                                deadline->tv_sec <= now.tv_sec + 6;
             captureWaiting = true;
             waitChanged.notify_all();
         }
@@ -319,17 +323,20 @@ private slots:
         {
             std::lock_guard<std::mutex> lock(waitMutex);
             captureWaiting = false;
+            monotonicDeadline = false;
             trackCaptureWait = true;
         }
         QCOMPARE(session->start(), 0);
         std::unique_lock<std::mutex> lock(waitMutex);
         const bool waiting = waitChanged.wait_for(lock, std::chrono::seconds(2), [] { return captureWaiting; });
+        const bool usesMonotonicClock = monotonicDeadline;
         trackCaptureWait = false;
         lock.unlock();
         QElapsedTimer elapsed;
         elapsed.start();
         QCOMPARE(session->stop(), 0);
         QVERIFY(waiting);
+        QVERIFY(usesMonotonicClock);
         QVERIFY(elapsed.elapsed() < 500);
     }
 

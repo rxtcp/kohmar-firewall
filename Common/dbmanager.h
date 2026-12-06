@@ -44,9 +44,13 @@ public:
 
   // The committed change keeps the writer lock through publication and any restore.
   using Commit = std::variant<CommittedChange, policy::RuleChangeError>;
-  static Commit commitChange(Change action, const QList<SqliteRuleRow> &rules, bool keepPrevious);
+  static QString databaseIdentity(const QString &path);
+  static bool initializePolicy(const QString &path);
+  static Commit commitChange(Change action, const QList<SqliteRuleRow> &rules, bool keepPrevious,
+                             const QString &database = {});
   static std::optional<StoredPolicy> readSavedPolicy(const PolicyNameResolver::Refresh &refresh,
-                                                     bool includeInactive = true);
+                                                     bool includeInactive = true,
+                                                     const QString &database = {});
   static std::optional<StoredPolicy> readBootPolicy(const QString &path,
                                                     const PolicyNameResolver::Refresh &refresh);
 };

@@ -39,6 +39,12 @@ endif()
 
 add_subdirectory("${KOHMAR_SOURCE_DIR}/drvctl" "${PROJECT_BINARY_DIR}/components/drvctl")
 if(NOT KOHMAR_BUILD_QT)
+    if(BUILD_TESTING)
+        if(NOT TARGET ads_drvctl)
+            message(FATAL_ERROR "BUILD_TESTING requires at least one enabled product")
+        endif()
+        include("${KOHMAR_SOURCE_DIR}/tests/DrvctlTest.cmake")
+    endif()
     return()
 endif()
 

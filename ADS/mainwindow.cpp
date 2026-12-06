@@ -96,16 +96,12 @@ MainWindow::MainWindow(QWidget *parent, AdsApplication &application)
 
   firewallRules = std::make_unique<FirewallRulesView>(*this, *ui, application);
 
-  connect(ui->menu_2->actions()[0], SIGNAL(triggered()), this,
-          SLOT(showSettings()));
-  connect(ui->menu_3->actions()[0], SIGNAL(triggered()), this,
-          SLOT(showRulesForm()));
+  connect(ui->actionSettings, &QAction::triggered, this, &MainWindow::showSettings);
+  connect(ui->rules, &QAction::triggered, this, &MainWindow::showRulesForm);
   connect(ui->run_stop_action, &QAction::triggered, this, &MainWindow::run_pause_firewall);
-  connect(ui->menu_4->actions()[0], SIGNAL(triggered()), this,
-          SLOT(learnTcp()));
-  connect(ui->menu_4->actions()[1], SIGNAL(triggered()), this,
-          SLOT(learnFlow()));
-  connect(ui->menu->actions()[0], SIGNAL(triggered()), this, SLOT(showAbout()));
+  connect(ui->actionTCP, &QAction::triggered, this, &MainWindow::learnTcp);
+  connect(ui->actionFlow, &QAction::triggered, this, &MainWindow::learnFlow);
+  connect(ui->about, &QAction::triggered, this, &MainWindow::showAbout);
 
   auto *tcp = new TcpAlertView(this, ui->tableWidgetTCPDetAnom, tcp_anomaly_frame);
   auto *flow = new FlowAlertView(this, ui->tableWidgetSOM, ui->tableWidgetFlowDetAnom, flow_anomaly_frame);
@@ -166,24 +162,25 @@ void MainWindow::showSettings() {
     return;
 
   const auto error =
-      application.settings().apply(requested, [this, self = QPointer<MainWindow>(this)](bool applied) {
+      application.settings().apply(requested, [this, self = QPointer<MainWindow>(this)](const auto &result) {
         if (!self)
           return;
         ui->actionSettings->setEnabled(true);
         ui->actionFlow->setEnabled(true);
-        if (applied) {
+        if (result.applied()) {
           const auto &settings = application.settings().values();
           tcp_anomaly_frame->setLimit(settings.tcpThreshold);
           flow_anomaly_frame->setLimit(settings.flowThreshold);
           refreshSomColors();
           statusBar()->clearMessage();
         } else {
-          statusBar()->showMessage(tr("Could not apply the saved ADS settings."));
+          statusBar()->showMessage(
+              tr("%1 Active SOM model version %2.").arg(result.error).arg(quint64(result.modelVersion)));
         }
         emit settingsApplied();
       });
   if (error) {
-    statusBar()->showMessage(tr("Could not save ADS settings: %1").arg(*error));
+    statusBar()->showMessage(*error);
     return;
   }
   ui->actionSettings->setEnabled(false);
@@ -261,7 +258,10 @@ void MainWindow::correctAlert(QTableWidget &table, bool flow) {
         switch (result.status) {
         case Status::Corrected:
           removeAlertRow(table, id);
-          statusBar()->clearMessage();
+          if (result.flowModel && !result.flowModel->error.isEmpty())
+            statusBar()->showMessage(result.flowModel->error);
+          else
+            statusBar()->clearMessage();
           break;
         case Status::PreviousFlowModel:
           removeAlertRow(table, id);

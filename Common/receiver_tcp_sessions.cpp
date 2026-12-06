@@ -151,6 +151,8 @@ void PacketReceiver::Impl::TcpSessions::observe(const tcphdr &tcp, const Connect
   bool opened = false;
   if (it == connections.end()) {
     if (connections.size() >= maximumTcpSessions) {
+      if (opening)
+        ++missedOpenings;
       observed(opening ? Activity::UntrackedOpening : Activity::Observed);
       return;
     }

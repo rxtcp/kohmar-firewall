@@ -1,5 +1,6 @@
 #include "policy_fixture.h"
 #include "Common/dbmanager.h"
+#include "Common/dns_resolver.h"
 #include "Common/policy_name_resolver.h"
 #include "Common/structs.h"
 
@@ -17,32 +18,32 @@ std::function<void()> observeRotatingLookup;
 using namespace ads_test;
 
 // Name the linker wrappers explicitly while retaining the C++ calling convention.
-std::optional<QList<QHostAddress>>
-resolveNormally(QString host) asm("__real__ZN11DnsResolver7resolveE7QString");
-std::optional<QList<QHostAddress>>
-resolveForTest(QString host) asm("__wrap__ZN11DnsResolver7resolveE7QString");
+DnsResolver::Lookup lookupNormally(QString host,
+                                   int milliseconds) asm("__real__ZN11DnsResolver6lookupE7QStringi");
+DnsResolver::Lookup lookupForTest(QString host,
+                                  int milliseconds) asm("__wrap__ZN11DnsResolver6lookupE7QStringi");
 
-std::optional<QList<QHostAddress>> resolveForTest(QString host) {
+DnsResolver::Lookup lookupForTest(QString host, int milliseconds) {
     if (host == "rotating.test") {
         if (observeRotatingLookup)
             observeRotatingLookup();
         if (temporaryDnsFailure)
-            return std::nullopt;
-        return rotatingAddresses;
+            return {};
+        return {rotatingAddresses};
     }
     if (host == "second.test")
-        return secondHostAddresses;
+        return {secondHostAddresses};
     if (host == "alias.test")
-        return QList<QHostAddress>{QHostAddress("192.0.2.90"), QHostAddress("192.0.2.92")};
+        return {QList<QHostAddress>{QHostAddress("192.0.2.90"), QHostAddress("192.0.2.92")}};
     if (host == "source.test")
-        return QList<QHostAddress>{QHostAddress("192.0.2.90"), QHostAddress("192.0.2.91")};
+        return {QList<QHostAddress>{QHostAddress("192.0.2.90"), QHostAddress("192.0.2.91")}};
     if (host == "destination.test")
-        return QList<QHostAddress>{QHostAddress("198.51.100.90"), QHostAddress("198.51.100.91")};
+        return {QList<QHostAddress>{QHostAddress("198.51.100.90"), QHostAddress("198.51.100.91")}};
     if (host == "unresolved.test")
-        return QList<QHostAddress>{};
+        return {QList<QHostAddress>{}};
     if (host == "temporary.test" || host == "ya.ru")
-        return std::nullopt;
-    return resolveNormally(host);
+        return {};
+    return lookupNormally(host, milliseconds);
 }
 
 namespace ads_test {

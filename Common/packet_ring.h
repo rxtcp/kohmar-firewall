@@ -2,6 +2,8 @@
 #define ADS_PACKET_RING_H
 
 #include "structs.h"
+
+#include <cstddef>
 #include <atomic>
 #include <cerrno>
 #include <cstring>
@@ -14,6 +16,10 @@ struct NewPacketHeader {
   int size;
 };
 
+static_assert(sizeof(NewPacketHeader) == ADS_FRAME_HEADER_BYTES);
+static_assert(alignof(NewPacketHeader) == 4);
+static_assert(offsetof(NewPacketHeader, flagReady) == 0);
+static_assert(offsetof(NewPacketHeader, size) == 4);
 static_assert(sizeof(NewPacketHeader) + ADS_CAPTURE_BYTES <= ADS_FRAME_SEQUENCE_OFFSET,
               "Ring payload overlaps the trailer");
 

@@ -12,6 +12,7 @@
 #include <QDebug>
 #include <QFileInfo>
 #include <QIcon>
+#include <QLabel>
 #include <cstdlib>
 #include <cstring>
 
@@ -28,27 +29,45 @@ int main(int argc, char **argv) {
 
   QApplication app(argc, argv);
   QCoreApplication::setApplicationName("ADS");
-  if (explicitDatabase) {
-    if (!validatePolicyFile(database, false))
-      return EXIT_FAILURE;
-    AdsPaths::setDatabase(database);
-  }
+  if (explicitDatabase && !validatePolicyFile(database, false))
+    return EXIT_FAILURE;
+  AdsPaths paths;
   QString dataError;
-  if (!AdsPaths::initialize(dataError)) {
+  if (!paths.initialize(dataError)) {
     qCritical().noquote() << dataError;
     return EXIT_FAILURE;
   }
-  app.setWindowIcon(QIcon(AdsPaths::file("icon.png")));
+  app.setWindowIcon(QIcon(paths.file("icon.png")));
 
-  auto application = createAdsApplication();
-  application->startCapture();
-  int status;
-  {
-    MainWindow window(nullptr, *application);
-    application->startMonitoring();
-    window.show();
-    status = app.exec();
-  }
-  application->stop();
+  std::unique_ptr<AdsApplication> application;
+  std::unique_ptr<MainWindow> window;
+  QLabel initializing(QObject::tr("Loading detection models."), nullptr, Qt::Window);
+  initializing.setWindowTitle("ADS");
+  initializing.setMinimumSize(320, 80);
+  initializing.setAlignment(Qt::AlignCenter);
+  initializing.show();
+  BackgroundTask startup;
+  startup.start(
+      &initializing,
+      [thread = app.thread(), paths, policyDatabase = explicitDatabase ? database : paths.database()] {
+        return prepareAdsApplication(*thread, paths, policyDatabase);
+      },
+      [&](std::optional<AdsApplicationFactory> factory) {
+        if (!factory) {
+          initializing.setText(QObject::tr("Could not initialize the detection models."));
+          return;
+        }
+        application = (*factory)();
+        application->startCapture();
+        window = std::make_unique<MainWindow>(nullptr, *application);
+        application->startMonitoring();
+        window->show();
+        initializing.hide();
+      });
+  const int status = app.exec();
+  startup.wait();
+  window.reset();
+  if (application)
+    application->stop();
   return status;
 }

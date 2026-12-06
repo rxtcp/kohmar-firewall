@@ -198,8 +198,13 @@ class NetlinkTransportTest : public QObject {
         NetlinkFixture fixture;
         fixture.discardReplacement = true;
         fixture.familyError = EPERM;
-        QCOMPARE(fixture.manager().publishSavedPolicy(*policy::SavedPolicy::order({})),
-                 NetLinkManager::PolicyResult::Rejected);
+        const auto publication =
+            fixture.manager().publishSavedPolicyWithStatus(*policy::SavedPolicy::order({}));
+        QCOMPARE(publication.status, NetLinkManager::PolicyResult::Rejected);
+        QVERIFY(publication.issue);
+        QCOMPARE(publication.issue->stage, policy::PublicationStage::Acknowledge);
+        QCOMPARE(publication.issue->reason, policy::PublicationReason::KernelRejected);
+        QCOMPARE(publication.issue->systemError, EPERM);
         QCOMPARE(fixture.sentCommands().size(), 1);
         QCOMPARE(fixture.sentCommands().first().action, REPLACE_SAVED_RULES_COMMAND);
     }
@@ -279,6 +284,24 @@ class NetlinkTransportTest : public QObject {
         using Status = NetLinkManager::PolicyResult;
         QCOMPARE(fixture.manager().publishSavedPolicy(*policy::SavedPolicy::order({})),
                  applied ? Status::Applied : Status::Pending);
+    }
+
+    void ownerChangeWhileReadingThePolicyLeavesReplacementPending() {
+        NetlinkFixture fixture;
+        fixture.firewall.policy_ready = true;
+        fixture.firewall.owner_port = fixture.claimedPort;
+        fixture.discardReplacement = true;
+        fixture.lostReplies = 2;
+        fixture.observeSavedRead = [&] { fixture.firewall.owner_port = fixture.claimedPort + 1; };
+        const auto result = fixture.manager().publishSavedPolicyWithStatus(*policy::SavedPolicy::order({}));
+        QCOMPARE(result.status, NetLinkManager::PolicyResult::Pending);
+        QVERIFY(result.issue);
+        QCOMPARE(result.issue->reason, policy::PublicationReason::OwnerChanged);
+        fixture.observeSavedRead = [&] { fixture.firewall.enabled = false; };
+        const auto inspected = fixture.manager().inspectSavedPolicy();
+        QVERIFY(inspected.state);
+        QVERIFY(!inspected.state->enabled);
+        QVERIFY(!inspected.saved);
     }
 };
 

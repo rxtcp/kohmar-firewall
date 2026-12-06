@@ -3,6 +3,7 @@
 #include "policy_monitoring.h"
 
 #include "../Application/alert_reactions.h"
+#include "../Common/ads_paths.h"
 #include "../Common/capture_detection.h"
 
 #include "../Common/netlinkmanager.h"
@@ -16,8 +17,9 @@
 namespace {
 class RuntimeApplication final : public AdsApplication {
 public:
-  RuntimeApplication(std::unique_ptr<PacketReceiver> capture, std::unique_ptr<NetLinkManager> kernel);
-  RuntimeApplication(PacketReceiver &capture, NetLinkManager *kernel);
+  RuntimeApplication(std::unique_ptr<PacketReceiver> capture, std::unique_ptr<NetLinkManager> kernel,
+                     QString database);
+  RuntimeApplication(PacketReceiver &capture, NetLinkManager *kernel, QString database);
   ~RuntimeApplication() override;
 
   void startCapture() override;
@@ -40,23 +42,30 @@ public:
   QString captureError() const override;
   quint64 droppedAnomalyCount() const override;
   quint64 droppedCaptureCount() const override;
+  detection::CaptureStatistics captureStatistics() const override { return receiver.captureStatistics(); }
   std::vector<AlertHistory::Alert> alertHistory(DetectorId detector) const override;
 
   InitialPolicy initializePolicy() override { return policyMonitoring.initialize(); }
+  bool submitPolicyChange(policy::PolicyChange change, QObject &client, PolicyCompletion complete) override {
+    return policyMonitoring.submit(std::move(change), client, std::move(complete));
+  }
   PolicyOperations &policyOperations() override { return policy; }
   AutomaticPolicy &automaticPolicy() override { return automaticRules; }
   bool policyRefreshActive() const override { return policyMonitoring.refreshActive(); }
+  PolicySynchronization policySynchronization() const override { return policyMonitoring.synchronization(); }
   void synchronizePolicy(bool refreshNames) override { policyMonitoring.synchronizePolicy(refreshNames); }
   void refreshFirewallStatus() override { policyMonitoring.refreshFirewallStatus(); }
   bool setFiltering(bool enabled) override { return policyMonitoring.setFiltering(enabled); }
 
 private:
-  RuntimeApplication(PacketReceiver &capture, std::shared_ptr<const PolicyKernel> kernel);
+  RuntimeApplication(PacketReceiver &capture, std::shared_ptr<const PolicyKernel> kernel, QString database);
 
   std::unique_ptr<PacketReceiver> captureOwner;
   std::unique_ptr<NetLinkManager> kernelOwner;
   PacketReceiver &receiver;
   CaptureDetection detectors;
+  const QString policyDatabase;
+  std::unique_ptr<const PolicyStore> policyStore = sqlitePolicyStoreFor(policyDatabase);
   PolicyOperations policy;
   AutomaticRules automaticRules;
   PolicyMonitoring policyMonitoring;
@@ -72,20 +81,21 @@ private:
 };
 
 RuntimeApplication::RuntimeApplication(std::unique_ptr<PacketReceiver> capture,
-                                       std::unique_ptr<NetLinkManager> kernel)
-    : RuntimeApplication(*capture, kernel.get()) {
+                                       std::unique_ptr<NetLinkManager> kernel, QString database)
+    : RuntimeApplication(*capture, kernel.get(), std::move(database)) {
   captureOwner = std::move(capture);
   kernelOwner = std::move(kernel);
 }
 
-RuntimeApplication::RuntimeApplication(PacketReceiver &capture, NetLinkManager *kernel)
-    : RuntimeApplication(capture, bindPolicyKernel(kernel)) {}
+RuntimeApplication::RuntimeApplication(PacketReceiver &capture, NetLinkManager *kernel, QString database)
+    : RuntimeApplication(capture, bindPolicyKernel(kernel), std::move(database)) {}
 
-RuntimeApplication::RuntimeApplication(PacketReceiver &capture, std::shared_ptr<const PolicyKernel> kernel)
-    : receiver(capture), detectors(capture),
-      policy(sqlitePolicyStore(), kernel, &systemNameResolver(),
+RuntimeApplication::RuntimeApplication(PacketReceiver &capture, std::shared_ptr<const PolicyKernel> kernel,
+                                       QString database)
+    : receiver(capture), detectors(capture), policyDatabase(std::move(database)),
+      policy(*policyStore, kernel, &systemNameResolver(),
              [this](const auto &mutation) { return policyMonitoring.mutate(mutation); }),
-      automaticRules(std::move(kernel)), policyMonitoring(*this, policy, automaticRules),
+      automaticRules(std::move(kernel)), policyMonitoring(*this, policy, automaticRules, policyDatabase),
       reactions(automaticRules),
       processing(detectors, &reactions,
                  {[this](const DetectorScore &score) {
@@ -158,7 +168,8 @@ void RuntimeApplication::stop() {
   tcpTimer.stop();
   flowTimer.stop();
   policyMonitoring.stopScheduling();
-  detectionSettings.wait();
+  detectionSettings.stop();
+  processing.stop();
   receiver.stop();
   automaticRules.stop();
   policyMonitoring.wait();
@@ -212,17 +223,32 @@ void RuntimeApplication::correct(AlertId id, std::function<void(const AlertCorre
 } // namespace
 
 std::unique_ptr<AdsApplication> createAdsApplication(DetectorScorers scorers) {
-  return composeAdsApplication(std::make_unique<PacketReceiver>(std::move(scorers)),
-                               std::make_unique<NetLinkManager>());
+  const AdsPaths paths;
+  return std::make_unique<RuntimeApplication>(std::make_unique<PacketReceiver>(std::move(scorers), paths),
+                                              std::make_unique<NetLinkManager>(), paths.database());
+}
+
+AdsApplicationFactory prepareAdsApplication(QThread &applicationThread, const AdsPaths &paths,
+                                            QString policyDatabase) {
+  auto capture = std::make_shared<std::unique_ptr<PacketReceiver>>(
+      std::make_unique<PacketReceiver>(DetectorScorers{}, paths));
+  (*capture)->moveToThread(&applicationThread);
+  return [capture = std::move(capture),
+          database = std::move(policyDatabase)]() mutable -> std::unique_ptr<AdsApplication> {
+    if (!*capture)
+      return {};
+    return std::make_unique<RuntimeApplication>(std::move(*capture), std::make_unique<NetLinkManager>(),
+                                                std::move(database));
+  };
 }
 
 std::unique_ptr<AdsApplication> composeAdsApplication(std::unique_ptr<PacketReceiver> capture,
                                                       std::unique_ptr<NetLinkManager> kernel) {
-  return std::make_unique<RuntimeApplication>(std::move(capture), std::move(kernel));
+  return std::make_unique<RuntimeApplication>(std::move(capture), std::move(kernel), AdsPaths{}.database());
 }
 
 std::unique_ptr<AdsApplication> bindAdsApplication(PacketReceiver &capture, NetLinkManager *kernel) {
-  return std::make_unique<RuntimeApplication>(capture, kernel);
+  return std::make_unique<RuntimeApplication>(capture, kernel, AdsPaths{}.database());
 }
 
 bool validatePolicyFile(const QString &path, bool refreshNames) {
@@ -230,10 +256,12 @@ bool validatePolicyFile(const QString &path, bool refreshNames) {
       .validateDatabase(path, refreshNames);
 }
 
-PolicyOperations::BootStatus loadPolicyAtStartup(const QString &path) {
+bool initializePolicyFile(const QString &path) { return sqlitePolicyStore().initialize(path); }
+
+PolicyOperations::BootResult loadPolicyAtStartup(const QString &path) {
   return PolicyOperations(sqlitePolicyStore(), {}, &systemNameResolver())
       .loadAtStartup(path, [](const auto &saved) {
         NetLinkManager kernel;
-        return kernel.publishSavedPolicy(saved);
+        return kernel.publishSavedPolicyWithStatus(saved);
       });
 }

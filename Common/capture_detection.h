@@ -18,11 +18,10 @@ public:
   std::optional<DetectorScore> takeFlowScore(DetectorPolicy settings) override;
   std::optional<DetectorScore> takeDetectorScore() override;
   FlowModelVersion flowVersion() override;
-  int referenceWindow() const override;
   bool saveTcpCorrection(const TcpCorrection &result) override;
-  std::optional<QString> saveFlowCorrection(const FlowObservation &result, int window) override;
+  std::optional<QString> saveFlowCorrection(const FlowObservation &result) override;
   std::optional<QString> saveDetectorFeedback(DetectorId detector, const QByteArray &data) override;
-  void reloadFlowModel() override;
+  detection::FlowModelReload reloadFlowModel() override;
   detection::SomMap somMap() const;
   std::optional<detection::SomCellDetails> somCell(int row, int column) const;
 
@@ -40,11 +39,11 @@ public:
                                           bool append) override;
 
   int maximumFlowWindow() const override;
-  detection::Settings readSettings() override;
-  std::optional<QString> saveSettings(const detection::Settings &settings) override;
-  void applySettings(const detection::Settings &settings) override;
+  detection::ActiveSettings readSettings() const override;
+  detection::SettingsUpdate applySettings(const detection::Settings &settings) override;
 
 private:
+  std::optional<QString> saveSettings(const detection::Settings &settings);
   PacketReceiver &capture;
 };
 

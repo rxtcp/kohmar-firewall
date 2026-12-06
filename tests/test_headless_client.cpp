@@ -11,6 +11,73 @@ class HeadlessClientTest : public QObject {
     Q_OBJECT
 
   private slots:
+    void applicationsKeepTheirOwnSettingsAndDatabaseAfterTheWorkingDirectoryChanges() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(QDir().mkdir("first"));
+        QVERIFY(QDir().mkdir("second"));
+        QVERIFY(QDir::setCurrent("first"));
+        const auto firstSettings = receiverSettings + "# preserved\nextra_setting=experimental\n";
+        QVERIFY(writeReceiverFiles(firstSettings));
+        PacketReceiver firstCapture;
+        const auto first = bindAdsApplication(firstCapture, nullptr);
+        QVERIFY(QDir::setCurrent("../second"));
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        PacketReceiver secondCapture;
+        const auto second = bindAdsApplication(secondCapture, nullptr);
+
+        auto requested = first->settings().values();
+        requested.flowWindow = 30;
+        std::optional<detection::SettingsUpdate> applied;
+        QVERIFY(!first->settings().apply(requested, [&](auto result) { applied = result; }));
+        QTRY_VERIFY(applied.has_value());
+        QVERIFY(applied->applied());
+        QCOMPARE(second->settings().values().flowWindow, 20);
+        QCOMPARE(readFile("ads.settings"), receiverSettings);
+        const auto persisted = readFile("../first/ads.settings");
+        QVERIFY(persisted.contains("flow_packs_max_count=30"));
+        QVERIFY(persisted.contains("# preserved\nextra_setting=experimental\n"));
+        QVERIFY(QDir::setCurrent("../first"));
+        PacketReceiver restarted;
+        QCOMPARE(restarted.activeSettings().values.flowWindow, requested.flowWindow);
+        QVERIFY(QDir::setCurrent("../second"));
+
+        const auto written = first->policyOperations().add({runtime_client_fixture::manualRule});
+        QCOMPARE(written.status, PolicyOperations::Status::SavedLocally);
+        QVERIFY(QFileInfo::exists("../first/db_firewall.sqlite"));
+        QVERIFY(!QFileInfo::exists("db_firewall.sqlite"));
+        QCOMPARE(first->policyOperations().readSaved(false).rules.size(), 1);
+        QVERIFY(second->policyOperations().readSaved(false).rules.isEmpty());
+    }
+
+    void rejectedSomRebuildLeavesActiveAndSavedSettingsUntouched() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        NetlinkFixture link;
+        const auto application =
+            composeAdsApplication(std::make_unique<PacketReceiver>(), link.takeManager());
+        const auto model = application->somMap();
+        const auto initial = application->settings().values();
+        auto requested = initial;
+        ++requested.training.somIterations;
+        requested.flowWindow += 10;
+
+        QVERIFY(writeFile("flow.samples", "invalid dimension\n"));
+        std::optional<detection::SettingsUpdate> applied;
+        QVERIFY(!application->settings().apply(requested, [&](auto result) { applied = result; }));
+        QTRY_VERIFY(applied.has_value());
+        QVERIFY(!applied->applied());
+        QCOMPARE(applied->modelVersion, model.version);
+        QVERIFY(applied->error.contains("flow.samples"));
+        QCOMPARE(application->somMap().version, model.version);
+        QCOMPARE(application->settings().values().flowWindow, initial.flowWindow);
+        QCOMPARE(readFile("ads.settings"), receiverSettings);
+        QVERIFY(writeFile("flow.samples", "8\n25 0 0 0 0 0 0 0 0\n"));
+        PacketReceiver restarted;
+        QCOMPARE(restarted.activeSettings().values.flowWindow, initial.flowWindow);
+    }
+
     void pendingPolicyIsReconciledAfterTheSubmittingClientDisconnects() {
         using namespace runtime_client_fixture;
         TemporaryWorkingDirectory directory;
@@ -31,12 +98,21 @@ class HeadlessClientTest : public QObject {
             const auto outcome = application->policyOperations().add({manualRule});
             QCOMPARE(outcome.status, PolicyOperations::Status::Pending);
             QVERIFY(outcome.persisted);
+            const auto synchronization = application->policySynchronization();
+            QVERIFY(synchronization.issue);
+            QVERIFY(synchronization.desired && synchronization.desired->rules().size() == 1);
+            QVERIFY(synchronization.lastConfirmed && synchronization.lastConfirmed->rules().empty());
         }
         QVERIFY(link.savedRules.isEmpty());
 
         QSignalSpy reconciled(application.get(), &AdsApplication::savedPolicyRefreshed);
         link.discardReplacement = false;
         QTRY_COMPARE_WITH_TIMEOUT(reconciled.count(), 1, 6500);
+        const auto confirmed = application->policySynchronization();
+        QVERIFY(confirmed.lastConfirmed && confirmed.lastConfirmed->rules().size() == 1);
+        QVERIFY(confirmed.confirmationAge());
+        QVERIFY(!confirmed.nextAttempt);
+        QVERIFY(!confirmed.issue);
         QCOMPARE(link.savedRules.size(), 1);
         QCOMPARE(link.savedRules.first().dest_port, 443);
         QList<QByteArray> payloads;
@@ -47,6 +123,33 @@ class HeadlessClientTest : public QObject {
         QCOMPARE(payloads.size(), 3);
         QCOMPARE(payloads.first(), payloads.at(1));
         QCOMPARE(payloads.first(), payloads.last());
+    }
+
+    void acceptedAsynchronousMutationSurvivesClientDestruction() {
+        using namespace runtime_client_fixture;
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeInputs());
+        NetlinkFixture link;
+        link.trackRules = true;
+        const auto application = composeAdsApplication(createCapture(), link.takeManager());
+        QCOMPARE(application->initializePolicy().saved.status, PolicyOperations::Status::Applied);
+        link.waitForReplacementReply = true;
+        bool notified = false;
+        auto client = std::make_unique<QObject>();
+        QSignalSpy policyPublished(application.get(), &AdsApplication::savedPolicyUpdated);
+        QVERIFY(application->submitPolicyChange(QList<policy::CreateRule>{manualRule}, *client,
+                                                [&](const auto &) { notified = true; }));
+        QVERIFY(link.awaitingReply.tryAcquire(1, 1500));
+        client.reset();
+        link.continueReply.release();
+        QTRY_COMPARE(policyPublished.size(), 1);
+        QVERIFY(!notified);
+        QCOMPARE(link.savedRules.size(), 1);
+        auto saved = application->policyOperations().readSaved(false);
+        QVERIFY(saved.loaded());
+        QCOMPARE(saved.rules.size(), 1);
+        QCOMPARE(saved.rules.first().rule.match, manualRule.match);
     }
 
     void conflictingPolicyOperationsAreRejectedWhilePublicationIsInFlight() {

@@ -23,6 +23,30 @@ enum class Protocol : unsigned { Any = 0, Tcp = 1, Udp = 2, Icmp = 3 };
 enum class Verdict : unsigned { Drop = 0, Accept = 1 };
 enum class PublicationResult { Applied, Rejected, Pending };
 
+enum class PublicationStage { Storage, Encode, Send, Acknowledge, Readback, Restore };
+enum class PublicationReason {
+  StorageUnavailable,
+  StorageBusy,
+  InvalidSnapshot,
+  TransportUnavailable,
+  KernelRejected,
+  UnconfirmedSnapshot,
+  OwnerChanged,
+  DeadlineExceeded,
+  ConcurrentChange
+};
+
+struct PublicationIssue {
+  PublicationStage stage;
+  PublicationReason reason;
+  int systemError = 0;
+};
+
+struct PublicationReport {
+  PublicationResult status;
+  std::optional<PublicationIssue> issue = std::nullopt;
+};
+
 struct RuleMatch {
   Direction direction;
   std::optional<std::uint32_t> source;
@@ -68,6 +92,11 @@ struct FilterState {
   bool enabled;
   bool policyReady;
   bool hooksActive;
+};
+
+struct PolicyObservation {
+  std::optional<FilterState> state;
+  std::optional<AppliedPolicy> saved;
 };
 
 } // namespace policy

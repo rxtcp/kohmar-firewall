@@ -1,7 +1,5 @@
 #include "capture_detection.h"
-#include "../SOM/som_sample_file.h"
 
-#include "ads_paths.h"
 #include "flow_samples.h"
 #include "packet_receiver.h"
 #include "../PST/pst_samples.h"
@@ -90,13 +88,6 @@ bool writeSettingsFile(const QString &path, const QList<QPair<QByteArray, QByteA
   error = output.errorString();
   return false;
 }
-std::optional<QString> writeFlowSamples(const QList<SomTrainingSample> &samples, int window, bool append,
-                                        bool feedback) {
-  QString error;
-  if (saveSomSamples(AdsPaths::file("flow.samples"), samples, window, append, feedback, error))
-    return std::nullopt;
-  return error;
-}
 } // namespace
 
 std::optional<DetectorScore> CaptureDetection::takeTcpScore(DetectorPolicy settings,
@@ -123,23 +114,23 @@ std::optional<DetectorScore> CaptureDetection::takeFlowScore(DetectorPolicy sett
 }
 std::optional<DetectorScore> CaptureDetection::takeDetectorScore() { return capture.takeDetectorScore(); }
 FlowModelVersion CaptureDetection::flowVersion() { return capture.currentFlowModelVersion(); }
-int CaptureDetection::referenceWindow() const { return capture.sampleReferenceWindow(); }
 bool CaptureDetection::saveTcpCorrection(const TcpCorrection &result) {
   return capture.retrainPredictor(result.states, result.predictor, result.context);
 }
-std::optional<QString> CaptureDetection::saveFlowCorrection(const FlowObservation &result, int window) {
+std::optional<QString> CaptureDetection::saveFlowCorrection(const FlowObservation &result) {
   const auto sample = makeFlowSample(result);
-  return writeFlowSamples({sample}, window, true, true);
+  return capture.saveFlowSamples({sample}, true, result.modelVersion);
 }
 std::optional<QString> CaptureDetection::saveDetectorFeedback(DetectorId detector, const QByteArray &data) {
   return capture.saveDetectorFeedback(detector, data);
 }
-void CaptureDetection::reloadFlowModel() { capture.reloadFlowModel(); }
+detection::FlowModelReload CaptureDetection::reloadFlowModel() { return capture.reloadFlowModel(); }
 
 detection::SomMap CaptureDetection::somMap() const {
   const auto model = capture.flowModelSnapshot();
   detection::SomMap snapshot;
   snapshot.version = model.version;
+  snapshot.settings = model.settings;
   if (!model.map)
     return snapshot;
   snapshot.rows = model.map->getN();
@@ -181,7 +172,7 @@ std::optional<QString> CaptureDetection::saveTcpTraining(int protocol, const QLi
                                                              : "common.samples";
   const auto epoch = append ? QString() : QUuid::createUuid().toString(QUuid::WithoutBraces);
   QString error;
-  if (Samples::save(AdsPaths::file(name), sequences, append, error, epoch))
+  if (Samples::save(capture.dataFile(QString::fromLatin1(name)), sequences, append, error, epoch))
     return std::nullopt;
   return error;
 }
@@ -223,16 +214,12 @@ CaptureDetection::saveFlowTraining(const std::vector<detection::FlowTrainingReco
     sample.setAnomaly(record.label);
     records.append(std::move(sample));
   }
-  return writeFlowSamples(records, referenceWindow(), append, false);
+  return capture.saveFlowSamples(records, append);
 }
 
 int CaptureDetection::maximumFlowWindow() const { return SomTrainingSample::maximumWindow; }
 
-detection::Settings CaptureDetection::readSettings() {
-  return {capture.getTcpDepth(),          capture.getTcpAnomalyLimit(),    capture.getTcpDropPorts(),
-          capture.getTcpGenerateRules(),  capture.flowWindowPacketLimit(), capture.getFlowAnomalyLimit(),
-          capture.getFlowGenerateRules(), capture.trainingParameters()};
-}
+detection::ActiveSettings CaptureDetection::readSettings() const { return capture.activeSettings(); }
 
 std::optional<QString> CaptureDetection::saveSettings(const detection::Settings &settings) {
   const auto &training = settings.training;
@@ -251,11 +238,12 @@ std::optional<QString> CaptureDetection::saveSettings(const detection::Settings 
       {"som_radius", QByteArray::number(training.somRadius)},
   };
   QString error;
-  if (!writeSettingsFile(AdsPaths::file("ads.settings"), values, error))
-    return error;
+  const auto path = capture.dataFile("ads.settings");
+  if (!writeSettingsFile(path, values, error))
+    return QObject::tr("Could not save ADS settings in %1. %2").arg(path, error);
   return std::nullopt;
 }
 
-void CaptureDetection::applySettings(const detection::Settings &settings) {
-  capture.applySettings(settings.tcpDepth, settings.flowWindow, settings.training);
+detection::SettingsUpdate CaptureDetection::applySettings(const detection::Settings &settings) {
+  return capture.applySettings(settings, [&] { return saveSettings(settings); });
 }

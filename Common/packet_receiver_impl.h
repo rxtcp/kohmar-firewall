@@ -8,6 +8,7 @@
 #define ADS_PACKET_RECEIVER_IMPL_H
 
 #include "packet_receiver.h"
+#include <QHash>
 
 #include <QDebug>
 #include <QList>
@@ -90,7 +91,7 @@ inline constexpr int LEARN_OTHER = int(detection::LearnProtocol::Other);
 
 class PacketReceiver::Impl {
 public:
-  Impl(PacketReceiver &owner, DetectorScorers scorers);
+  Impl(PacketReceiver &owner, DetectorScorers scorers, const AdsPaths &paths);
   ~Impl();
   using FlowModelSnapshot = PacketReceiver::FlowModelSnapshot;
 
@@ -127,7 +128,13 @@ public:
 
   TrainingParameters trainingParameters() const;
   void applySettings(int depth, int window, const TrainingParameters &parameters);
-  void reloadFlowModel();
+  detection::ActiveSettings activeSettings() const;
+  QString dataFile(const QString &name) const { return dataFiles.value(name); }
+  detection::SettingsUpdate applySettings(const detection::Settings &settings,
+                                          const std::function<std::optional<QString>()> &save);
+  std::optional<QString> saveFlowSamples(const QList<SomTrainingSample> &samples, bool append,
+                                         std::optional<FlowModelVersion> correctionVersion);
+  detection::FlowModelReload reloadFlowModel();
   FlowModelVersion currentFlowModelVersion();
   int sampleReferenceWindow() const;
   QString captureError();
@@ -137,12 +144,16 @@ public:
   std::shared_ptr<const SelfOrganizedMap> flowModel() const;
   FlowModelSnapshot flowModelSnapshot() const;
   quint64 droppedAnomalyCount();
-  quint64 droppedCaptureCount() const { return capture.dropped.load(); }
+  quint64 droppedCaptureCount() const {
+    return capture.kernelLosses.load() + capture.ringLosses.load() + capture.queueLosses.load();
+  }
+  detection::CaptureStatistics captureStatistics();
   unsigned droppedFlowLearningSamples() const;
 
 private:
   friend class PacketReceiverFixture;
   PacketReceiver &owner;
+  const QHash<QString, QString> dataFiles;
 
   using Clock = std::chrono::steady_clock;
   using Endpoint = std::pair<unsigned int, unsigned int>;
@@ -159,6 +170,7 @@ private:
     QList<QByteArray> learningStrings(int protocol, int *maxLength) const;
     void clearLearningStrings();
     void captureGap() { ++captureGeneration; }
+    quint64 untrackedOpenings() const { return missedOpenings; }
     template <typename Closed> void expire(Clock::time_point now, Closed closed);
     template <typename Observed, typename Closed, typename SequenceReady>
     void observe(const tcphdr &tcp, const ConnectionKey &key, const Endpoint &source,
@@ -197,6 +209,7 @@ private:
     int learnedProtocol = LEARN_HTTP;
     __u64 tcpAfterSequence = 0;
     size_t tcpLearningBytes = 0;
+    quint64 missedOpenings = 0;
   };
 
   struct CapturedPacket {
@@ -286,11 +299,11 @@ private:
     std::array<PstPredictor, 6> predictors;
     std::array<QString, 6> feedbackEpochs;
     QStringList errors;
-    void load(double feedback);
+    void load(const QHash<QString, QString> &files, double feedback);
   };
 
   struct PreparedFlowModel {
-    std::unique_ptr<SelfOrganizedMap> map;
+    std::shared_ptr<SelfOrganizedMap> map;
     QString error;
     int referenceWindow;
     int dimension;
@@ -305,13 +318,16 @@ private:
       FlowModelVersion version;
     };
 
-    static PreparedFlowModel prepare(int window, const TrainingParameters &parameters);
+    static PreparedFlowModel prepare(const QString &path, int window, const TrainingParameters &parameters);
     bool install(PreparedFlowModel model);
     bool rebuildRequired(const TrainingParameters &active, const TrainingParameters &requested,
                          bool windowChanged) const;
-    FlowModelSnapshot snapshot() const { return {map, lifecycle.version()}; }
+    FlowModelSnapshot snapshot(detection::Settings settings) const {
+      return {map, lifecycle.version(), settings};
+    }
     Metadata metadata() const { return {referenceWindow, dimension, lifecycle.version()}; }
     const QString &failure() const { return error; }
+    void recordFailure(QString failure) { error = std::move(failure); }
     bool trained() const { return lifecycle.hasTrainedModel(); }
     FlowScore score(const SomTrainingSample &sample) const;
 
@@ -327,7 +343,9 @@ private:
   FlowModelState flowState;
   DetectorScorers scorers;
 
-  // Serializes feature extraction, training and updates to working models.
+  // Model and sample writers acquire this before processingMutex. Packet
+  // processing only takes processingMutex and continues during preparation.
+  std::mutex flowModelUpdates;
   mutable std::mutex processingMutex;
   TcpSessions tcpSessions;
   bool isLearnFlow = false;
@@ -367,7 +385,9 @@ private:
     int pollDelay = 0;
     std::unique_ptr<Logger> loggerOwner;
     std::atomic<bool> stopping{false};
-    std::atomic<quint64> dropped{0};
+    std::atomic<quint64> kernelLosses{0};
+    std::atomic<quint64> ringLosses{0};
+    std::atomic<quint64> queueLosses{0};
     std::unique_ptr<OutputThread> outputThread;
     std::unique_ptr<KernelDataReaderThread> kernelReaderThread;
   };
@@ -402,6 +422,12 @@ private:
       return dropped;
     }
 
+    void readStatistics(detection::CaptureStatistics &statistics) {
+      std::lock_guard lock(mutex);
+      statistics.scoreQueueLosses = dropped;
+      statistics.scoreQueueDepth = tcp.size() + flow.size() + additional.size();
+    }
+
   private:
     template <typename Result, typename Score> void publish(std::queue<Result> &queue, Score score) {
       std::lock_guard<std::mutex> lock(mutex);
@@ -430,7 +456,11 @@ private:
 
   const char *protocol_from_number(int n);
   void loadSettings();
+  static QHash<QString, QString> resolveDataFiles(const AdsPaths &paths);
   bool installFlowModel(PreparedFlowModel model);
+  detection::Settings settingsLocked() const;
+  detection::SettingsUpdate applySettingsLocked(const detection::Settings &settings,
+                                                const std::function<std::optional<QString>()> &save);
 };
 
 #endif // ADS_PACKET_RECEIVER_IMPL_H

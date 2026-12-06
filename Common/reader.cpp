@@ -1,4 +1,5 @@
 #include "legacy_reader_service.h"
+#include "utils/ip_protocol_names.h"
 #include <algorithm>
 #include <memory>
 #include <mutex>
@@ -126,11 +127,19 @@ private:
 };
 
 LegacyReaderSession::LegacyReaderSession(std::string configPath)
-    : configPath(std::move(configPath)), outputQueue(std::make_unique<LegacyBatchQueue>(*this)) {}
+    : configPath(std::move(configPath)), outputQueue(std::make_unique<LegacyBatchQueue>(*this)) {
+  pthread_condattr_t attributes;
+  if (pthread_condattr_init(&attributes) != 0)
+    return;
+  if (pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC) == 0)
+    captureWaitReady = pthread_cond_init(&captureWait, &attributes) == 0;
+  pthread_condattr_destroy(&attributes);
+}
 
 LegacyReaderSession::~LegacyReaderSession() {
   stop();
-  pthread_cond_destroy(&captureWait);
+  if (captureWaitReady)
+    pthread_cond_destroy(&captureWait);
   pthread_mutex_destroy(&captureWaitMutex);
 }
 
@@ -142,63 +151,7 @@ void LegacyReaderSession::logPacket(const std::string &message) {
 }
 
 //return protocol name from given number
-const char * protocol_from_number(int n) {
-    switch (n) {
-    case 0:
-        return "tcp_dummy";
-    case 1:
-        return "icmp";
-    case 2:
-        return "igmp";
-    case 4:
-        return "ipip";
-    case 6:
-        return "tcp";
-    case 8:
-        return "egp";
-    case 12:
-        return "pup";
-    case 17:
-        return "udp";
-    case 22:
-        return "idp";
-    case 29:
-        return "tp";
-    case 41:
-        return "ipv6_header";
-    case 43:
-        return "ipv6_routing";
-    case 44:
-        return "ipv6_fragment";
-    case 46:
-        return "vsvp";
-    case 47:
-        return "gre";
-    case 50:
-        return "esp";
-    case 51:
-        return "ah";
-    case 58:
-        return "icmpv6";
-    case 59:
-        return "ipv6_none";
-    case 60:
-        return "ipv6_dstopts";
-    case 92:
-        return "mtp";
-    case 98:
-        return "encap";
-    case 103:
-        return "pim";
-    case 108:
-        return "comp";
-    case 132:
-        return "sctp";
-    case 255:
-        return "raw";
-    }
-    return "unknown";
-}
+const char *protocol_from_number(int n) { return ipProtocolName(n); }
 
 /*
  struct ipheader {
@@ -345,7 +298,10 @@ void KernelDataReaderThread::run() {
         session.outputQueue->publish(batch, budget, lost);
       session.droppedPackets += lost;
       timespec deadline{};
-      clock_gettime(CLOCK_REALTIME, &deadline);
+      if (clock_gettime(CLOCK_MONOTONIC, &deadline) < 0) {
+        session.logPacket("Cannot read the monotonic capture clock.");
+        return;
+      }
       const int ms = session.pollDelay.load();
       deadline.tv_sec += ms / 1000;
       deadline.tv_nsec += (ms % 1000) * 1000000L;
@@ -361,7 +317,8 @@ void KernelDataReaderThread::run() {
 int LegacyReaderSession::stop() {
   pthread_mutex_lock(&captureWaitMutex);
   captureStopping = true;
-  pthread_cond_broadcast(&captureWait);
+  if (captureWaitReady)
+    pthread_cond_broadcast(&captureWait);
   pthread_mutex_unlock(&captureWaitMutex);
   if (captureWorker) {
     captureWorker->wait();
@@ -377,6 +334,10 @@ int LegacyReaderSession::stop() {
 }
 
 int LegacyReaderSession::start() {
+  if (!captureWaitReady) {
+    logPacket("Cannot initialize the monotonic capture wait.");
+    return 1;
+  }
   outputStopping = false;
   captureStopping = false;
   auto kernel = std::make_unique<KernelDataReaderThread>(*this);
@@ -429,7 +390,8 @@ int LegacyReaderSession::reload() {
   logging = settings->logging;
   pthread_mutex_lock(&captureWaitMutex);
   pollDelay = settings->pollDelay;
-  pthread_cond_broadcast(&captureWait);
+  if (captureWaitReady)
+    pthread_cond_broadcast(&captureWait);
   pthread_mutex_unlock(&captureWaitMutex);
   return 0;
 }

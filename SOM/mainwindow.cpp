@@ -14,14 +14,34 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(std::make_uniq
     ui->somGrid->setColumnWidth(column, 30);
   }
 
-  const auto loaded = session.load();
-  const auto *map = session.map();
   ui->recognizeButton->setEnabled(false);
+  ui->trainButton->setEnabled(false);
+  ui->initialWeights->addItem(tr("Loading SOM data."));
+  operation.start(
+      this,
+      [] {
+        SomDemoSession session;
+        auto loaded = session.load();
+        return std::pair{std::move(session), std::move(loaded)};
+      },
+      [this](auto result) {
+        if (!result) {
+          showLoadedModel({tr("Could not load SOM data."), {}});
+          return;
+        }
+        session = std::move(result->first);
+        showLoadedModel(result->second);
+      });
+}
+
+void MainWindow::showLoadedModel(const SomDemoSession::LoadResult &loaded) {
+  ui->initialWeights->clear();
+  const auto *map = session.map();
   if (!map) {
-    ui->trainButton->setEnabled(false);
     ui->initialWeights->addItem(loaded.trainingError);
     return;
   }
+  ui->trainButton->setEnabled(true);
   if (!loaded.recognitionError.isEmpty())
     ui->initialWeights->addItem(loaded.recognitionError);
 
@@ -33,12 +53,38 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(std::make_uniq
   }
 }
 
-MainWindow::~MainWindow() = default;
+MainWindow::~MainWindow() {
+  stopping = true;
+  operation.wait();
+}
 
 void MainWindow::on_trainButton_clicked() {
-  if (!session.map())
+  if (!session.map() || operation.running())
     return;
-  ui->recognizeButton->setEnabled(session.train());
+  ui->trainButton->setEnabled(false);
+  ui->recognizeButton->setEnabled(false);
+  ui->recognitionResult->clear();
+  ui->recognitionResult->addItem(tr("Training SOM."));
+  operation.start(
+      this,
+      [this] {
+        QString error;
+        auto map = session.train(error, stopping);
+        return std::pair{std::move(map), std::move(error)};
+      },
+      [this](auto result) {
+        ui->trainButton->setEnabled(true);
+        if (!result || !result->first) {
+          ui->recognitionResult->clear();
+          ui->recognitionResult->addItem(result ? result->second : tr("Could not train the SOM."));
+          return;
+        }
+        ui->recognizeButton->setEnabled(session.install(std::move(result->first)));
+        showTrainedModel();
+      });
+}
+
+void MainWindow::showTrainedModel() {
   ui->trainedWeights->clear();
   ui->recognitionResult->clear();
   const auto *map = session.map();

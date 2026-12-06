@@ -5,7 +5,9 @@
  */
 
 #include "packet_receiver_impl.h"
+#include "ads_paths.h"
 #include "flow_samples.h"
+#include "utils/ip_protocol_names.h"
 
 #include <algorithm>
 #include <chrono>
@@ -93,11 +95,24 @@ SomTrainingSample makeFlowSample(const FlowFeatures &features, double label) {
 }
 } // namespace
 
-PacketReceiver::Impl::Impl(PacketReceiver &owner, DetectorScorers detectors)
-    : owner(owner), scorers(std::move(detectors)) {
+QHash<QString, QString> PacketReceiver::Impl::resolveDataFiles(const AdsPaths &paths) {
+  QStringList names{"ads.settings", "readerd.conf", "flow.samples"};
+  for (const auto *protocol : TcpModels::names) {
+    const auto name = QString::fromLatin1(protocol);
+    for (const auto *suffix : {".samples", ".feedback", ".dot"})
+      names.append(name + QString::fromLatin1(suffix));
+  }
+  QHash<QString, QString> files;
+  for (const auto &name : names)
+    files.insert(name, paths.file(name));
+  return files;
+}
+
+PacketReceiver::Impl::Impl(PacketReceiver &owner, DetectorScorers detectors, const AdsPaths &paths)
+    : owner(owner), dataFiles(resolveDataFiles(paths)), scorers(std::move(detectors)) {
   loadSettings();
-  tcpModels.load(training.tcpFeedback);
-  installFlowModel(FlowModelState::prepare(flow_packs_max_count, training));
+  tcpModels.load(dataFiles, training.tcpFeedback);
+  installFlowModel(FlowModelState::prepare(dataFiles.value("flow.samples"), flow_packs_max_count, training));
   if (!scorers.tcp) {
     scorers.tcp = [this](const TcpSequence &input) {
       return tcpModels.predictors[input.predictor - 1].scoreWindow(input.history, input.contextLength,
@@ -116,63 +131,7 @@ PacketReceiver::Impl::Impl(PacketReceiver &owner, DetectorScorers detectors)
 
 PacketReceiver::Impl::~Impl() { stop(); }
 
-const char *PacketReceiver::Impl::protocol_from_number(int n) {
-  switch (n) {
-  case 0:
-    return "tcp_dummy";
-  case 1:
-    return "icmp";
-  case 2:
-    return "igmp";
-  case 4:
-    return "ipip";
-  case 6:
-    return "tcp";
-  case 8:
-    return "egp";
-  case 12:
-    return "pup";
-  case 17:
-    return "udp";
-  case 22:
-    return "idp";
-  case 29:
-    return "tp";
-  case 41:
-    return "ipv6_header";
-  case 43:
-    return "ipv6_routing";
-  case 44:
-    return "ipv6_fragment";
-  case 46:
-    return "vsvp";
-  case 47:
-    return "gre";
-  case 50:
-    return "esp";
-  case 51:
-    return "ah";
-  case 58:
-    return "icmpv6";
-  case 59:
-    return "ipv6_none";
-  case 60:
-    return "ipv6_dstopts";
-  case 92:
-    return "mtp";
-  case 98:
-    return "encap";
-  case 103:
-    return "pim";
-  case 108:
-    return "comp";
-  case 132:
-    return "sctp";
-  case 255:
-    return "raw";
-  }
-  return "unknown";
-}
+const char *PacketReceiver::Impl::protocol_from_number(int n) { return ipProtocolName(n); }
 
 void PacketReceiver::Impl::setIsLearnFlow(bool enabled) {
   std::lock_guard<std::mutex> lock(processingMutex);
@@ -301,6 +260,8 @@ bool PacketReceiver::Impl::takeFlowObservation(FlowObservation *result) { return
 std::optional<DetectorScore> PacketReceiver::Impl::takeDetectorScore() { return results.takeAdditional(); }
 
 std::optional<QString> PacketReceiver::Impl::saveDetectorFeedback(DetectorId id, const QByteArray &data) {
+  if (data.size() > DetectorScorers::maximumFeedbackBytes)
+    return tr("Detector feedback exceeds 64 KiB.");
   std::lock_guard<std::mutex> lock(processingMutex);
   const auto *detector = scorers.find(id);
   if (!detector || !detector->writeFeedback)
@@ -310,12 +271,29 @@ std::optional<QString> PacketReceiver::Impl::saveDetectorFeedback(DetectorId id,
 
 quint64 PacketReceiver::Impl::droppedAnomalyCount() { return results.droppedCount(); }
 
-int PacketReceiver::Impl::getTcpAnomalyLimit() { return tcp_anomaly_limit; }
-int PacketReceiver::Impl::getTcpDepth() { return states_count; }
-bool PacketReceiver::Impl::getTcpGenerateRules() { return tcp_generate_rules; }
-int PacketReceiver::Impl::getTcpDropPorts() { return tcp_drop_ports; }
-int PacketReceiver::Impl::getFlowAnomalyLimit() { return flow_anomaly_limit; }
-bool PacketReceiver::Impl::getFlowGenerateRules() { return flow_generate_rules; }
+detection::CaptureStatistics PacketReceiver::Impl::captureStatistics() {
+  detection::CaptureStatistics statistics{Clock::now()};
+  {
+    std::lock_guard lock(capture.mutex);
+    statistics.captureQueueDepth = capture.queued;
+    statistics.kernelCaptureLosses = capture.kernelLosses.load();
+    statistics.ringSlotsSkipped = capture.ringLosses.load();
+    statistics.captureQueueLosses = capture.queueLosses.load();
+  }
+  {
+    std::lock_guard lock(processingMutex);
+    statistics.tcpOpeningsWithoutTracking = tcpSessions.untrackedOpenings();
+  }
+  results.readStatistics(statistics);
+  return statistics;
+}
+
+int PacketReceiver::Impl::getTcpAnomalyLimit() { return activeSettings().values.tcpThreshold; }
+int PacketReceiver::Impl::getTcpDepth() { return activeSettings().values.tcpDepth; }
+bool PacketReceiver::Impl::getTcpGenerateRules() { return activeSettings().values.tcpRules; }
+int PacketReceiver::Impl::getTcpDropPorts() { return activeSettings().values.tcpDropPorts; }
+int PacketReceiver::Impl::getFlowAnomalyLimit() { return activeSettings().values.flowThreshold; }
+bool PacketReceiver::Impl::getFlowGenerateRules() { return activeSettings().values.flowRules; }
 int PacketReceiver::Impl::getFlowMinCountPacksInConn() { return flow_min_count_packs_in_conn; }
 
 int PacketReceiver::Impl::flowWindowPacketLimit() {
@@ -333,29 +311,6 @@ void PacketReceiver::Impl::setCurFlowAnomaly(double anomaly) {
 TrainingParameters PacketReceiver::Impl::trainingParameters() const {
   std::lock_guard<std::mutex> lock(processingMutex);
   return training;
-}
-
-void PacketReceiver::Impl::applySettings(int depth, int window, const TrainingParameters &parameters) {
-  const int count = std::clamp(window, minimumFlowWindow, SomTrainingSample::maximumWindow);
-  bool rebuild;
-  {
-    std::lock_guard<std::mutex> lock(processingMutex);
-    rebuild = flowState.rebuildRequired(training, parameters, flow_packs_max_count != count);
-  }
-  std::optional<PreparedFlowModel> model;
-  if (rebuild)
-    model = FlowModelState::prepare(count, parameters);
-
-  std::lock_guard<std::mutex> lock(processingMutex);
-  if (flow_packs_max_count != count)
-    resetFlowBoundary();
-  states_count = std::clamp(depth, 2, 6);
-  flow_packs_max_count = count;
-  training = parameters;
-  for (auto &predictor : tcpModels.predictors)
-    predictor.setRetrainCoefficient(training.tcpFeedback);
-  if (model && installFlowModel(std::move(*model)))
-    resetFlowBoundary();
 }
 
 QList<SomTrainingSample> PacketReceiver::Impl::getFlowLearningSamplesFromQueue() {
@@ -376,6 +331,7 @@ void PacketReceiver::Impl::clearFlowLearningSamples() {
 }
 
 void PacketReceiver::Impl::setFlowWindowPacketLimit(int max) {
+  std::lock_guard update(flowModelUpdates);
   std::lock_guard<std::mutex> lock(processingMutex);
   if (max != flow_packs_max_count && max > 0 && max <= SomTrainingSample::maximumWindow) {
     flow_packs_max_count = max;
@@ -383,8 +339,10 @@ void PacketReceiver::Impl::setFlowWindowPacketLimit(int max) {
   }
 }
 
-PacketReceiver::PacketReceiver(DetectorScorers scorers)
-    : impl(std::make_unique<Impl>(*this, std::move(scorers))) {}
+PacketReceiver::PacketReceiver(DetectorScorers scorers) : PacketReceiver(std::move(scorers), AdsPaths{}) {}
+
+PacketReceiver::PacketReceiver(DetectorScorers scorers, const AdsPaths &paths)
+    : impl(std::make_unique<Impl>(*this, std::move(scorers), paths)) {}
 
 PacketReceiver::~PacketReceiver() = default;
 void PacketReceiver::start() { impl->start(); }
@@ -427,7 +385,17 @@ TrainingParameters PacketReceiver::trainingParameters() const { return impl->tra
 void PacketReceiver::applySettings(int depth, int window, const TrainingParameters &parameters) {
   impl->applySettings(depth, window, parameters);
 }
-void PacketReceiver::reloadFlowModel() { impl->reloadFlowModel(); }
+detection::ActiveSettings PacketReceiver::activeSettings() const { return impl->activeSettings(); }
+QString PacketReceiver::dataFile(const QString &name) const { return impl->dataFile(name); }
+detection::SettingsUpdate PacketReceiver::applySettings(const detection::Settings &settings,
+                                                        const std::function<std::optional<QString>()> &save) {
+  return impl->applySettings(settings, save);
+}
+std::optional<QString> PacketReceiver::saveFlowSamples(const QList<SomTrainingSample> &samples, bool append,
+                                                       std::optional<FlowModelVersion> correctionVersion) {
+  return impl->saveFlowSamples(samples, append, correctionVersion);
+}
+detection::FlowModelReload PacketReceiver::reloadFlowModel() { return impl->reloadFlowModel(); }
 FlowModelVersion PacketReceiver::currentFlowModelVersion() { return impl->currentFlowModelVersion(); }
 int PacketReceiver::sampleReferenceWindow() const { return impl->sampleReferenceWindow(); }
 QString PacketReceiver::captureError() { return impl->captureError(); }
@@ -442,4 +410,5 @@ PacketReceiver::FlowModelSnapshot PacketReceiver::flowModelSnapshot() const {
 }
 quint64 PacketReceiver::droppedAnomalyCount() { return impl->droppedAnomalyCount(); }
 quint64 PacketReceiver::droppedCaptureCount() const { return impl->droppedCaptureCount(); }
+detection::CaptureStatistics PacketReceiver::captureStatistics() const { return impl->captureStatistics(); }
 unsigned PacketReceiver::droppedFlowLearningSamples() const { return impl->droppedFlowLearningSamples(); }

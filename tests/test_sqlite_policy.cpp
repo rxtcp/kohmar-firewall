@@ -4,6 +4,7 @@
 #include "temporary_files.h"
 
 #include <QtTest>
+#include <QtEndian>
 #include <algorithm>
 
 using namespace ads_test;
@@ -12,6 +13,52 @@ class SqlitePolicyTest : public QObject {
     Q_OBJECT
 
   private slots:
+    void firstWritableOpenMigratesAnUnversionedDatabaseAndReopensWithoutChanges() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter("ADS"));
+        QVERIFY(copyDatabaseFixture());
+        const QString path = "../Common/db_firewall.sqlite";
+        const auto initial = readFile(path);
+        QVERIFY(initial.size() >= 64);
+        QCOMPARE(qFromBigEndian<quint32>(initial.constData() + 60), 0u);
+        QList<SqliteRuleRow> boot;
+        QVERIFY(readBootRows(path, boot, true));
+        QCOMPARE(readFile(path), initial);
+        auto rule = exampleRule();
+        rule.port_src = 0;
+        QVERIFY(insertRule(rule));
+        const auto migrated = readFile(path);
+        QCOMPARE(qFromBigEndian<quint32>(migrated.constData() + 60), 1u);
+        const auto reopened = readPolicyRows(nullptr, false);
+        QCOMPARE(reopened.size(), 1);
+        QCOMPARE(reopened.first().id_rule, rule.id_rule);
+        QCOMPARE(reopened.first().port_src, 0);
+        QCOMPARE(readFile(path), migrated);
+    }
+
+    void migrationFailureRollsBackAlteredTablesAndSchemaVersion() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        const QString path = "db_firewall.sqlite";
+        QVERIFY(executeSql(path, {
+                                     "CREATE TABLE rule (id_rule INTEGER PRIMARY KEY, in_out INTEGER, "
+                                     "ip_src TEXT, ip_dest TEXT, port_src INTEGER, port_dest INTEGER, "
+                                     "proto INTEGER, action INTEGER, dest_name TEXT, src_name TEXT)",
+                                     "INSERT INTO rule VALUES (1,1,'-','-',-1,0,1,1,'-','-')",
+                                     "CREATE TABLE rule_sequence (bad INTEGER)",
+                                 }));
+        const auto initial = readFile(path);
+        bool success = true;
+        readPolicyRows(&success, false);
+        QVERIFY(!success);
+        QCOMPARE(readFile(path), initial);
+        QVERIFY(executeSql(path, {"DROP TABLE rule_sequence"}));
+        const auto migrated = readPolicyRows(&success, false);
+        QVERIFY(success);
+        QCOMPARE(migrated.size(), 1);
+        QCOMPARE(migrated.front().port_dest, 0);
+    }
+
     void databaseRoundTripsRulesInDescendingIdOrder() {
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter("ADS"));
@@ -264,6 +311,7 @@ class SqlitePolicyTest : public QObject {
         QVERIFY(executeSql(
             "db_firewall.sqlite",
             {
+                "PRAGMA user_version=0",
                 "DROP TABLE dns_group",
                 "CREATE TABLE dns_group (group_key TEXT PRIMARY KEY)",
                 "INSERT INTO dns_group VALUES ('[\"rotating.test\",\"\",\"-\",\"-\",1,80,-1,1,0]')",

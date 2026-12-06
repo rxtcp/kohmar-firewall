@@ -2,6 +2,7 @@
 #define DETECTION_SOM_VIEW_H
 
 #include "detector_results.h"
+#include "training_state.h"
 
 #include <optional>
 #include <vector>
@@ -13,6 +14,7 @@ struct SomMap {
   int columns = 0;
   std::vector<double> cells;
   std::optional<int> winner;
+  Settings settings{};
 };
 
 struct SomCellDetails {

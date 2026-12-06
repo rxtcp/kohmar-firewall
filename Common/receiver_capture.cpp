@@ -1,4 +1,4 @@
-#include "packsreceiver.h"
+#include "packet_receiver_impl.h"
 #include "ads_paths.h"
 
 #include <QFile>
@@ -6,15 +6,16 @@
 #include <algorithm>
 #include <cstring>
 
-void PacksReceiver::start() {
+void PacketReceiver::Impl::start() {
   try {
-    StdThread::start([this] { run(); });
+    owner.StdThread::start([this] { run(); });
   } catch (const std::system_error &error) {
-    reportCaptureFailure(tr("Cannot start packet capture: %1").arg(QString::fromLocal8Bit(error.what())));
+    reportCaptureFailure(
+        PacketReceiver::tr("Cannot start packet capture: %1").arg(QString::fromLocal8Bit(error.what())));
   }
 }
 
-void PacksReceiver::run() {
+void PacketReceiver::Impl::run() {
   ConfigReader config(QFile::encodeName(AdsPaths::file("readerd.conf")).constData());
   if (!config.isOk()) {
     reportCaptureFailure("Cannot read readerd.conf");
@@ -67,22 +68,24 @@ void PacksReceiver::run() {
     capture.kernelReaderThread = std::make_unique<KernelDataReaderThread>(this);
     const auto failure = [this](const QString &message) {
       requestCaptureStop();
-      reportCaptureFailure(tr("Packet capture worker failed: %1").arg(message));
+      reportCaptureFailure(PacketReceiver::tr("Packet capture worker failed: %1").arg(message));
     };
-    connect(capture.outputThread.get(), &StdThread::workerFailed, this, failure, Qt::DirectConnection);
-    connect(capture.kernelReaderThread.get(), &StdThread::workerFailed, this, failure, Qt::DirectConnection);
+    QObject::connect(capture.outputThread.get(), &StdThread::workerFailed, &owner, failure,
+                     Qt::DirectConnection);
+    QObject::connect(capture.kernelReaderThread.get(), &StdThread::workerFailed, &owner, failure,
+                     Qt::DirectConnection);
     capture.outputThread->start([thread = capture.outputThread.get()] { thread->run(); });
     capture.kernelReaderThread->start([thread = capture.kernelReaderThread.get()] { thread->run(); });
   } catch (const std::exception &error) {
     requestCaptureStop();
     if (capture.outputThread)
       capture.outputThread->wait();
-    reportCaptureFailure(
-        tr("Cannot start packet capture workers: %1").arg(QString::fromLocal8Bit(error.what())));
+    reportCaptureFailure(PacketReceiver::tr("Cannot start packet capture workers: %1")
+                             .arg(QString::fromLocal8Bit(error.what())));
   }
 }
 
-void PacksReceiver::requestCaptureStop() {
+void PacketReceiver::Impl::requestCaptureStop() {
   {
     std::lock_guard<std::mutex> lock(capture.mutex);
     capture.stopping = true;
@@ -91,23 +94,23 @@ void PacksReceiver::requestCaptureStop() {
   capture.wakeReader.notify_all();
 }
 
-void PacksReceiver::stop() {
+void PacketReceiver::Impl::stop() {
   requestCaptureStop();
-  wait();
+  owner.wait();
   if (capture.kernelReaderThread)
     capture.kernelReaderThread->wait();
   if (capture.outputThread)
     capture.outputThread->wait();
 }
 
-__u64 PacksReceiver::captureSequence() const {
+__u64 PacketReceiver::Impl::captureSequence() const {
   if (capture.ring)
     if (const auto observed = capture.ring->publication())
       return observed->sequence;
   return capture.readThrough;
 }
 
-void PacksReceiver::OutputThread::run() {
+void PacketReceiver::Impl::OutputThread::run() {
   auto &pipeline = receiver->capture;
   std::unique_lock<std::mutex> lock(pipeline.mutex);
   while (true) {
@@ -151,12 +154,12 @@ void PacksReceiver::OutputThread::run() {
     const auto capturedAt = packet.info.captured_at_ns
                                 ? Clock::time_point(std::chrono::nanoseconds(packet.info.captured_at_ns))
                                 : Clock::now();
-    processing_packet(packet.bytes.data(), packet.length, packet.info, capturedAt, packet.sequence);
+    processPacket(packet.bytes.data(), packet.length, packet.info, capturedAt, packet.sequence);
     lock.lock();
   }
 }
 
-void PacksReceiver::KernelDataReaderThread::run() {
+void PacketReceiver::Impl::KernelDataReaderThread::run() {
   auto &pipeline = receiver->capture;
   const auto waitForPoll = [&pipeline](std::chrono::milliseconds delay) {
     std::unique_lock<std::mutex> lock(pipeline.mutex);
@@ -261,7 +264,7 @@ void PacksReceiver::KernelDataReaderThread::run() {
   }
 }
 
-void PacksReceiver::reportCaptureFailure(const QString &message) {
+void PacketReceiver::Impl::reportCaptureFailure(const QString &message) {
   {
     std::lock_guard<std::mutex> lock(capture.mutex);
     if (capture.failure == message)
@@ -269,20 +272,20 @@ void PacksReceiver::reportCaptureFailure(const QString &message) {
     capture.failure = message;
   }
   qWarning().noquote() << message;
-  emit captureFailed(message);
+  emit owner.captureFailed(message);
 }
 
-void PacksReceiver::clearCaptureFailure() {
+void PacketReceiver::Impl::clearCaptureFailure() {
   {
     std::lock_guard<std::mutex> lock(capture.mutex);
     if (capture.failure.isEmpty())
       return;
     capture.failure.clear();
   }
-  emit captureRecovered();
+  emit owner.captureRecovered();
 }
 
-QString PacksReceiver::captureError() {
+QString PacketReceiver::Impl::captureError() {
   std::lock_guard<std::mutex> lock(capture.mutex);
   return capture.failure;
 }

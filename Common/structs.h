@@ -80,22 +80,6 @@ struct AdsRingControl {
 };
 #define ADS_FRAME_SEQUENCE_OFFSET (ADS_FRAME_BYTES - sizeof(struct AdsCaptureInfo) - sizeof(__u64))
 
-struct MyPacket {
-  unsigned int in_out;
-  unsigned int src_ip;
-  unsigned int dest_ip;
-  int src_port; // 0~2^32
-  int dest_port;
-  unsigned int proto; // 0: all, 1: tcp, 2: udp 3: icmp
-
-  bool urg;
-  bool ack;
-  bool syn;
-  bool fin;
-  bool rst;
-  bool psh;
-};
-
 // Fixed-width Netlink payload. IPv4 addresses use host byte order.
 struct Command {
   __s32 action;
@@ -149,68 +133,5 @@ struct AdsFirewallState {
   __u32 owner_port;
   __u32 hooks_active;
 };
-
-#ifdef KERNEL_NETFILTER
-
-#include <linux/list.h>
-
-/*structure for firewall policies*/
-struct RuleListItem {
-  int id_rule;
-  unsigned int in_out;
-  unsigned int src_ip;      //
-  int src_port;             // 0~2^32
-  unsigned int dest_ip;
-  int dest_port;
-  unsigned int proto;  // 0: all, 1: tcp, 2: udp
-  unsigned int action; // 0: for block, 1: for unblock
-  unsigned int address_flags;
-  unsigned long expires;
-  struct ads_rule_stats *stats;
-  struct list_head list;
-};
-
-#endif // KERNEL_NETFILTER
-
-#ifndef KERNEL_NETFILTER
-
-struct CommandToAds {
-  int command;
-  unsigned int in_out;
-  char ip_src[15];
-  char ip_dest[15];
-  char host_src[100];
-  char host_dest[100];
-  int port_src;
-  int port_dest;
-  unsigned int proto;
-  unsigned int action;
-  int id_rule;
-};
-
-//#ifdef ADS_QT
-
-#include "ConnectionTree.h"
-#include "policy_rule.h"
-#include <QByteArray>
-//#endif
-
-#include "utils/UnixSemaphore.h"
-#include <vector>
-
-#include "../Detection/domain/detector_results.h"
-#include "../Detection/domain/training_state.h"
-
-inline constexpr int LEARN_HTTP = int(detection::LearnProtocol::Http);
-inline constexpr int LEARN_HTTPS = int(detection::LearnProtocol::Https);
-inline constexpr int LEARN_FTP = int(detection::LearnProtocol::Ftp);
-inline constexpr int LEARN_SSH = int(detection::LearnProtocol::Ssh);
-inline constexpr int LEARN_TELNET = int(detection::LearnProtocol::Telnet);
-inline constexpr int LEARN_ALL = int(detection::LearnProtocol::All);
-inline constexpr int LEARN_OTHER = int(detection::LearnProtocol::Other);
-
-//#endif // ADS_QT
-
-#endif // KERNEL_NETFILTER
 
 #endif // STRUCTS_H

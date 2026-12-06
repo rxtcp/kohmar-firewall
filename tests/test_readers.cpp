@@ -1,23 +1,29 @@
 #include "Common/capture_detection.h"
+#include "Common/flow_samples.h"
+#include "SOM/som_training_sample.h"
 #include "ADS/alert_table.h"
 #include "Application/alert_reactions.h"
-#include "ADS/anomaly_reader_flow.h"
-#include "ADS/anomaly_reader_tcp.h"
+#include "ADS/flow_alert_view.h"
+#include "ADS/tcp_alert_view.h"
 #include "Runtime/compose.h"
+#include "Runtime/compose_adapters.h"
+#include "Policy/application/automatic_rules.h"
 #include "ADS/automatic_rule_table.h"
-#include "Common/packsreceiver.h"
+#include "Common/packet_receiver.h"
 #include "Common/policy_backend.h"
+#include "Common/sqlite_rule_row.h"
 #include "netlink_fixture.h"
 #include "receiver_files.h"
 
 #include <QScopedValueRollback>
 #include <QtTest>
+#include <arpa/inet.h>
 #include <array>
 #include <memory>
 
 namespace {
-QList<AnomalyNodeTCP> tcpQueue;
-QList<AnomalyNodeFlow> flowQueue;
+QList<TcpObservation> tcpQueue;
+QList<FlowObservation> flowQueue;
 qint64 clockMs = 0;
 qint64 clockStep = 200;
 
@@ -34,7 +40,7 @@ class TcpObservations {
     }
 
   private:
-    AnomalyReaderTcp view;
+    TcpAlertView view;
     AnomalyProcessing &processing;
     AnomalyProcessing::Settings settings;
     const int &ports;
@@ -53,22 +59,22 @@ class FlowObservations {
     }
 
   private:
-    AnomalyReaderFlow view;
+    FlowAlertView view;
     AnomalyProcessing &processing;
     AnomalyProcessing::Settings settings;
 };
 }
 
-extern "C" bool
-__wrap__ZN13PacksReceiver22getTcpAnomalyFromQueueEP14AnomalyNodeTCP(PacksReceiver *, AnomalyNodeTCP *node) {
+extern "C" bool __wrap__ZN14PacketReceiver18takeTcpObservationEP14TcpObservation(PacketReceiver *,
+                                                                                 TcpObservation *node) {
     if (tcpQueue.isEmpty())
         return false;
     *node = tcpQueue.takeFirst();
     return true;
 }
 
-extern "C" bool
-__wrap__ZN13PacksReceiver23getFlowAnomalyFromQueueEP15AnomalyNodeFlow(PacksReceiver *, AnomalyNodeFlow *node) {
+extern "C" bool __wrap__ZN14PacketReceiver19takeFlowObservationEP15FlowObservation(PacketReceiver *,
+                                                                                   FlowObservation *node) {
     if (flowQueue.isEmpty())
         return false;
     *node = flowQueue.takeFirst();
@@ -91,7 +97,7 @@ private slots:
         QVERIFY(directory->enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
         std::srand(1729);
-        receiver = std::make_unique<PacksReceiver>();
+        receiver = std::make_unique<PacketReceiver>();
         detectors = std::make_unique<CaptureDetection>(*receiver);
         processing = std::make_unique<AnomalyProcessing>(*detectors);
         clockMs = 0;
@@ -122,7 +128,7 @@ private slots:
         QFETCH(int, sourcePort);
         QFETCH(int, destinationPort);
         char states[] = "121";
-        const AnomalyNodeTCP hit{
+        const TcpObservation hit{
             inet_addr("192.0.2.1"), inet_addr("198.51.100.2"), 12345, 80, _TCP, 40., 1, states, 2, "2"};
         auto below = hit;
         below.anomaly = 39.;
@@ -132,8 +138,8 @@ private slots:
         AnomalyTcpFrame graph(nullptr, 40);
         graph.resize(100, 100);
         NetlinkFixture link;
-        const Rule candidate{-1, 2, "192.0.2.1", "198.51.100.2",
-                             sourcePort, destinationPort, 1, _DROP, "-", "-"};
+        const SqliteRuleRow candidate{-1,    2,   "192.0.2.1", "198.51.100.2", sourcePort, destinationPort, 1,
+                                      _DROP, "-", "-"};
         const auto otherRules = differentRules(candidate);
         int threshold = 40;
         bool generateRules = true;
@@ -153,9 +159,9 @@ private slots:
         const auto *alert = processing->history().find(firstId);
         QVERIFY(alert);
         QVERIFY(firstId != alertIdAt(anomalies, 1));
-        QCOMPARE(std::get<AnomalyNodeTCP>(alert->result.detail).states, QByteArray("121"));
-        QCOMPARE(std::get<AnomalyNodeTCP>(alert->result.detail).context, QByteArray("2"));
-        QCOMPARE(std::get<AnomalyNodeTCP>(alert->result.detail).predictor, 1);
+        QCOMPARE(std::get<TcpObservation>(alert->result.detail).states, QByteArray("121"));
+        QCOMPARE(std::get<TcpObservation>(alert->result.detail).context, QByteArray("2"));
+        QCOMPARE(std::get<TcpObservation>(alert->result.detail).predictor, 1);
         QTRY_COMPARE(generated.rowCount(), 1);
         QCOMPARE(generated.item(0, 0)->text(), QString("9"));
         QCOMPARE(controller.installedRules().size(), int(otherRules.size()) + 1);
@@ -204,14 +210,14 @@ private slots:
         QCOMPARE(anomalies.item(0, 1)->text(), QString("40"));
         const auto *alert = processing->history().find(alertIdAt(anomalies, 0));
         QVERIFY(alert);
-        QCOMPARE(std::get<AnomalyNodeFlow>(alert->result.detail).modelVersion,
+        QCOMPARE(std::get<FlowObservation>(alert->result.detail).modelVersion,
                  static_cast<FlowModelVersion>(27));
-        const auto sample = makeFlowSample(std::get<AnomalyNodeFlow>(alert->result.detail));
-        QCOMPARE(sample->getAnomaly(), 40.);
-        QCOMPARE(sample->getDimension(), 8);
+        const auto sample = makeFlowSample(std::get<FlowObservation>(alert->result.detail));
+        QCOMPARE(sample.getAnomaly(), 40.);
+        QCOMPARE(sample.getDimension(), 8);
         const double features[]{20., 2., icmpPercentage, 30., double(tcpConnections), 10., 1., 4.};
         for (int i = 0; i < 8; ++i)
-            QCOMPARE(sample->getKoeff(i), features[i]);
+            QCOMPARE(sample.coefficient(i), features[i]);
         if (!protocol) {
             QCOMPARE(generated.rowCount(), 0);
             QVERIFY(link.sentCommands().isEmpty());
@@ -236,8 +242,8 @@ private slots:
     void flowReaderSkipsLowScoresAndRespectsDisabledRuleGeneration() {
         QFETCH(bool, generate);
         clockStep = 10;
-        const AnomalyNodeFlow high{20., 1, 10., 10., 2, 30., 1, 4, 55., 4,
-                                   {1, inet_addr("10.0.0.1"), inet_addr("10.0.0.2"), 2}};
+        const FlowObservation high{
+            20., 1, 10., 10., 2, 30., 1, 4, 55., 4, {1, inet_addr("10.0.0.1"), inet_addr("10.0.0.2"), 2}};
         auto low = high;
         low.anomaly = 39.;
         flowQueue = {low, high};
@@ -245,9 +251,9 @@ private slots:
         QTableWidget som(2, 3), anomalies(0, 2), generated(0, 6);
         AnomalyTcpFrame graph(nullptr, 40);
         NetlinkFixture link;
-        Rule duplicate{-2, 1, "10.0.0.1", "10.0.0.2", -1, -1, 2, _DROP, "-", "-"};
+        SqliteRuleRow duplicate{-2, 1, "10.0.0.1", "10.0.0.2", -1, -1, 2, _DROP, "-", "-"};
         const auto otherRules = differentRules(duplicate);
-        QList<Rule> observed(otherRules.begin(), otherRules.end());
+        QList<SqliteRuleRow> observed(otherRules.begin(), otherRules.end());
         observed.append(duplicate);
 
         int threshold = 40;
@@ -266,12 +272,12 @@ private slots:
     }
 
     void flowRuleCanRetryAfterRefusalAndSharesEndpointsWithOtherProtocols() {
-        AnomalyNodeFlow event{20., 0, 100., 0., 1, 0., 0, 20, 70., 1,
-                              {2, inet_addr("10.0.0.1"), inet_addr("10.0.0.2"), 2}};
+        FlowObservation event{
+            20., 0, 100., 0., 1, 0., 0, 20, 70., 1, {2, inet_addr("10.0.0.1"), inet_addr("10.0.0.2"), 2}};
         QTableWidget som(0, 0), anomalies(0, 2), generated(0, 6);
         AnomalyTcpFrame graph(nullptr, 40);
         NetlinkFixture link;
-        Rule tcp{-9, 2, "10.0.0.1", "10.0.0.2", -1, -1, 1, _DROP, "-", "-"};
+        SqliteRuleRow tcp{-9, 2, "10.0.0.1", "10.0.0.2", -1, -1, 1, _DROP, "-", "-"};
         int threshold = 40;
         bool generate = true;
         AutomaticRules controller(bindPolicyKernel(&link.manager()));
@@ -295,8 +301,8 @@ private slots:
     }
 
     void rejectedAutomaticRuleCanBeRetried() {
-        const AnomalyNodeTCP event{inet_addr("10.0.0.1"), inet_addr("10.0.0.2"),
-                                   443, 50100, _TCP, 75., 3, "12", 1};
+        const TcpObservation event{
+            inet_addr("10.0.0.1"), inet_addr("10.0.0.2"), 443, 50100, _TCP, 75., 3, "12", 1};
         tcpQueue = {event};
         QTableWidget anomalies(0, 6), generated(0, 6);
         AnomalyTcpFrame graph(nullptr, 40);
@@ -339,8 +345,8 @@ private slots:
     }
 
     void queuedAutomaticRuleWithNoReplyDoesNotBlockMoreAlerts() {
-        const AnomalyNodeTCP event{inet_addr("192.0.2.1"), inet_addr("198.51.100.2"),
-                                   443, 50100, _TCP, 75., 3, "12", 1};
+        const TcpObservation event{
+            inet_addr("192.0.2.1"), inet_addr("198.51.100.2"), 443, 50100, _TCP, 75., 3, "12", 1};
         tcpQueue = {event};
         QTableWidget anomalies(0, 6), generated(0, 6);
         AnomalyTcpFrame graph(nullptr, 40);
@@ -364,8 +370,8 @@ private slots:
     }
 
     void automaticRuleWithMissingRepliesStaysVisibleAndIsReconciled() {
-        AnomalyNodeTCP event{inet_addr("192.0.2.1"), inet_addr("198.51.100.2"),
-                             443, 50100, _TCP, 75., 3, "12", 1};
+        TcpObservation event{
+            inet_addr("192.0.2.1"), inet_addr("198.51.100.2"), 443, 50100, _TCP, 75., 3, "12", 1};
         tcpQueue = {event};
         QTableWidget anomalies(0, 6), generated(0, 6);
         AnomalyTcpFrame graph(nullptr, 40);
@@ -459,11 +465,11 @@ private slots:
         QVERIFY(!processing->history().find(firstFlowId));
         const auto *oldest = processing->history().find(alertIdAt(flow, 0));
         QVERIFY(oldest);
-        QCOMPARE(std::get<AnomalyNodeFlow>(oldest->result.detail).flow_size_average, 12.);
+        QCOMPARE(std::get<FlowObservation>(oldest->result.detail).flow_size_average, 12.);
         flow.removeRow(0);
         const auto *next = processing->history().find(alertIdAt(flow, 0));
         QVERIFY(next);
-        QCOMPARE(std::get<AnomalyNodeFlow>(next->result.detail).flow_size_average, 13.);
+        QCOMPARE(std::get<FlowObservation>(next->result.detail).flow_size_average, 13.);
         QVERIFY(!processing->history().find(alertIdAt(flow, limit - 1)));
     }
 
@@ -472,12 +478,10 @@ private slots:
         AnomalyTcpFrame tcpGraph, flowGraph;
         const auto runtime = bindAdsApplication(*receiver, nullptr);
         auto &application = *runtime;
-        AnomalyReaderTcp tcpReader(nullptr, &tcp, &tcpGraph);
-        AnomalyReaderFlow flowReader(nullptr, &som, &flow, &flowGraph);
-        connect(&application, &AdsApplication::tcpScore, &tcpReader, &AnomalyReaderTcp::showScore);
-        connect(&application, &AdsApplication::flowScore, &flowReader, &AnomalyReaderFlow::showScore);
-        connect(&application, &AdsApplication::tcpAlert, &tcpReader, &AnomalyReaderTcp::showAlert);
-        connect(&application, &AdsApplication::flowAlert, &flowReader, &AnomalyReaderFlow::showAlert);
+        TcpAlertView tcpReader(nullptr, &tcp, &tcpGraph);
+        FlowAlertView flowReader(nullptr, &som, &flow, &flowGraph);
+        tcpReader.subscribe(application);
+        flowReader.subscribe(application);
         bool tcpInGui = false, flowInGui = false;
         auto checkThread = [&](QTableWidget &table, bool &inGui) {
             connect(table.model(), &QAbstractItemModel::rowsInserted, this,
@@ -554,28 +558,29 @@ private:
   static void seedRules(AutomaticRules &controller, NetlinkFixture &link, const Range &rules) {
       const QScopedValueRollback track(link.trackRules, true);
       for (const auto &rule : rules)
-          QVERIFY(link.manager().sendRuleToKernel(&rule));
+          QCOMPARE(link.manager().addAutomaticRule({{rule.id_rule}, *parseRuleMatch(rule)}),
+                   policy::PublicationResult::Applied);
       QVERIFY(controller.loadInitial());
       link.clearSentCommands();
   }
 
-    static std::array<Rule, 7> differentRules(const Rule &candidate) {
-        std::array<Rule, 7> result{};
-        result.fill(candidate);
-        for (size_t i = 0; i < result.size(); ++i)
-            result[i].id_rule = candidate.id_rule - 1 - int(i);
-        result[0].action = _ACCEPT;
-        result[1].in_out = candidate.in_out == 1 ? 2 : 1;
-        result[2].ip_dest = "203.0.113.5";
-        result[3].ip_src = "203.0.113.7";
-        result[4].port_dest = 441;
-        result[5].port_src = 442;
-        result[6].proto = candidate.proto == 1 ? 2 : 1;
-        return result;
-    }
+  static std::array<SqliteRuleRow, 7> differentRules(const SqliteRuleRow &candidate) {
+      std::array<SqliteRuleRow, 7> result{};
+      result.fill(candidate);
+      for (size_t i = 0; i < result.size(); ++i)
+          result[i].id_rule = candidate.id_rule - 1 - int(i);
+      result[0].action = _ACCEPT;
+      result[1].in_out = candidate.in_out == 1 ? 2 : 1;
+      result[2].ip_dest = "203.0.113.5";
+      result[3].ip_src = "203.0.113.7";
+      result[4].port_dest = 441;
+      result[5].port_src = 442;
+      result[6].proto = candidate.proto == 1 ? 2 : 1;
+      return result;
+  }
 
     std::unique_ptr<TemporaryWorkingDirectory> directory;
-    std::unique_ptr<PacksReceiver> receiver;
+    std::unique_ptr<PacketReceiver> receiver;
     std::unique_ptr<CaptureDetection> detectors;
     std::unique_ptr<AlertReactions> reactions;
     std::unique_ptr<AnomalyProcessing> processing;

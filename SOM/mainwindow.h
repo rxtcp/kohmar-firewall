@@ -1,62 +1,31 @@
-#ifndef MAINWINDOW_H
-#define MAINWINDOW_H
+#ifndef SOM_MAIN_WINDOW_H
+#define SOM_MAIN_WINDOW_H
+
+#include "som_demo_session.h"
 
 #include <QMainWindow>
-#include <QMessageBox>
-#include <QSystemTrayIcon>
-#include <QCloseEvent>
-#include "samplesom.h"
-#include "selforganizedmap.h"
-#include "training_parameters.h"
+#include <memory>
 
 namespace Ui {
 class MainWindow;
 }
 
-class MainWindow : public QMainWindow
-{
-    Q_OBJECT
-    
+class MainWindow : public QMainWindow {
+  Q_OBJECT
+
 public:
-    explicit MainWindow(QWidget *parent = 0);
-    ~MainWindow();
-    //void setVisible(bool visible);
-    
+  explicit MainWindow(QWidget *parent = nullptr);
+  ~MainWindow() override;
+
 private slots:
-    void on_pushButton_clicked();
-    void on_table_cellClicked(int row, int column);
-    void on_pushButton_2_clicked();
-    //void iconActivated(QSystemTrayIcon::ActivationReason reason);
-
-    void on_table_cellActivated(int row, int column);
+  void on_trainButton_clicked();
+  void on_somGrid_cellClicked(int row, int column);
+  void on_somGrid_cellActivated(int row, int column);
+  void on_recognizeButton_clicked();
 
 private:
-    void loadToRecognizeVector();
-    std::unique_ptr<SelfOrganizedMap> createMap() const;
-    //void createActions();
-    //void createTrayIcon();
-
-protected:
-    //void closeEvent(QCloseEvent *);
-
-private:
-    Ui::MainWindow *ui;
-    QList<SampleSom*> list;
-    std::unique_ptr<SelfOrganizedMap> som;
-    std::unique_ptr<SampleSom> toRecognize;
-    int N;
-    int M;
-    int dimension = 0;
-    int referenceWindow = 0;
-    SomTrainingParameters training;
-
-    //QAction *minimizeAction;
-    //QAction *maximizeAction;
-    //QAction *restoreAction;
-    //QAction *quitAction;
-
-    //QSystemTrayIcon *trayIcon;
-    //QMenu *trayIconMenu;
+  std::unique_ptr<Ui::MainWindow> ui;
+  SomDemoSession session;
 };
 
-#endif // MAINWINDOW_H
+#endif

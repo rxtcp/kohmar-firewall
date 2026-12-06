@@ -12,7 +12,6 @@
 #include "pst_common.h"
 #include "pst_node.h"
 #include "pst_samples.h"
-#include <QString>
 #include <math.h>
 #include <optional>
 
@@ -26,11 +25,10 @@ protected:
   double r = 1.05;
   int vmmOrder = 0;
   double retrainKoeff = 0.;
-  QString fname;
   PstNode *nodeFor(std::string_view sequence, size_t position) const;
 
 public:
-  PstNode *root;
+  std::unique_ptr<PstNode> root;
   PstPredictor();
   PstPredictor(const PstPredictor &) = delete;
   PstPredictor &operator=(const PstPredictor &) = delete;
@@ -44,7 +42,6 @@ public:
   double logEval(std::string_view sequence, size_t first = 0) const;
   std::optional<double> scoreWindow(std::string_view sequence, size_t first, double probabilityFloor) const;
   double predict(char symbol, std::string_view context) const;
-  void setName(QString fname) { this->fname = fname; }
 };
 
 #endif // PSTPREDICTOR_H

@@ -44,6 +44,7 @@ struct SavedRule {
 
 class SavedPolicy {
 public:
+  static constexpr int ruleLimit = 1024;
   static std::optional<SavedPolicy> order(std::vector<SavedRule> rules);
   const std::vector<SavedRule> &rules() const { return orderedRules; }
 

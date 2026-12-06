@@ -9,6 +9,8 @@
 
 class AlertReaction;
 class AlertProcessingPort;
+class AlertObservations;
+class AlertFeedback;
 
 class AnomalyProcessing : public QObject {
 public:
@@ -46,8 +48,7 @@ public:
   };
 
   explicit AnomalyProcessing(AlertProcessingPort &detectors, AlertReaction *reaction = nullptr,
-                             Observers observers = {})
-      : detectors(detectors), reaction(reaction), observers(std::move(observers)) {}
+                             Observers observers = {});
 
   void processTcp(Settings settings, int dropPorts, const std::function<void(double)> &score = {},
                   const std::function<void(const TcpAlertUpdate &)> &alert = {});
@@ -61,7 +62,8 @@ public:
   void finishCorrection(bool completed) { alerts.finishCorrection(completed); }
 
 private:
-  AlertProcessingPort &detectors;
+  AlertObservations &observations;
+  AlertFeedback &feedback;
   AlertReaction *reaction;
   Observers observers;
   AlertHistory alerts;

@@ -152,7 +152,7 @@ extern "C" int __wrap__ZN12QApplication4execEv() {
             !exerciseAdsWindow(*window, *table))
             continue;
 #else
-        auto *train = window->findChild<QPushButton *>("pushButton");
+        auto *train = window->findChild<QPushButton *>("trainButton");
         if (!train || !train->isEnabled())
             continue;
 #endif

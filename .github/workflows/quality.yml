@@ -48,6 +48,113 @@ jobs:
       - name: Check Python
         run: pipx run --spec ruff==0.15.6 ruff check tests tools
 
+  toolchains:
+    name: Qt ${{ matrix.qt }} with ${{ matrix.cxx }} (${{ matrix.client }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {qt: 5, cxx: g++-14, client: widgets, widgets: 'ON'}
+          - {qt: 5, cxx: clang++-18, client: headless, widgets: 'OFF'}
+          - {qt: 6, cxx: clang++-18, client: widgets, widgets: 'ON'}
+          - {qt: 6, cxx: g++-14, client: headless, widgets: 'OFF'}
+    env:
+      CXX: ${{ matrix.cxx }}
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      BUILD_DIR: build/qt${{ matrix.qt }}-${{ matrix.client }}-${{ matrix.cxx }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install compiler and selected Qt packages
+        env:
+          QT_MAJOR: ${{ matrix.qt }}
+        run: |
+          sudo apt-get update
+          if [[ "$CXX" == clang++-18 ]]; then
+            compiler=clang-18
+          else
+            compiler=g++-14
+          fi
+          if [[ "$QT_MAJOR" == 5 ]]; then
+            qt_packages=(qtbase5-dev qt5-qmake libqt5sql5-sqlite)
+          else
+            qt_packages=(qt6-base-dev qt6-base-dev-tools qmake6 libqt6sql6-sqlite)
+          fi
+          sudo apt-get install -y --no-install-recommends \
+            "$compiler" build-essential ninja-build ccache "${qt_packages[@]}"
+          mkdir -p "$BUILD_DIR"
+          {
+            printf 'Revision %s\n' "$GITHUB_SHA"
+            "$CXX" --version
+            cmake --version
+            dpkg-query -W "${qt_packages[@]}"
+          } > "$BUILD_DIR/toolchain.txt"
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: .ccache
+          key: ccache-noble-${{ runner.arch }}-${{ matrix.cxx }}-qt${{ matrix.qt }}-${{ matrix.client }}-${{ hashFiles('**/CMakeLists.txt', 'cmake/*.cmake') }}-${{ github.sha }}
+          restore-keys: ccache-noble-${{ runner.arch }}-${{ matrix.cxx }}-qt${{ matrix.qt }}-${{ matrix.client }}-
+      - name: Build from the repository root
+        env:
+          QT_MAJOR: ${{ matrix.qt }}
+          WIDGETS: ${{ matrix.widgets }}
+        run: |
+          cmake -S . -B "$BUILD_DIR" -G Ninja -DKOHMAR_QT_MAJOR_VERSION="$QT_MAJOR" \
+            -DKOHMAR_BUILD_WIDGETS="$WIDGETS" -DBUILD_TESTING=ON \
+            -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build "$BUILD_DIR" --parallel 2
+      - name: Check CTest registration and run tests
+        env:
+          CLIENT: ${{ matrix.client }}
+        run: |
+          ctest --test-dir "$BUILD_DIR" -N | tee "$BUILD_DIR/registered-tests.txt"
+          names=(test_architecture test_architecture_rejections test_policy_context
+                 test_detection_context test_headless_client test_policy_cli test_drvctl test_pst_cli
+                 test_sqlite_policy test_netlink_transport test_legacy_reader_cli)
+          if [[ "$CLIENT" == widgets ]]; then
+            names+=(test_ads_policy test_som_window test_ads_install test_installed_products
+                    test_ads_qmake_package test_som_qmake_package)
+          fi
+          for name in "${names[@]}"; do
+            grep -Eq "Test +#[0-9]+: $name$" "$BUILD_DIR/registered-tests.txt"
+          done
+          ctest --test-dir "$BUILD_DIR" --output-on-failure --parallel 2
+      - name: Check the compatibility entry and native controller
+        if: matrix.client == 'widgets'
+        env:
+          QT_MAJOR: ${{ matrix.qt }}
+        run: |
+          cmake -S ADS -B "$BUILD_DIR/ads-entry" -G Ninja \
+            -DKOHMAR_QT_MAJOR_VERSION="$QT_MAJOR" -DBUILD_TESTING=OFF \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build "$BUILD_DIR/ads-entry" --target ADS --parallel 2
+          make -C drvctl -j2
+          repo_root="$PWD"
+          qmake=qmake
+          if [[ "$QT_MAJOR" == 6 ]]; then qmake=qmake6; fi
+          mkdir -p "$RUNNER_TEMP/qmake-drvctl"
+          cd "$RUNNER_TEMP/qmake-drvctl"
+          "$qmake" "$repo_root/drvctl/ads_drvctl.pro"
+          make -j2
+      - name: Build the controller without Qt
+        if: matrix.client == 'headless' && matrix.qt == 6
+        run: |
+          cmake -S . -B "$BUILD_DIR/controller" -G Ninja -DKOHMAR_BUILD_QT=OFF -DBUILD_TESTING=OFF
+          cmake --build "$BUILD_DIR/controller" --target ads_drvctl --parallel 2
+      - name: Upload registration and test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: qt${{ matrix.qt }}-${{ matrix.client }}-${{ matrix.cxx }}-${{ github.sha }}
+          path: |
+            ${{ env.BUILD_DIR }}/toolchain.txt
+            ${{ env.BUILD_DIR }}/registered-tests.txt
+            ${{ env.BUILD_DIR }}/Testing/Temporary/
+          if-no-files-found: ignore
+
   userspace:
     name: Userspace (${{ matrix.preset }})
     runs-on: ubuntu-24.04
@@ -86,28 +193,59 @@ jobs:
             sudo sysctl -w vm.mmap_rnd_bits=28
           fi
       - name: Configure and build
-        working-directory: ADS
         run: |
-          cmake --preset "$QUALITY_PRESET"
+          cmake --preset "$QUALITY_PRESET" -DKOHMAR_QT_MAJOR_VERSION=5
           cmake --build --preset "$QUALITY_PRESET" --parallel 2
+          {
+            printf 'Revision %s\n' "$GITHUB_SHA"
+            "$CXX" --version
+            cmake --version
+            dpkg-query -W qtbase5-dev libqt5sql5-sqlite
+          } > "build/$QUALITY_PRESET/toolchain.txt"
       - name: Run CTest
         if: matrix.preset != 'coverage'
-        working-directory: ADS
-        run: ctest --preset "$QUALITY_PRESET" --parallel 2
+        run: |
+          ctest --preset "$QUALITY_PRESET" -N | tee "build/$QUALITY_PRESET/registered-tests.txt"
+          if [[ "$QUALITY_PRESET" == tsan ]]; then
+            for name in test_receiver test_receiver_capture test_receiver_tcp test_receiver_ring_application; do
+              grep -Eq "Test +#[0-9]+: $name$" "build/$QUALITY_PRESET/registered-tests.txt"
+            done
+          else
+            grep -Eq 'Test +#[0-9]+: test_installed_products$' "build/$QUALITY_PRESET/registered-tests.txt"
+          fi
+          ctest --preset "$QUALITY_PRESET" --parallel 2
       - name: Build the real driver controller
         if: matrix.preset == 'quality'
         run: make -C drvctl -j2
       - name: Run clang-tidy and Clazy
         if: matrix.preset == 'quality'
-        run: python3 tools/check_cpp.py build/quality --tidy-runner /usr/lib/llvm-18/bin/run-clang-tidy
+        run: |
+          python3 tools/check_cpp.py build/quality --tidy-runner /usr/lib/llvm-18/bin/run-clang-tidy \
+            | tee build/quality/cpp-analysis.txt
       - name: Enforce 80% branch coverage
         if: matrix.preset == 'coverage'
-        run: python3 tests/run_branch_coverage.py build/coverage
+        run: |
+          ctest --test-dir build/coverage -N | tee build/coverage/registered-tests.txt
+          grep -Eq 'Test +#[0-9]+: test_coverage_manifest$' build/coverage/registered-tests.txt
+          grep -Eq 'Test +#[0-9]+: test_installed_products$' build/coverage/registered-tests.txt
+          python3 tests/run_branch_coverage.py build/coverage | tee build/coverage/coverage.txt
+      - name: Upload userspace test evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ matrix.preset }}-qt5-clang18-${{ github.sha }}
+          path: |
+            build/${{ matrix.preset }}/toolchain.txt
+            build/${{ matrix.preset }}/registered-tests.txt
+            build/${{ matrix.preset }}/cpp-analysis.txt
+            build/${{ matrix.preset }}/coverage.txt
+            build/${{ matrix.preset }}/Testing/Temporary/
+          if-no-files-found: ignore
       - name: Upload coverage report
         if: ${{ !cancelled() && matrix.preset == 'coverage' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: branch-coverage
+          name: branch-coverage-qt5-clang18-${{ github.sha }}
           path: |
             build/coverage/branch-coverage/coverage.json
             build/coverage/branch-coverage/html/
@@ -131,8 +269,13 @@ jobs:
           printf 'KOHMAR_KERNEL_HEADERS=%s\n' "$headers" >> "$GITHUB_ENV"
       - name: Build and analyze kernel modules
         run: |
-          make -C netfilter KDIR="$KOHMAR_KERNEL_HEADERS" C=2 CF=-Wsparse-error
-          make -C "$KOHMAR_KERNEL_HEADERS" M="$PWD/tests/kernel" C=2 CF=-Wsparse-error modules
+          mkdir -p build/kernel
+          kernel_release=$(make -s -C "$KOHMAR_KERNEL_HEADERS" kernelrelease)
+          printf 'KOHMAR_KERNEL_RELEASE=%s\n' "$kernel_release" >> "$GITHUB_ENV"
+          printf '%s %s\n' "$GITHUB_SHA" "$kernel_release" > build/kernel/revision.txt
+          make -C netfilter KDIR="$KOHMAR_KERNEL_HEADERS" V=1 C=2 CF=-Wsparse-error | tee build/kernel/module.log
+          make -C "$KOHMAR_KERNEL_HEADERS" M="$PWD/tests/kernel" V=1 C=2 CF=-Wsparse-error modules \
+            | tee build/kernel/fixture.log
       - name: Check kernel patch style
         run: |
           base="$QUALITY_BASE"
@@ -140,7 +283,17 @@ jobs:
             base=HEAD^
           fi
           patch="$RUNNER_TEMP/netfilter.patch"
-          git diff --no-color "$base" HEAD -- 'netfilter/*.c' 'netfilter/*.h' 'tests/kernel/*.c' 'tests/kernel/*.h' > "$patch"
+          git diff --no-color "$base" HEAD -- 'netfilter/*.c' 'netfilter/*.h' 'tests/kernel/*.c' 'tests/kernel/*.h' Common/structs.h tests/wire_layout.h > "$patch"
           if [[ -s "$patch" ]]; then
-            perl "${KOHMAR_KERNEL_HEADERS%-generic}/scripts/checkpatch.pl" --no-tree --no-signoff "$patch"
+            perl "${KOHMAR_KERNEL_HEADERS%-generic}/scripts/checkpatch.pl" --no-tree --no-signoff "$patch" | tee build/kernel/checkpatch.log
           fi
+      - name: Upload module and kernel reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: kernel-${{ env.KOHMAR_KERNEL_RELEASE }}-${{ github.sha }}
+          path: |
+            build/kernel/
+            netfilter/ads_netfilter.ko
+            tests/kernel/ads_ipv4_test.ko
+          if-no-files-found: ignore

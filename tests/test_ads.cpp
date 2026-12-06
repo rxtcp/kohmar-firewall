@@ -1,5 +1,7 @@
 #include "Common/capture_detection.h"
+#include "SOM/som_sample_file.h"
 #include "Runtime/compose.h"
+#include "Runtime/compose_adapters.h"
 #include "ADS/addruleform.h"
 #include "ADS/ads_settings_dialog.h"
 #include "ADS/alert_table.h"
@@ -64,8 +66,8 @@ private slots:
         QDir shipped(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS"));
         for (const auto &file : shipped.entryList({"*.samples", "ads.settings"}, QDir::Files))
             QVERIFY(QFile::copy(shipped.filePath(file), file));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packets(receiver);
         const auto runtime = bindAdsApplication(receiver, nullptr);
         auto &application = *runtime;
         MainWindow window(nullptr, application);
@@ -86,14 +88,14 @@ private slots:
         const QDir shipped(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS"));
         for (const auto &name : shipped.entryList({"*.samples", "ads.settings"}, QDir::Files))
             QVERIFY(QFile::copy(shipped.filePath(name), name));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packets(receiver);
         packets.tcp(22, true, false, false, false, false, 100);
         packets.tcp(22, true, true, true, false, false, 500, "10.0.0.8", "192.168.64.3", 0, 101);
         packets.tcp(22, false, true, false, false, false, 101, "10.0.0.8", "192.168.64.3", 0, 501);
-        AnomalyNodeTCP result{};
+        TcpObservation result{};
         for (const QByteArray &states : {QByteArray("1"), QByteArray("13"), QByteArray("132")}) {
-            QVERIFY(receiver.getTcpAnomalyFromQueue(&result));
+            QVERIFY(receiver.takeTcpObservation(&result));
             QCOMPARE(result.states, states);
             QVERIFY2(result.anomaly < receiver.getTcpAnomalyLimit(), qPrintable(QString::number(result.anomaly)));
         }
@@ -114,10 +116,10 @@ private slots:
         link.trackRules = true;
         DetectorScorers scorers;
         QVERIFY(scorers.registerDetector(testDetector(supportsCorrection)));
-        auto capture = std::make_unique<PacksReceiver>(std::move(scorers));
+        auto capture = std::make_unique<PacketReceiver>(std::move(scorers));
         auto &receiver = *capture;
         const auto runtime = composeAdsApplication(std::move(capture), link.takeManager());
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiverFixture packets(receiver);
         auto &application = *runtime;
         MainWindow window(nullptr, application);
         packets.tcp(80, true, false);
@@ -194,10 +196,10 @@ private slots:
         window.findChild<QAction *>("rules")->trigger();
         auto *rules = window.findChild<RulesForm *>();
         QVERIFY(rules);
-        answerRuleEditor([](AddRuleForm &editor) { setRuleEditor(editor, presentRule(manualRule)); });
-        rules->findChild<QPushButton *>("pushButton")->click();
+        answerRuleEditor([](AddRuleForm &editor) { setRuleEditor(editor, toSqliteRow(manualRule)); });
+        rules->findChild<QPushButton *>("addRuleButton")->click();
         QTRY_VERIFY(!rules->isOperationActive());
-        auto *grid = rules->findChild<QTableWidget *>("tableWidget");
+        auto *grid = rules->findChild<QTableWidget *>("savedRulesTable");
         QCOMPARE(grid->rowCount(), 1);
         QCOMPARE(grid->item(0, 2)->text(), QString("203.0.113.9"));
         QCOMPARE(grid->item(0, 5)->text(), QString("443"));
@@ -214,8 +216,8 @@ private slots:
         QVERIFY(writeReceiverFiles(receiverSettings));
         QVERIFY(writeFile("flow.samples", "8\n75 28 1 0 0 0 100 20 0\n"));
         std::srand(1729);
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packets(receiver);
         const auto runtime = bindAdsApplication(receiver, nullptr);
         auto &application = *runtime;
         MainWindow window(nullptr, application);
@@ -231,40 +233,39 @@ private slots:
         window.findChild<QPushButton *>("pushButtonFalseAlarmFlow")->click();
         QCOMPARE(alerts->rowCount(), 0);
         int windowSize = 0;
-        const auto stored = SampleSom::loadFromFile("flow.samples", nullptr, &windowSize);
+        const auto stored = loadSomSamples("flow.samples", nullptr, &windowSize);
         QCOMPARE(windowSize, 20);
         QCOMPARE(stored.size(), 2);
-        QCOMPARE(stored.first()->getAnomaly(), 75.);
-        QCOMPARE(stored.last()->getAnomaly(), 0.);
-        qDeleteAll(stored);
+        QCOMPARE(stored.first().getAnomaly(), 75.);
+        QCOMPARE(stored.last().getAnomaly(), 0.);
         sendWindow();
         QVERIFY(alerts->rowCount() == 0 || alerts->item(0, 1)->text().toDouble() < previous);
-        PacksReceiver restarted;
-        PacksReceiverPacketFixture replay(restarted);
+        PacketReceiver restarted;
+        PacketReceiverFixture replay(restarted);
         for (int i = 0; i < 20; ++i) {
             packets.udp();
             replay.udp();
         }
-        AnomalyNodeFlow live{}, fromDisk{};
-        QVERIFY(receiver.getFlowAnomalyFromQueue(&live));
-        QVERIFY(restarted.getFlowAnomalyFromQueue(&fromDisk));
+        FlowObservation live{}, fromDisk{};
+        QVERIFY(receiver.takeFlowObservation(&live));
+        QVERIFY(restarted.takeFlowObservation(&fromDisk));
         QCOMPARE(live.anomaly, 0.);
         QCOMPARE(fromDisk.anomaly, live.anomaly);
     }
 
     void shippedFlowSamplesDescribeReproducibleDefaultWindows() {
         QDir shipped(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS"));
-        auto reference = SampleSom::loadFromFile(shipped.filePath("flow.samples"));
+        auto reference = loadSomSamples(shipped.filePath("flow.samples"));
         QCOMPARE(reference.size(), 8);
         for (int profile = 0; profile < reference.size(); ++profile) {
             TemporaryWorkingDirectory directory;
             QVERIFY(directory.enter());
             QVERIFY(writeReceiverFiles(readFile(shipped.filePath("ads.settings"))));
             QVERIFY(writeFile("flow.samples", readFile(shipped.filePath("flow.samples"))));
-            PacksReceiver receiver;
-            PacksReceiverPacketFixture packet(receiver);
+            PacketReceiver receiver;
+            PacketReceiverFixture packet(receiver);
             receiver.setIsLearnFlow(true);
-            const int count = profile == 7 ? 1 : receiver.getFlowPacksMaxCount();
+            const int count = profile == 7 ? 1 : receiver.flowWindowPacketLimit();
             for (int i = 0; i < count; ++i) {
                 switch (profile) {
                 case 0: packet.tcp(80, i == 0, i != 0); break;
@@ -287,12 +288,10 @@ private slots:
             }
             auto samples = receiver.getFlowLearningSamplesFromQueue();
             QCOMPARE(samples.size(), 1);
-            QCOMPARE(samples.first()->getDimension(), 9);
+            QCOMPARE(samples.first().getDimension(), 9);
             for (int j = 0; j < 9; ++j)
-                QVERIFY(std::abs(samples.first()->getKoeff(j) - reference[profile]->getKoeff(j)) < 1e-9);
-            qDeleteAll(samples);
+                QVERIFY(std::abs(samples.first().coefficient(j) - reference[profile].coefficient(j)) < 1e-9);
         }
-        qDeleteAll(reference);
     }
 
     void shippedSomAcceptsATypicalIsolatedUdpDatagram() {
@@ -301,13 +300,13 @@ private slots:
         const QDir shipped(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS"));
         QVERIFY(writeReceiverFiles(readFile(shipped.filePath("ads.settings"))));
         QVERIFY(writeFile("flow.samples", readFile(shipped.filePath("flow.samples"))));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packets(receiver);
         packets.datagram(640);
         packets.advance(std::chrono::seconds(3));
         packets.datagram(640);
-        AnomalyNodeFlow result{};
-        QVERIFY(receiver.getFlowAnomalyFromQueue(&result));
+        FlowObservation result{};
+        QVERIFY(receiver.takeFlowObservation(&result));
         QCOMPARE(result.packetsPerSecond, .5);
         QVERIFY(result.anomaly < receiver.getFlowAnomalyLimit());
     }
@@ -319,15 +318,15 @@ private slots:
         QDir shipped(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS"));
         QVERIFY(writeReceiverFiles(readFile(shipped.filePath("ads.settings"))));
         QVERIFY(writeFile("flow.samples", readFile(shipped.filePath("flow.samples"))));
-        PacksReceiver receiver;
-        auto samples = SampleSom::loadFromFile("flow.samples");
+        PacketReceiver receiver;
+        auto samples = loadSomSamples("flow.samples");
         const auto map = receiver.flowModel();
-        for (auto *s : samples) {
-            const int winner = map->recognize(s);
-            const auto estimated = map->getNeuron(winner / map->getM(), winner % map->getM())->getAnomaly();
-            QCOMPARE(estimated >= receiver.getFlowAnomalyLimit(), s->getAnomaly() >= receiver.getFlowAnomalyLimit());
+        for (const auto &s : samples) {
+            const int winner = map->recognize(&s);
+            const auto estimated = map->cell(winner / map->getM(), winner % map->getM())->getAnomaly();
+            QCOMPARE(estimated >= receiver.getFlowAnomalyLimit(),
+                     s.getAnomaly() >= receiver.getFlowAnomalyLimit());
         }
-        qDeleteAll(samples);
     }
 
     void shippedSomSeparatesHeldOutNormalAndLargeUdpWindows() {
@@ -337,17 +336,17 @@ private slots:
         const QDir shipped(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS"));
         QVERIFY(writeReceiverFiles(readFile(shipped.filePath("ads.settings"))));
         QVERIFY(writeFile("flow.samples", readFile(shipped.filePath("flow.samples"))));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packets(receiver);
         int falseAlarms = 0, missed = 0;
         double previousScore = 0.;
         for (const int wireLength : {640, 900, 1500, 3500, 4000, 5500}) {
-            for (int i = 0; i < receiver.getFlowPacksMaxCount(); ++i) {
+            for (int i = 0; i < receiver.flowWindowPacketLimit(); ++i) {
                 packets.datagram(wireLength);
                 packets.advance(std::chrono::milliseconds(1));
             }
-            AnomalyNodeFlow result{};
-            QVERIFY(receiver.getFlowAnomalyFromQueue(&result));
+            FlowObservation result{};
+            QVERIFY(receiver.takeFlowObservation(&result));
             QCOMPARE(result.flow_size_average, double(wireLength));
             const bool anomalous = wireLength > 2000;
             const bool alarm = result.anomaly >= receiver.getFlowAnomalyLimit();
@@ -365,14 +364,14 @@ private slots:
         QVERIFY(directory.enter());
         std::srand(1729);
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packets(receiver);
         const auto runtime = bindAdsApplication(receiver, nullptr);
         auto &application = *runtime;
         MainWindow window(nullptr, application);
         auto *table = window.findChild<QTableWidget *>("tableWidgetSOM");
         QVERIFY(table);
-        for (int i = 0; i < receiver.getFlowPacksMaxCount(); ++i)
+        for (int i = 0; i < receiver.flowWindowPacketLimit(); ++i)
             packets.udp();
         application.pollFlow();
         const auto initial = application.somMap();
@@ -430,7 +429,7 @@ private slots:
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
         QVERIFY(writeFile("flow.samples", "invalid dimension"));
-        PacksReceiver receiver;
+        PacketReceiver receiver;
         const auto runtime = bindAdsApplication(receiver, nullptr);
         auto &application = *runtime;
         MainWindow window(nullptr, application);
@@ -455,7 +454,7 @@ private slots:
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
+        PacketReceiver receiver;
         receiver.start();
         receiver.wait();
         const auto runtime = bindAdsApplication(receiver, nullptr);
@@ -473,8 +472,8 @@ private slots:
         auto settings = receiverSettings;
         settings.replace("tcp_anomaly_limit=40", "tcp_anomaly_limit=45");
         QVERIFY(writeReceiverFiles(settings));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packet(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packet(receiver);
         const auto runtime = bindAdsApplication(receiver, nullptr);
         auto &application = *runtime;
         MainWindow window(nullptr, application);
@@ -496,19 +495,19 @@ private slots:
         // A separate connection uses the same HTTP predictor and packet states.
         packet.tcp(8080, true, true, true, false, false, 1);
         packet.tcp(8080, true, true, true, false, false, 2);
-        AnomalyNodeTCP event;
-        QVERIFY(receiver.getTcpAnomalyFromQueue(&event));
-        QVERIFY(receiver.getTcpAnomalyFromQueue(&event));
+        TcpObservation event;
+        QVERIFY(receiver.takeTcpObservation(&event));
+        QVERIFY(receiver.takeTcpObservation(&event));
         QCOMPARE(event.states, QByteArray("33"));
         QVERIFY(event.anomaly < before);
         QVERIFY(event.anomaly < receiver.getTcpAnomalyLimit());
         const double corrected = event.anomaly;
-        PacksReceiver restarted;
-        PacksReceiverPacketFixture replay(restarted);
+        PacketReceiver restarted;
+        PacketReceiverFixture replay(restarted);
         replay.tcp(8080, true, true, true, false, false, 1);
         replay.tcp(8080, true, true, true, false, false, 2);
-        QVERIFY(restarted.getTcpAnomalyFromQueue(&event));
-        QVERIFY(restarted.getTcpAnomalyFromQueue(&event));
+        QVERIFY(restarted.takeTcpObservation(&event));
+        QVERIFY(restarted.takeTcpObservation(&event));
         QCOMPARE(event.states, QByteArray("33"));
         QVERIFY(std::abs(event.anomaly - corrected) < 1e-10);
     }
@@ -530,8 +529,8 @@ private slots:
         NetlinkFixture link;
         link.trackRules = true;
         link.dynamicRules.append({-10, 1, 0xcb007102, -1, 0, -1, 3, _DROP, ADS_RULE_ANY_DESTINATION});
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packets(receiver);
         const auto runtime = bindAdsApplication(receiver, &link.manager());
         auto &application = *runtime;
         MainWindow window(nullptr, application);
@@ -594,8 +593,8 @@ private slots:
         QVERIFY(QDir().mkdir("ssh.feedback"));
         NetlinkFixture link;
         link.trackRules = true;
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packet(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packet(receiver);
         const auto runtime = bindAdsApplication(receiver, &link.manager());
         auto &application = *runtime;
         MainWindow window(nullptr, application);
@@ -620,8 +619,8 @@ private slots:
         QVERIFY(writeFile("flow.samples", "8\n75 28 1 0 0 0 100 20 0\n"));
         NetlinkFixture link;
         link.trackRules = true;
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packet(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packet(receiver);
         const auto runtime = bindAdsApplication(receiver, &link.manager());
         auto &application = *runtime;
         MainWindow window(nullptr, application);
@@ -648,25 +647,25 @@ private slots:
         QDir shipped(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS"));
         for (const auto &file : shipped.entryList({"*.samples", "ads.settings"}, QDir::Files))
             QVERIFY(QFile::copy(shipped.filePath(file), file));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packets(receiver);
         for (int i = 0; i < 3; ++i)
             packets.tcp(443, true, false, true, false, false, 100);
-        AnomalyNodeTCP event{};
-        QVERIFY(receiver.getTcpAnomalyFromQueue(&event));
+        TcpObservation event{};
+        QVERIFY(receiver.takeTcpObservation(&event));
         QCOMPARE(event.states, QByteArray("1"));
         QVERIFY(event.anomaly < receiver.getTcpAnomalyLimit());
-        QVERIFY(!receiver.getTcpAnomalyFromQueue(&event));
+        QVERIFY(!receiver.takeTcpObservation(&event));
         for (int i = 0; i < 2; ++i)
             packets.tcp(443, true, true, false, false, false, 200);
-        QVERIFY(receiver.getTcpAnomalyFromQueue(&event));
+        QVERIFY(receiver.takeTcpObservation(&event));
         QCOMPARE(event.states, QByteArray("13"));
-        QVERIFY(!receiver.getTcpAnomalyFromQueue(&event));
+        QVERIFY(!receiver.takeTcpObservation(&event));
         packets.tcp(443, false, true);
-        QVERIFY(receiver.getTcpAnomalyFromQueue(&event));
+        QVERIFY(receiver.takeTcpObservation(&event));
         QCOMPARE(event.states, QByteArray("132"));
         packets.tcp(443, true, false, true, false, false, 101);
-        QVERIFY(receiver.getTcpAnomalyFromQueue(&event));
+        QVERIFY(receiver.takeTcpObservation(&event));
         QCOMPARE(event.states, QByteArray("1"));
     }
 

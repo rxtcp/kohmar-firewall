@@ -1,4 +1,5 @@
-#include "packsreceiver.h"
+#include "packet_receiver_impl.h"
+#include "../PST/pst_dot.h"
 #include "ads_paths.h"
 
 #include <QFile>
@@ -47,7 +48,7 @@ bool appendTcpFeedback(const QString &path, const QByteArray &record, QString &e
     return false;
   }
   if (last != '\n') {
-    const auto start = std::max<qint64>(0, size - PacksReceiver::maximumRecordedTcpStates * 4 - 128);
+    const auto start = std::max<qint64>(0, size - PacketReceiver::maximumRecordedTcpStates * 4 - 128);
     if (!journal.seek(start)) {
       error = journal.errorString();
       return false;
@@ -81,7 +82,7 @@ bool appendTcpFeedback(const QString &path, const QByteArray &record, QString &e
 }
 } // namespace
 
-void PacksReceiver::TcpModels::load(double feedbackCoefficient) {
+void PacketReceiver::Impl::TcpModels::load(double feedbackCoefficient) {
   for (size_t index = 0; index < names.size(); ++index) {
     const QString name = QString::fromLatin1(names[index]);
     Samples samples;
@@ -95,10 +96,8 @@ void PacksReceiver::TcpModels::load(double feedbackCoefficient) {
 
     auto &predictor = predictors[index];
     predictor.init(64, .0001, 0., scoreFloor, 1.05, order, feedbackCoefficient, '0');
-    auto graph = AdsPaths::file(name + ".dot");
-    graph.chop(4);
-    predictor.setName(graph);
     predictor.learn(&samples);
+    writePstDot(predictor.root.get(), AdsPaths::file(name + ".dot"));
     QFile feedback(AdsPaths::file(name + ".feedback"));
     if (feedback.open(QIODevice::ReadOnly)) {
       while (!feedback.atEnd()) {
@@ -131,7 +130,8 @@ void PacksReceiver::TcpModels::load(double feedbackCoefficient) {
   }
 }
 
-bool PacksReceiver::retrainPredictor(const QByteArray &sequence, int predictor, const QByteArray &context) {
+bool PacketReceiver::Impl::retrainPredictor(const QByteArray &sequence, int predictor,
+                                            const QByteArray &context) {
   if (predictor < 1 || predictor > static_cast<int>(tcpModels.predictors.size()) || sequence.isEmpty() ||
       sequence.size() > maximumRecordedTcpStates || context.size() > maximumRecordedTcpStates ||
       !validTcpStates(sequence) || !validTcpStates(context))

@@ -6,9 +6,10 @@
 #include "dbmanager.h"
 #include "../Policy/domain/dns_selector.h"
 #include "ads_paths.h"
-#include "dns_lookup_batch.h"
-#include "policy_rule.h"
+#include "sqlite_rule_row.h"
 #include "sqlite_policy_schema.h"
+#include "structs.h"
+#include <QtSql>
 #include <QHostAddress>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -37,7 +38,7 @@ std::optional<int> readInteger(const QVariant &field, int minimum, int maximum) 
   return static_cast<int>(value);
 }
 
-std::optional<Rule> readRule(const QSqlQuery &q) {
+std::optional<SqliteRuleRow> readRule(const QSqlQuery &q) {
   const auto number = [&q](int column, int minimum, int maximum) {
     return readInteger(q.value(column), minimum, maximum);
   };
@@ -59,22 +60,24 @@ std::optional<Rule> readRule(const QSqlQuery &q) {
     qWarning() << "Invalid rule stored in SQLite, row" << q.value(0);
     return std::nullopt;
   }
-  return Rule{*id,
-              unsigned(*direction),
-              source,
-              destination,
-              *sourcePort,
-              *destinationPort,
-              unsigned(*protocol),
-              unsigned(*verdict),
-              q.value(8).toString(),
-              q.value(9).toString(),
-              policy::RulePriority::effective({*priority}, {*id}).value};
+  return SqliteRuleRow{*id,
+                       unsigned(*direction),
+                       source,
+                       destination,
+                       *sourcePort,
+                       *destinationPort,
+                       unsigned(*protocol),
+                       unsigned(*verdict),
+                       q.value(8).toString(),
+                       q.value(9).toString(),
+                       policy::RulePriority::effective({*priority}, {*id}).value};
 }
 
 using Change = DbManager::Change;
+using ChangeError = policy::RuleChangeError;
+static_assert(ADS_MAX_SAVED_RULES == policy::SavedPolicy::ruleLimit);
 
-bool readRules(QSqlDatabase &database, QList<Rule> &rules, bool legacy = false) {
+bool readRules(QSqlDatabase &database, QList<SqliteRuleRow> &rules, bool legacy = false) {
   QSqlQuery query(database);
   const auto statement = legacy
       ? QStringLiteral("SELECT id_rule,in_out,ip_src,ip_dest,port_src,port_dest,proto,action,dest_name,src_name,"
@@ -91,7 +94,7 @@ bool readRules(QSqlDatabase &database, QList<Rule> &rules, bool legacy = false) 
   return !query.lastError().isValid();
 }
 
-bool allocateRuleId(QSqlDatabase &database, Rule &rule) {
+bool allocateRuleId(QSqlDatabase &database, SqliteRuleRow &rule) {
   QSqlQuery query(database);
   if (!query.exec("SELECT next_id FROM rule_sequence WHERE singleton = 1") || !query.next())
     return false;
@@ -105,7 +108,7 @@ bool allocateRuleId(QSqlDatabase &database, Rule &rule) {
   return true;
 }
 
-bool writeRule(QSqlDatabase &db, Change action, Rule &r) {
+bool writeRule(QSqlDatabase &db, Change action, SqliteRuleRow &r) {
   if (action == Change::Add && !allocateRuleId(db, r))
     return false;
 
@@ -130,7 +133,7 @@ bool writeRule(QSqlDatabase &db, Change action, Rule &r) {
   return true;
 }
 
-QString dnsGroup(const Rule &r) {
+QString dnsGroup(const SqliteRuleRow &r) {
   const policy::DnsSelector selector{
       {r.host_name_src, r.ip_src}, {r.host_name_dest, r.ip_dest}, {r.priority}};
   if (!selector.usesDns())
@@ -183,7 +186,7 @@ bool removeDnsGroup(QSqlDatabase &db, const QString &key) {
   return true;
 }
 
-bool setExcluded(QSqlDatabase &db, const Rule &r, bool excluded) {
+bool setExcluded(QSqlDatabase &db, const SqliteRuleRow &r, bool excluded) {
   const auto group = dnsGroup(r);
   if (group.isEmpty()) return true;
   QSqlQuery q(db);
@@ -246,7 +249,8 @@ public:
   bool lock() { return writer.tryLock(0); }
   bool begin() {
     auto &db = database();
-    return db.transaction() && sqlite_policy::ensureTables(db) && (!keepPrevious || backupRules(db));
+    return QSqlQuery(db).exec("BEGIN IMMEDIATE") && sqlite_policy::ensureTables(db) &&
+           (!keepPrevious || backupRules(db));
   }
 
   bool commit(const QString &message) {
@@ -278,25 +282,25 @@ private:
 };
 
 DbManager::CommittedChange::CommittedChange(std::unique_ptr<Write> write, policy::SavedPolicy saved,
-                                            QList<Rule> rows)
+                                            QList<SqliteRuleRow> rows)
     : write(std::move(write)), saved(std::move(saved)), rows(std::move(rows)) {}
 
 DbManager::CommittedChange::CommittedChange(CommittedChange &&) noexcept = default;
 DbManager::CommittedChange::~CommittedChange() = default;
 
-QList<Rule> DbManager::CommittedChange::takeRows() { return std::move(rows); }
+QList<SqliteRuleRow> DbManager::CommittedChange::takeRows() { return std::move(rows); }
 
 bool DbManager::CommittedChange::restore() { return write->restore(); }
 
-std::optional<DbManager::CommittedChange> DbManager::commitChange(Change action, const QList<Rule> &rules,
-                                                                  bool keepPrevious) {
+DbManager::Commit DbManager::commitChange(Change action, const QList<SqliteRuleRow> &rules,
+                                          bool keepPrevious) {
   auto write = std::make_unique<CommittedChange::Write>(AdsPaths::database(), keepPrevious);
   auto &db = write->database();
   const QString error = action == Change::Add ? "DB insert error!" :
                         action == Change::Edit ? "Database update error!" : "Deletion error from database!";
-  const auto fail = [&](const QString &message) -> std::optional<CommittedChange> {
+  const auto fail = [&](const QString &message) {
     report(message, db.lastError());
-    return std::nullopt;
+    return ChangeError::Storage;
   };
   if (!write->lock())
     return fail("Saved firewall policy is in use.");
@@ -305,27 +309,37 @@ std::optional<DbManager::CommittedChange> DbManager::commitChange(Change action,
   if (!write->begin())
     return fail(error);
 
-  QList<Rule> before, changed;
+  QList<SqliteRuleRow> before, changed;
   if (!readRules(db, before))
     return fail(error);
-  for (Rule r : rules) {
+  QList<std::pair<int, policy::CreateRule>> existingCriteria;
+  if (action != Change::Remove) {
+    for (const auto &row : before) {
+      const auto criteria = ruleCriteria(row);
+      if (!criteria)
+        return fail(error);
+      existingCriteria.append({row.id_rule, *criteria});
+    }
+  }
+  for (SqliteRuleRow r : rules) {
     const auto key = dnsGroup(r);
     if (action == Change::Remove && !r.id_rule && !key.isEmpty()) {
       const auto priority = groupPriority(db, key);
-      if (!priority.value_or(0) || std::any_of(before.cbegin(), before.cend(), [&](const Rule &candidate) {
-            return dnsGroup(candidate) == key;
-          }) || !removeDnsGroup(db, key))
+      if (!priority.value_or(0) ||
+          std::any_of(before.cbegin(), before.cend(),
+                      [&](const SqliteRuleRow &candidate) { return dnsGroup(candidate) == key; }) ||
+          !removeDnsGroup(db, key))
         return fail(error);
       changed.append(r);
       continue;
     }
     if (action != Change::Add) {
-      const auto existing = std::find_if(before.cbegin(), before.cend(), [&](const Rule &candidate) {
+      const auto existing = std::find_if(before.cbegin(), before.cend(), [&](const SqliteRuleRow &candidate) {
         return candidate.id_rule == r.id_rule;
       });
       if (existing == before.cend())
         return fail(error);
-      const Rule &old = *existing;
+      const SqliteRuleRow &old = *existing;
       r.priority = old.priority;
       const auto previousGroup = dnsGroup(old);
       if (!previousGroup.isEmpty()) {
@@ -345,15 +359,35 @@ std::optional<DbManager::CommittedChange> DbManager::commitChange(Change action,
         return fail(error);
       r.priority = *priority;
     }
+    const auto criteria = action != Change::Remove ? ruleCriteria(r) : std::nullopt;
+    if (action != Change::Remove) {
+      if (!criteria)
+        return ChangeError::InvalidRule;
+      const bool duplicate =
+          std::any_of(existingCriteria.cbegin(), existingCriteria.cend(), [&](const auto &entry) {
+            return entry.first != r.id_rule && policy::sameRuleCriteria(entry.second, *criteria);
+          });
+      if (duplicate) {
+        if (action == Change::Add)
+          continue;
+        return ChangeError::Duplicate;
+      }
+    }
+    if (action == Change::Add && before.size() + changed.size() == ADS_MAX_SAVED_RULES)
+      return ChangeError::RuleLimit;
     if (!writeRule(db, action, r))
       return fail(error);
     if (action == Change::Add && !key.isEmpty() &&
         (!storeGroup(db, key, r.priority) || !setExcluded(db, r, false)))
       return fail(error);
     changed.append(r);
+    if (criteria && action == Change::Add)
+      existingCriteria.append({r.id_rule, *criteria});
   }
+  if (action == Change::Add && changed.isEmpty())
+    return rules.isEmpty() ? ChangeError::InvalidRule : ChangeError::Duplicate;
 
-  QList<Rule> desired;
+  QList<SqliteRuleRow> desired;
   if (!readRules(db, desired) || desired.size() > ADS_MAX_SAVED_RULES)
     return fail(error);
   auto snapshot = makeSavedPolicy(desired);
@@ -361,14 +395,14 @@ std::optional<DbManager::CommittedChange> DbManager::commitChange(Change action,
     return fail(error);
 
   if (!write->commit(error))
-    return std::nullopt;
+    return ChangeError::Storage;
   return CommittedChange(std::move(write), std::move(*snapshot), std::move(changed));
 }
 
 namespace {
-using Groups = QMap<QString, QList<Rule>>;
+using Groups = QMap<QString, QList<SqliteRuleRow>>;
 
-std::optional<Rule> readSelector(QSqlDatabase &db, const QString &key) {
+std::optional<SqliteRuleRow> readSelector(QSqlDatabase &db, const QString &key) {
   const auto group = QJsonDocument::fromJson(key.toUtf8()).array();
   if (group.size() != 9)
     return std::nullopt;
@@ -382,9 +416,17 @@ std::optional<Rule> readSelector(QSqlDatabase &db, const QString &key) {
   const auto priority = groupPriority(db, key);
   if (!priority)
     return std::nullopt;
-  Rule base{0, unsigned(direction), group[1].toString(), group[3].toString(),
-            sourcePort, destinationPort, unsigned(protocol), unsigned(verdict),
-            group[2].toString(), group[0].toString(), *priority};
+  SqliteRuleRow base{0,
+                     unsigned(direction),
+                     group[1].toString(),
+                     group[3].toString(),
+                     sourcePort,
+                     destinationPort,
+                     unsigned(protocol),
+                     unsigned(verdict),
+                     group[2].toString(),
+                     group[0].toString(),
+                     *priority};
   const policy::DnsSelector selector{
       {base.host_name_src, base.ip_src}, {base.host_name_dest, base.ip_dest}, {base.priority}};
   const auto validEndpoint = [](const policy::DnsEndpoint &endpoint) {
@@ -394,7 +436,7 @@ std::optional<Rule> readSelector(QSqlDatabase &db, const QString &key) {
   if (!selector.usesDns() || !validEndpoint(selector.source) || !validEndpoint(selector.destination))
     return std::nullopt;
   if (!base.priority) {
-    Rule sequence{};
+    SqliteRuleRow sequence{};
     if (!allocateRuleId(db, sequence) || !storeGroup(db, key, sequence.priority))
       return std::nullopt;
     base.priority = sequence.priority;
@@ -402,16 +444,17 @@ std::optional<Rule> readSelector(QSqlDatabase &db, const QString &key) {
   return base;
 }
 
-bool readGroups(QSqlDatabase &db, const QList<Rule> &rules, Groups &groups) {
+bool readGroups(QSqlDatabase &db, const QList<SqliteRuleRow> &rules, Groups &groups) {
   for (const auto &rule : rules) {
     const auto key = dnsGroup(rule);
     if (!key.isEmpty())
       groups[key].append(rule);
   }
   for (auto it = groups.cbegin(); it != groups.cend(); ++it) {
-    const auto priority = std::min_element(it->cbegin(), it->cend(), [](const Rule &a, const Rule &b) {
-      return a.priority < b.priority;
-    })->priority;
+    const auto priority =
+        std::min_element(it->cbegin(), it->cend(), [](const SqliteRuleRow &a, const SqliteRuleRow &b) {
+          return a.priority < b.priority;
+        })->priority;
     if (!storeGroup(db, it.key(), priority))
       return false;
   }
@@ -461,10 +504,15 @@ bool replaceCachedAddresses(QSqlDatabase &db, const QString &key, int side, cons
 
 std::optional<QStringList> groupAddresses(QSqlDatabase &db, const QString &key, int side,
                                           const policy::DnsEndpoint &endpoint, QStringList saved,
-                                          const DnsLookupBatch &resolved) {
+                                          const PolicyNameResolver::Answers &resolved) {
   if (!endpoint.usesDns())
     return endpoint.addresses({}, {}, {}).values;
-  auto lookup = resolved.addresses(endpoint.name);
+  std::optional<QStringList> lookup;
+  if (const auto answer = resolved.value(endpoint.name)) {
+    lookup.emplace();
+    for (const auto address : *answer)
+      lookup->append(QHostAddress(address).toString());
+  }
   auto cached = lookup ? std::optional{QStringList{}} : readCachedAddresses(db, key, side);
   if (!cached)
     return std::nullopt;
@@ -490,12 +538,12 @@ std::optional<QSet<policy::DnsAddressPair>> readExcludedPairs(QSqlDatabase &db, 
 
 // An unchanged pair keeps its rule ID. A new pair inherits the selector's
 // priority and receives a new ID, even if it replaces a retired pair.
-bool refreshGroup(QSqlDatabase &db, const QString &key, const QList<Rule> &rows,
-                  const DnsLookupBatch &resolved, int &remaining) {
+bool refreshGroup(QSqlDatabase &db, const QString &key, const QList<SqliteRuleRow> &rows,
+                  const PolicyNameResolver::Answers &resolved, int &remaining) {
   const auto row = readSelector(db, key);
   if (!row)
     return false;
-  const Rule &base = *row;
+  const SqliteRuleRow &base = *row;
   const policy::DnsSelector selector{
       {base.host_name_src, base.ip_src}, {base.host_name_dest, base.ip_dest}, {base.priority}};
   const auto excluded = readExcludedPairs(db, key);
@@ -522,20 +570,20 @@ bool refreshGroup(QSqlDatabase &db, const QString &key, const QList<Rule> &rows,
     return q.exec("ROLLBACK TO dns_refresh") && q.exec("RELEASE dns_refresh");
   }
   remaining = expansion->remaining;
-  QList<Rule> stale;
+  QList<SqliteRuleRow> stale;
   using PairChange = policy::DnsSelector::ResolvedPairChange;
   for (qsizetype i = 0; i < rows.size(); ++i) {
     if (expansion->changes.at(i) == PairChange::Remove) {
       stale.append(rows.at(i));
     } else if (expansion->changes.at(i) == PairChange::SetPriority) {
-      Rule rule = rows.at(i);
+      SqliteRuleRow rule = rows.at(i);
       rule.priority = selector.priority.value;
       if (!writeRule(db, Change::Edit, rule))
         return false;
     }
   }
   for (const auto &endpoint : expansion->added) {
-    Rule r = base;
+    SqliteRuleRow r = base;
     r.ip_src = endpoint.first;
     r.ip_dest = endpoint.second;
     if (!writeRule(db, Change::Add, r)) return false;
@@ -545,19 +593,21 @@ bool refreshGroup(QSqlDatabase &db, const QString &key, const QList<Rule> &rows,
   return q.exec("RELEASE dns_refresh");
 }
 
-bool resolveGroups(const Groups &groups, DnsLookupBatch &resolved) {
+std::optional<QStringList> groupNames(const Groups &groups) {
+  QStringList names;
   for (auto it = groups.cbegin(); it != groups.cend(); ++it) {
     const auto selector = QJsonDocument::fromJson(it.key().toUtf8()).array();
     if (selector.size() != 9)
-      return false;
+      return std::nullopt;
     for (const auto &host : {selector[0].toString(), selector[2].toString()})
       if (policy::DnsEndpoint::isName(host))
-        resolved.resolve(host);
+        names.append(host);
   }
-  return true;
+  return names;
 }
 
-bool refreshGroups(QSqlDatabase &db, const Groups &groups, int rulesCount, const DnsLookupBatch &resolved) {
+bool refreshGroups(QSqlDatabase &db, const Groups &groups, int rulesCount,
+                   const PolicyNameResolver::Answers &resolved) {
   if (rulesCount > ADS_MAX_SAVED_RULES)
     return false;
   int remaining = ADS_MAX_SAVED_RULES - rulesCount;
@@ -567,7 +617,7 @@ bool refreshGroups(QSqlDatabase &db, const Groups &groups, int rulesCount, const
   return true;
 }
 
-bool appendInactiveSelectors(QSqlDatabase &db, const Groups &groups, QList<Rule> &rules) {
+bool appendInactiveSelectors(QSqlDatabase &db, const Groups &groups, QList<SqliteRuleRow> &rules) {
   for (auto it = groups.cbegin(); it != groups.cend(); ++it) {
     if (!it->isEmpty())
       continue;
@@ -579,19 +629,20 @@ bool appendInactiveSelectors(QSqlDatabase &db, const Groups &groups, QList<Rule>
   return true;
 }
 
-std::optional<QList<Rule>> readOnlyPolicy(const QString &path, bool refreshNames, bool includeInactive) {
+std::optional<QList<SqliteRuleRow>>
+readOnlyPolicy(const QString &path, const PolicyNameResolver::Refresh &refresh, bool includeInactive) {
   // DNS expansion needs stable selector priorities and temporary rule IDs.
   // Use the normal SQLite policy code on a consistent read-only copy.
   sqlite_policy::Connection copy(":memory:", sqlite_policy::Connection::Mode::Uri);
   auto &db = copy.database();
-  QList<Rule> rules;
+  QList<SqliteRuleRow> rules;
   Groups groups;
-  DnsLookupBatch resolved;
   if (!db.open() || !sqlite_policy::copyPolicy(db, path) || !readRules(db, rules) ||
       rules.size() > ADS_MAX_SAVED_RULES || !readGroups(db, rules, groups))
     return std::nullopt;
-  if (refreshNames) {
-    if (!resolveGroups(groups, resolved) || !refreshGroups(db, groups, rules.size(), resolved))
+  if (refresh) {
+    const auto names = groupNames(groups);
+    if (!names || !refreshGroups(db, groups, rules.size(), refresh(*names)))
       return std::nullopt;
     rules.clear();
     groups.clear();
@@ -603,9 +654,9 @@ std::optional<QList<Rule>> readOnlyPolicy(const QString &path, bool refreshNames
   return rules;
 }
 
-std::optional<DbManager::StoredPolicy> storedPolicy(QList<Rule> rows,
-                                                   std::unique_ptr<QLockFile> writer = {}) {
-  QList<Rule> desired;
+std::optional<DbManager::StoredPolicy> storedPolicy(QList<SqliteRuleRow> rows,
+                                                    std::unique_ptr<QLockFile> writer = {}) {
+  QList<SqliteRuleRow> desired;
   for (const auto &rule : rows)
     if (rule.id_rule > 0)
       desired.append(rule);
@@ -616,40 +667,14 @@ std::optional<DbManager::StoredPolicy> storedPolicy(QList<Rule> rows,
 }
 } // namespace
 
-bool DbManager::addToDb(Rule *r) { return addRules({r}); }
-bool DbManager::addRules(const QList<Rule *> &rules) {
-  QList<Rule> input;
-  input.reserve(rules.size());
-  for (const auto *rule : rules)
-    input.append(*rule);
-  auto saved = commitChange(Change::Add, input, false);
-  if (!saved)
-    return false;
-  const auto rows = saved->takeRows();
-  for (qsizetype i = 0; i < rows.size(); ++i)
-    *rules[i] = rows.at(i);
-  return true;
-}
-bool DbManager::updateInDb(Rule *r) {
-  auto saved = commitChange(Change::Edit, {*r}, false);
-  if (!saved)
-    return false;
-  *r = saved->takeRows().first();
-  return true;
-}
-bool DbManager::removeFromDb(int id) {
-  Rule r{};
-  r.id_rule = id;
-  return commitChange(Change::Remove, {r}, false).has_value();
-}
-
-std::optional<DbManager::StoredPolicy> DbManager::readBootPolicy(const QString &path, bool refreshNames) {
-  if (refreshNames) {
+std::optional<DbManager::StoredPolicy> DbManager::readBootPolicy(const QString &path,
+                                                                 const PolicyNameResolver::Refresh &refresh) {
+  if (refresh) {
     if (!QFileInfo::exists(path)) {
       report("Cannot open saved policy " + path, {});
       return std::nullopt;
     }
-    auto fresh = readOnlyPolicy(path, true, false);
+    auto fresh = readOnlyPolicy(path, refresh, false);
     if (fresh)
       return storedPolicy(std::move(*fresh));
     report("Invalid saved policy " + path, {});
@@ -662,7 +687,7 @@ std::optional<DbManager::StoredPolicy> DbManager::readBootPolicy(const QString &
     return std::nullopt;
   }
   const auto schema = db.record("rule");
-  QList<Rule> loaded;
+  QList<SqliteRuleRow> loaded;
   if (schema.isEmpty() || !readRules(db, loaded, schema.indexOf("priority") == -1) ||
       loaded.size() > ADS_MAX_SAVED_RULES) {
     report("Invalid saved policy " + path, db.lastError());
@@ -679,15 +704,8 @@ std::optional<DbManager::StoredPolicy> DbManager::readBootPolicy(const QString &
   return storedPolicy(std::move(loaded));
 }
 
-bool DbManager::loadBootPolicy(const QString &path, QList<Rule> &rules, bool refreshNames) {
-  auto saved = readBootPolicy(path, refreshNames);
-  if (!saved)
-    return false;
-  rules = std::move(saved->rows);
-  return true;
-}
-
-std::optional<DbManager::StoredPolicy> DbManager::readSavedPolicy(bool refreshNames, bool includeInactive) {
+std::optional<DbManager::StoredPolicy> DbManager::readSavedPolicy(const PolicyNameResolver::Refresh &refresh,
+                                                                  bool includeInactive) {
   const auto path = AdsPaths::database();
   const QFileInfo status(path);
   const bool readOnly = status.isFile() && !status.isWritable();
@@ -697,7 +715,7 @@ std::optional<DbManager::StoredPolicy> DbManager::readSavedPolicy(bool refreshNa
     return std::nullopt;
   }
   if (readOnly) {
-    auto rows = readOnlyPolicy(path, refreshNames, includeInactive);
+    auto rows = readOnlyPolicy(path, refresh, includeInactive);
     return rows ? storedPolicy(std::move(*rows), std::move(writer)) : std::nullopt;
   }
 
@@ -707,17 +725,17 @@ std::optional<DbManager::StoredPolicy> DbManager::readSavedPolicy(bool refreshNa
     report("Error connecting to database!", db.lastError());
     return std::nullopt;
   }
-  QList<Rule> rules;
+  QList<SqliteRuleRow> rules;
   Groups groups;
   bool ok = db.transaction() && sqlite_policy::ensureTables(db) && readRules(db, rules);
-  if (ok && (refreshNames || includeInactive))
+  if (ok && (refresh || includeInactive))
     ok = readGroups(db, rules, groups);
-  if (ok && refreshNames && !groups.isEmpty()) {
+  if (ok && refresh && !groups.isEmpty()) {
     // Release the database transaction before potentially slow DNS lookups.
-    ok = db.commit();
+    const auto names = groupNames(groups);
+    ok = names && db.commit();
     writer->unlock();
-    DnsLookupBatch resolved;
-    ok = ok && resolveGroups(groups, resolved);
+    const auto resolved = ok ? refresh(*names) : PolicyNameResolver::Answers{};
     groups.clear();
     rules.clear();
     ok = ok && writer->tryLock(0) && db.transaction() && readRules(db, rules) && readGroups(db, rules, groups);
@@ -735,15 +753,4 @@ std::optional<DbManager::StoredPolicy> DbManager::readSavedPolicy(bool refreshNa
     return std::nullopt;
   }
   return storedPolicy(std::move(rules), std::move(writer));
-}
-
-QList<Rule *> *DbManager::getRulesFromDb(bool *success, bool refreshNames, bool includeInactive) {
-  const auto saved = readSavedPolicy(refreshNames, includeInactive);
-  auto result = std::make_unique<QList<Rule *>>();
-  if (success)
-    *success = saved.has_value();
-  if (saved)
-    for (const auto &rule : saved->rows)
-      result->append(new Rule(rule));
-  return result.release();
 }

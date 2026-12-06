@@ -1,5 +1,6 @@
 #include "Common/capture_detection.h"
 #include "Runtime/compose.h"
+#include "Runtime/compose_adapters.h"
 #include "ADS/addruleform.h"
 #include "ADS/ads_settings_dialog.h"
 #include "ADS/alert_table.h"
@@ -56,7 +57,7 @@ private slots:
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
+        PacketReceiver receiver;
         CaptureDetection detectors(receiver);
         FlowTraining flowTraining(detectors);
         LearningFlowDialog flow(nullptr, flowTraining);
@@ -77,7 +78,7 @@ private slots:
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles("; recorded on the test stand\n" + receiverSettings +
                                    "custom_option=retain this line\n[Site]\ntcp_anomaly_depth=6\n"));
-        PacksReceiver receiver;
+        PacketReceiver receiver;
         const auto runtime = bindAdsApplication(receiver, nullptr);
         auto &application = *runtime;
         MainWindow window(nullptr, application);
@@ -96,7 +97,7 @@ private slots:
         QVERIFY(saved.startsWith("; recorded on the test stand\n"));
         QVERIFY(saved.contains("custom_option=retain this line\n"));
         QVERIFY(saved.contains("[Site]\ntcp_anomaly_depth=6\n"));
-        PacksReceiver restarted;
+        PacketReceiver restarted;
         for (auto *r : {&receiver, &restarted}) {
             QCOMPARE(r->getTcpDepth(), 5);
             const auto v = r->trainingParameters();
@@ -104,11 +105,11 @@ private slots:
             QCOMPARE(v.somRadius, 2);
             QCOMPARE(v.somRate, .3);
             QCOMPARE(v.tcpFeedback, .5);
-            PacksReceiverPacketFixture packets(*r);
-            AnomalyNodeTCP node{};
+            PacketReceiverFixture packets(*r);
+            TcpObservation node{};
             for (int i = 0; i < 5; ++i) {
                 packets.tcp(80, false, true);
-                QVERIFY(r->getTcpAnomalyFromQueue(&node));
+                QVERIFY(r->takeTcpObservation(&node));
             }
             QCOMPARE(node.states.size(), 5);
         }
@@ -118,7 +119,7 @@ private slots:
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver live;
+        PacketReceiver live;
         const auto runtime = bindAdsApplication(live, nullptr);
         auto &application = *runtime;
         MainWindow window(nullptr, application);
@@ -131,12 +132,12 @@ private slots:
             dialog->findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Ok)->click();
         });
         QVERIFY(applySettingsAndWait(window));
-        PacksReceiver restarted;
-        QCOMPARE(live.getFlowPacksMaxCount(), 250);
-        QCOMPARE(restarted.getFlowPacksMaxCount(), live.getFlowPacksMaxCount());
+        PacketReceiver restarted;
+        QCOMPARE(live.flowWindowPacketLimit(), 250);
+        QCOMPARE(restarted.flowWindowPacketLimit(), live.flowWindowPacketLimit());
         QCOMPARE(restarted.getTcpAnomalyLimit(), 6);
         QCOMPARE(restarted.getFlowAnomalyLimit(), 100);
-        PacksReceiverPacketFixture packet(live);
+        PacketReceiverFixture packet(live);
         packet.tcp(80, true, false);
         application.pollTcp();
         QCOMPARE(window.findChild<QTableWidget *>("tableWidgetTCPDetAnom")->rowCount(), 1);
@@ -146,7 +147,7 @@ private slots:
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver live;
+        PacketReceiver live;
         const auto runtime = bindAdsApplication(live, nullptr);
         auto &application = *runtime;
         MainWindow window(nullptr, application);
@@ -159,13 +160,13 @@ private slots:
             dialog->findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Ok)->click();
         });
         QVERIFY(QMetaObject::invokeMethod(&window, "showSettings"));
-        QCOMPARE(live.getFlowPacksMaxCount(), 20);
+        QCOMPARE(live.flowWindowPacketLimit(), 20);
         QVERIFY(window.statusBar()->currentMessage().contains("Could not save"));
     }
 
     void settingsAcceptanceWritesValuesAndCancellationKeepsThem() {
         detection::Settings settings{3, 42, TCP_DROP_SRC_PORT_ONLY, false, 40, 63, true, {}};
-        AdsSettingsDialog dialog(nullptr, settings, SampleSom::maximumWindow);
+        AdsSettingsDialog dialog(nullptr, settings, SomTrainingSample::maximumWindow);
         QVERIFY(dialog.findChild<QRadioButton *>("radioButtonBlockOut")->isChecked());
         QCOMPARE(dialog.findChild<QSpinBox *>("spinBoxDepth")->value(), 3);
         QCOMPARE(dialog.findChild<QSpinBox *>("spinBoxFlowAnomTh")->value(), 63);
@@ -186,7 +187,7 @@ private slots:
         QVERIFY(settings.tcpRules);
         QVERIFY(!settings.flowRules);
 
-        AdsSettingsDialog cancelled(nullptr, settings, SampleSom::maximumWindow);
+        AdsSettingsDialog cancelled(nullptr, settings, SomTrainingSample::maximumWindow);
         cancelled.findChild<QSpinBox *>("spinBoxDepth")->setValue(6);
         cancelled.findChild<QDialogButtonBox *>("buttonBox")->button(QDialogButtonBox::Cancel)->click();
         QCOMPARE(cancelled.result(), int(QDialog::Rejected));
@@ -198,7 +199,7 @@ private slots:
         QVERIFY(directory.enter());
         std::srand(1729);
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
+        PacketReceiver receiver;
         CaptureDetection detectors(receiver);
         FlowTraining training(detectors);
         LearningFlowDialog dialog(nullptr, training);
@@ -229,7 +230,7 @@ private slots:
         QVERIFY(directory.enter());
         std::srand(1729);
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
+        PacketReceiver receiver;
         CaptureDetection detectors(receiver);
         TcpTraining training(detectors);
         LearningTcpDialog dialog(nullptr, training);
@@ -259,9 +260,9 @@ private slots:
         QVERIFY(directory.enter());
         std::srand(1729);
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packet(receiver);
-        receiver.setFlowPacksMaxCount(2);
+        PacketReceiver receiver;
+        PacketReceiverFixture packet(receiver);
+        receiver.setFlowWindowPacketLimit(2);
         CaptureDetection detectors(receiver);
         FlowTraining training(detectors);
         LearningFlowDialog dialog(nullptr, training);
@@ -283,8 +284,8 @@ private slots:
         QVERIFY(directory.enter());
         std::srand(1729);
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packet(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packet(receiver);
         CaptureDetection detectors(receiver);
         TcpTraining training(detectors);
         LearningTcpDialog dialog(nullptr, training);
@@ -302,8 +303,8 @@ private slots:
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packets(receiver);
         const auto previous = readFile("http.samples");
         CaptureDetection detectors(receiver);
         TcpTraining training(detectors);
@@ -321,8 +322,8 @@ private slots:
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packet(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packet(receiver);
         CaptureDetection detectors(receiver);
         TcpTraining training(detectors);
         LearningTcpDialog dialog(nullptr, training);
@@ -367,11 +368,11 @@ private slots:
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
+        PacketReceiver receiver;
         QVERIFY(receiver.retrainPredictor("0", 1));
         const auto oldFeedback = readFile("http.feedback");
         QVERIFY(!oldFeedback.isEmpty());
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiverFixture packets(receiver);
         CaptureDetection detectors(receiver);
         TcpTraining training(detectors);
         LearningTcpDialog dialog(nullptr, training);
@@ -384,14 +385,14 @@ private slots:
         answerMessageBox();
         dialog.findChild<QPushButton *>("pushButton_2")->click();
         QCOMPARE(readFile("http.feedback"), oldFeedback);
-        PacksReceiver withOldFeedback;
+        PacketReceiver withOldFeedback;
         QVERIFY(QFile::remove("http.feedback"));
-        PacksReceiver withoutFeedback;
-        auto score = [](PacksReceiver &model) {
-            PacksReceiverPacketFixture incoming(model);
+        PacketReceiver withoutFeedback;
+        auto score = [](PacketReceiver &model) {
+            PacketReceiverFixture incoming(model);
             incoming.tcp(80, false, false);
-            AnomalyNodeTCP event{};
-            return model.getTcpAnomalyFromQueue(&event) ? event.anomaly : -1.;
+            TcpObservation event{};
+            return model.takeTcpObservation(&event) ? event.anomaly : -1.;
         };
         const double withOld = score(withOldFeedback);
         QVERIFY(withOld > 40.);

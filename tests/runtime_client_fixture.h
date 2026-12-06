@@ -2,6 +2,7 @@
 #define TESTS_RUNTIME_CLIENT_FIXTURE_H
 
 #include "Runtime/compose.h"
+#include "Runtime/compose_adapters.h"
 #include "receiver_ring_files.h"
 
 namespace runtime_client_fixture {
@@ -14,7 +15,7 @@ inline const policy::CreateRule manualRule{
     "-"};
 
 bool writeInputs();
-std::unique_ptr<PacksReceiver> createCapture();
+std::unique_ptr<PacketReceiver> createCapture();
 
 class CaptureDevice {
   public:

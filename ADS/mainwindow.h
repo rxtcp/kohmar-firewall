@@ -11,12 +11,12 @@
 #include <QPointer>
 
 #include "../Runtime/application.h"
-#include "../Common/policy_rule.h"
+#include <memory>
 
 class AnomalyTcpFrame;
 class QLabel;
 class QTableWidget;
-class RulesForm;
+class FirewallRulesView;
 
 namespace Ui {
 class MainWindow;
@@ -45,23 +45,13 @@ private slots:
 
 private:
   Ui::MainWindow *ui;
-  QList<Rule *> *user_rules;
   AdsApplication &application;
+  std::unique_ptr<FirewallRulesView> firewallRules;
   void refreshSomColors();
-  void updateSavedPolicy(const std::optional<PolicyOperations::SavedPolicy> &result);
-  void updateFirewall(const std::optional<PolicyOperations::FirewallView> &inspection, bool changed);
-  void updateFirewallView(std::optional<policy::FilterState> status,
-                          const std::optional<policy::AppliedPolicy> &saved);
-  void refreshVisibleRules();
   void showRegisteredAlert(const AnomalyProcessing::DetectorAlert &update);
   void correctAlert(QTableWidget &table, bool flow);
-  std::optional<policy::FilterState> firewallSnapshot;
-  std::optional<QList<Rule>> installedSavedRules;
-  QLabel *firewallStatus = nullptr;
   QLabel *flowModelStatus = nullptr;
   QTableWidget *registeredAlerts = nullptr;
-  QPointer<RulesForm> rulesForm;
-  bool run_pause;
 
   AnomalyTcpFrame *tcp_anomaly_frame;
   AnomalyTcpFrame *flow_anomaly_frame;

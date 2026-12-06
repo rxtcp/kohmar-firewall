@@ -1,12 +1,14 @@
 #include "compose.h"
+#include "compose_adapters.h"
 #include "policy_monitoring.h"
 
 #include "../Application/alert_reactions.h"
 #include "../Common/capture_detection.h"
 
 #include "../Common/netlinkmanager.h"
-#include "../Common/packsreceiver.h"
+#include "../Common/packet_receiver.h"
 #include "../Common/policy_backend.h"
+#include "../Common/policy_name_resolver.h"
 
 #include <QTimer>
 #include <utility>
@@ -14,14 +16,11 @@
 namespace {
 class RuntimeApplication final : public AdsApplication {
 public:
-  RuntimeApplication(std::unique_ptr<PacksReceiver> capture, std::unique_ptr<NetLinkManager> kernel);
-  RuntimeApplication(PacksReceiver &capture, NetLinkManager *kernel);
+  RuntimeApplication(std::unique_ptr<PacketReceiver> capture, std::unique_ptr<NetLinkManager> kernel);
+  RuntimeApplication(PacketReceiver &capture, NetLinkManager *kernel);
   ~RuntimeApplication() override;
 
   void startCapture() override;
-  void setPolicyRefreshGuard(std::function<bool()> canRefresh) override {
-    policyMonitoring.setRefreshGuard(std::move(canRefresh));
-  }
   void startMonitoring() override;
   void stop() override;
 
@@ -45,19 +44,18 @@ public:
 
   InitialPolicy initializePolicy() override { return policyMonitoring.initialize(); }
   PolicyOperations &policyOperations() override { return policy; }
-  AutomaticRules &automaticPolicy() override { return automaticRules; }
+  AutomaticPolicy &automaticPolicy() override { return automaticRules; }
   bool policyRefreshActive() const override { return policyMonitoring.refreshActive(); }
-  void markPolicyPending() override { policyMonitoring.markPending(); }
   void synchronizePolicy(bool refreshNames) override { policyMonitoring.synchronizePolicy(refreshNames); }
   void refreshFirewallStatus() override { policyMonitoring.refreshFirewallStatus(); }
   bool setFiltering(bool enabled) override { return policyMonitoring.setFiltering(enabled); }
 
 private:
-  RuntimeApplication(PacksReceiver &capture, std::shared_ptr<const PolicyKernel> kernel);
+  RuntimeApplication(PacketReceiver &capture, std::shared_ptr<const PolicyKernel> kernel);
 
-  std::unique_ptr<PacksReceiver> captureOwner;
+  std::unique_ptr<PacketReceiver> captureOwner;
   std::unique_ptr<NetLinkManager> kernelOwner;
-  PacksReceiver &receiver;
+  PacketReceiver &receiver;
   CaptureDetection detectors;
   PolicyOperations policy;
   AutomaticRules automaticRules;
@@ -73,23 +71,25 @@ private:
   bool stopped = false;
 };
 
-RuntimeApplication::RuntimeApplication(std::unique_ptr<PacksReceiver> capture,
+RuntimeApplication::RuntimeApplication(std::unique_ptr<PacketReceiver> capture,
                                        std::unique_ptr<NetLinkManager> kernel)
     : RuntimeApplication(*capture, kernel.get()) {
   captureOwner = std::move(capture);
   kernelOwner = std::move(kernel);
 }
 
-RuntimeApplication::RuntimeApplication(PacksReceiver &capture, NetLinkManager *kernel)
+RuntimeApplication::RuntimeApplication(PacketReceiver &capture, NetLinkManager *kernel)
     : RuntimeApplication(capture, bindPolicyKernel(kernel)) {}
 
-RuntimeApplication::RuntimeApplication(PacksReceiver &capture, std::shared_ptr<const PolicyKernel> kernel)
-    : receiver(capture), detectors(capture), policy(sqlitePolicyStore(), kernel),
+RuntimeApplication::RuntimeApplication(PacketReceiver &capture, std::shared_ptr<const PolicyKernel> kernel)
+    : receiver(capture), detectors(capture),
+      policy(sqlitePolicyStore(), kernel, &systemNameResolver(),
+             [this](const auto &mutation) { return policyMonitoring.mutate(mutation); }),
       automaticRules(std::move(kernel)), policyMonitoring(*this, policy, automaticRules),
       reactions(automaticRules),
       processing(detectors, &reactions,
                  {[this](const DetectorScore &score) {
-                    if (const auto *flow = std::get_if<AnomalyNodeFlow>(&score.detail)) {
+                    if (const auto *flow = std::get_if<FlowObservation>(&score.detail)) {
                       somWinner = score.output.winner;
                       winnerVersion = flow->modelVersion;
                     }
@@ -102,14 +102,14 @@ RuntimeApplication::RuntimeApplication(PacksReceiver &capture, std::shared_ptr<c
   connect(&tcpTimer, &QTimer::timeout, this, &RuntimeApplication::pollTcp);
   connect(&flowTimer, &QTimer::timeout, this, &RuntimeApplication::pollFlow);
   connect(
-      &receiver, &PacksReceiver::captureFailed, this,
+      &receiver, &PacketReceiver::captureFailed, this,
       [this](const QString &message) {
         if (!stopped)
           emit captureFailed(message);
       },
       Qt::QueuedConnection);
   connect(
-      &receiver, &PacksReceiver::captureRecovered, this,
+      &receiver, &PacketReceiver::captureRecovered, this,
       [this] {
         if (!stopped)
           emit captureRecovered();
@@ -169,9 +169,7 @@ void RuntimeApplication::pollTcp() {
   if (stopped)
     return;
   const auto &settings = detectionSettings.values();
-  processing.processTcp(
-      settings.pstPolicy(), settings.tcpDropPorts, [this](double score) { emit tcpScore(score); },
-      [this](const auto &update) { emit tcpAlert(update); });
+  processing.processTcp(settings.pstPolicy(), settings.tcpDropPorts);
   processing.processDetectorScores();
 }
 
@@ -179,9 +177,7 @@ void RuntimeApplication::pollFlow() {
   if (stopped)
     return;
   const auto &settings = detectionSettings.values();
-  processing.processFlow(
-      settings.somPolicy(), [this](double score, int winner) { emit flowScore(score, winner); },
-      [this](const auto &update) { emit flowAlert(update); });
+  processing.processFlow(settings.somPolicy());
   processing.processDetectorScores();
 }
 
@@ -193,9 +189,9 @@ void RuntimeApplication::correct(AlertId id, std::function<void(const AlertCorre
   }
   QTimer *timer = nullptr;
   if (const auto *alert = processing.history().find(id)) {
-    if (std::holds_alternative<AnomalyNodeFlow>(alert->result.detail))
+    if (std::holds_alternative<FlowObservation>(alert->result.detail))
       timer = &flowTimer;
-    else if (std::holds_alternative<AnomalyNodeTCP>(alert->result.detail))
+    else if (std::holds_alternative<TcpObservation>(alert->result.detail))
       timer = &tcpTimer;
   }
   const bool wasActive = timer && timer->isActive();
@@ -216,26 +212,28 @@ void RuntimeApplication::correct(AlertId id, std::function<void(const AlertCorre
 } // namespace
 
 std::unique_ptr<AdsApplication> createAdsApplication(DetectorScorers scorers) {
-  return composeAdsApplication(std::make_unique<PacksReceiver>(std::move(scorers)),
+  return composeAdsApplication(std::make_unique<PacketReceiver>(std::move(scorers)),
                                std::make_unique<NetLinkManager>());
 }
 
-std::unique_ptr<AdsApplication> composeAdsApplication(std::unique_ptr<PacksReceiver> capture,
+std::unique_ptr<AdsApplication> composeAdsApplication(std::unique_ptr<PacketReceiver> capture,
                                                       std::unique_ptr<NetLinkManager> kernel) {
   return std::make_unique<RuntimeApplication>(std::move(capture), std::move(kernel));
 }
 
-std::unique_ptr<AdsApplication> bindAdsApplication(PacksReceiver &capture, NetLinkManager *kernel) {
+std::unique_ptr<AdsApplication> bindAdsApplication(PacketReceiver &capture, NetLinkManager *kernel) {
   return std::make_unique<RuntimeApplication>(capture, kernel);
 }
 
 bool validatePolicyFile(const QString &path, bool refreshNames) {
-  return PolicyOperations(sqlitePolicyStore()).validateDatabase(path, refreshNames);
+  return PolicyOperations(sqlitePolicyStore(), {}, &systemNameResolver())
+      .validateDatabase(path, refreshNames);
 }
 
 PolicyOperations::BootStatus loadPolicyAtStartup(const QString &path) {
-  return PolicyOperations(sqlitePolicyStore()).loadAtStartup(path, [](const auto &saved) {
-    NetLinkManager kernel;
-    return kernel.publishSavedPolicy(saved);
-  });
+  return PolicyOperations(sqlitePolicyStore(), {}, &systemNameResolver())
+      .loadAtStartup(path, [](const auto &saved) {
+        NetLinkManager kernel;
+        return kernel.publishSavedPolicy(saved);
+      });
 }

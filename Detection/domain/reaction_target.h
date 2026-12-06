@@ -19,7 +19,7 @@ struct ReactionTarget {
   unsigned protocol;
 };
 
-inline std::optional<ReactionTarget> reactionTarget(const AnomalyNodeTCP &score, TcpReactionPorts ports) {
+inline std::optional<ReactionTarget> reactionTarget(const TcpObservation &score, TcpReactionPorts ports) {
   if (!score.direction)
     return std::nullopt;
   const int selected = ports == TcpReactionPorts::Source        ? score.src_port
@@ -36,7 +36,7 @@ inline std::optional<ReactionTarget> reactionTarget(const AnomalyNodeTCP &score,
                         1};
 }
 
-inline std::optional<ReactionTarget> reactionTarget(const AnomalyNodeFlow &score) {
+inline std::optional<ReactionTarget> reactionTarget(const FlowObservation &score) {
   if (!score.target.direction)
     return std::nullopt;
   return ReactionTarget{score.target.direction, score.target.source, score.target.destination, {}, {},

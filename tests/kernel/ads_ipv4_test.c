@@ -2,6 +2,7 @@
 #include <linux/module.h>
 
 #include "../../netfilter/ipv4_packet.h"
+#include "../wire_layout.h"
 
 static int __init test_ipv4_length(void)
 {

@@ -1,6 +1,7 @@
 #include "alert_history.h"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 bool AlertHistory::Alert::canCorrect() const {
@@ -8,7 +9,8 @@ bool AlertHistory::Alert::canCorrect() const {
 }
 
 std::optional<AlertHistory::AddedAlert> AlertHistory::observe(const DetectorScore &result, QTime observedAt) {
-  if (!result.policy.threshold || result.output.score < *result.policy.threshold)
+  if (!result.policy.threshold || !std::isfinite(*result.policy.threshold) ||
+      !std::isfinite(result.output.score) || result.output.score < *result.policy.threshold)
     return std::nullopt;
   AddedAlert added{static_cast<AlertId>(nextId++), std::nullopt};
   auto &detector = byDetector[result.detector];
@@ -40,12 +42,12 @@ std::vector<AlertHistory::Alert> AlertHistory::forDetector(DetectorId detector) 
 
 bool AlertHistory::tcpCorrectionPending() const {
   const auto *alert = find(correcting);
-  return alert && std::holds_alternative<AnomalyNodeTCP>(alert->result.detail);
+  return alert && std::holds_alternative<TcpObservation>(alert->result.detail);
 }
 
 bool AlertHistory::flowCorrectionPending() const {
   const auto *alert = find(correcting);
-  return alert && std::holds_alternative<AnomalyNodeFlow>(alert->result.detail);
+  return alert && std::holds_alternative<FlowObservation>(alert->result.detail);
 }
 
 bool AlertHistory::extensionCorrectionPending() const {
@@ -71,9 +73,9 @@ AlertHistory::correctionWork(FlowModelVersion currentFlowModel) const {
   if (alert->correction == CorrectionPhase::Saved)
     return CorrectionRecorded::AlreadySaved;
   const auto &result = alert->result;
-  if (const auto *tcp = std::get_if<AnomalyNodeTCP>(&result.detail))
+  if (const auto *tcp = std::get_if<TcpObservation>(&result.detail))
     return TcpCorrection{tcp->states, tcp->predictor, tcp->context};
-  if (const auto *flow = std::get_if<AnomalyNodeFlow>(&result.detail)) {
+  if (const auto *flow = std::get_if<FlowObservation>(&result.detail)) {
     if (flow->modelVersion != FlowModelVersion::Unknown && flow->modelVersion != currentFlowModel)
       return CorrectionRecorded::PreviousFlowModel;
     return *flow;

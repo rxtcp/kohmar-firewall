@@ -8,6 +8,7 @@
 #define RULESFORM_H
 
 #include "addruleform.h"
+#include "rule_table.h"
 #include "../Common/utils/background_task.h"
 #include "../Policy/application/policy_operations.h"
 #include <QDebug>
@@ -16,7 +17,7 @@
 
 class QLabel;
 class QCloseEvent;
-class AutomaticRules;
+class AutomaticPolicy;
 namespace Ui {
 class RulesForm;
 }
@@ -25,24 +26,21 @@ class RulesForm : public QWidget {
   Q_OBJECT
 
 public:
-  explicit RulesForm(QWidget *parent, QList<Rule *> *_user_rules, PolicyOperations &operations,
-                     AutomaticRules *automatic = nullptr);
+  explicit RulesForm(QWidget *parent, QList<rule_table::Row> &userRules, PolicyOperations &operations,
+                     AutomaticPolicy *automatic = nullptr);
   ~RulesForm();
 
   void reloadDynamicRules();
   void reloadUserRules();
-  void setFirewallView(QList<Rule> rules, std::optional<policy::FilterState> state);
+  void setFirewallView(policy::AppliedPolicy rules, std::optional<policy::FilterState> state);
   bool isOperationActive() const { return operationActive; }
   void setPolicyRefreshActive(bool active);
 
-signals:
-  void policySyncPending();
-
 private slots:
-  void on_pushButton_clicked();
-  void on_pushButton_2_clicked();
-  void on_pushButton_3_clicked();
-  void on_pushButton_6_clicked();
+  void on_addRuleButton_clicked();
+  void on_editRuleButton_clicked();
+  void on_removeRuleButton_clicked();
+  void on_revokeRuleButton_clicked();
 
 private:
   void closeEvent(QCloseEvent *event) override;
@@ -53,16 +51,15 @@ private:
   bool policyRefreshActive = false;
   BackgroundTask writeTask;
   Ui::RulesForm *ui;
-  QList<Rule *> *user_rules;
+  QList<rule_table::Row> &userRules;
   PolicyOperations &policy;
-  AutomaticRules *automatic;
-  QList<Rule> kernelRules;
+  AutomaticPolicy *automatic;
+  policy::AppliedPolicy kernelRules;
   std::optional<policy::FilterState> firewall;
   void updateStatusCells();
 
   void fillUserGrid();
   void fillDynamicGrid();
-  bool isExist(const Rule *r);
 };
 
 #endif // RULESFORM_H

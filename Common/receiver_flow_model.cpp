@@ -1,17 +1,13 @@
-#include "packsreceiver.h"
+#include "packet_receiver_impl.h"
+#include "../SOM/som_sample_file.h"
 #include "ads_paths.h"
 
-PacksReceiver::PreparedFlowModel
-PacksReceiver::FlowModelState::prepare(int window, const TrainingParameters &parameters) {
+PacketReceiver::Impl::PreparedFlowModel
+PacketReceiver::Impl::FlowModelState::prepare(int window, const TrainingParameters &parameters) {
   PreparedFlowModel result{nullptr, {}, 0, 9};
-  auto loaded =
-      SampleSom::loadFromFile(AdsPaths::file("flow.samples"), &result.error, &result.referenceWindow);
-  std::vector<std::unique_ptr<SampleSom>> samples;
-  samples.reserve(loaded.size());
-  for (auto *sample : loaded)
-    samples.emplace_back(sample);
+  auto loaded = loadSomSamples(AdsPaths::file("flow.samples"), &result.error, &result.referenceWindow);
   if (!loaded.isEmpty()) {
-    result.dimension = loaded.first()->getDimension();
+    result.dimension = loaded.first().getDimension();
     if (result.dimension != 8 && result.dimension != 9) {
       result.error = "flow.samples: expected eight or nine features";
       result.dimension = 9;
@@ -22,49 +18,51 @@ PacksReceiver::FlowModelState::prepare(int window, const TrainingParameters &par
                                                   parameters.somRadius, 1., parameters.somRate,
                                                   SelfOrganizedMap::flowScales(result.dimension, reference));
   if (result.error.isEmpty())
-    result.map->learn(&loaded);
+    result.map->learn(loaded);
   else
     result.referenceWindow = window;
   return result;
 }
 
-bool PacksReceiver::FlowModelState::rebuildRequired(const TrainingParameters &active,
-                                                    const TrainingParameters &requested,
-                                                    bool windowChanged) const {
+bool PacketReceiver::Impl::FlowModelState::rebuildRequired(const TrainingParameters &active,
+                                                           const TrainingParameters &requested,
+                                                           bool windowChanged) const {
   return detection::FlowModelLifecycle::rebuildRequired(active, requested, !error.isEmpty(),
                                                         windowChanged && referenceWindow == 0);
 }
 
-FlowScore PacksReceiver::FlowModelState::score(const SampleSom &sample) const {
+FlowScore PacketReceiver::Impl::FlowModelState::score(const SomTrainingSample &sample) const {
   FlowScore result{0., -1};
   result.anomaly = map->score(&sample, &result.winner);
   return result;
 }
 
-int PacksReceiver::sampleReferenceWindow() const {
+int PacketReceiver::Impl::sampleReferenceWindow() const {
   std::lock_guard<std::mutex> lock(processingMutex);
   const auto model = flowState.metadata();
   return model.referenceWindow > 0 ? model.referenceWindow : flow_packs_max_count;
 }
 
-QString PacksReceiver::flowModelError() const {
+QString PacketReceiver::Impl::flowModelError() const {
   std::lock_guard<std::mutex> lock(processingMutex);
   return flowState.failure();
 }
 
-std::shared_ptr<const SelfOrganizedMap> PacksReceiver::flowModel() const { return flowModelSnapshot().map; }
+std::shared_ptr<const SelfOrganizedMap> PacketReceiver::Impl::flowModel() const {
+  return flowModelSnapshot().map;
+}
 
-PacksReceiver::FlowModelSnapshot PacksReceiver::flowModelSnapshot() const {
+PacketReceiver::Impl::FlowModelSnapshot PacketReceiver::Impl::flowModelSnapshot() const {
   std::lock_guard<std::mutex> lock(processingMutex);
   return flowState.snapshot();
 }
 
-FlowModelVersion PacksReceiver::currentFlowModelVersion() {
+FlowModelVersion PacketReceiver::Impl::currentFlowModelVersion() {
   std::lock_guard<std::mutex> lock(processingMutex);
   return flowState.metadata().version;
 }
 
-void PacksReceiver::reloadFlowModel() {
+void PacketReceiver::Impl::reloadFlowModel() {
   TrainingParameters parameters;
   int window;
   {
@@ -78,7 +76,7 @@ void PacksReceiver::reloadFlowModel() {
     resetFlowBoundary();
 }
 
-bool PacksReceiver::FlowModelState::install(PreparedFlowModel model) {
+bool PacketReceiver::Impl::FlowModelState::install(PreparedFlowModel model) {
   error = std::move(model.error);
   auto next = lifecycle;
   if (!next.install(error.isEmpty()))
@@ -90,7 +88,7 @@ bool PacksReceiver::FlowModelState::install(PreparedFlowModel model) {
   return true;
 }
 
-bool PacksReceiver::installFlowModel(PreparedFlowModel model) {
+bool PacketReceiver::Impl::installFlowModel(PreparedFlowModel model) {
   if (!flowState.install(std::move(model)))
     return false;
   // Queued scores may still generate rules when the window reads them.

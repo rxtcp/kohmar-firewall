@@ -5,18 +5,15 @@
  */
 
 #include "pst_predictor.h"
-#include <QDebug>
-#include <QSaveFile>
 #include <algorithm>
 #include <limits>
 #include <unordered_map>
 
-PstPredictor::PstPredictor() : root(nullptr) {}
+PstPredictor::PstPredictor() = default;
 
 void PstPredictor::init(int _abSize, double _pMin, double _alpha, double _gamma,
                         double _r, int _vmmOrder, double _retrainKoeff, unsigned firstSymbol) {
-  delete root;
-  root = nullptr;
+  root.reset();
   this->abSize = _abSize;
   this->firstSymbol = firstSymbol;
   this->pMin = _pMin;
@@ -27,29 +24,18 @@ void PstPredictor::init(int _abSize, double _pMin, double _alpha, double _gamma,
   this->retrainKoeff = _retrainKoeff;
 }
 
-PstPredictor::~PstPredictor() { delete root; }
+PstPredictor::~PstPredictor() = default;
 
 void PstPredictor::learn(char *trainingSequence) {
   Samples samples;
   samples.add(trainingSequence);
   PstBuilder builder(abSize, firstSymbol);
-  auto *trained = builder.build(&samples, pMin, alpha, gamma, r, vmmOrder);
-  delete root;
-  root = trained;
+  root.reset(builder.build(&samples, pMin, alpha, gamma, r, vmmOrder));
 }
 
 void PstPredictor::learn(Samples *samples) {
   PstBuilder builder(abSize, firstSymbol);
-  auto *trained = builder.build(samples, pMin, alpha, gamma, r, vmmOrder);
-  delete root;
-  root = trained;
-  if (!root)
-    return;
-
-  const QByteArray dot = root->printMe().toUtf8();
-  QSaveFile file(fname + ".dot");
-  if (!file.open(QIODevice::WriteOnly) || file.write(dot) != dot.size() || !file.commit())
-    qWarning().noquote() << file.fileName() << file.errorString();
+  root.reset(builder.build(samples, pMin, alpha, gamma, r, vmmOrder));
 }
 
 PstNode *PstPredictor::nodeFor(std::string_view sequence, size_t position) const {

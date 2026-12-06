@@ -29,16 +29,17 @@ class Store final : public PolicyStore {
     };
 
   public:
-    std::unique_ptr<CommittedChange> commit(const policy::PolicyChange &change,
-                                            bool keepPrevious) const override {
+    Commit commit(const policy::PolicyChange &change, bool keepPrevious) const override {
         const auto *created = std::get_if<QList<policy::CreateRule>>(&change);
         if (!created || created->size() != 1 || !keepPrevious)
-            return {};
+            return policy::RuleChangeError::InvalidRule;
         return std::make_unique<Write>(*this, policy::SavedRule{{7}, {4}, created->first().match});
     }
-    std::unique_ptr<Snapshot> read(bool) const override { return {}; }
-    bool validate(const QString &, bool) const override { return false; }
-    BootRead readForBoot(const QString &) const override { return BootError::InvalidDatabase; }
+    std::unique_ptr<Snapshot> read(const PolicyNameResolver::Refresh &) const override { return {}; }
+    bool validate(const QString &, const PolicyNameResolver::Refresh &) const override { return false; }
+    BootRead readForBoot(const QString &, const PolicyNameResolver::Refresh &) const override {
+        return BootError::InvalidDatabase;
+    }
 
     bool canRestore = true;
     mutable bool locked = false;

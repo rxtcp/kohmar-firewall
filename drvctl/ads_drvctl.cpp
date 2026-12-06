@@ -4,36 +4,30 @@
  * @authors Staroletov, Chudov
  */
 
-#include "../Common/utils/ConfigReader.h"
-#include <algorithm>
-#include <array>
+#include "module_settings.h"
+#include "system_operations.h"
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
-#include <fstream>
 #include <iostream>
 #include <net/if.h>
-#include <spawn.h>
 #include <string_view>
 #include <sys/file.h>
-#include <sstream>
 #include <sys/stat.h>
-#include <sys/sysmacros.h>
-#include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
-
-#ifndef ADS_PROC_DEVICES_PATH
-#define ADS_PROC_DEVICES_PATH "/proc/devices"
-#endif
 
 #ifndef ADS_DRVCTL_LOCK_PATH
 #define ADS_DRVCTL_LOCK_PATH "/run/kohmar-firewall.lock"
 #endif
 
-extern char **environ;
+#ifndef ADS_PROC_DEVICES_PATH
+#define ADS_PROC_DEVICES_PATH "/proc/devices"
+#endif
 
 namespace {
+using namespace drvctl;
+
 const char setupDevice[] = "/dev/ads_drv_setup";
 const char captureDevice[] = "/dev/ads_sniff_mmap";
 
@@ -52,137 +46,6 @@ public:
 private:
   int fd;
 };
-
-bool runTool(const char *tool, const std::vector<std::string> &arguments) {
-  std::vector<char *> args{const_cast<char *>(tool)};
-  for (const auto &argument : arguments)
-    args.push_back(const_cast<char *>(argument.c_str()));
-  args.push_back(nullptr);
-  pid_t child;
-  int error = posix_spawnp(&child, tool, nullptr, nullptr, args.data(), environ);
-  if (error) {
-    std::cerr << tool << ": " << std::strerror(error) << '\n';
-    return false;
-  }
-  int status;
-  pid_t result;
-  do {
-    result = waitpid(child, &status, 0);
-  } while (result == -1 && errno == EINTR);
-  return result == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
-}
-
-bool createDevice(const char *path, int majorNumber, std::vector<const char *> &configured) {
-  const auto device = makedev(majorNumber, 0);
-  if (mknod(path, S_IFCHR | 0600, device) < 0) {
-    struct stat existing{};
-    if (errno != EEXIST || lstat(path, &existing) < 0 ||
-        !S_ISCHR(existing.st_mode) || existing.st_rdev != device) {
-      perror(path);
-      return false;
-    }
-  }
-  configured.push_back(path);
-  if (chmod(path, 0600) == 0) return true;
-  perror(path);
-  return false;
-}
-
-bool removeDevice(const char *path) {
-  if (unlink(path) == 0 || errno == ENOENT)
-    return true;
-  perror(path);
-  return false;
-}
-
-int deviceMajor(const char *deviceName) {
-  std::ifstream devices(ADS_PROC_DEVICES_PATH);
-  std::string line, name;
-  int number;
-  while (std::getline(devices, line)) {
-    if (line == "Block devices:")
-      break;
-    std::istringstream entry(line);
-    if (entry >> number >> name && name == deviceName && number > 0)
-      return number;
-  }
-  return -1;
-}
-
-struct ModuleSettings {
-  std::string directory;
-  std::string target;
-  std::string priority;
-  std::string interfaceName;
-  std::string policyLoader;
-  std::string policyDatabase;
-  int ringSize;
-  int minimumSize;
-  bool capture;
-  bool drop;
-  bool logging;
-};
-
-bool loadSettings(ModuleSettings &settings) {
-  ConfigReader config("module.conf", false);
-  if (!config.isOk())
-    return false;
-
-  std::map<std::string, std::string> properties;
-  config.getAllGlobalProperties(properties);
-  constexpr std::array<std::string_view, 12> keys{"path_to_ads_drv", "target", "targert", "priority",
-      "iface", "policy_loader", "policy_database", "sniffer_memory_map_size", "min_packet_size", "sniffer",
-      "drop_packets", "logging"};
-  for (const auto &[key, value] : properties) {
-    if (std::find(keys.begin(), keys.end(), key) == keys.end()) {
-      std::cerr << "Invalid configuration in module.conf: unknown key " << key << '\n';
-      return false;
-    }
-  }
-  const auto number = [&](const char *name, int fallback) {
-    return properties.count(name) ? config.getGlobalProperty(name, -1) : fallback;
-  };
-  const auto capture = config.getGlobalProperty("sniffer", "on");
-  const auto drop = config.getGlobalProperty("drop_packets", "off");
-  const auto logging = config.getGlobalProperty("logging", "on");
-  const auto isBoolean = [](const std::string &value) { return value == "on" || value == "off"; };
-  settings = {config.getGlobalProperty("path_to_ads_drv", "."),
-              config.getGlobalProperty("target", config.getGlobalProperty("targert", "local_both")),
-              config.getGlobalProperty("priority", "first"),
-              config.getGlobalProperty("iface", "eth0"),
-              config.getGlobalProperty("policy_loader", "ADS"),
-              config.getGlobalProperty("policy_database", ""),
-              number("sniffer_memory_map_size", 41943040),
-              number("min_packet_size", 0), capture == "on", drop == "on", logging == "on"};
-  constexpr std::array<std::string_view, 6> targets{"local_both", "pre_routing", "local_in", "forward",
-                                                    "local_out", "post_routing"};
-  constexpr std::array<std::string_view, 13> priorities{"first", "conntrack_defrag", "raw", "selinux_first",
-      "conntrack", "mangle", "nat_dst", "filter", "security", "nat_src", "selinux_last", "conntrack_confirm", "last"};
-  if (!isBoolean(capture) || !isBoolean(drop) || !isBoolean(logging) ||
-      settings.ringSize < 4096 || settings.ringSize > 64 * 1024 * 1024 || settings.minimumSize < 0 ||
-      std::find(targets.begin(), targets.end(), settings.target) == targets.end() ||
-      std::find(priorities.begin(), priorities.end(), settings.priority) == priorities.end() ||
-      settings.directory.empty() || settings.interfaceName.empty()) {
-    std::cerr << "Invalid configuration in module.conf\n";
-    return false;
-  }
-  if (settings.drop && (settings.policyDatabase.empty() || settings.policyLoader.empty())) {
-    std::cerr << "Filtering requires policy_database and a policy_loader in module.conf\n";
-    return false;
-  }
-  return true;
-}
-
-bool removeRegisteredDevice(const char *path, int majorNumber) {
-  struct stat entry{};
-  if (majorNumber <= 0)
-    return true;
-  if (lstat(path, &entry) < 0)
-    return errno == ENOENT;
-  if (!S_ISCHR(entry.st_mode) || entry.st_rdev != makedev(majorNumber, 0))
-    return true;
-  return removeDevice(path);
-}
 
 bool configure(const ModuleSettings &settings, std::vector<const char *> &created) {
   const int setupMajor = deviceMajor("ads_sniffer");
@@ -311,9 +174,9 @@ int main(int argc, char **argv) {
   if (action == "stop")
     return stop() ? 0 : 1;
 
-  ModuleSettings settings{};
-  if (!loadSettings(settings))
+  const auto settings = drvctl::loadSettings("module.conf");
+  if (!settings)
     return 1;
-  const bool applied = action == "restart" ? restart(settings) : start(settings);
+  const bool applied = action == "restart" ? restart(*settings) : start(*settings);
   return applied ? 0 : 1;
 }

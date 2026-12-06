@@ -1,6 +1,8 @@
 #include "Runtime/compose.h"
+#include "Runtime/compose_adapters.h"
 #include "Common/netlinkmanager.h"
-#include "Common/packsreceiver.h"
+#include "Policy/domain/automatic_rule_set.h"
+#include "Common/packet_receiver.h"
 #include "receiver_files.h"
 #include "receiver_packet_fixture.h"
 #include "receiver_ring_files.h"
@@ -72,13 +74,13 @@ public:
                      return DetectorOutput{double(input.history.size())};
                  }}}))
             return fail("could not register the application fixture detector");
-        PacksReceiver receiver(std::move(scorers));
-        receiver.setFlowPacksMaxCount(2);
+        PacketReceiver receiver(std::move(scorers));
+        receiver.setFlowWindowPacketLimit(2);
         if (device == Device::Application || device == Device::ApplicationIdle)
             return checkApplication(receiver);
         std::unique_lock<std::mutex> paused;
         if (device == Device::QueuePressure)
-            paused = PacksReceiverPacketFixture::holdProcessing(receiver);
+            paused = PacketReceiverFixture::holdProcessing(receiver);
         receiver.start();
         receiver.wait();
         if (!waitFor([&] { return mapping.load() != Mapping::Pending; }))
@@ -117,42 +119,50 @@ public:
     }
 
 private:
-    static int checkApplication(PacksReceiver &receiver) {
-        QList<double> first, second, extra;
-        const auto runtime = bindAdsApplication(receiver, nullptr);
-        auto &application = *runtime;
-        QObject::connect(&application, &AdsApplication::tcpScore, &application,
-                         [&](double score) { first.append(score); });
-        QObject::connect(&application, &AdsApplication::tcpScore, &application,
-                         [&](double score) { second.append(score); });
-        QObject::connect(&application, &AdsApplication::detectorScore, &application, [&](const DetectorScore &score) {
-            if (score.detector == DetectorId{71})
-                extra.append(score.output.score);
-        });
-        application.startCapture();
-        receiver.wait();
-        application.startMonitoring();
-        if (!waitFor([&] { return mapping.load() == Mapping::Ready; }))
-            return fail("application failed to open the fixture device");
-        if (device == Device::Application && !waitFor([&] {
-                QCoreApplication::processEvents();
-                return first.size() >= 2 && extra.size() >= 2;
-            }))
-            return fail("application did not deliver the fixture scores");
+  static int checkApplication(PacketReceiver &receiver) {
+      QList<double> first, second, extra;
+      const auto runtime = bindAdsApplication(receiver, nullptr);
+      auto &application = *runtime;
+      const auto subscribe = [&](QList<double> &results) {
+          QObject::connect(&application, &AdsApplication::detectorScore, &application,
+                           [&results](const DetectorScore &score) {
+                               if (score.detector == DetectorId::Pst)
+                                   results.append(score.output.score);
+                           });
+      };
+      subscribe(first);
+      subscribe(second);
+      QObject::connect(&application, &AdsApplication::detectorScore, &application,
+                       [&](const DetectorScore &score) {
+                           if (score.detector == DetectorId{71})
+                               extra.append(score.output.score);
+                       });
+      application.startCapture();
+      receiver.wait();
+      application.startMonitoring();
+      if (!waitFor([&] { return mapping.load() == Mapping::Ready; }))
+          return fail("application failed to open the fixture device");
+      if (device == Device::Application && !waitFor([&] {
+              QCoreApplication::processEvents();
+              return first.size() >= 2 && extra.size() >= 2;
+          }))
+          return fail("application did not deliver the fixture scores");
 
-        const auto count = first.size();
-        application.stop();
-        application.pollTcp();
-        QCoreApplication::processEvents();
-        if (first != second || first.size() != count)
-            return fail("observers diverged or received scores after shutdown");
-        if (device == Device::ApplicationIdle)
-            return first.isEmpty() && receiver.captureError().isEmpty() ? 0 : fail("unexpected idle capture result");
-        if (first.size() != 2 || std::abs(first.first() - 7.5932750813616812) > 1e-10 ||
-            std::abs(first.last() - 3.8309464179295505) > 1e-10 || extra != QList<double>{1., 2.})
-            return fail("application scores differ from the packet fixture baseline");
-        return 0;
-    }
+      const auto count = first.size();
+      application.stop();
+      application.pollTcp();
+      QCoreApplication::processEvents();
+      if (first != second || first.size() != count)
+          return fail("observers diverged or received scores after shutdown");
+      if (device == Device::ApplicationIdle)
+          return first.isEmpty() && receiver.captureError().isEmpty()
+                     ? 0
+                     : fail("unexpected idle capture result");
+      if (first.size() != 2 || std::abs(first.first() - 7.5932750813616812) > 1e-10 ||
+          std::abs(first.last() - 3.8309464179295505) > 1e-10 || extra != QList<double>{1., 2.})
+          return fail("application scores differ from the packet fixture baseline");
+      return 0;
+  }
 
     template <typename Predicate>
     static bool waitFor(Predicate predicate, int timeoutMs = 1500) {
@@ -178,15 +188,15 @@ private:
         return writeFile(ringFile, bytes);
     }
 
-    static int checkOverrun(PacksReceiver &receiver) {
+    static int checkOverrun(PacketReceiver &receiver) {
         const std::array<int, 3> ports{80, 51000, 51001};
         const std::array<QByteArray, 3> states{"1", "12", "1"};
-        AnomalyNodeTCP tcp{};
+        TcpObservation tcp{};
         for (size_t i = 0; i < ports.size(); ++i)
-            if (!waitFor([&] { return receiver.getTcpAnomalyFromQueue(&tcp); }) ||
-                tcp.src_port != ports[i] || tcp.states != states[i])
+            if (!waitFor([&] { return receiver.takeTcpObservation(&tcp); }) || tcp.src_port != ports[i] ||
+                tcp.states != states[i])
                 return fail("surviving frames must be delivered in publication order after an overrun");
-        if (receiver.getTcpAnomalyFromQueue(&tcp))
+        if (receiver.takeTcpObservation(&tcp))
             return fail("a surviving frame was delivered twice");
         return 0;
     }
@@ -209,49 +219,54 @@ private:
 
     static bool checkLiveRules() {
         NetLinkManager link;
-        const Rule rule{-42, 1, "0.0.0.0", "-", -1, 53001, 2, _ACCEPT, "-", "-"};
-        const auto readPort = [&link, &rule](int expected) {
-            QList<Rule *> rules;
-            const bool read = link.getDynamicRulesFromKernel(&rules);
-            int port = -1;
-            for (const Rule *r : rules)
-                if (r->id_rule == rule.id_rule && r->ip_src == "0.0.0.0" && r->ip_dest == "-")
-                    port = r->port_dest;
-            qDeleteAll(rules);
-            return read && port == expected;
+        using policy::PublicationResult;
+        const policy::AutomaticRule rule{{-42},
+                                         {policy::Direction::Input, 0, std::nullopt, std::nullopt, 53001,
+                                          policy::Protocol::Udp, policy::Verdict::Accept}};
+        const auto readPort = [&link, &rule](std::optional<std::uint16_t> expected) {
+            const auto rules = link.readAutomaticPolicy();
+            if (!rules)
+                return false;
+            std::optional<std::uint16_t> port;
+            for (const auto &listed : *rules)
+                if (listed.id.value == rule.id.value && listed.match.source == 0 && !listed.match.destination)
+                    port = listed.match.destinationPort;
+            return port == expected;
         };
-        if (!readPort(-1))
+        if (!readPort(std::nullopt))
             return false;
         discardNetlinkReplies = 2;
-        const bool added = link.sendRuleToKernel(&rule) && discardNetlinkReplies == 0;
+        const bool added =
+            link.addAutomaticRule(rule) == PublicationResult::Applied && discardNetlinkReplies == 0;
         discardNetlinkReplies = 0;
-        Rule other = rule;
-        other.port_dest++;
-        const bool matched = added && link.deleteMatchingRuleFromKernel(other) && readPort(rule.port_dest);
-        const bool removed = link.deleteMatchingRuleFromKernel(rule);
-        return matched && removed && readPort(-1);
+        auto other = rule;
+        other.match.destinationPort = 53002;
+        const bool matched = added && link.removeAutomaticRule(other) == PublicationResult::Applied &&
+                             readPort(rule.match.destinationPort);
+        const bool removed = link.removeAutomaticRule(rule) == PublicationResult::Applied;
+        return matched && removed && readPort(std::nullopt);
     }
 
-    static int checkUnavailable(PacksReceiver &receiver, Mapping expected) {
-        AnomalyNodeTCP tcp{};
-        AnomalyNodeFlow flow{};
+    static int checkUnavailable(PacketReceiver &receiver, Mapping expected) {
+        TcpObservation tcp{};
+        FlowObservation flow{};
         if (expected != Mapping::Ready &&
             !waitFor([&] { return receiver.captureError().contains("ads_sniff_mmap"); }))
             return fail("open/mmap failure must identify the capture device");
-        if (mapping.load() != expected || receiver.getTcpAnomalyFromQueue(&tcp)
-            || receiver.getFlowAnomalyFromQueue(&flow))
+        if (mapping.load() != expected || receiver.takeTcpObservation(&tcp) ||
+            receiver.takeFlowObservation(&flow))
             return fail("an unavailable ring must produce no anomalies");
         return 0;
     }
 
-    static int checkPackets(PacksReceiver &receiver) {
+    static int checkPackets(PacketReceiver &receiver) {
         // The training fixture alternates '1' and '2'; gamma is 0.0001 over 256 symbols.
         const double firstScore = -std::log(0.4969);
         const std::array<double, 2> expected{firstScore, firstScore - std::log(0.9937)};
         const std::array<QByteArray, 2> sequences{"1", "12"};
         for (size_t i = 0; i < expected.size(); ++i) {
-            AnomalyNodeTCP tcp{};
-            if (!waitFor([&] { return receiver.getTcpAnomalyFromQueue(&tcp); }))
+            TcpObservation tcp{};
+            if (!waitFor([&] { return receiver.takeTcpObservation(&tcp); }))
                 return fail("missing TCP anomaly from mapped frame");
             if (tcp.src_ip != inet_addr(i == 0 ? "10.0.0.8" : "192.168.64.3") ||
                 tcp.dest_ip != inet_addr(i == 0 ? "192.168.64.3" : "10.0.0.8")
@@ -261,9 +276,8 @@ private:
                 return fail("unexpected TCP tuple, state string or score");
         }
 
-        AnomalyNodeFlow flow{};
-        if (!waitFor([&] { return receiver.getFlowAnomalyFromQueue(&flow); })
-            || !matchesSom(receiver, flow))
+        FlowObservation flow{};
+        if (!waitFor([&] { return receiver.takeFlowObservation(&flow); }) || !matchesSom(receiver, flow))
             return fail("expected a flow anomaly after two captured packets");
 
         QFile file(ringFile);
@@ -276,13 +290,13 @@ private:
                 || frame.flagReady != 0 || frame.size != sizeof(iphdr) + sizeof(tcphdr))
                 return fail("receiver did not clear the consumed frame");
         }
-        AnomalyNodeTCP extraTcp{};
-        if (receiver.getTcpAnomalyFromQueue(&extraTcp) || receiver.getFlowAnomalyFromQueue(&flow))
+        TcpObservation extraTcp{};
+        if (receiver.takeTcpObservation(&extraTcp) || receiver.takeFlowObservation(&flow))
             return fail("a consumed frame was delivered twice");
         return checkLatePacket(receiver);
     }
 
-    static int checkLatePacket(PacksReceiver &receiver) {
+    static int checkLatePacket(PacketReceiver &receiver) {
         QFile producer(ringFile);
         if (!producer.open(QIODevice::ReadWrite))
             return fail("could not open the ring as a producer");
@@ -321,8 +335,8 @@ private:
         __atomic_store_n(&control->publication, 2, __ATOMIC_RELEASE);
         producer.unmap(ring);
 
-        AnomalyNodeTCP next{};
-        if (!waitFor([&] { return receiver.getTcpAnomalyFromQueue(&next); }))
+        TcpObservation next{};
+        if (!waitFor([&] { return receiver.takeTcpObservation(&next); }))
             return fail("the consumer did not wake for a packet published after idle");
         if (next.src_port != 22 || next.dest_port != 51001 || next.predictor != 4 ||
             next.states != "1")
@@ -330,12 +344,12 @@ private:
         return 0;
     }
 
-    static int checkLoopback(PacksReceiver &receiver) {
+    static int checkLoopback(PacketReceiver &receiver) {
         QUdpSocket listener, sender;
         if (!listener.bind(QHostAddress(QHostAddress::LocalHost), 0))
             return fail("could not bind UDP listener to loopback");
         const QByteArray datagram("kohmar-receiver-stand");
-        AnomalyNodeFlow flow{};
+        FlowObservation flow{};
         for (int attempt = 0; attempt < 20; ++attempt) {
             if (sender.writeDatagram(datagram, QHostAddress::LocalHost, listener.localPort())
                     != datagram.size()
@@ -345,11 +359,11 @@ private:
             if (listener.readDatagram(received.data(), received.size()) != datagram.size()
                 || received != datagram)
                 return fail("unexpected loopback payload");
-            if (waitFor([&] { return receiver.getFlowAnomalyFromQueue(&flow); }, 60)) {
+            if (waitFor([&] { return receiver.takeFlowObservation(&flow); }, 60)) {
                 if (!matchesSom(receiver, flow))
                     return fail("flow anomaly is outside the expected score range");
-                AnomalyNodeTCP tcp{};
-                if (receiver.getTcpAnomalyFromQueue(&tcp))
+                TcpObservation tcp{};
+                if (receiver.takeTcpObservation(&tcp))
                     return fail("UDP traffic produced a TCP anomaly");
                 return 0;
             }
@@ -357,13 +371,12 @@ private:
         return fail("no flow anomaly from loopback traffic captured by the kernel");
     }
 
-    static bool matchesSom(PacksReceiver &receiver, const AnomalyNodeFlow &flow) {
+    static bool matchesSom(PacketReceiver &receiver, const FlowObservation &flow) {
         const auto som = receiver.flowModel();
-        return flow.winner >= 0 && flow.winner < som->getN() * som->getM()
-               && std::isfinite(flow.anomaly)
-               && flow.anomaly >= som->getNeuron(flow.winner / som->getM(),
-                                                 flow.winner % som->getM())->getAnomaly()
-               && flow.anomaly <= 100.;
+        return flow.winner >= 0 && flow.winner < som->getN() * som->getM() && std::isfinite(flow.anomaly) &&
+               flow.anomaly >=
+                   som->cell(flow.winner / som->getM(), flow.winner % som->getM())->getAnomaly() &&
+               flow.anomaly <= 100.;
     }
 };
 }

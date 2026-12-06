@@ -2,6 +2,7 @@
 #define ADS_BACKGROUND_TASK_H
 
 #include <QEventLoop>
+#include <QPointer>
 #include <QThread>
 #include <future>
 #include <memory>
@@ -30,6 +31,19 @@ public:
   void wait() {
     if (thread)
       thread->wait();
+  }
+
+  template <class Work, class Complete>
+  static void startDetached(QObject *context, Work &&work, Complete &&complete) {
+    auto task = std::make_shared<BackgroundTask>();
+    auto *receiver = new QObject;
+    task->start(receiver, std::forward<Work>(work),
+                [receiver, task, target = QPointer<QObject>(context),
+                 complete = std::forward<Complete>(complete)](auto result) {
+                  receiver->deleteLater();
+                  if (target)
+                    complete(std::move(result));
+                });
   }
 
   template <class Work, class Complete> void start(QObject *context, Work &&work, Complete &&complete) {

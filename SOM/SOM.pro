@@ -14,14 +14,18 @@ TEMPLATE = app
 
 SOURCES += main.cpp\
         mainwindow.cpp \
-    neuron.cpp \
-    samplesom.cpp \
+    som_demo_session.cpp \
+    som_cell.cpp \
+    som_sample_file.cpp \
+    som_training_sample.cpp \
     selforganizedmap.cpp \
     training_parameters.cpp
 
 HEADERS  += mainwindow.h \
-    neuron.h \
-    samplesom.h \
+    som_demo_session.h \
+    som_cell.h \
+    som_sample_file.h \
+    som_training_sample.h \
     selforganizedmap.h \
     ../Detection/domain/som_training_parameters.h \
     training_parameters.h

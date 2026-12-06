@@ -35,7 +35,7 @@ Installation and running:
 1. make the .ko module in ./netfilter using make 
 (to build for ARM I had to run in addition: sudo cp /sys/kernel/btf/vmlinux /lib/modules/`uname -r`/build; sudo apt install dwarves)
 3. Build the controller from the repository root with `make -C drvctl`.
-4. Configure ADS with `cmake -S ADS -B build/ads` and build it with `cmake --build build/ads`. The build guide also gives the qmake commands for ADS and the SOM demonstrator. [qmake builds](docs/BUILDING.md#build-with-qmake)
+4. Configure ADS with `cmake -S . -B build/ads` and build it with `cmake --build build/ads`. The build guide also gives the qmake commands for ADS and the SOM demonstrator. [qmake builds](docs/BUILDING.md#build-with-qmake)
 5. Use the runtime data copied by qmake or CMake when building ADS.
 6. edit ./drvctl/module.conf to specify a network interface 
 7. Run `sudo ./ads_drvctl start` from `drvctl/`.
@@ -48,9 +48,9 @@ Installation and running:
 
 
 
-### Installed ADS
+### Installed applications
 
-Build ADS with `cmake -S ADS -B build/ads` and `cmake --build build/ads`. Run `cmake --install build/ads --prefix /your/prefix` to install the executable and its default settings, samples and SQLite database. ADS seeds missing files in its per-user data directory, normally `$XDG_DATA_HOME/ADS` or `~/.local/share/ADS`. ADS can start from any working directory. When running with local overrides, a local `db_firewall.sqlite` takes precedence over `../Common/db_firewall.sqlite`. Use `ADS --database /path/to/db_firewall.sqlite` to select an explicit database.
+Build ADS with `cmake -S . -B build/ads` and `cmake --build build/ads`. Run `cmake --install build/ads --prefix /your/prefix` to install ADS, SOM, PST demo, the legacy reader and the controller with their default data. ADS installs settings, samples and its SQLite database. ADS seeds missing files in its per-user data directory, normally `$XDG_DATA_HOME/ADS` or `~/.local/share/ADS`. ADS can start from any working directory. When running with local overrides, a local `db_firewall.sqlite` takes precedence over `../Common/db_firewall.sqlite`. Use `ADS --database /path/to/db_firewall.sqlite` to select an explicit database.
 
 ### Current architecture
 

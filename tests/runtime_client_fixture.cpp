@@ -1,8 +1,9 @@
 #include "runtime_client_fixture.h"
-#include "Common/packsreceiver.h"
+#include "Common/packet_receiver.h"
 
 #include <atomic>
 #include <cstdarg>
+#include <fcntl.h>
 
 namespace {
 std::atomic_bool useFile = false;
@@ -18,9 +19,9 @@ bool runtime_client_fixture::writeInputs() {
            receiver_fixture::writeRing(false, 1);
 }
 
-std::unique_ptr<PacksReceiver> runtime_client_fixture::createCapture() {
-    auto capture = std::make_unique<PacksReceiver>();
-    capture->setFlowPacksMaxCount(2);
+std::unique_ptr<PacketReceiver> runtime_client_fixture::createCapture() {
+    auto capture = std::make_unique<PacketReceiver>();
+    capture->setFlowWindowPacketLimit(2);
     return capture;
 }
 

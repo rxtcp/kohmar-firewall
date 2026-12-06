@@ -18,8 +18,8 @@ class ArchitectureRejections(unittest.TestCase):
 
     def test_application_contexts_cannot_reach_each_others_headers(self):
         cases = (
-            ("policy-application", "Policy/application/scenario.cpp", "Detection/application/port.h"),
-            ("detection-application", "Detection/application/scenario.cpp", "Policy/application/port.h"),
+            ("policy_application", "Policy/application/scenario.cpp", "Detection/application/port.h"),
+            ("detection_application", "Detection/application/scenario.cpp", "Policy/application/port.h"),
         )
         for layer, source, header in cases:
             with self.subTest(layer=layer):
@@ -27,17 +27,28 @@ class ArchitectureRejections(unittest.TestCase):
 
     def test_application_layers_cannot_include_database_or_netlink(self):
         for layer, source in (
-            ("policy-application", "Policy/application/scenario.cpp"),
-            ("detection-application", "Detection/application/scenario.cpp"),
-            ("coordinator", "Application/scenario.cpp"),
+            ("policy_application", "Policy/application/scenario.cpp"),
+            ("detection_application", "Detection/application/scenario.cpp"),
+            ("alert_reactions", "Application/scenario.cpp"),
         ):
             for header in ("Common/dbmanager.h", "Common/netlinkmanager.h"):
                 with self.subTest(layer=layer, header=header):
                     self.assert_rejects_include(layer, source, header)
 
     def test_widget_and_client_interface_cannot_include_model_implementation(self):
-        self.assert_rejects_include("widgets", "ADS/widget.cpp", "SOM/selforganizedmap.h")
-        self.assert_rejects_include("runtime-api", "Runtime/application.h", "Common/packsreceiver.h")
+        self.assert_rejects_include("ads_components", "ADS/widget.cpp", "SOM/selforganizedmap.h")
+        self.assert_rejects_include("runtime-api", "Runtime/application.h", "Common/packet_receiver.h")
+
+    def test_widget_cannot_include_sqlite_or_netlink_adapters(self):
+        for header in ("Common/dbmanager.h", "Common/netlinkmanager.h"):
+            with self.subTest(header=header):
+                self.assert_rejects_include("ads_components", "ADS/widget.h", header)
+
+    def test_model_headers_cannot_import_policy_or_sqlite(self):
+        for layer, model in (("pst_model", "PST/model.h"), ("som_model", "SOM/model.h")):
+            for header in ("Policy/domain/saved_policy.h", "Common/dbmanager.h"):
+                with self.subTest(layer=layer, header=header):
+                    self.assert_rejects_include(layer, model, header)
 
     def test_transitive_project_link_cannot_bypass_context_boundary(self):
         graph = {
@@ -49,6 +60,21 @@ class ArchitectureRejections(unittest.TestCase):
         }
         self.assertIn("policy_application reaches forbidden link target detection_application",
                       list(link_errors(graph)))
+
+    def test_model_cannot_link_to_sqlite(self):
+        graph = {
+            "pst_model": {"Qt::Core", "sqlite_policy"},
+            "sqlite_policy": {"policy_application", "Qt::Sql"},
+            "policy_application": {"policy_domain"},
+        }
+        errors = list(link_errors(graph))
+        self.assertIn("pst_model links directly to forbidden target sqlite_policy", errors)
+        self.assertIn("pst_model reaches forbidden link target policy_domain", errors)
+
+    def test_private_adapter_cannot_be_exposed_by_runtime_interface(self):
+        graph = {"ads_runtime": {"sqlite_policy"}}
+        self.assertIn("ads_runtime exposes forbidden link target sqlite_policy",
+                      list(link_errors(graph, exposed=graph)))
 
 
 if __name__ == "__main__":

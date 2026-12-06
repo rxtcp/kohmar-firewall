@@ -1,8 +1,8 @@
-#include "packsreceiver.h"
+#include "packet_receiver_impl.h"
 
 #include <algorithm>
 
-void PacksReceiver::OutputThread::FlowWindow::Attribution::observe(const FlowRuleTarget &packet) {
+void PacketReceiver::Impl::OutputThread::FlowWindow::Attribution::observe(const FlowRuleTarget &packet) {
   if (!seen) {
     target = packet;
     seen = true;
@@ -12,8 +12,8 @@ void PacksReceiver::OutputThread::FlowWindow::Attribution::observe(const FlowRul
   }
 }
 
-void PacksReceiver::OutputThread::FlowWindow::observe(const FlowRuleTarget &target, unsigned wireLength,
-                                                      Clock::time_point now) {
+void PacketReceiver::Impl::OutputThread::FlowWindow::observe(const FlowRuleTarget &target,
+                                                             unsigned wireLength, Clock::time_point now) {
   if (!flow_cur_count)
     firstFlowPacket = now;
   lastFlowPacket = now;
@@ -27,20 +27,20 @@ void PacksReceiver::OutputThread::FlowWindow::observe(const FlowRuleTarget &targ
   attribution.observe(target);
 }
 
-void PacksReceiver::OutputThread::FlowWindow::observeTcp(const ConnectionKey &key,
-                                                         TcpSessions::Activity activity) {
+void PacketReceiver::Impl::OutputThread::FlowWindow::observeTcp(const ConnectionKey &key,
+                                                                TcpSessions::Activity activity) {
   if (activity == TcpSessions::Activity::Opened)
     ++flow_new_tcp_conn_count;
   if (++tcpActivity[key] == 1 && activity == TcpSessions::Activity::UntrackedOpening)
     ++flow_new_tcp_conn_count;
 }
 
-void PacksReceiver::OutputThread::FlowWindow::observeUdp(const ConnectionKey &key) {
+void PacketReceiver::Impl::OutputThread::FlowWindow::observeUdp(const ConnectionKey &key) {
   ++udpActivity[key];
   ++flow_udp_count;
 }
 
-void PacksReceiver::OutputThread::FlowWindow::closeTcp(const ConnectionKey &key) {
+void PacketReceiver::Impl::OutputThread::FlowWindow::closeTcp(const ConnectionKey &key) {
   const auto current = tcpActivity.find(key);
   if (current != tcpActivity.end()) {
     closedTcpActivity.push_back(current->second);
@@ -48,8 +48,10 @@ void PacksReceiver::OutputThread::FlowWindow::closeTcp(const ConnectionKey &key)
   }
 }
 
-AnomalyNodeFlow PacksReceiver::OutputThread::FlowWindow::summarize(int referenceWindow, int windowLimit,
-                                                                   int minimumActivity, bool timedOut) const {
+FlowObservation PacketReceiver::Impl::OutputThread::FlowWindow::summarize(int referenceWindow,
+                                                                          int windowLimit,
+                                                                          int minimumActivity,
+                                                                          bool timedOut) const {
   const int activityWindow = referenceWindow > 0 ? referenceWindow : flow_cur_count;
   const auto isLow = [this, activityWindow, minimumActivity](int count) {
     return count * activityWindow < minimumActivity * flow_cur_count;
@@ -62,7 +64,7 @@ AnomalyNodeFlow PacksReceiver::OutputThread::FlowWindow::summarize(int reference
         ++lowActivity;
   }
 
-  AnomalyNodeFlow flow{};
+  FlowObservation flow{};
   flow.flow_size_average = static_cast<double>(flow_size) / flow_cur_count;
   flow.flow_diff_ip_src_count = static_cast<int>(sources.size());
   flow.packetCount = flow_cur_count;
@@ -83,7 +85,7 @@ AnomalyNodeFlow PacksReceiver::OutputThread::FlowWindow::summarize(int reference
   return flow;
 }
 
-void PacksReceiver::OutputThread::FlowWindow::clear() {
+void PacketReceiver::Impl::OutputThread::FlowWindow::clear() {
   flow_cur_count = 0;
   flow_size = 0;
   flow_little_count = 0;

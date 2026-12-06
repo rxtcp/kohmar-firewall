@@ -13,6 +13,7 @@ public:
     Status status;
     bool persisted;
     QList<policy::ResolvedRule> rows;
+    std::optional<policy::RuleChangeError> error = std::nullopt;
   };
 
   struct SavedPolicy {
@@ -32,12 +33,19 @@ public:
 
   enum class BootStatus { Applied, Rejected, Pending, LockFailed, InvalidDatabase };
 
-  explicit PolicyOperations(const PolicyStore &store, std::shared_ptr<const PolicyKernel> kernel = {})
-      : store(store), kernel(std::move(kernel)) {}
+  using PreparedRules = std::variant<QList<policy::CreateRule>, policy::RuleChangeError>;
+  using Mutation = std::function<ChangeResult()>;
+  using RunMutation = std::function<ChangeResult(const Mutation &)>;
+
+  explicit PolicyOperations(const PolicyStore &store, std::shared_ptr<const PolicyKernel> kernel = {},
+                            const PolicyNameResolver *resolver = nullptr, RunMutation runMutation = {})
+      : store(store), kernel(std::move(kernel)), resolver(resolver), runMutation(std::move(runMutation)) {}
 
   bool hasKernel() const { return kernel != nullptr; }
+  PreparedRules prepareCreation(const QList<policy::CreateRule> &rules) const;
   SavedPolicy readSaved(bool refreshNames) const;
   SavedPolicy synchronize(bool refreshNames) const;
+  ChangeResult execute(policy::PolicyChange change) const;
   ChangeResult add(QList<policy::CreateRule> rules) const;
   ChangeResult edit(policy::EditRule rule) const;
   ChangeResult remove(policy::RemoveRule rule) const;
@@ -50,8 +58,11 @@ public:
 
 private:
   ChangeResult changeSavedRules(const policy::PolicyChange &change) const;
+  PolicyNameResolver::Refresh nameRefresh(bool enabled) const;
   const PolicyStore &store;
   std::shared_ptr<const PolicyKernel> kernel;
+  const PolicyNameResolver *resolver;
+  RunMutation runMutation;
 };
 
 #endif

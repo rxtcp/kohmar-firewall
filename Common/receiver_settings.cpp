@@ -1,10 +1,10 @@
-#include "packsreceiver.h"
+#include "packet_receiver_impl.h"
 #include "ads_paths.h"
 #include "../SOM/training_parameters.h"
 
 #include <QSettings>
 
-void PacksReceiver::loadSettings() {
+void PacketReceiver::Impl::loadSettings() {
   QSettings settings(AdsPaths::file("ads.settings"), QSettings::IniFormat);
   const auto readInt = [&settings](const char *key, int &value, int low, int high) {
     bool ok = false;
@@ -29,7 +29,7 @@ void PacksReceiver::loadSettings() {
   readInt("tcp_anomaly_limit", tcp_anomaly_limit, minimumTcpThreshold, 100);
   readInt("tcp_drop_ports", tcp_drop_ports, 1, 3);
   readBool("tcp_generate_rules", tcp_generate_rules);
-  readInt("flow_packs_max_count", flow_packs_max_count, minimumFlowWindow, SampleSom::maximumWindow);
+  readInt("flow_packs_max_count", flow_packs_max_count, minimumFlowWindow, SomTrainingSample::maximumWindow);
   readInt("flow_min_count_packs_in_conn", flow_min_count_packs_in_conn, 0, 20);
   readInt("flow_anomaly_limit", flow_anomaly_limit, 0, 100);
   readBool("flow_generate_rules", flow_generate_rules);

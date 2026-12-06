@@ -31,6 +31,8 @@ def check_ads_package(qmake, make, compiler, *qmake_spec):
         assert (build / "ADS").is_file()
         for name in ("ads.settings", "flow.samples", "ssh.samples"):
             assert (build / "ads-data" / name).read_bytes() == (source / name).read_bytes(), name
+        subprocess.run([build / "ADS", "--check-policy", build / "ads-data/db_firewall.sqlite"],
+                       cwd=build, check=True, timeout=10)
 
 
 def check_cleanup_scope():
@@ -60,7 +62,8 @@ def check_coverage_manifests(directory, current, *configurations):
     binaries_by_config = {}
     required = {
         "ADS", "kohmar-reader", "pst_demo", "test_ads", "test_ads_policy", "test_ads_training",
-        "test_common", "test_common_sockets", "test_receiver", "test_receiver_tcp",
+        "test_common", "test_common_sockets", "test_packet_ring", "test_receiver", "test_receiver_tcp",
+        "test_receiver_capture", "test_sqlite_policy", "test_netlink_transport",
     }
     for config in configurations or ("",):
         suffix = f"-{config}" if config else ""

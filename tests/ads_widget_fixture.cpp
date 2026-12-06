@@ -13,67 +13,6 @@
 #include <algorithm>
 
 namespace ads_test {
-QList<QHostAddress> rotatingAddresses;
-QList<QHostAddress> secondHostAddresses;
-bool temporaryDnsFailure = false;
-std::function<void()> observeRotatingLookup;
-} // namespace ads_test
-
-using namespace ads_test;
-
-// Name the linker wrappers explicitly while retaining the C++ calling convention.
-std::optional<QList<QHostAddress>>
-resolveNormally(QString host) asm("__real__ZN14AdressResolver7resolveE7QString");
-std::optional<QList<QHostAddress>>
-resolveForTest(QString host) asm("__wrap__ZN14AdressResolver7resolveE7QString");
-
-std::optional<QList<QHostAddress>> resolveForTest(QString host) {
-    if (host == "rotating.test") {
-        if (observeRotatingLookup)
-            observeRotatingLookup();
-        if (temporaryDnsFailure)
-            return std::nullopt;
-        return rotatingAddresses;
-    }
-    if (host == "second.test")
-        return secondHostAddresses;
-    if (host == "alias.test")
-        return QList<QHostAddress>{QHostAddress("192.0.2.90"), QHostAddress("192.0.2.92")};
-    if (host == "source.test")
-        return QList<QHostAddress>{QHostAddress("192.0.2.90"), QHostAddress("192.0.2.91")};
-    if (host == "destination.test")
-        return QList<QHostAddress>{QHostAddress("198.51.100.90"), QHostAddress("198.51.100.91")};
-    if (host == "unresolved.test")
-        return QList<QHostAddress>{};
-    if (host == "temporary.test" || host == "ya.ru")
-        return std::nullopt;
-    return resolveNormally(host);
-}
-
-namespace ads_test {
-Rule exampleRule() { return Rule{0, 1, "192.0.2.12", "-", 80, -1, 1, _DROP, "-", "-"}; }
-
-bool copyDatabaseFixture() {
-    return QDir().mkpath("../Common") &&
-           QFile::copy(QStringLiteral(KOHMAR_SOURCE_DIR "/Common/db_firewall.sqlite"),
-                       "../Common/db_firewall.sqlite");
-}
-
-bool executeSql(const QString &path, const QStringList &statements) {
-    const QString name = "test-database-setup";
-    bool ok;
-    {
-        auto db = QSqlDatabase::addDatabase("QSQLITE", name);
-        db.setDatabaseName(path);
-        db.setConnectOptions("QSQLITE_BUSY_TIMEOUT=0");
-        ok = db.open();
-        for (const auto &statement : statements)
-            ok = ok && QSqlQuery(db).exec(statement);
-    }
-    QSqlDatabase::removeDatabase(name);
-    return ok;
-}
-
 void answerMessageBox(int response, QString *text) {
     QTimer::singleShot(0, [=] {
         if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
@@ -87,7 +26,7 @@ void answerMessageBox(int response, QString *text) {
     });
 }
 
-void setRuleEditor(AddRuleForm &editor, const Rule &rule) {
+void setRuleEditor(AddRuleForm &editor, const SqliteRuleRow &rule) {
     const auto wildcard = [&](const char *name, bool value) {
         auto *check = editor.findChild<QCheckBox *>(name);
         if (check->isChecked() != value)

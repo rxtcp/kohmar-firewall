@@ -7,7 +7,7 @@
 #ifndef ADDRULEFORM_H
 #define ADDRULEFORM_H
 
-#include "../Common/policy_rule.h"
+#include "../Policy/application/policy_operations.h"
 #include <QDialog>
 
 namespace Ui {
@@ -18,11 +18,12 @@ class AddRuleForm : public QDialog {
   Q_OBJECT
 
 public:
-  explicit AddRuleForm(QWidget *parent = 0, QList<Rule *> *_list = NULL,
-                       Rule *_rule = NULL);
+  AddRuleForm(QWidget *parent, const PolicyOperations &policy,
+              std::optional<policy::EditRule> editing = std::nullopt);
   ~AddRuleForm() override;
 
-  bool okay_flag = false;
+  QList<policy::CreateRule> takeAdditions() { return std::move(additions); }
+  const std::optional<policy::EditRule> &editedRule() const { return editing; }
 
 private slots:
   void on_pushButtonOk_clicked();
@@ -34,10 +35,11 @@ private slots:
 
 private:
   Ui::AddRuleForm *ui;
-  Rule *rule;
-  QList<Rule *> *rList;
+  const PolicyOperations policy;
+  std::optional<policy::EditRule> editing;
+  QList<policy::CreateRule> additions;
   void setLookupPending(bool pending);
-  void acceptRule(const Rule &candidate, const QStringList &sources, const QStringList &destinations);
+  void finishCreation(const PolicyOperations::PreparedRules &result);
 };
 
 #endif // ADDRULEFORM_H

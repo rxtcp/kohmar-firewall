@@ -1,7 +1,6 @@
 #ifndef ADS_DETECTOR_TRAINING_H
 #define ADS_DETECTOR_TRAINING_H
 
-#include "../../Common/utils/background_task.h"
 #include "detection_port.h"
 
 #include <functional>
@@ -47,24 +46,6 @@ private:
   FlowTrainingPort &detectors;
   std::vector<detection::FlowTrainingRecord> samples;
   detection::TrainingRecording session;
-};
-
-class DetectionSettings : public QObject {
-public:
-  using Values = detection::Settings;
-
-  explicit DetectionSettings(DetectionSettingsPort &detectors);
-
-  Values values() const { return current; }
-  int maximumFlowWindow() const { return detectors.maximumFlowWindow(); }
-  bool applying() const { return applyingTask.running(); }
-  void wait() { applyingTask.wait(); }
-  std::optional<QString> apply(const Values &requested, std::function<void(bool)> finished);
-
-private:
-  DetectionSettingsPort &detectors;
-  Values current;
-  BackgroundTask applyingTask;
 };
 
 #endif

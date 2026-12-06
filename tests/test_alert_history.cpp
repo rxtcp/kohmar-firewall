@@ -1,13 +1,53 @@
+#include "Detection/application/detector_registry.h"
 #include "Detection/domain/alert_history.h"
 #include "Detection/domain/detection_input.h"
 #include "Detection/domain/training_state.h"
 
 #include <QtTest>
+#include <limits>
+
+namespace {
+DetectorScore pstScore(const TcpObservation &result, DetectorPolicy policy,
+                       detection::TcpReactionPorts ports) {
+    return {DetectorId::Pst,
+            detection::ReactionSource::Tcp,
+            {result.anomaly, {}, detection::reactionTarget(result, ports)},
+            policy,
+            result};
+}
+
+DetectorScore somScore(const FlowObservation &result, DetectorPolicy policy) {
+    const auto winner = result.winner >= 0 ? std::optional{result.winner} : std::nullopt;
+    return {DetectorId::Som,
+            detection::ReactionSource::Flow,
+            {result.anomaly, winner, detection::reactionTarget(result)},
+            policy,
+            result};
+}
+} // namespace
 
 class AlertHistoryTest : public QObject {
     Q_OBJECT
 
   private slots:
+    void nonFiniteScoresAndThresholdsCannotRegisterAnAlert() {
+        AlertHistory history;
+        const auto now = QTime(12, 0);
+        const auto infinity = std::numeric_limits<double>::infinity();
+        const auto nan = std::numeric_limits<double>::quiet_NaN();
+        const auto observation = [&](double score, double threshold) {
+            TcpObservation tcp{};
+            tcp.anomaly = score;
+            return pstScore(tcp, {threshold, true}, detection::TcpReactionPorts::Any);
+        };
+        QVERIFY(!history.observe(observation(nan, 40.), now));
+        QVERIFY(!history.observe(observation(infinity, 40.), now));
+        QVERIFY(!history.observe(observation(100., infinity), now));
+        QVERIFY(!history.observe(observation(100., -infinity), now));
+        QVERIFY(!history.observe(observation(100., nan), now));
+        QVERIFY(history.observe(observation(40., 40.), now));
+    }
+
     void registrationPublishesConfiguredScoreAndIndependentCapabilities() {
         const DetectorId detector{42};
         const detection::ReactionTarget target{1, 123, 456, {}, 80, 1};
@@ -50,7 +90,7 @@ class AlertHistoryTest : public QObject {
 
     void thresholdAndEvictionApplyIndependentlyToEachDetector() {
         AlertHistory history;
-        AnomalyNodeTCP tcp{};
+        TcpObservation tcp{};
         tcp.anomaly = 39.;
         QVERIFY(
             !history.observe(pstScore(tcp, {40., false}, detection::TcpReactionPorts::Any), QTime(12, 0)));
@@ -58,7 +98,7 @@ class AlertHistoryTest : public QObject {
         const auto oldest =
             history.observe(pstScore(tcp, {40., false}, detection::TcpReactionPorts::Any), QTime(12, 0));
         QVERIFY(oldest);
-        AnomalyNodeFlow flow{};
+        FlowObservation flow{};
         flow.anomaly = 60.;
         flow.winner = 13;
         flow.modelVersion = static_cast<FlowModelVersion>(2);
@@ -74,7 +114,7 @@ class AlertHistoryTest : public QObject {
         QCOMPARE(newest->evicted, std::optional{oldest->id});
         QVERIFY(!history.find(oldest->id));
         QCOMPARE(history.find(other->id)->result.output.winner, std::optional{flow.winner});
-        QCOMPARE(std::get<AnomalyNodeFlow>(history.find(other->id)->result.detail).modelVersion,
+        QCOMPARE(std::get<FlowObservation>(history.find(other->id)->result.detail).modelVersion,
                  flow.modelVersion);
     }
 

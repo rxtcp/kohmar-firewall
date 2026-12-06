@@ -1,3 +1,4 @@
+#include "pst_dot.h"
 #include "pst_predictor.h"
 #include "pst_samples.h"
 
@@ -21,6 +22,7 @@ int main() {
     return EXIT_FAILURE;
   }
 
+  writePstDot(predictor.root.get(), ".dot");
   const std::string_view sequence = "13R";
   std::cout << std::fixed << std::setprecision(6);
   std::cout << "Learned!\nlogEval = " << predictor.logEval(sequence) << '\n';

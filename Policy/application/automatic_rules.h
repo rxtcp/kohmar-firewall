@@ -2,6 +2,7 @@
 #define ADS_AUTOMATIC_RULES_H
 
 #include "../../Common/utils/background_task.h"
+#include "automatic_policy.h"
 #include "policy_ports.h"
 
 #include <QObject>
@@ -11,27 +12,18 @@
 #include <map>
 #include <memory>
 
-class AutomaticRules : public QObject {
-  Q_OBJECT
+class AutomaticRules final : public AutomaticPolicy {
 public:
-  enum class Origin { Tcp, Flow };
-
   explicit AutomaticRules(std::shared_ptr<const PolicyKernel> kernel, QObject *parent = nullptr);
   ~AutomaticRules() override;
 
   bool loadInitial();
-  policy::AppliedPolicy installedRules() const;
+  policy::AppliedPolicy installedRules() const override;
   std::optional<policy::AutomaticRule> enqueue(const policy::RuleMatch &match, Origin origin);
-  void revoke(policy::AutomaticRule rule, std::function<void(bool)> finished);
+  void revoke(policy::AutomaticRule rule, std::function<void(bool)> finished) override;
   void refresh();
   void clearKernelRules();
   void stop();
-
-signals:
-  void error(const QString &message);
-  void changed();
-  void ruleStatusChanged(const policy::AutomaticRule &rule, AutomaticRules::Origin origin, bool pending);
-  void ruleStatusCleared(int id);
 
 private:
   policy::AutomaticRuleSet rules;

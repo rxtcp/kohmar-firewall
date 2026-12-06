@@ -4,22 +4,23 @@
 #include "../Detection/application/detection_port.h"
 #include "../Detection/domain/som_view.h"
 
-class PacksReceiver;
+class PacketReceiver;
 
 class CaptureDetection final : public AlertProcessingPort,
                                public TcpTrainingPort,
                                public FlowTrainingPort,
                                public DetectionSettingsPort {
 public:
-  explicit CaptureDetection(PacksReceiver &capture) : capture(capture) {}
+  explicit CaptureDetection(PacketReceiver &capture) : capture(capture) {}
 
-  std::optional<AnomalyNodeTCP> takeTcpScore() override;
-  std::optional<AnomalyNodeFlow> takeFlowScore() override;
+  std::optional<DetectorScore> takeTcpScore(DetectorPolicy settings,
+                                            detection::TcpReactionPorts ports) override;
+  std::optional<DetectorScore> takeFlowScore(DetectorPolicy settings) override;
   std::optional<DetectorScore> takeDetectorScore() override;
   FlowModelVersion flowVersion() override;
   int referenceWindow() const override;
   bool saveTcpCorrection(const TcpCorrection &result) override;
-  std::optional<QString> saveFlowCorrection(const AnomalyNodeFlow &result, int window) override;
+  std::optional<QString> saveFlowCorrection(const FlowObservation &result, int window) override;
   std::optional<QString> saveDetectorFeedback(DetectorId detector, const QByteArray &data) override;
   void reloadFlowModel() override;
   detection::SomMap somMap() const;
@@ -44,7 +45,7 @@ public:
   void applySettings(const detection::Settings &settings) override;
 
 private:
-  PacksReceiver &capture;
+  PacketReceiver &capture;
 };
 
 #endif

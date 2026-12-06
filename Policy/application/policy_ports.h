@@ -4,9 +4,22 @@
 #include "../domain/automatic_rule_set.h"
 #include "../domain/rule_commands.h"
 
+#include <QMap>
+#include <functional>
 #include <memory>
 #include <utility>
 #include <variant>
+
+class PolicyNameResolver {
+public:
+  using Answers = QMap<QString, std::optional<QList<std::uint32_t>>>;
+  using Refresh = std::function<Answers(const QStringList &)>;
+
+  virtual ~PolicyNameResolver() = default;
+  // No result indicates a temporary failure. An empty answer is authoritative.
+  virtual std::optional<QList<std::uint32_t>> lookupIpv4(const QString &name) const = 0;
+  Answers resolveNames(const QStringList &names) const;
+};
 
 class PolicyStore {
 public:
@@ -30,14 +43,14 @@ public:
 
   enum class BootError { LockFailed, InvalidDatabase };
   using BootRead = std::variant<std::unique_ptr<Snapshot>, BootError>;
+  using Commit = std::variant<std::unique_ptr<CommittedChange>, policy::RuleChangeError>;
 
   virtual ~PolicyStore() = default;
   // Keep the write lock until publication finishes or restoration is decided.
-  virtual std::unique_ptr<CommittedChange> commit(const policy::PolicyChange &change,
-                                                  bool keepPrevious) const = 0;
-  virtual std::unique_ptr<Snapshot> read(bool refreshNames) const = 0;
-  virtual bool validate(const QString &path, bool refreshNames) const = 0;
-  virtual BootRead readForBoot(const QString &path) const = 0;
+  virtual Commit commit(const policy::PolicyChange &change, bool keepPrevious) const = 0;
+  virtual std::unique_ptr<Snapshot> read(const PolicyNameResolver::Refresh &refresh) const = 0;
+  virtual bool validate(const QString &path, const PolicyNameResolver::Refresh &refresh) const = 0;
+  virtual BootRead readForBoot(const QString &path, const PolicyNameResolver::Refresh &refresh) const = 0;
 };
 
 class PolicyKernel {

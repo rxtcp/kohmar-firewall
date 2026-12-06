@@ -34,37 +34,35 @@ SelfOrganizedMap::SelfOrganizedMap(int rows, int columns, int dimension, int ite
   // Map initialization must not depend on recognition or file reads elsewhere.
   std::mt19937 generator(1729);
   for (int i = 0; i < rows * columns; ++i) {
-    auto neuron = std::make_unique<Neuron>(dimension, false);
+    auto neuron = std::make_unique<SomCell>(dimension, false);
     for (int feature = 0; feature < dimension; ++feature)
-      neuron->setKoeff(feature, double(generator()) / generator.max());
+      neuron->setCoefficient(feature, double(generator()) / generator.max());
     network.push_back(std::move(neuron));
   }
 }
 
-QByteArray SelfOrganizedMap::sampleKey(const SampleSom &sample) const {
+QByteArray SelfOrganizedMap::sampleKey(const SomTrainingSample &sample) const {
   QByteArray key;
   for (int i = 0; i < dimension; ++i) {
-    key += QByteArray::number(sample.getKoeff(i), 'g', std::numeric_limits<double>::max_digits10);
+    key += QByteArray::number(sample.coefficient(i), 'g', std::numeric_limits<double>::max_digits10);
     key += ' ';
   }
   return key;
 }
 
-void SelfOrganizedMap::learn(QList<SampleSom *> *samples) {
-  if (!samples)
-    return;
-  std::vector<const SampleSom *> ordered;
-  ordered.reserve(samples->size());
-  for (const auto *sample : *samples) {
-    if (!sample || sample->getDimension() != dimension || !sample->isValid())
+void SelfOrganizedMap::learn(const QList<SomTrainingSample> &samples) {
+  std::vector<const SomTrainingSample *> ordered;
+  ordered.reserve(samples.size());
+  for (const auto &sample : samples) {
+    if (sample.getDimension() != dimension || !sample.isValid())
       continue;
-    knownLabels.insert(sampleKey(*sample), sample->getAnomaly());
-    ordered.push_back(sample);
+    knownLabels.insert(sampleKey(sample), sample.getAnomaly());
+    ordered.push_back(&sample);
   }
-  std::sort(ordered.begin(), ordered.end(), [this](const SampleSom *a, const SampleSom *b) {
+  std::sort(ordered.begin(), ordered.end(), [this](const SomTrainingSample *a, const SomTrainingSample *b) {
     for (int feature = 0; feature < dimension; ++feature) {
-      if (a->getKoeff(feature) != b->getKoeff(feature))
-        return a->getKoeff(feature) < b->getKoeff(feature);
+      if (a->coefficient(feature) != b->coefficient(feature))
+        return a->coefficient(feature) < b->coefficient(feature);
     }
     return a->getAnomaly() < b->getAnomaly();
   });
@@ -78,7 +76,7 @@ void SelfOrganizedMap::learn(QList<SampleSom *> *samples) {
       if (winner < 0)
         continue;
       for (int i = 0; i < rows * columns; ++i) {
-        const double distance = distanceNeurons(winner, i);
+        const double distance = distanceBetweenCells(winner, i);
         if (distance > neighborhood)
           continue;
         auto &neuron = *network[i];
@@ -86,13 +84,13 @@ void SelfOrganizedMap::learn(QList<SampleSom *> *samples) {
         const double amount = rate * std::exp(-spread * spread);
         neuron.setAnomaly(std::clamp(std::lerp(neuron.getAnomaly(), sample->getAnomaly(), amount), 0., 100.));
         for (int j = 0; j < dimension; ++j)
-          neuron.setKoeff(j, std::lerp(neuron.getKoeff(j), sample->getKoeff(j), amount));
+          neuron.setCoefficient(j, std::lerp(neuron.coefficient(j), sample->coefficient(j), amount));
       }
     }
   }
 }
 
-int SelfOrganizedMap::recognize(const SampleSom *sample, double *distanceToWinner) const {
+int SelfOrganizedMap::recognize(const SomTrainingSample *sample, double *distanceToWinner) const {
   int winner = -1;
   double best = std::numeric_limits<double>::infinity();
   if (sample && sample->getDimension() == dimension && sample->isValid()) {
@@ -109,7 +107,7 @@ int SelfOrganizedMap::recognize(const SampleSom *sample, double *distanceToWinne
   return winner;
 }
 
-double SelfOrganizedMap::score(const SampleSom *sample, int *winningIndex) const {
+double SelfOrganizedMap::score(const SomTrainingSample *sample, int *winningIndex) const {
   double deviation;
   const int winner = recognize(sample, &deviation);
   if (winningIndex)
@@ -124,20 +122,20 @@ double SelfOrganizedMap::score(const SampleSom *sample, int *winningIndex) const
   return 100. - (100. - network[winner]->getAnomaly()) * std::exp(-scaled * scaled);
 }
 
-double SelfOrganizedMap::distance(const SampleSom &sample, const Neuron &neuron) const {
+double SelfOrganizedMap::distance(const SomTrainingSample &sample, const SomCell &neuron) const {
   double sum = 0.;
   for (int i = 0; i < dimension; ++i) {
-    const auto delta = (sample.getKoeff(i) - neuron.getKoeff(i)) / scales[i];
+    const auto delta = (sample.coefficient(i) - neuron.coefficient(i)) / scales[i];
     sum += delta * delta;
   }
   return std::sqrt(sum);
 }
 
-double SelfOrganizedMap::distanceNeurons(int a, int b) const {
+double SelfOrganizedMap::distanceBetweenCells(int a, int b) const {
   return std::hypot(a / columns - b / columns, a % columns - b % columns);
 }
 
-Neuron *SelfOrganizedMap::getNeuron(int row, int column) const {
+SomCell *SelfOrganizedMap::cell(int row, int column) const {
   if (row < 0 || row >= rows || column < 0 || column >= columns)
     return nullptr;
   return network[row * columns + column].get();

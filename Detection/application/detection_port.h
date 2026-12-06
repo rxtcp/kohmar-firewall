@@ -27,20 +27,29 @@ struct FlowTrainingBatch {
 
 } // namespace detection
 
-class AlertProcessingPort {
+class AlertObservations {
 public:
-  virtual ~AlertProcessingPort() = default;
+  virtual ~AlertObservations() = default;
 
-  virtual std::optional<AnomalyNodeTCP> takeTcpScore() = 0;
-  virtual std::optional<AnomalyNodeFlow> takeFlowScore() = 0;
+  virtual std::optional<DetectorScore> takeTcpScore(DetectorPolicy settings,
+                                                    detection::TcpReactionPorts ports) = 0;
+  virtual std::optional<DetectorScore> takeFlowScore(DetectorPolicy settings) = 0;
   virtual std::optional<DetectorScore> takeDetectorScore() = 0;
+};
+
+class AlertFeedback {
+public:
+  virtual ~AlertFeedback() = default;
+
   virtual FlowModelVersion flowVersion() = 0;
   virtual int referenceWindow() const = 0;
   virtual bool saveTcpCorrection(const TcpCorrection &result) = 0;
-  virtual std::optional<QString> saveFlowCorrection(const AnomalyNodeFlow &result, int window) = 0;
+  virtual std::optional<QString> saveFlowCorrection(const FlowObservation &result, int window) = 0;
   virtual std::optional<QString> saveDetectorFeedback(DetectorId detector, const QByteArray &data) = 0;
   virtual void reloadFlowModel() = 0;
 };
+
+class AlertProcessingPort : public AlertObservations, public AlertFeedback {};
 
 class TcpTrainingPort {
 public:

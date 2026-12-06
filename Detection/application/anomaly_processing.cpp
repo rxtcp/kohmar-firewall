@@ -8,6 +8,10 @@ namespace {
 constexpr int batchLimit = 64;
 }
 
+AnomalyProcessing::AnomalyProcessing(AlertProcessingPort &detectors, AlertReaction *reaction,
+                                     Observers observers)
+    : observations(detectors), feedback(detectors), reaction(reaction), observers(std::move(observers)) {}
+
 void AnomalyProcessing::publish(const DetectorScore &result,
                                 const std::function<void(const AlertUpdate &)> &alert) {
   if (observers.score)
@@ -31,17 +35,16 @@ void AnomalyProcessing::processTcp(Settings settings, int dropPorts, const std::
                                    const std::function<void(const TcpAlertUpdate &)> &alert) {
   if (alerts.tcpCorrectionPending())
     return;
+  const auto ports = static_cast<detection::TcpReactionPorts>(dropPorts);
   for (int count = 0; count < batchLimit; ++count) {
-    const auto observation = detectors.takeTcpScore();
+    const auto observation = observations.takeTcpScore(settings, ports);
     if (!observation)
       break;
-    const auto &result = *observation;
     if (score)
-      score(result.anomaly);
-    const auto publication = pstScore(result, settings, static_cast<detection::TcpReactionPorts>(dropPorts));
-    publish(publication, [&](const AlertUpdate &update) {
-      if (alert)
-        alert({update, result.src_ip, result.src_port, result.dest_ip, result.dest_port});
+      score(observation->output.score);
+    publish(*observation, [&](const AlertUpdate &update) {
+      if (const auto *result = std::get_if<TcpObservation>(&observation->detail); result && alert)
+        alert({update, result->src_ip, result->src_port, result->dest_ip, result->dest_port});
     });
   }
 }
@@ -51,12 +54,12 @@ void AnomalyProcessing::processFlow(Settings settings, const std::function<void(
   if (alerts.flowCorrectionPending())
     return;
   for (int count = 0; count < batchLimit; ++count) {
-    const auto observation = detectors.takeFlowScore();
+    const auto observation = observations.takeFlowScore(settings);
     if (!observation)
       break;
     if (score)
-      score(observation->anomaly, observation->winner);
-    publish(somScore(*observation, settings), alert);
+      score(observation->output.score, observation->output.winner.value_or(-1));
+    publish(*observation, alert);
   }
 }
 
@@ -64,7 +67,7 @@ void AnomalyProcessing::processDetectorScores() {
   if (alerts.extensionCorrectionPending())
     return;
   for (int count = 0; count < batchLimit; ++count) {
-    const auto observation = detectors.takeDetectorScore();
+    const auto observation = observations.takeDetectorScore();
     if (!observation)
       break;
     publish(*observation);
@@ -79,7 +82,7 @@ AnomalyProcessing::prepareCorrection(AlertId id, const std::function<void()> &fl
   if (started == AlertHistory::CorrectionStart::Unavailable)
     return {CorrectionStatus::Unavailable, {}};
 
-  const auto work = alerts.correctionWork(alerts.flowCorrectionPending() ? detectors.flowVersion()
+  const auto work = alerts.correctionWork(alerts.flowCorrectionPending() ? feedback.flowVersion()
                                                                          : FlowModelVersion::Unknown);
   if (!work) {
     alerts.finishCorrection(false);
@@ -91,28 +94,28 @@ AnomalyProcessing::prepareCorrection(AlertId id, const std::function<void()> &fl
                                                      : CorrectionStatus::Prepared,
             {}};
   if (const auto *tcp = std::get_if<TcpCorrection>(&*work)) {
-    const bool saved = runResponsive([this, result = *tcp] { return detectors.saveTcpCorrection(result); });
+    const bool saved = runResponsive([this, result = *tcp] { return feedback.saveTcpCorrection(result); });
     if (!saved) {
       alerts.finishCorrection(false);
       return {CorrectionStatus::SaveFailed, {}};
     }
     alerts.markCorrectionSaved();
-  } else if (const auto *flow = std::get_if<AnomalyNodeFlow>(&*work)) {
-    const int referenceWindow = detectors.referenceWindow();
+  } else if (const auto *flow = std::get_if<FlowObservation>(&*work)) {
+    const int referenceWindow = feedback.referenceWindow();
     auto error = runResponsive([this, referenceWindow, result = *flow] {
-      return detectors.saveFlowCorrection(result, referenceWindow);
+      return feedback.saveFlowCorrection(result, referenceWindow);
     });
     if (error) {
       alerts.finishCorrection(false);
       return {CorrectionStatus::SaveFailed, *error};
     }
     alerts.markCorrectionSaved();
-    runResponsive([this] { detectors.reloadFlowModel(); });
+    runResponsive([this] { feedback.reloadFlowModel(); });
     if (flowModelReloaded)
       flowModelReloaded();
-  } else if (const auto *feedback = std::get_if<AlertHistory::DetectorFeedback>(&*work)) {
-    const auto error = runResponsive([this, feedback = *feedback] {
-      return detectors.saveDetectorFeedback(feedback.detector, feedback.data);
+  } else if (const auto *recorded = std::get_if<AlertHistory::DetectorFeedback>(&*work)) {
+    const auto error = runResponsive([this, recorded = *recorded] {
+      return feedback.saveDetectorFeedback(recorded.detector, recorded.data);
     });
     if (error) {
       alerts.finishCorrection(false);

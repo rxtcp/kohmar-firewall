@@ -1,3 +1,4 @@
+#include "PST/pst_dot.h"
 #include "PST/pst_predictor.h"
 #include "temporary_files.h"
 
@@ -311,8 +312,8 @@ private slots:
         Samples samples;
         PstPredictor predictor;
         predictor.init(64, .01, 0, .0001, 1.05, 1, .2);
-        predictor.setName("empty");
         predictor.learn(&samples);
+        QVERIFY(!writePstDot(predictor.root.get(), "empty.dot"));
         QVERIFY(!predictor.root);
         QVERIFY(!QFile::exists("empty.dot"));
     }
@@ -347,7 +348,7 @@ private slots:
         QCOMPARE(missed, 0);
     }
 
-    void samplesOverloadExportsGraphWithTcpFlags() {
+    void trainedTreeExportsGraphWithTcpFlags() {
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         char training[] = "12121212";
@@ -355,8 +356,8 @@ private slots:
         samples.add(training);
         PstPredictor predictor;
         predictor.init(64, .01, 0, 0, 1.05, 1, .2);
-        predictor.setName("fixture");
         predictor.learn(&samples);
+        QVERIFY(writePstDot(predictor.root.get(), "fixture.dot"));
         QCOMPARE(readFile("fixture.dot"), QByteArray(
             "digraph g {\n"
             "node1[label =\"[-]\"];\n"
@@ -372,8 +373,8 @@ private slots:
         PstNode root("-", probabilities.data(), 256);
         root.insert('"', probabilities.data());
         root.insert('\\', probabilities.data());
-        const auto first = root.printMe();
-        QCOMPARE(first, root.printMe());
+        const auto first = renderPstDot(root);
+        QCOMPARE(first, renderPstDot(root));
         QVERIFY(first.contains("[\\\"-]"));
         QVERIFY(first.contains("[\\\\-]"));
     }
@@ -386,8 +387,8 @@ private slots:
         samples.add("12121212");
         PstPredictor predictor;
         predictor.init(64, .01, 0, .0001, 1.05, 2, .2);
-        predictor.setName("unwritable");
         predictor.learn(&samples);
+        QVERIFY(!writePstDot(predictor.root.get(), "unwritable.dot"));
         QVERIFY(std::isfinite(predictor.logEval("1212")));
         QVERIFY(QFileInfo("unwritable.dot").isDir());
     }

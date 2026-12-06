@@ -15,8 +15,8 @@ private slots:
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packets(receiver);
         receiver.setIsLearnTcp(true, LEARN_HTTP);
         packets.tcp(80, true, false, true, false, false, 100);
         packets.tcp(80, false, true, false, true, false, 0,
@@ -34,23 +34,22 @@ private slots:
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
-        receiver.setFlowPacksMaxCount(300);
+        PacketReceiver receiver;
+        receiver.setFlowWindowPacketLimit(300);
         receiver.setIsLearnTcp(true, LEARN_HTTP);
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiverFixture packets(receiver);
         constexpr int sessionLimit = 100000;
         for (int i = 0; i <= sessionLimit; ++i) {
             const auto source = QHostAddress(0x0a000000u + i).toString().toLatin1();
             packets.tcp(80, true, false, true, false, false, 1, source.constData());
         }
-        receiver.setFlowPacksMaxCount(2);
+        receiver.setFlowWindowPacketLimit(2);
         receiver.setIsLearnFlow(true);
         packets.tcp(80, true, false, true, false, false, 1, "10.10.0.1");
         packets.tcp(80, false, true, true, false, false, 2, "10.10.0.1");
         const auto flows = receiver.getFlowLearningSamplesFromQueue();
         QCOMPARE(flows.size(), 1);
-        QCOMPARE(flows.first()->getKoeff(4), 1.);
-        qDeleteAll(flows);
+        QCOMPARE(flows.first().coefficient(4), 1.);
         packets.advance(std::chrono::minutes(6));
         packets.tcp(80, true, false, true, false, false, 3, "10.10.0.1");
         receiver.setIsLearnTcp(false, LEARN_HTTP);
@@ -63,13 +62,13 @@ private slots:
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packets(receiver);
-        AnomalyNodeTCP event{};
+        PacketReceiver receiver;
+        PacketReceiverFixture packets(receiver);
+        TcpObservation event{};
         const auto transmit = [&](bool inbound, bool syn, bool ack, bool fin, unsigned seq, unsigned ackSeq) {
             packets.tcp(80, syn, ack, inbound, false, fin, seq,
                         "10.0.0.8", "192.168.64.3", 0, ackSeq);
-            return receiver.getTcpAnomalyFromQueue(&event);
+            return receiver.takeTcpObservation(&event);
         };
         QVERIFY(transmit(true, true, false, false, 100, 0));
         QVERIFY(transmit(false, true, false, false, 200, 0));
@@ -89,13 +88,13 @@ private slots:
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
+        PacketReceiver receiver;
         QVERIFY(receiver.retrainPredictor("1", 1));
         const auto oldFeedback = readFile("http.feedback");
         QVERIFY(writeFile("http.samples", "#feedback-epoch 33f52b70-30c1-4b95-8fc6-8b2b478752f2\n121212\n"));
         QVERIFY(!receiver.retrainPredictor("0", 1));
         QCOMPARE(readFile("http.feedback"), oldFeedback);
-        PacksReceiver restarted;
+        PacketReceiver restarted;
         QVERIFY(restarted.retrainPredictor("0", 1));
     }
 
@@ -104,12 +103,12 @@ private slots:
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
         QVERIFY(writeFile("http.feedback", "2 31\n2 30"));
-        PacksReceiver receiver;
-        const auto score = [](PacksReceiver &model) {
-            PacksReceiverPacketFixture packets(model);
+        PacketReceiver receiver;
+        const auto score = [](PacketReceiver &model) {
+            PacketReceiverFixture packets(model);
             packets.tcp(80, false, false);
-            AnomalyNodeTCP result{};
-            return model.getTcpAnomalyFromQueue(&result) ? result.anomaly : 0.;
+            TcpObservation result{};
+            return model.takeTcpObservation(&result) ? result.anomaly : 0.;
         };
         QCOMPARE(score(receiver), 100.);
         QFile openBeforeAppend("http.feedback");
@@ -118,7 +117,7 @@ private slots:
         const auto stored = readFile("http.feedback");
         QVERIFY(stored.startsWith("2 31\n- "));
         QCOMPARE(openBeforeAppend.readAll(), stored);
-        PacksReceiver restarted;
+        PacketReceiver restarted;
         QCOMPARE(score(restarted), 100.);
     }
 
@@ -126,8 +125,8 @@ private slots:
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packets(receiver);
         receiver.setIsLearnTcp(true, LEARN_HTTP);
         packets.tcp(80, true, true);
         packets.tcp(80, false, true);
@@ -141,11 +140,11 @@ private slots:
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packets(receiver);
         receiver.setIsLearnTcp(true, LEARN_HTTP);
         packets.tcp(80, true, false);
-        for (int i = 0; i < PacksReceiver::maximumRecordedTcpStates; ++i)
+        for (int i = 0; i < PacketReceiver::maximumRecordedTcpStates; ++i)
             packets.tcp(80, false, true);
         packets.tcp(80, true, false, true, false, false, 1, "10.0.0.9");
         packets.tcp(80, true, true, false, false, false, 2, "10.0.0.9");
@@ -159,8 +158,8 @@ private slots:
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packets(receiver);
         const auto send = [&](bool inbound, bool fin, unsigned sequence, unsigned ack) {
             packets.tcp(80, false, true, inbound, false, fin, sequence,
                         "10.0.0.8", "192.168.64.3", 0, ack);
@@ -170,9 +169,9 @@ private slots:
         send(false, true, 200, 102);
         send(true, false, 102, 201);
         send(true, false, 102, 201);
-        AnomalyNodeTCP event{};
+        TcpObservation event{};
         for (int packet = 0; packet < 5; ++packet)
-            QVERIFY(receiver.getTcpAnomalyFromQueue(&event));
+            QVERIFY(receiver.takeTcpObservation(&event));
         QCOMPARE(event.states, QByteArray("2"));
     }
 
@@ -180,14 +179,14 @@ private slots:
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packets(receiver);
         packets.tcp(80, true, false, true, false, false, 100, "10.0.0.8", "192.168.64.3", 0, 0, 0, 51000, 12);
         packets.tcp(80, false, true, false, true, false, 0, "10.0.0.8", "192.168.64.3", 0, 113);
         packets.tcp(80, false, true);
-        AnomalyNodeTCP event{};
+        TcpObservation event{};
         for (int packet = 0; packet < 3; ++packet)
-            QVERIFY(receiver.getTcpAnomalyFromQueue(&event));
+            QVERIFY(receiver.takeTcpObservation(&event));
         QCOMPARE(event.states, QByteArray("2"));
     }
 
@@ -197,11 +196,11 @@ private slots:
         auto settings = receiverSettings;
         settings.replace("tcp_anomaly_depth=3", "tcp_anomaly_depth=6");
         QVERIFY(writeReceiverFiles(settings));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packets(receiver);
         packets.tcp(80, false, false);
-        AnomalyNodeTCP event{};
-        QVERIFY(receiver.getTcpAnomalyFromQueue(&event));
+        TcpObservation event{};
+        QVERIFY(receiver.takeTcpObservation(&event));
         QCOMPARE(event.states.size(), 1);
         QVERIFY(event.anomaly > receiver.getTcpAnomalyLimit());
     }
@@ -229,7 +228,7 @@ private slots:
         QVERIFY(directory.enter());
         std::srand(1729);
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
+        PacketReceiver receiver;
         receiver.setIsLearnTcp(true, protocol);
         QVERIFY(receiver.getIsLearnTcp());
         QVERIFY(receiver.packCanLearned(port, 51000));
@@ -244,8 +243,8 @@ private slots:
         QVERIFY(directory.enter());
         std::srand(1729);
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packet(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packet(receiver);
         receiver.setIsLearnTcp(true, LEARN_HTTP);
         packet.tcp(80, true, false);
         packet.tcp(80, true, true, false);
@@ -271,16 +270,16 @@ private slots:
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packet(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packet(receiver);
         packet.publishUpTo(9);
         receiver.setIsLearnTcp(true, LEARN_HTTP);
         packet.tcp(80, true, false, true, false, false, 1, "10.0.0.8", "192.168.64.3", 9);
         packet.tcp(80, false, true, true, false, false, 2, "10.0.0.8", "192.168.64.3", 10);
         packet.tcp(22, true, false);
         packet.tcp(80, true, false, true, false, false, 3, "10.0.0.8", "192.168.64.3", 11);
-        AnomalyNodeTCP other{};
-        QVERIFY(receiver.getTcpAnomalyFromQueue(&other));
+        TcpObservation other{};
+        QVERIFY(receiver.takeTcpObservation(&other));
         QCOMPARE(other.predictor, 4);
         receiver.setIsLearnTcp(false, LEARN_HTTP);
         int length = 0;
@@ -292,21 +291,21 @@ private slots:
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packets(receiver);
         const auto open = [&](const char *remote, unsigned localPort) {
             packets.tcp(443, true, false, true, false, false, 1, remote, "192.168.64.3", 0, 0, 0, localPort);
         };
         open("10.0.0.8", 80);
-        AnomalyNodeTCP result{};
-        QVERIFY(receiver.getTcpAnomalyFromQueue(&result));
+        TcpObservation result{};
+        QVERIFY(receiver.takeTcpObservation(&result));
         QCOMPARE(result.predictor, 1);
         receiver.setIsLearnTcp(true, LEARN_HTTP);
         open("10.0.0.9", 80);
         open("10.0.0.10", 53000);
-        QVERIFY(receiver.getTcpAnomalyFromQueue(&result));
+        QVERIFY(receiver.takeTcpObservation(&result));
         QCOMPARE(result.predictor, 3);
-        QVERIFY(!receiver.getTcpAnomalyFromQueue(&result));
+        QVERIFY(!receiver.takeTcpObservation(&result));
         receiver.setIsLearnTcp(false, LEARN_HTTP);
         int longest = 0;
         QCOMPARE(receiver.getLearningStrings(LEARN_HTTP, &longest), QList<QByteArray>{"1"});
@@ -318,10 +317,10 @@ private slots:
         QVERIFY(directory.enter());
         std::srand(1729);
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packet(receiver);
-        AnomalyNodeTCP node{};
-        QVERIFY(!receiver.getTcpAnomalyFromQueue(&node));
+        PacketReceiver receiver;
+        PacketReceiverFixture packet(receiver);
+        TcpObservation node{};
+        QVERIFY(!receiver.takeTcpObservation(&node));
         const QList<unsigned> ports{80, 21, 443, 22, 23, 12345};
         for (unsigned port : ports) {
             packet.tcp(port, true, false);
@@ -329,7 +328,7 @@ private slots:
         }
         for (unsigned port : ports) {
             for (int i = 0; i < 2; ++i) {
-                QVERIFY(receiver.getTcpAnomalyFromQueue(&node));
+                QVERIFY(receiver.takeTcpObservation(&node));
                 QCOMPARE(node.src_ip, inet_addr(i == 0 ? "10.0.0.8" : "192.168.64.3"));
                 QCOMPARE(node.dest_ip, inet_addr(i == 0 ? "192.168.64.3" : "10.0.0.8"));
                 QCOMPARE(node.src_port, i == 0 ? int(port) : 51000);
@@ -342,7 +341,7 @@ private slots:
                 QCOMPARE(node.predictor, predictor);
             }
         }
-        QVERIFY(!receiver.getTcpAnomalyFromQueue(&node));
+        QVERIFY(!receiver.takeTcpObservation(&node));
     }
 
     void sameDirectionAndReversePacketsUseBothSidesOfThePortTuple() {
@@ -352,9 +351,9 @@ private slots:
         QVERIFY(writeReceiverFiles(receiverSettings));
 
         for (bool firstInbound : {true, false}) {
-            PacksReceiver receiver;
-            PacksReceiverPacketFixture packet(receiver);
-            receiver.setFlowPacksMaxCount(100);
+            PacketReceiver receiver;
+            PacketReceiverFixture packet(receiver);
+            receiver.setFlowWindowPacketLimit(100);
             const QList<unsigned> ports{80, 8080, 20, 21, 443, 22, 23, 10001};
             for (unsigned port : ports) {
                 packet.tcp(port, true, false, firstInbound);
@@ -367,16 +366,16 @@ private slots:
                 const double scores[]{initial, initial + conditional, initial + conditional + repeated,
                                       conditional + 2 * repeated};
                 for (int i = 0; i < 4; ++i) {
-                    AnomalyNodeTCP anomaly{};
-                    QVERIFY(receiver.getTcpAnomalyFromQueue(&anomaly));
+                    TcpObservation anomaly{};
+                    QVERIFY(receiver.takeTcpObservation(&anomaly));
                     const bool input = i < 2 ? firstInbound : !firstInbound;
                     QCOMPARE(anomaly.src_port, input ? int(port) : 51000);
                     QCOMPARE(anomaly.dest_port, input ? 51000 : int(port));
                     QVERIFY(std::abs(anomaly.anomaly - 100 * scores[i] / (std::min(i + 1, 3) * repeated)) < 1e-10);
                     QCOMPARE(anomaly.context, i == 3 ? QByteArray("1") : QByteArray());
                 }
-                AnomalyNodeTCP unused{};
-                QVERIFY(!receiver.getTcpAnomalyFromQueue(&unused));
+                TcpObservation unused{};
+                QVERIFY(!receiver.takeTcpObservation(&unused));
             }
         }
     }
@@ -400,16 +399,15 @@ private slots:
         QVERIFY(directory.enter());
         std::srand(1729);
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packet(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packet(receiver);
         char sequence[] = "1";
         receiver.retrainPredictor(sequence, predictor);
         packet.tcp(port, true, false);
         packet.tcp(port == 80 || port == 8080 ? 443u : 80u, true, false);
-        AnomalyNodeTCP trained{}, other{};
-        QVERIFY(receiver.getTcpAnomalyFromQueue(&trained));
-        QVERIFY(receiver.getTcpAnomalyFromQueue(&other));
-
+        TcpObservation trained{}, other{};
+        QVERIFY(receiver.takeTcpObservation(&trained));
+        QVERIFY(receiver.takeTcpObservation(&other));
 
         const double scale = 100. / -std::log(.0001);
         QVERIFY(std::abs(other.anomaly + scale * std::log(0.4969)) < 1e-10);
@@ -425,18 +423,18 @@ private slots:
         const QByteArray epoch = "6a0a9ce2-7ccc-48fe-b257-89086489a7cb";
         const auto training = "#feedback-epoch " + epoch + "\n" + readFile("http.samples");
         QVERIFY(writeFile("http.samples", training));
-        const auto score = [](PacksReceiver &receiver) {
-            PacksReceiverPacketFixture packet(receiver);
+        const auto score = [](PacketReceiver &receiver) {
+            PacketReceiverFixture packet(receiver);
             packet.tcp(80, true, false);
-            AnomalyNodeTCP result{};
-            return receiver.getTcpAnomalyFromQueue(&result)
-                ? result.anomaly : std::numeric_limits<double>::quiet_NaN();
+            TcpObservation result{};
+            return receiver.takeTcpObservation(&result) ? result.anomaly
+                                                        : std::numeric_limits<double>::quiet_NaN();
         };
-        PacksReceiver baseline;
+        PacketReceiver baseline;
         const double baseScore = score(baseline);
         const auto valid = epoch + " 2 - 31\n";
         QVERIFY(writeFile("http.feedback", valid));
-        PacksReceiver reference;
+        PacketReceiver reference;
         const double expected = score(reference);
         QVERIFY(std::isfinite(expected));
         QVERIFY(expected < baseScore);
@@ -446,7 +444,7 @@ private slots:
                                   "2 - 317", "2 - ff", "2 x 31", "2 ff 31"})
             corrupt += epoch + ' ' + entry + '\n';
         QVERIFY(writeFile("http.feedback", corrupt + valid));
-        PacksReceiver restored;
+        PacketReceiver restored;
         QCOMPARE(score(restored), expected);
         const auto before = readFile("http.feedback");
         QVERIFY(!restored.retrainPredictor("", 1));

@@ -1,4 +1,4 @@
-#include "packsreceiver.h"
+#include "packet_receiver_impl.h"
 
 #include <algorithm>
 #include <chrono>
@@ -45,12 +45,13 @@ bool canLearnTcp(int protocol, unsigned int first, unsigned int second) {
 }
 } // namespace
 
-bool PacksReceiver::TcpSessions::canLearn(unsigned first, unsigned second) const {
+bool PacketReceiver::Impl::TcpSessions::canLearn(unsigned first, unsigned second) const {
   return canLearnTcp(learnedProtocol, first, second);
 }
 
 template <typename CaptureSequence>
-void PacksReceiver::TcpSessions::setLearning(bool enabled, int protocol, CaptureSequence captureSequence) {
+void PacketReceiver::Impl::TcpSessions::setLearning(bool enabled, int protocol,
+                                                    CaptureSequence captureSequence) {
   if (enabled && !isLearnTcp) {
     completedSequences.clear();
     tcpLearningBytes = 0;
@@ -64,7 +65,7 @@ void PacksReceiver::TcpSessions::setLearning(bool enabled, int protocol, Capture
   learnedProtocol = protocol;
 }
 
-QList<QByteArray> PacksReceiver::TcpSessions::learningStrings(int protocol, int *maxLength) const {
+QList<QByteArray> PacketReceiver::Impl::TcpSessions::learningStrings(int protocol, int *maxLength) const {
   QList<QByteArray> sequences;
   *maxLength = 0;
   if (!isLearnTcp && protocol == learnedProtocol) {
@@ -79,7 +80,7 @@ QList<QByteArray> PacksReceiver::TcpSessions::learningStrings(int protocol, int 
   return sequences;
 }
 
-void PacksReceiver::TcpSessions::clearLearningStrings() {
+void PacketReceiver::Impl::TcpSessions::clearLearningStrings() {
   if (!isLearnTcp) {
     completedSequences.clear();
     tcpLearningBytes = 0;
@@ -88,7 +89,7 @@ void PacksReceiver::TcpSessions::clearLearningStrings() {
   }
 }
 
-void PacksReceiver::TcpSessions::archive(Connection &connection) {
+void PacketReceiver::Impl::TcpSessions::archive(Connection &connection) {
   if (connection.captureGeneration != captureGeneration) {
     discardRecording(connection);
   } else if (!connection.learningString.isEmpty()) {
@@ -96,7 +97,7 @@ void PacksReceiver::TcpSessions::archive(Connection &connection) {
   }
 }
 
-void PacksReceiver::TcpSessions::discardRecording(Connection &connection) {
+void PacketReceiver::Impl::TcpSessions::discardRecording(Connection &connection) {
   if (!connection.learningString.isEmpty()) {
     tcpLearningBytes -= tcpRecordOverhead + connection.learningString.size();
     connection.learningString.clear();
@@ -104,7 +105,8 @@ void PacksReceiver::TcpSessions::discardRecording(Connection &connection) {
   connection.recordCurrentSession = false;
 }
 
-template <typename Closed> void PacksReceiver::TcpSessions::expire(Clock::time_point now, Closed closed) {
+template <typename Closed>
+void PacketReceiver::Impl::TcpSessions::expire(Clock::time_point now, Closed closed) {
   for (auto it = connections.begin(); it != connections.end();) {
     if (now - it->second.lastSeen >= std::chrono::minutes(5)) {
       closed(it->first);
@@ -117,10 +119,11 @@ template <typename Closed> void PacksReceiver::TcpSessions::expire(Clock::time_p
 }
 
 template <typename Observed, typename Closed, typename SequenceReady>
-void PacksReceiver::TcpSessions::observe(const tcphdr &tcp, const ConnectionKey &key, const Endpoint &source,
-                                         const Endpoint &destination, Clock::time_point now,
-                                         __u64 capturedSequence, unsigned payloadBytes, int depth,
-                                         Observed observed, Closed closed, SequenceReady sequenceReady) {
+void PacketReceiver::Impl::TcpSessions::observe(const tcphdr &tcp, const ConnectionKey &key,
+                                                const Endpoint &source, const Endpoint &destination,
+                                                Clock::time_point now, __u64 capturedSequence,
+                                                unsigned payloadBytes, int depth, Observed observed,
+                                                Closed closed, SequenceReady sequenceReady) {
   auto it = connections.find(key);
   const bool first = key.first == source;
   const unsigned side = first ? 0 : 1;
@@ -219,7 +222,7 @@ void PacksReceiver::TcpSessions::observe(const tcphdr &tcp, const ConnectionKey 
   }
 }
 
-void PacksReceiver::setIsLearnTcp(bool enabled, int protocol) {
+void PacketReceiver::Impl::setIsLearnTcp(bool enabled, int protocol) {
   std::lock_guard<std::mutex> lock(processingMutex);
   tcpSessions.setLearning(enabled, protocol, [this] {
     std::lock_guard<std::mutex> captureLock(capture.mutex);
@@ -227,27 +230,27 @@ void PacksReceiver::setIsLearnTcp(bool enabled, int protocol) {
   });
 }
 
-bool PacksReceiver::getIsLearnTcp() {
+bool PacketReceiver::Impl::getIsLearnTcp() {
   std::lock_guard<std::mutex> lock(processingMutex);
   return tcpSessions.learning();
 }
 
-bool PacksReceiver::packCanLearned(unsigned int portDest, unsigned int portSrc) {
+bool PacketReceiver::Impl::packCanLearned(unsigned int portDest, unsigned int portSrc) {
   std::lock_guard<std::mutex> lock(processingMutex);
   return tcpSessions.canLearn(portDest, portSrc);
 }
 
-QList<QByteArray> PacksReceiver::getLearningStrings(int protocol, int *maxLength) {
+QList<QByteArray> PacketReceiver::Impl::getLearningStrings(int protocol, int *maxLength) {
   std::lock_guard<std::mutex> lock(processingMutex);
   return tcpSessions.learningStrings(protocol, maxLength);
 }
 
-void PacksReceiver::clearLearningStrings() {
+void PacketReceiver::Impl::clearLearningStrings() {
   std::lock_guard<std::mutex> lock(processingMutex);
   tcpSessions.clearLearningStrings();
 }
 
-void PacksReceiver::OutputThread::expireConnections(Clock::time_point now, bool observeFlow) {
+void PacketReceiver::Impl::OutputThread::expireConnections(Clock::time_point now, bool observeFlow) {
   if (now < nextExpiry)
     return;
   receiver->tcpSessions.expire(now, [&](const ConnectionKey &key) {
@@ -257,11 +260,11 @@ void PacksReceiver::OutputThread::expireConnections(Clock::time_point now, bool 
   nextExpiry = now + std::chrono::minutes(1);
 }
 
-void PacksReceiver::OutputThread::processTcp(const tcphdr &tcp, const ConnectionKey &key,
-                                             const Endpoint &source, const Endpoint &destination,
-                                             unsigned direction, Clock::time_point now, bool observeFlow,
-                                             __u64 capturedSequence, unsigned payloadBytes,
-                                             std::ostringstream &trace) {
+void PacketReceiver::Impl::OutputThread::processTcp(const tcphdr &tcp, const ConnectionKey &key,
+                                                    const Endpoint &source, const Endpoint &destination,
+                                                    unsigned direction, Clock::time_point now,
+                                                    bool observeFlow, __u64 capturedSequence,
+                                                    unsigned payloadBytes, std::ostringstream &trace) {
   const int srcPort = source.second;
   const int destPort = destination.second;
   const auto observed = [&](TcpSessions::Activity activity) {
@@ -273,8 +276,8 @@ void PacksReceiver::OutputThread::processTcp(const tcphdr &tcp, const Connection
       window.closeTcp(finished);
   };
   const auto scoreSequence = [&](const QByteArray &sequence, int preceding, bool recording) {
-    const auto states = sequence.right(sequence.size() - preceding);
-    trace << "states: " << states.constData();
+    const auto *states = sequence.constData() + preceding;
+    trace << "states: " << states;
     if (recording)
       return;
     const int predictor = predictorFor(srcPort, destPort);
@@ -284,8 +287,12 @@ void PacksReceiver::OutputThread::processTcp(const tcphdr &tcp, const Connection
     if (score) {
       trace << " " << TcpModels::names[predictor - 1] << " score=" << *score;
       receiver->results.publishTcp([&] {
-        return AnomalyNodeTCP{source.first, destination.first, srcPort, destPort,  _TCP,
-                              *score,       predictor,         states,  direction, sequence.left(preceding)};
+        // The worker continues to extend the session history after publishing the observation.
+        return TcpObservation{source.first, destination.first,
+                              srcPort,      destPort,
+                              _TCP,         *score,
+                              predictor,    QByteArray(states, sequence.size() - preceding),
+                              direction,    sequence.left(preceding)};
       });
     }
     receiver->scorers.scoreAdditional(input, [receiver = receiver](DetectorScore observation) {

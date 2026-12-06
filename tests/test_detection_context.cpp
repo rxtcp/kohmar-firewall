@@ -6,8 +6,23 @@
 namespace {
 class TestAlertPort final : public AlertProcessingPort {
   public:
-    std::optional<AnomalyNodeTCP> takeTcpScore() override { return std::exchange(tcp, std::nullopt); }
-    std::optional<AnomalyNodeFlow> takeFlowScore() override { return std::exchange(flow, std::nullopt); }
+    std::optional<DetectorScore> takeTcpScore(DetectorPolicy settings, detection::TcpReactionPorts) override {
+        const auto result = std::exchange(tcp, std::nullopt);
+        if (!result)
+            return std::nullopt;
+        return DetectorScore{
+            DetectorId::Pst, detection::ReactionSource::Tcp, {result->anomaly}, settings, *result};
+    }
+    std::optional<DetectorScore> takeFlowScore(DetectorPolicy settings) override {
+        const auto result = std::exchange(flow, std::nullopt);
+        if (!result)
+            return std::nullopt;
+        return DetectorScore{DetectorId::Som,
+                             detection::ReactionSource::Flow,
+                             {result->anomaly, result->winner},
+                             settings,
+                             *result};
+    }
     std::optional<DetectorScore> takeDetectorScore() override { return {}; }
     FlowModelVersion flowVersion() override { return FlowModelVersion::Unknown; }
     int referenceWindow() const override { return 20; }
@@ -15,12 +30,12 @@ class TestAlertPort final : public AlertProcessingPort {
         corrections.append(correction.states);
         return true;
     }
-    std::optional<QString> saveFlowCorrection(const AnomalyNodeFlow &, int) override { return {}; }
+    std::optional<QString> saveFlowCorrection(const FlowObservation &, int) override { return {}; }
     std::optional<QString> saveDetectorFeedback(DetectorId, const QByteArray &) override { return {}; }
     void reloadFlowModel() override {}
 
-    std::optional<AnomalyNodeTCP> tcp;
-    std::optional<AnomalyNodeFlow> flow;
+    std::optional<TcpObservation> tcp;
+    std::optional<FlowObservation> flow;
     QList<QByteArray> corrections;
 };
 
@@ -60,11 +75,11 @@ class DetectionContextTest : public QObject {
                 [&](const DetectorScore &score) { scores.append(score); },
                 [&](const AnomalyProcessing::DetectorAlert &alert) { alerts.append(alert); },
             });
-        AnomalyNodeTCP tcp;
+        TcpObservation tcp;
         tcp.anomaly = 39.;
         port.tcp = tcp;
         processing.processTcp({40., false}, 1);
-        AnomalyNodeFlow som;
+        FlowObservation som;
         som.anomaly = 40.;
         som.winner = 8;
         port.flow = som;
@@ -84,7 +99,7 @@ class DetectionContextTest : public QObject {
     void thresholdAndCorrectionUseTheDetectionPort() {
         TestAlertPort port;
         AnomalyProcessing processing(port);
-        AnomalyNodeTCP score;
+        TcpObservation score;
         score.anomaly = 39;
         score.states = "122";
         port.tcp = score;

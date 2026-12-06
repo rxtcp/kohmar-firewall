@@ -165,7 +165,7 @@ DaemonService::~DaemonService() {
     ServicePidFiles::instance().releasePID(getName());
 }
 
-int DaemonService::runWorker(int (*startWork)(), int (*stopWork)(), int (*reloadConfig)()) {
+int DaemonService::runWorker(const Work &startWork, const Work &stopWork, const Work &reloadConfig) {
   auto &pidFiles = ServicePidFiles::instance();
   pidFiles.releasePID(getName());
   const auto workerName = getName() + "_worker";
@@ -204,7 +204,8 @@ int DaemonService::runWorker(int (*startWork)(), int (*stopWork)(), int (*reload
   return result;
 }
 
-int DaemonService::startWithMonitoring(int (*startWork)(), int (*stopWork)(), int (*reloadConfig)()) {
+int DaemonService::startWithMonitoring(const Work &startWork, const Work &stopWork,
+                                       const Work &reloadConfig) {
   const auto signals = controlSignals(true);
   const BlockSignals blocked(signals);
   const pid_t monitor = getpid();

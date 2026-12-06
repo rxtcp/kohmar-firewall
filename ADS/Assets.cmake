@@ -1,0 +1,10 @@
+set(ads_data ads.settings readerd.conf icon.png flow.samples http.samples https.samples ftp.samples
+    ssh.samples telnet.samples common.samples ../Common/db_firewall.sqlite)
+foreach(asset IN LISTS ads_data)
+    get_filename_component(name "${asset}" NAME)
+    configure_file("${asset}" "${PROJECT_BINARY_DIR}/ads-data/${name}" COPYONLY)
+    foreach(configuration IN LISTS CMAKE_CONFIGURATION_TYPES)
+        configure_file("${asset}" "${PROJECT_BINARY_DIR}/${configuration}/ads-data/${name}" COPYONLY)
+    endforeach()
+endforeach()
+install(FILES ${ads_data} DESTINATION "${ads_install_data}")

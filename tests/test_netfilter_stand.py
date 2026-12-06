@@ -479,6 +479,28 @@ class NetfilterStandTest(unittest.TestCase):
             finally:
                 self.assertEqual(self.replace_policy(link, []), b"\x01")
 
+    def test_policy_retry_keeps_page_generation_and_replacement_invalidates_it(self):
+        flags = ANY_SOURCE | ANY_DESTINATION
+        rules = [(i, 2, 0, -1, 0, 33000 + i, 2, 1, flags)
+                 for i in range(RULE_PAGE_SIZE + 1, 0, -1)]
+        with self.policy_client() as link:
+            self.assertEqual(self.replace_policy(link, rules), b"\x01")
+            try:
+                first = self.request(link, GET_SAVED_RULES)
+                generation, following, count = struct.unpack_from("=III", first)
+                self.assertGreater(generation, 0)
+                self.assertEqual((following, count), (RULE_PAGE_SIZE, RULE_PAGE_SIZE))
+                self.assertEqual(self.replace_policy(link, rules), b"\x01")
+                self.assertEqual(self.request(link, GET_SAVED_RULES, generation=generation), first)
+                self.assertEqual(self.list_rules(link, GET_SAVED_RULES), rules)
+
+                self.assertEqual(self.replace_policy(link, list(reversed(rules))), b"\x01")
+                self.assertEqual(self.request(link, GET_SAVED_RULES, offset=following,
+                                              generation=generation), bytes(12))
+                self.assertEqual(self.list_rules(link, GET_SAVED_RULES), list(reversed(rules)))
+            finally:
+                self.assertEqual(self.replace_policy(link, []), b"\x01")
+
     def test_pre_routing_reassembles_fragmented_udp_before_capture_and_port_matching(self):
         mtu_path = pathlib.Path("/sys/class/net/lo/mtu")
         mtu = mtu_path.read_text().strip()

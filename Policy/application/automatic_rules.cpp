@@ -7,7 +7,7 @@ using Result = policy::PublicationResult;
 } // namespace
 
 AutomaticRules::AutomaticRules(std::shared_ptr<const PolicyKernel> kernel, QObject *parent)
-    : QObject(parent), kernel(std::move(kernel)) {}
+    : AutomaticPolicy(parent), kernel(std::move(kernel)) {}
 
 AutomaticRules::~AutomaticRules() { stop(); }
 

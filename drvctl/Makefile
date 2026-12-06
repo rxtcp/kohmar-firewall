@@ -36,10 +36,14 @@ OBJECTS_DIR   = ./
 ####### Files
 
 SOURCES       = ads_drvctl.cpp \
+		module_settings.cpp \
+		system_operations.cpp \
 		../Common/utils/PrintfLogger.cpp \
 		../Common/utils/Logger.cpp \
 		../Common/utils/ConfigReader.cpp 
 OBJECTS       = ads_drvctl.o \
+		module_settings.o \
+		system_operations.o \
 		PrintfLogger.o \
 		Logger.o \
 		ConfigReader.o
@@ -79,7 +83,7 @@ qmake:  FORCE
 
 dist: 
 	@$(CHK_DIR_EXISTS) .tmp/ads_drvctl1.0.0 || $(MKDIR) .tmp/ads_drvctl1.0.0 
-	$(COPY_FILE) --parents $(SOURCES) $(DIST) .tmp/ads_drvctl1.0.0/ && $(COPY_FILE) --parents ../Common/utils/PrintfLogger.h ../Common/utils/Logger.h ../Common/utils/ConfigReader.h .tmp/ads_drvctl1.0.0/ && $(COPY_FILE) --parents ads_drvctl.cpp ../Common/utils/PrintfLogger.cpp ../Common/utils/Logger.cpp ../Common/utils/ConfigReader.cpp .tmp/ads_drvctl1.0.0/ && (cd `dirname .tmp/ads_drvctl1.0.0` && $(TAR) ads_drvctl1.0.0.tar ads_drvctl1.0.0 && $(COMPRESS) ads_drvctl1.0.0.tar) && $(MOVE) `dirname .tmp/ads_drvctl1.0.0`/ads_drvctl1.0.0.tar.gz . && $(DEL_FILE) -r .tmp/ads_drvctl1.0.0
+	$(COPY_FILE) --parents $(SOURCES) $(DIST) .tmp/ads_drvctl1.0.0/ && $(COPY_FILE) --parents module_settings.h system_operations.h ../Common/utils/PrintfLogger.h ../Common/utils/Logger.h ../Common/utils/ConfigReader.h .tmp/ads_drvctl1.0.0/ && $(COPY_FILE) --parents ads_drvctl.cpp ../Common/utils/PrintfLogger.cpp ../Common/utils/Logger.cpp ../Common/utils/ConfigReader.cpp .tmp/ads_drvctl1.0.0/ && (cd `dirname .tmp/ads_drvctl1.0.0` && $(TAR) ads_drvctl1.0.0.tar ads_drvctl1.0.0 && $(COMPRESS) ads_drvctl1.0.0.tar) && $(MOVE) `dirname .tmp/ads_drvctl1.0.0`/ads_drvctl1.0.0.tar.gz . && $(DEL_FILE) -r .tmp/ads_drvctl1.0.0
 
 
 clean:compiler_clean 
@@ -119,8 +123,14 @@ compiler_clean:
 
 ####### Compile
 
-ads_drvctl.o: ads_drvctl.cpp 
+ads_drvctl.o: ads_drvctl.cpp module_settings.h system_operations.h
 	$(CXX) -c $(CXXFLAGS) $(INCPATH) -o ads_drvctl.o ads_drvctl.cpp
+
+module_settings.o: module_settings.cpp module_settings.h ../Common/utils/ConfigReader.h
+	$(CXX) -c $(CXXFLAGS) $(INCPATH) -o module_settings.o module_settings.cpp
+
+system_operations.o: system_operations.cpp system_operations.h
+	$(CXX) -c $(CXXFLAGS) $(INCPATH) -o system_operations.o system_operations.cpp
 
 PrintfLogger.o: ../Common/utils/PrintfLogger.cpp ../Common/utils/PrintfLogger.h \
 		../Common/utils/Logger.h

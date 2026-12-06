@@ -6,7 +6,7 @@
 
 enum class FlowModelVersion : quint64 { Unknown = 0 };
 
-struct AnomalyNodeTCP {
+struct TcpObservation {
   unsigned int src_ip = 0;
   unsigned int dest_ip = 0;
   int src_port = 0;
@@ -32,7 +32,7 @@ struct FlowRuleTarget {
   unsigned int protocol = 0; // rule protocol number (1 TCP, 2 UDP, 3 ICMP)
 };
 
-struct AnomalyNodeFlow {
+struct FlowObservation {
   double flow_size_average = 0;
   int flow_new_tcp_conn_count = 0;
   double flow_udp_count = 0;
@@ -50,6 +50,6 @@ struct AnomalyNodeFlow {
   double packetsPerSecond = 0.;
   FlowModelVersion modelVersion = FlowModelVersion::Unknown;
 };
-Q_DECLARE_METATYPE(AnomalyNodeFlow)
+Q_DECLARE_METATYPE(FlowObservation)
 
 #endif

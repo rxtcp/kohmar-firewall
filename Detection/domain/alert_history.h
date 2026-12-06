@@ -22,7 +22,7 @@ public:
     DetectorId detector;
     QByteArray data;
   };
-  using CorrectionWork = std::variant<TcpCorrection, AnomalyNodeFlow, DetectorFeedback, CorrectionRecorded>;
+  using CorrectionWork = std::variant<TcpCorrection, FlowObservation, DetectorFeedback, CorrectionRecorded>;
 
   struct Alert {
     AlertId id;

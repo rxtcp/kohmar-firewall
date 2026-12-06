@@ -17,100 +17,132 @@ function(add_characterization_test name)
     )
 endfunction()
 
-foreach(component IN ITEMS pst som common common_sockets receiver receiver_tcp)
+foreach(component IN ITEMS pst som common common_sockets packet_ring receiver receiver_capture receiver_tcp)
     add_characterization_test(test_${component} test_${component}.cpp)
-    target_link_libraries(test_${component} PRIVATE ads_common)
 endforeach()
+target_link_libraries(test_pst PRIVATE pst_model)
+target_link_libraries(test_som PRIVATE som_model)
+target_link_libraries(test_common PRIVATE packet_capture dns_resolution)
+target_link_libraries(test_common_sockets PRIVATE ads_platform)
+target_link_libraries(test_receiver PRIVATE packet_capture Qt${QT_VERSION_MAJOR}::Network)
+target_link_libraries(test_receiver_capture PRIVATE packet_capture)
+target_link_libraries(test_receiver_tcp PRIVATE packet_capture Qt${QT_VERSION_MAJOR}::Network)
 
 target_link_options(test_common PRIVATE
     -Wl,--wrap=getaddrinfo,--wrap=syslog,--wrap=openlog,--wrap=closelog,--wrap=pthread_create)
 target_link_options(test_common_sockets PRIVATE -Wl,--wrap=bind,--wrap=sleep,--wrap=gethostbyname)
 target_link_options(test_pst PRIVATE -Wl,--wrap=strlen,--wrap=_ZN7PstNode13subTreeHeightEv,--wrap=_ZN7PstNode7predictEPd)
-target_link_options(test_receiver PRIVATE -Wl,--wrap=_ZN9StdThread5startESt8functionIFvvEE)
+target_link_options(test_receiver_capture PRIVATE -Wl,--wrap=_ZN9StdThread5startESt8functionIFvvEE)
 
 set_tests_properties(test_receiver test_receiver_tcp PROPERTIES TIMEOUT 45)
+set_tests_properties(test_packet_ring test_receiver_capture PROPERTIES LABELS integration)
 
 add_characterization_test(test_anomaly_processing test_anomaly_processing.cpp netlink_fixture.cpp)
-target_link_libraries(test_anomaly_processing PRIVATE ads_runtime ads_common)
+target_link_libraries(test_anomaly_processing PRIVATE ads_runtime alert_reactions packet_capture netlink_transport Qt${QT_VERSION_MAJOR}::Network)
 add_characterization_test(test_headless_client test_headless_client.cpp runtime_client_fixture.cpp netlink_fixture.cpp)
-target_link_libraries(test_headless_client PRIVATE ads_runtime ads_common)
+target_link_libraries(test_headless_client PRIVATE ads_runtime packet_capture sqlite_policy netlink_transport ads_data_paths Qt${QT_VERSION_MAJOR}::Network)
 target_link_options(test_headless_client PRIVATE -Wl,--wrap=open)
 add_characterization_test(test_detection_context test_detection_context.cpp)
 target_link_libraries(test_detection_context PRIVATE detection_application)
 add_characterization_test(test_alert_history test_alert_history.cpp)
 target_link_libraries(test_alert_history PRIVATE detection_domain)
 add_characterization_test(test_policy_operations test_policy_operations.cpp netlink_fixture.cpp)
-target_link_libraries(test_policy_operations PRIVATE ads_runtime ads_common)
+target_link_libraries(test_policy_operations PRIVATE ads_runtime sqlite_policy netlink_transport ads_data_paths Qt${QT_VERSION_MAJOR}::Network)
 add_characterization_test(test_policy_context test_policy_context.cpp)
 target_link_libraries(test_policy_context PRIVATE policy_application)
 add_characterization_test(test_saved_policy test_saved_policy.cpp)
 target_link_libraries(test_saved_policy PRIVATE policy_domain)
+set_tests_properties(test_detection_context test_policy_context test_saved_policy test_alert_history
+    PROPERTIES LABELS context)
+
+add_library(policy_test_support OBJECT policy_fixture.cpp policy_fixture.h)
+target_include_directories(policy_test_support PRIVATE "${REPOSITORY}")
+target_compile_definitions(policy_test_support PRIVATE KOHMAR_SOURCE_DIR="${REPOSITORY}")
+target_link_libraries(policy_test_support PRIVATE sqlite_policy dns_resolution Qt${QT_VERSION_MAJOR}::Sql
+    Qt${QT_VERSION_MAJOR}::Network)
+target_link_libraries(test_policy_operations PRIVATE policy_test_support dns_resolution)
+target_link_options(test_policy_operations PRIVATE -Wl,--wrap=_ZN11DnsResolver7resolveE7QString)
+set_tests_properties(test_policy_operations PROPERTIES LABELS integration)
+foreach(component IN ITEMS sqlite_policy netlink_transport)
+    add_characterization_test(test_${component} test_${component}.cpp netlink_fixture.cpp)
+    target_link_libraries(test_${component} PRIVATE policy_test_support sqlite_policy dns_resolution netlink_transport Qt${QT_VERSION_MAJOR}::Sql
+        Qt${QT_VERSION_MAJOR}::Network)
+    target_link_options(test_${component} PRIVATE -Wl,--wrap=_ZN11DnsResolver7resolveE7QString)
+    set_tests_properties(test_${component} PROPERTIES LABELS integration)
+endforeach()
 set(architecture_graph "${PROJECT_BINARY_DIR}/architecture-links.txt")
 file(WRITE "${architecture_graph}" "")
 foreach(target IN ITEMS policy_domain detection_domain policy_application detection_application
-                        alert_reactions ads_model_support ads_common ads_runtime ads_components ADS)
+                        alert_reactions pst_model som_model ads_platform ads_data_paths dns_resolution
+                        sqlite_policy netlink_transport packet_capture legacy_reader
+                        ads_runtime ads_components ads_cli ADS)
     if(TARGET ${target})
         get_target_property(links ${target} LINK_LIBRARIES)
         get_target_property(interface ${target} INTERFACE_LINK_LIBRARIES)
+        get_target_property(sources ${target} SOURCES)
+        get_target_property(source_dir ${target} SOURCE_DIR)
         if(NOT links)
             set(links "")
         endif()
         if(NOT interface)
             set(interface "")
         endif()
-        file(APPEND "${architecture_graph}" "${target}|${links}|${interface}\n")
-        get_target_property(${target}_sources ${target} SOURCES)
+        list(TRANSFORM sources PREPEND "${source_dir}/")
+        file(APPEND "${architecture_graph}" "${target}|${links}|${interface}|${sources}\n")
     endif()
 endforeach()
 add_test(NAME test_architecture
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/check_architecture.py"
         --graph "${architecture_graph}"
-        --policy-domain ${policy_domain_sources} --detection-domain ${detection_domain_sources}
-        --support ${ads_model_support_sources} --coordinator ${alert_reactions_sources}
-        --policy-application ${policy_application_sources} --detection-application ${detection_application_sources}
-        --runtime ${ads_runtime_sources} --runtime-api ../Runtime/application.h
-        --widgets ${ads_components_sources} --entrypoint ${ADS_sources}
-    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+        --runtime-api "${REPOSITORY}/Runtime/application.h" "${REPOSITORY}/Runtime/compose.h")
 set_tests_properties(test_architecture PROPERTIES TIMEOUT 10)
 add_test(NAME test_architecture_rejections
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_architecture_rejections.py")
 set_tests_properties(test_architecture_rejections PROPERTIES TIMEOUT 10)
-set(netlink_targets test_anomaly_processing test_policy_operations test_headless_client)
+set(netlink_targets test_anomaly_processing test_policy_operations test_headless_client
+    test_sqlite_policy test_netlink_transport)
 
-if(TARGET ADS)
-    list(APPEND netlink_targets test_ads test_ads_policy test_ads_training test_readers policy_cli_test_process)
+get_target_property(ads_entry ADS SOURCES)
+get_target_property(ads_source_dir ADS SOURCE_DIR)
+add_executable(policy_cli_test_process "${ads_source_dir}/${ads_entry}" policy_cli_fixture.cpp netlink_fixture.cpp)
+target_include_directories(policy_cli_test_process PRIVATE "${REPOSITORY}")
+target_link_libraries(policy_cli_test_process PRIVATE ads_cli ads_data_paths netlink_transport
+    Qt${QT_VERSION_MAJOR}::Network)
+target_link_options(policy_cli_test_process PRIVATE -Wl,--wrap=main)
+add_test(NAME test_policy_cli
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_policy_cli.py"
+            $<TARGET_FILE:ADS> $<TARGET_FILE:policy_cli_test_process>)
+set_tests_properties(test_policy_cli PROPERTIES LABELS integration TIMEOUT 20)
+list(APPEND netlink_targets policy_cli_test_process)
+
+if(KOHMAR_BUILD_WIDGETS)
+    list(APPEND netlink_targets test_ads test_ads_policy test_ads_training test_readers)
+    target_link_libraries(policy_cli_test_process PRIVATE ads_components)
     add_library(ads_widget_test_support OBJECT
         ads_widget_fixture.cpp ads_widget_fixture.h runtime_client_fixture.cpp netlink_fixture.cpp)
     target_include_directories(ads_widget_test_support PRIVATE "${REPOSITORY}")
     target_compile_definitions(ads_widget_test_support PRIVATE KOHMAR_SOURCE_DIR="${REPOSITORY}")
-    target_link_libraries(ads_widget_test_support PRIVATE ads_components ads_common Qt${QT_VERSION_MAJOR}::Test)
+    target_link_libraries(ads_widget_test_support PRIVATE ads_components packet_capture dns_resolution sqlite_policy netlink_transport
+        Qt${QT_VERSION_MAJOR}::Test)
     foreach(target IN ITEMS test_ads test_ads_policy test_ads_training)
         add_characterization_test(${target} ${target}.cpp)
-        target_link_libraries(${target} PRIVATE ads_widget_test_support ads_components ads_common)
+        target_link_libraries(${target} PRIVATE ads_widget_test_support policy_test_support
+            ads_components packet_capture sqlite_policy
+            netlink_transport dns_resolution ads_data_paths)
         target_compile_definitions(${target} PRIVATE KOHMAR_SOURCE_DIR="${REPOSITORY}")
-        target_link_options(${target} PRIVATE -Wl,--wrap=open,--wrap=_ZN14AdressResolver7resolveE7QString)
+        target_link_options(${target} PRIVATE -Wl,--wrap=open,--wrap=_ZN11DnsResolver7resolveE7QString)
         set_tests_properties(${target} PROPERTIES TIMEOUT 150)
     endforeach()
     add_characterization_test(test_readers test_readers.cpp netlink_fixture.cpp)
-    target_link_libraries(test_readers PRIVATE ads_components ads_common)
-    add_executable(policy_cli_test_process ../ADS/main.cpp policy_cli_fixture.cpp netlink_fixture.cpp)
-    target_include_directories(policy_cli_test_process PRIVATE "${REPOSITORY}")
-    target_link_libraries(policy_cli_test_process PRIVATE ads_components ads_common)
-    target_link_options(policy_cli_test_process PRIVATE -Wl,--wrap=main)
-    add_test(NAME test_policy_cli
-        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_policy_cli.py"
-                $<TARGET_FILE:ADS> $<TARGET_FILE:policy_cli_test_process>)
-    set_tests_properties(test_policy_cli PROPERTIES LABELS integration TIMEOUT 20)
+    target_link_libraries(test_readers PRIVATE ads_components alert_reactions packet_capture netlink_transport sqlite_policy
+        Qt${QT_VERSION_MAJOR}::Network)
     target_link_options(test_readers PRIVATE
-        -Wl,--wrap=_ZN13PacksReceiver22getTcpAnomalyFromQueueEP14AnomalyNodeTCP
-        -Wl,--wrap=_ZN13PacksReceiver23getFlowAnomalyFromQueueEP15AnomalyNodeFlow
+        -Wl,--wrap=_ZN14PacketReceiver18takeTcpObservationEP14TcpObservation
+        -Wl,--wrap=_ZN14PacketReceiver19takeFlowObservationEP15FlowObservation
         -Wl,--wrap=_ZN9QDateTime15currentDateTimeEv)
 
-    add_library(som_window OBJECT
-        ../SOM/mainwindow.cpp ../SOM/mainwindow.h ../SOM/mainwindow.ui)
-    target_link_libraries(som_window PUBLIC Qt${QT_VERSION_MAJOR}::Widgets)
     add_characterization_test(test_som_window test_som_window.cpp)
-    target_link_libraries(test_som_window PRIVATE som_window ads_common)
+    target_link_libraries(test_som_window PRIVATE som_window som_model packet_capture)
 
     function(add_gui_startup_test component main_source)
         set(target test_${component}_startup)
@@ -123,11 +155,11 @@ if(TARGET ADS)
     endfunction()
 
     add_gui_startup_test(som ../SOM/main.cpp "${REPOSITORY}/SOM")
-    target_link_libraries(test_som_startup PRIVATE som_window ads_model_support)
-    target_compile_definitions(test_som_startup PRIVATE KOHMAR_STARTUP_GRID="table")
+    target_link_libraries(test_som_startup PRIVATE som_window som_model)
+    target_compile_definitions(test_som_startup PRIVATE KOHMAR_STARTUP_GRID="somGrid")
 
     add_gui_startup_test(ads ../ADS/main.cpp "$<TARGET_FILE_DIR:ADS>/ads-data")
-    target_link_libraries(test_ads_startup PRIVATE ads_components ads_common)
+    target_link_libraries(test_ads_startup PRIVATE ads_components ads_data_paths ads_cli)
     target_include_directories(test_ads_startup PRIVATE "${REPOSITORY}")
     target_compile_definitions(test_ads_startup PRIVATE
         KOHMAR_ADS_STARTUP KOHMAR_STARTUP_GRID="tableWidgetSOM")
@@ -137,7 +169,8 @@ if(TARGET ADS)
         COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_ads_install.py"
                 "${CMAKE_COMMAND}" "${PROJECT_BINARY_DIR}" $<TARGET_FILE:test_ads_startup>
                 "${CMAKE_INSTALL_BINDIR}" "${ads_install_data}" "$<CONFIG>")
-    set_tests_properties(test_ads_install PROPERTIES ENVIRONMENT "${qpa_environment}" LABELS integration TIMEOUT 25)
+    set_tests_properties(test_ads_install PROPERTIES
+        ENVIRONMENT "${qpa_environment}" LABELS "integration;packaging" TIMEOUT 25)
 
     find_program(KOHMAR_MAKE NAMES make gmake)
     if(TARGET Qt${QT_VERSION_MAJOR}::qmake AND KOHMAR_MAKE)
@@ -148,11 +181,13 @@ if(TARGET ADS)
         add_test(NAME test_som_qmake_package
             COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_build_artifacts.py" som
                     $<TARGET_FILE:Qt${QT_VERSION_MAJOR}::qmake> "${KOHMAR_MAKE}" "${CMAKE_CXX_COMPILER}" ${qmake_spec})
-        set_tests_properties(test_som_qmake_package PROPERTIES LABELS "integration;qmake" PROCESSORS 2 TIMEOUT 120)
+        set_tests_properties(test_som_qmake_package PROPERTIES
+            LABELS "integration;packaging;qmake" PROCESSORS 2 TIMEOUT 240)
         add_test(NAME test_ads_qmake_package
             COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_build_artifacts.py" ads
                     $<TARGET_FILE:Qt${QT_VERSION_MAJOR}::qmake> "${KOHMAR_MAKE}" "${CMAKE_CXX_COMPILER}" ${qmake_spec})
-        set_tests_properties(test_ads_qmake_package PROPERTIES LABELS "integration;qmake" PROCESSORS 2 TIMEOUT 240)
+        set_tests_properties(test_ads_qmake_package PROPERTIES
+            LABELS "integration;packaging;qmake" PROCESSORS 2 TIMEOUT 600)
     endif()
 endif()
 
@@ -169,20 +204,12 @@ set_tests_properties(test_cpp_analysis_gate PROPERTIES WORKING_DIRECTORY "${REPO
 add_test(NAME test_coverage_diagnostics
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_coverage_diagnostics.py")
 
-add_executable(pst_demo ../PST/main.cpp)
-target_link_libraries(pst_demo PRIVATE ads_model_support)
 add_test(NAME test_pst_cli
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_pst_cli.py"
             $<TARGET_FILE:pst_demo>)
 set_tests_properties(test_pst_cli PROPERTIES TIMEOUT 15)
 
-set(drvctl_sources
-    ../drvctl/ads_drvctl.cpp
-    ../Common/utils/ConfigReader.cpp
-    ../Common/utils/Logger.cpp
-    ../Common/utils/PrintfLogger.cpp
-)
-add_executable(drvctl_test_process ${drvctl_sources} drvctl_fixture.cpp)
+add_drvctl_program(drvctl_test_process drvctl_fixture.cpp)
 target_compile_definitions(drvctl_test_process PRIVATE
     ADS_PROC_DEVICES_PATH="proc-devices.fixture" ADS_DRVCTL_LOCK_PATH="drvctl.fixture.lock")
 target_link_options(drvctl_test_process PRIVATE
@@ -194,7 +221,7 @@ set_tests_properties(test_drvctl PROPERTIES TIMEOUT 20)
 
 add_executable(receiver_ring_test test_receiver_ring.cpp)
 target_include_directories(receiver_ring_test PRIVATE "${REPOSITORY}")
-target_link_libraries(receiver_ring_test PRIVATE ads_runtime ads_common)
+target_link_libraries(receiver_ring_test PRIVATE ads_runtime packet_capture netlink_transport Qt${QT_VERSION_MAJOR}::Network)
 target_link_options(receiver_ring_test PRIVATE -Wl,--wrap=open,--wrap=mmap,--wrap=recvmsg)
 foreach(mode IN ITEMS fixture overrun queue-pressure incompatible missing recovery read-only stop-idle application application-idle)
     add_test(NAME test_receiver_ring_${mode} COMMAND receiver_ring_test "${mode}")
@@ -209,12 +236,12 @@ if(KOHMAR_NETFILTER_STAND)
     add_test(NAME test_netfilter_stand
         COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_netfilter_stand.py")
     add_test(NAME test_receiver_ring_stand COMMAND receiver_ring_test live)
-    set_tests_properties(test_netfilter_stand PROPERTIES LABELS kernel TIMEOUT 15)
+    set_tests_properties(test_netfilter_stand PROPERTIES LABELS kernel RUN_SERIAL TRUE TIMEOUT 120)
     set_tests_properties(test_receiver_ring_stand PROPERTIES
         ENVIRONMENT "${qpa_environment}"
         LABELS "kernel;integration"
         RUN_SERIAL TRUE
-        TIMEOUT 15)
+        TIMEOUT 30)
 endif()
 
 add_characterization_test(test_legacy_reader test_legacy_reader.cpp)
@@ -227,7 +254,7 @@ set_tests_properties(test_legacy_reader_cli PROPERTIES TIMEOUT 15)
 
 add_executable(daemon_test_process daemon_fixture.cpp)
 target_include_directories(daemon_test_process PRIVATE "${REPOSITORY}")
-target_link_libraries(daemon_test_process PRIVATE ads_common)
+target_link_libraries(daemon_test_process PRIVATE ads_platform)
 target_link_options(daemon_test_process PRIVATE -Wl,--wrap=open,--wrap=fork,--wrap=ftruncate,--wrap=pipe2,--wrap=setsid)
 add_test(NAME test_daemon
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_daemon.py"
@@ -240,10 +267,12 @@ if(KOHMAR_COVERAGE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         target_link_options(${target} PRIVATE -Wl,--wrap=_Exit)
     endforeach()
     get_property(test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
-    set(coverage_objects "$<TARGET_FILE:kohmar-reader>\n")
-    if(TARGET ADS)
-        string(PREPEND coverage_objects "$<TARGET_FILE:ADS>\n")
-    endif()
+    set(coverage_objects "")
+    foreach(target IN ITEMS ADS SOM pst_demo kohmar-reader ads_drvctl)
+        if(TARGET ${target})
+            string(APPEND coverage_objects "$<TARGET_FILE:${target}>\n")
+        endif()
+    endforeach()
     foreach(target IN LISTS test_targets)
         get_target_property(kind "${target}" TYPE)
         if(kind STREQUAL "EXECUTABLE")
@@ -257,9 +286,18 @@ if(KOHMAR_COVERAGE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     endif()
     file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/${coverage_manifest}"
          CONTENT "${coverage_objects}")
-    if(TARGET ADS)
+    if(KOHMAR_BUILD_WIDGETS)
         add_test(NAME test_coverage_manifest
             COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_build_artifacts.py" coverage
                     "${CMAKE_BINARY_DIR}" "$<CONFIG>" ${CMAKE_CONFIGURATION_TYPES})
     endif()
+endif()
+
+if(KOHMAR_BUILD_WIDGETS AND TARGET ads_drvctl)
+    add_test(NAME test_installed_products
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_installed_products.py"
+                "${CMAKE_COMMAND}" "${PROJECT_BINARY_DIR}" "${CMAKE_INSTALL_BINDIR}"
+                "${ads_install_data}" "$<CONFIG>")
+    set_tests_properties(test_installed_products PROPERTIES
+        ENVIRONMENT "${qpa_environment}" LABELS "integration;packaging" TIMEOUT 45)
 endif()

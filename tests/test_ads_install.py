@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory() as directory:
     binaries = installed(bin_dir)
     assert (binaries / "ADS").is_file()
     defaults = installed(data_dir)
-    assert {file.name for file in defaults.iterdir()} == expected_files
+    assert {file.name for file in defaults.iterdir() if file.is_file()} == expected_files
     before = {name: (defaults / name).read_bytes() for name in expected_files}
     # Run the production entry point with only the capture and Netlink sockets stubbed.
     installed_probe = binaries / "test_ads_startup"

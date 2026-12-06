@@ -5,18 +5,17 @@
  */
 
 #include "mainwindow.h"
+#include "firewall_rules_view.h"
 #include "ads_settings_dialog.h"
 #include "alert_table.h"
-#include "anomaly_reader_flow.h"
-#include "anomaly_reader_tcp.h"
-#include "automatic_rule_table.h"
+#include "flow_alert_view.h"
+#include "tcp_alert_view.h"
 #include "learning_flow_dialog.h"
 #include "learning_tcp_dialog.h"
-#include "rulesform.h"
-#include "rule_table.h"
 #include "ui_mainwindow.h"
 
 #include <QApplication>
+#include <QDebug>
 #include <QDockWidget>
 #include <QScrollArea>
 #include <QHeaderView>
@@ -81,7 +80,6 @@ MainWindow::MainWindow(QWidget *parent, AdsApplication &application)
       queueStatus->setText(tr("Capture packets lost: %1, anomaly results dropped: %2").arg(lost).arg(dropped));
   });
   queueStatusTimer->start(1000);
-  run_pause = true;
 
   const auto &settings = application.settings().values();
 
@@ -96,13 +94,7 @@ MainWindow::MainWindow(QWidget *parent, AdsApplication &application)
   flow_anomaly_frame->setFixedHeight(ui->groupBoxFlowGraph->height() - 25);
   flow_anomaly_frame->move(5, 22);
 
-  // RULES
-  const auto initial = application.initializePolicy();
-  user_rules = new QList<Rule *>();
-  for (const auto &rule : initial.saved.rules)
-    user_rules->append(new Rule(presentRule(rule)));
-  for (const auto &selector : initial.saved.inactive)
-    user_rules->append(new Rule(presentRule(selector)));
+  firewallRules = std::make_unique<FirewallRulesView>(*this, *ui, application);
 
   connect(ui->menu_2->actions()[0], SIGNAL(triggered()), this,
           SLOT(showSettings()));
@@ -115,163 +107,23 @@ MainWindow::MainWindow(QWidget *parent, AdsApplication &application)
           SLOT(learnFlow()));
   connect(ui->menu->actions()[0], SIGNAL(triggered()), this, SLOT(showAbout()));
 
-  qDebug() << "main: nl maenagr";
-
-  firewallStatus = new QLabel(this);
-  statusBar()->addPermanentWidget(firewallStatus);
-  if (initial.firewall) {
-    if (!initial.saved.loaded())
-      statusBar()->showMessage(tr("Could not load the saved firewall policy."));
-    else if (initial.saved.status != PolicyOperations::Status::Applied)
-      statusBar()->showMessage(tr("Saved firewall policy is awaiting synchronization."));
-    if (!initial.automaticLoaded)
-      statusBar()->showMessage(tr("Could not read rules from the kernel."));
-    updateFirewallView(initial.firewall->state, initial.firewall->saved);
-  }
-
-  auto &automaticRules = application.automaticPolicy();
-  connect(&automaticRules, &AutomaticRules::error, this,
-          [this](const QString &message) { statusBar()->showMessage(message); });
-  connect(&automaticRules, &AutomaticRules::changed, this, &MainWindow::refreshVisibleRules);
-  bindAutomaticRuleTable(automaticRules, *ui->tableWidgetGenRules, AutomaticRules::Origin::Tcp);
-  bindAutomaticRuleTable(automaticRules, *ui->tableWidgetGroupRules, AutomaticRules::Origin::Flow);
-
-  auto *tcp = new AnomalyReaderTcp(this, ui->tableWidgetTCPDetAnom, tcp_anomaly_frame);
-  auto *flow =
-      new AnomalyReaderFlow(this, ui->tableWidgetSOM, ui->tableWidgetFlowDetAnom, flow_anomaly_frame);
-  connect(&application, &AdsApplication::tcpScore, tcp, &AnomalyReaderTcp::showScore);
-  connect(&application, &AdsApplication::tcpAlert, tcp, &AnomalyReaderTcp::showAlert);
-  connect(&application, &AdsApplication::flowScore, flow, &AnomalyReaderFlow::showScore);
-  connect(&application, &AdsApplication::flowAlert, flow, &AnomalyReaderFlow::showAlert);
-  connect(&application, &AdsApplication::detectorAlert, this, &MainWindow::showRegisteredAlert);
-  connect(&application, &AdsApplication::policyRefreshActivity, this, [this](bool active) {
-    if (rulesForm)
-      rulesForm->setPolicyRefreshActive(active);
-  });
-  connect(&application, &AdsApplication::savedPolicyUpdated, this, &MainWindow::updateSavedPolicy);
-  connect(&application, &AdsApplication::firewallUpdated, this, &MainWindow::updateFirewall);
-  application.setPolicyRefreshGuard([self = QPointer<MainWindow>(this)] {
-    return self && !(self->rulesForm && self->rulesForm->isOperationActive()) &&
-           !QApplication::activeModalWidget();
+  auto *tcp = new TcpAlertView(this, ui->tableWidgetTCPDetAnom, tcp_anomaly_frame);
+  auto *flow = new FlowAlertView(this, ui->tableWidgetSOM, ui->tableWidgetFlowDetAnom, flow_anomaly_frame);
+  tcp->subscribe(application);
+  flow->subscribe(application);
+  connect(&application, &AdsApplication::detectorAlert, this, [this](const auto &event) {
+    const auto detector = event.alert.result.detector;
+    if (detector != DetectorId::Pst && detector != DetectorId::Som)
+      showRegisteredAlert(event);
   });
 }
 
 MainWindow::~MainWindow() {
-  delete rulesForm.data();
-  qDeleteAll(*user_rules);
-  delete user_rules;
+  firewallRules.reset();
   delete ui;
 }
 
-void MainWindow::showRulesForm() {
-  if (rulesForm) {
-    rulesForm->raise();
-    rulesForm->activateWindow();
-    return;
-  }
-  auto *form =
-      new RulesForm(this, user_rules, application.policyOperations(), &application.automaticPolicy());
-  rulesForm = form;
-  form->setPolicyRefreshActive(application.policyRefreshActive());
-  connect(form, &RulesForm::policySyncPending, &application, &AdsApplication::markPolicyPending);
-  form->setAttribute(Qt::WA_DeleteOnClose);
-  form->setWindowFlags(((form->windowFlags() | Qt::Window | Qt::CustomizeWindowHint) &
-                        ~Qt::WindowMaximizeButtonHint));
-  form->setFixedSize(form->size());
-  form->show();
-  if (!application.policyRefreshActive())
-    refreshVisibleRules();
-}
-
-void MainWindow::updateSavedPolicy(const std::optional<PolicyOperations::SavedPolicy> &result) {
-  if (!result || !result->loaded()) {
-    statusBar()->showMessage(tr("Could not refresh the saved firewall policy."));
-    return;
-  }
-  qDeleteAll(*user_rules);
-  user_rules->clear();
-  for (const auto &rule : result->rules)
-    user_rules->append(new Rule(presentRule(rule)));
-  for (const auto &selector : result->inactive)
-    user_rules->append(new Rule(presentRule(selector)));
-  if (rulesForm)
-    rulesForm->reloadUserRules();
-  if (result->status != PolicyOperations::Status::Applied)
-    statusBar()->showMessage(tr("Saved firewall policy is awaiting synchronization."));
-}
-
-void MainWindow::updateFirewall(const std::optional<PolicyOperations::FirewallView> &inspection,
-                                bool changed) {
-  if (changed) {
-    if (inspection && inspection->change == PolicyOperations::Status::Applied)
-      statusBar()->clearMessage();
-    else
-      statusBar()->showMessage(tr("The kernel did not confirm the firewall state change."));
-  }
-  if (inspection)
-    updateFirewallView(inspection->state, inspection->saved);
-  else
-    updateFirewallView(std::nullopt, std::nullopt);
-}
-
-void MainWindow::updateFirewallView(std::optional<policy::FilterState> state,
-                                    const std::optional<policy::AppliedPolicy> &saved) {
-  firewallSnapshot = state;
-  installedSavedRules.reset();
-  if (saved) {
-    auto &rules = installedSavedRules.emplace();
-    for (const auto &rule : *saved)
-      rules.append(presentAppliedRule(rule));
-  }
-  if (!state) {
-    firewallStatus->setText(tr("Firewall state unavailable"));
-    ui->run_stop_action->setEnabled(false);
-    refreshVisibleRules();
-    return;
-  }
-  const auto &status = *state;
-  run_pause = status.enabled;
-  ui->run_stop_action->setText(run_pause ? tr("Pause") : tr("Continue"));
-  ui->run_stop_action->setEnabled(status.configured && status.hooksActive);
-  if (!status.configured)
-    firewallStatus->setText(tr("Filtering disabled in module configuration"));
-  else if (!status.hooksActive)
-    firewallStatus->setText(tr("Firewall hooks inactive"));
-  else if (!run_pause)
-    firewallStatus->setText(tr("Filtering paused"));
-  else if (!status.policyReady)
-    firewallStatus->setText(tr("Waiting for saved policy"));
-  else
-    firewallStatus->setText(tr("Filtering enabled"));
-  refreshVisibleRules();
-}
-
-void MainWindow::refreshVisibleRules() {
-  if (!rulesForm && ui->tableWidgetGenRules->rowCount() == 0 && ui->tableWidgetGroupRules->rowCount() == 0)
-    return;
-  const auto state = installedSavedRules ? firewallSnapshot : std::nullopt;
-  QList<Rule> installed;
-  const auto automatic = application.automaticPolicy().installedRules();
-  if (state) {
-    installed = *installedSavedRules;
-    for (const auto &rule : automatic)
-      installed.append(presentAppliedRule(rule));
-  }
-  if (rulesForm)
-    rulesForm->setFirewallView(installed, state);
-  for (auto *table : {ui->tableWidgetGenRules, ui->tableWidgetGroupRules}) {
-    for (int row = 0; row < table->rowCount(); ++row) {
-      const int id = table->item(row, 0)->data(Qt::UserRole).toInt();
-      const auto found = std::find_if(automatic.cbegin(), automatic.cend(),
-                                      [&](const policy::AppliedRule &rule) { return rule.id.value == id; });
-      if (found != automatic.cend()) {
-        const auto status = rule_table::status(presentAppliedRule(*found), installed, state);
-        for (int column = 0; column < table->columnCount(); ++column)
-          table->item(row, column)->setToolTip(status);
-      }
-    }
-  }
-}
+void MainWindow::showRulesForm() { firewallRules->show(); }
 
 void MainWindow::refreshSomColors() {
   if (flowModelStatus)
@@ -339,10 +191,7 @@ void MainWindow::showSettings() {
   statusBar()->showMessage(tr("Applying ADS settings."));
 }
 
-void MainWindow::run_pause_firewall() {
-  if (application.setFiltering(!run_pause))
-    ui->run_stop_action->setEnabled(false);
-}
+void MainWindow::run_pause_firewall() { firewallRules->toggleFiltering(); }
 
 void MainWindow::showAbout() {
   QMessageBox msgBox;

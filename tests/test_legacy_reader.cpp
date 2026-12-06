@@ -1,4 +1,5 @@
 #include "Common/reader.h"
+#include "Common/legacy_reader_service.h"
 #include "Common/packet_ring.h"
 #include "Common/utils/Logger.h"
 #include "temporary_files.h"
@@ -30,6 +31,7 @@ int waitCalls = 0;
 bool trackWaits = false;
 bool trackCaptureWait = false;
 bool captureWaiting = false;
+LegacyReaderSession *session = nullptr;
 
 void setFrame(char *memory, int slot, int protocol) {
     iphdr ip{};
@@ -62,7 +64,7 @@ class CaptureLogger : public Logger {
 public:
     void log(std::string line) override {
         if (line == "size=40" && ++packets == expectedPackets)
-            flagStopOutput = true;
+            session->outputStopping = true;
         lines << QString::fromStdString(line);
     }
 
@@ -75,7 +77,7 @@ public:
 extern "C" {
 int __real_sem_wait(sem_t *);
 int __wrap_sem_wait(sem_t *sem) {
-    if (sem == &outputWakeup.ready) {
+    if (session && sem == &session->outputWakeup.ready) {
         std::lock_guard<std::mutex> lock(waitMutex);
         if (trackWaits) {
             ++waitCalls;
@@ -119,22 +121,22 @@ void *__wrap_mmap(void *address, size_t length, int prot, int flags, int fd, off
 
 int __wrap_pthread_cond_timedwait(pthread_cond_t *condition, pthread_mutex_t *mutex,
                                  const timespec *deadline) {
-    if (condition == &captureWait) {
+    if (session && condition == &session->captureWait) {
         std::lock_guard<std::mutex> lock(waitMutex);
         if (trackCaptureWait) {
             captureWaiting = true;
             waitChanged.notify_all();
         }
     }
-    if (driveRing && mapped) {
+    if (session && driveRing && mapped) {
         if (polls == 0 && !ready(2) && !ready(3)) {
             setFrame(mapped, 1, IPPROTO_TCP);
             setCursor(mapped, 1);
         } else if (polls > 0 && !ready(1)) {
-            flagStopKernelReader = true;
+            session->captureStopping = true;
         }
         if (++polls == 8)
-            flagStopKernelReader = true;
+            session->captureStopping = true;
     }
     return __real_pthread_cond_timedwait(condition, mutex, deadline);
 }
@@ -153,27 +155,52 @@ class LegacyReaderTest : public QObject {
     Q_OBJECT
 
 private slots:
+  void init() {
+      ownedSession = std::make_unique<LegacyReaderSession>();
+      session = ownedSession.get();
+  }
+  void cleanup() {
+      ownedSession.reset();
+      session = nullptr;
+  }
+
+  void configurationReloadIsLocalToTheReaderSession() {
+      QTemporaryDir directory;
+      const auto first = directory.filePath("first.conf");
+      const auto second = directory.filePath("second.conf");
+      QVERIFY(writeFile(first, "max_buffer_memory=8192\nbuffer_delay=12\n"));
+      QVERIFY(writeFile(second, "max_buffer_memory=16384\nbuffer_delay=24\n"));
+
+      LegacyReaderSession a(first.toStdString()), b(second.toStdString());
+      QCOMPARE(a.reload(), 0);
+      QCOMPARE(b.reload(), 0);
+      QCOMPARE(a.bufferLength.load(), 8192);
+      QCOMPARE(a.pollDelay.load(), 12);
+      QCOMPARE(b.bufferLength.load(), 16384);
+      QCOMPARE(b.pollDelay.load(), 24);
+  }
+
     void idleConsumerSurvivesAWakeupAndIsJoinedOnStop() {
-        flagStopOutput = false;
-        QCOMPARE(queuedLegacyBatches(), size_t(0));
+        session->outputStopping = false;
+        QCOMPARE(session->queuedBatches(), size_t(0));
         std::unique_lock<std::mutex> lock(waitMutex);
         waitCalls = 0;
         trackWaits = true;
-        OutputThread output;
+        OutputThread output(*session);
         output.start();
         const auto waitForCalls = [&](int count) {
             return waitChanged.wait_for(lock, std::chrono::seconds(2), [&] { return waitCalls >= count; });
         };
         bool initiallyWaiting = waitForCalls(1);
-        sem_post(&outputWakeup.ready);
+        sem_post(&session->outputWakeup.ready);
         bool waitingAgain = waitForCalls(2);
         trackWaits = false;
         lock.unlock();
-        ReaderDaemonStopWork();
+        session->stop();
         output.wait();
         QVERIFY(initiallyWaiting);
         QVERIFY(waitingAgain);
-        QCOMPARE(queuedLegacyBatches(), size_t(0));
+        QCOMPARE(session->queuedBatches(), size_t(0));
     }
 
     void protocolNumbersMapToLegacyLabels() {
@@ -191,12 +218,12 @@ private slots:
         QVERIFY(writeFile("legacy-ring.fixture", frames));
 
         CaptureLogger capture;
-        logger = &capture;
-        bufferLength = mappingBytes;
-        delay = 3;
+        session->logger = &capture;
+        session->bufferLength = mappingBytes;
+        session->pollDelay = 3;
         driveRing = true;
-        flagStopKernelReader = false;
-        KernelDataReaderThread kernel;
+        session->captureStopping = false;
+        KernelDataReaderThread kernel(*session);
         QVERIFY(kernel.prepare());
         kernel.run();
         driveRing = false;
@@ -210,18 +237,18 @@ private slots:
         }
         mapped = nullptr;
         ringFd = -1;
-        QCOMPARE(queuedLegacyBatches(), size_t(2));
+        QCOMPARE(session->queuedBatches(), size_t(2));
 
-        // The two batches contain three packets and the debug logger observes both protocols.
-        flagStopOutput = false;
-        OutputThread output;
+        // The two batches contain three packets and the logger observes both protocols.
+        session->outputStopping = false;
+        OutputThread output(*session);
         output.run();
         QCOMPARE(capture.packets, 3);
-        QCOMPARE(queuedLegacyBatches(), size_t(0));
+        QCOMPARE(session->queuedBatches(), size_t(0));
         QVERIFY(capture.lines.indexOf("got N=2") < capture.lines.lastIndexOf("got N=1"));
         QCOMPARE(capture.lines.count("ack=0 syn=1 fin=0 psh=0 urg=0 rst=0\n"), 2);
         QVERIFY(capture.lines.contains(""));
-        logger = nullptr;
+        session->logger = nullptr;
     }
 
     void queuedBatchesShareOneMemoryBudgetEvenWhenNoOutputThreadRuns() {
@@ -232,22 +259,22 @@ private slots:
         setFrame(frames.data(), 2, IPPROTO_TCP);
         setFrame(frames.data(), 3, IPPROTO_UDP);
         QVERIFY(writeFile("legacy-ring.fixture", frames));
-        bufferLength = 180;
-        delay = 1;
+        session->bufferLength = 180;
+        session->pollDelay = 1;
         driveRing = true;
         polls = 0;
-        droppedLegacyPackets = 0;
-        flagStopKernelReader = false;
-        KernelDataReaderThread kernel;
+        session->droppedPackets = 0;
+        session->captureStopping = false;
+        KernelDataReaderThread kernel(*session);
         QVERIFY(kernel.prepare());
         kernel.run();
         driveRing = false;
         mapped = nullptr;
         ringFd = -1;
-        QCOMPARE(queuedLegacyBatches(), size_t(1));
-        QCOMPARE(droppedLegacyPackets.load(), size_t(2));
-        flagStopOutput = true;
-        OutputThread output;
+        QCOMPARE(session->queuedBatches(), size_t(1));
+        QCOMPARE(session->droppedPackets.load(), size_t(2));
+        session->outputStopping = true;
+        OutputThread output(*session);
         output.run();
     }
 
@@ -259,25 +286,25 @@ private slots:
         setFrame(frames.data(), 2, IPPROTO_TCP);
         setFrame(frames.data(), 3, IPPROTO_UDP);
         QVERIFY(writeFile("legacy-ring.fixture", frames));
-        bufferLength = mappingBytes;
-        delay = 1;
+        session->bufferLength = mappingBytes;
+        session->pollDelay = 1;
         driveRing = true;
         polls = 0;
-        droppedLegacyPackets = 0;
-        flagStopKernelReader = false;
-        KernelDataReaderThread kernel;
+        session->droppedPackets = 0;
+        session->captureStopping = false;
+        KernelDataReaderThread kernel(*session);
         QVERIFY(kernel.prepare());
         kernel.run();
         driveRing = false;
         mapped = nullptr;
         ringFd = -1;
-        QCOMPARE(droppedLegacyPackets.load(), size_t(5)); // Four at the producer and one missing slot.
-        if (queuedLegacyBatches()) {
-            flagStopOutput = true;
-            OutputThread output;
+        QCOMPARE(session->droppedPackets.load(), size_t(5)); // Four at the producer and one missing slot.
+        if (session->queuedBatches()) {
+            session->outputStopping = true;
+            OutputThread output(*session);
             output.run();
         }
-        droppedLegacyPackets = 0;
+        session->droppedPackets = 0;
     }
 
     void stoppingCaptureWakesItBeforeALongPollingDelay() {
@@ -287,21 +314,21 @@ private slots:
         const AdsRingControl control{0, ADS_RING_VERSION, {}};
         std::memcpy(frames.data(), &control, sizeof(control));
         QVERIFY(writeFile("legacy-ring.fixture", frames));
-        bufferLength = mappingBytes;
-        delay = 5000;
+        session->bufferLength = mappingBytes;
+        session->pollDelay = 5000;
         {
             std::lock_guard<std::mutex> lock(waitMutex);
             captureWaiting = false;
             trackCaptureWait = true;
         }
-        QCOMPARE(ReaderDaemonWork(), 0);
+        QCOMPARE(session->start(), 0);
         std::unique_lock<std::mutex> lock(waitMutex);
         const bool waiting = waitChanged.wait_for(lock, std::chrono::seconds(2), [] { return captureWaiting; });
         trackCaptureWait = false;
         lock.unlock();
         QElapsedTimer elapsed;
         elapsed.start();
-        QCOMPARE(ReaderDaemonStopWork(), 0);
+        QCOMPARE(session->stop(), 0);
         QVERIFY(waiting);
         QVERIFY(elapsed.elapsed() < 500);
     }
@@ -309,18 +336,21 @@ private slots:
     void reloadAppliesAValidConfigurationAndKeepsItAfterAnInvalidFile() {
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
-        pathToConfig = "readerd.conf";
+        session->configPath = "readerd.conf";
         const auto config = "sniffer_memory_map_size=8192\nmax_buffer_memory=12000\n"
                             "buffer_delay=75\nlogging=off\n";
-        QVERIFY(writeFile(pathToConfig.c_str(), config));
-        QCOMPARE(ReaderDaemonRereadConfig(), 0);
-        QCOMPARE(int(delay), 75);
-        QCOMPARE(int(bufferLength), 12000);
-        QVERIFY(writeFile(pathToConfig.c_str(), "buffer_delay=wrong\n"));
-        QVERIFY(ReaderDaemonRereadConfig() != 0);
-        QCOMPARE(int(delay), 75);
-        QCOMPARE(int(bufferLength), 12000);
+        QVERIFY(writeFile(session->configPath.c_str(), config));
+        QCOMPARE(session->reload(), 0);
+        QCOMPARE(int(session->pollDelay), 75);
+        QCOMPARE(int(session->bufferLength), 12000);
+        QVERIFY(writeFile(session->configPath.c_str(), "buffer_delay=wrong\n"));
+        QVERIFY(session->reload() != 0);
+        QCOMPARE(int(session->pollDelay), 75);
+        QCOMPARE(int(session->bufferLength), 12000);
     }
+
+  private:
+    std::unique_ptr<LegacyReaderSession> ownedSession;
 };
 
 int main(int argc, char **argv) {

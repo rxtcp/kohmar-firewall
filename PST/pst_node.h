@@ -8,7 +8,6 @@
 #define PSTNODE_H
 
 #include "pst_context.h"
-#include <QString>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -35,15 +34,17 @@ public:
   PstNode *get(Context *context);
   const std::string &getString() const;
   void insert(char symbol, const double *_nextSymProbability);
-  QString printMe() const;
   void predict(double *pArr);
   int getAlphabetSize();
   int subTreeHeight();
   double probability(unsigned symbol) const;
   void retrainProbs(double weight, const std::vector<size_t> &observations, double floor);
 
-private:
-  void printRecursively(QString &dot, int &nextId, int parent) const;
+  template <typename Visit> void forEachChild(Visit visit) const {
+    for (const auto &child : childrens)
+      if (child)
+        visit(*child);
+  }
 };
 
 #endif // PSTNODE_H

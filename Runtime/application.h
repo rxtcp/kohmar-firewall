@@ -3,11 +3,12 @@
 
 #include "../Application/alert_correction.h"
 #include "../Detection/application/anomaly_processing.h"
+#include "../Detection/application/detection_settings.h"
 #include "../Detection/application/detector_training.h"
 #include "../Detection/domain/som_view.h"
 #include "../Policy/application/policy_operations.h"
 
-#include "../Policy/application/automatic_rules.h"
+#include "../Policy/application/automatic_policy.h"
 
 #include <memory>
 
@@ -23,7 +24,6 @@ public:
   ~AdsApplication() override = default;
 
   virtual void startCapture() = 0;
-  virtual void setPolicyRefreshGuard(std::function<bool()> canRefresh) = 0;
   virtual void startMonitoring() = 0;
   virtual void stop() = 0;
 
@@ -47,18 +47,13 @@ public:
 
   virtual InitialPolicy initializePolicy() = 0;
   virtual PolicyOperations &policyOperations() = 0;
-  virtual AutomaticRules &automaticPolicy() = 0;
+  virtual AutomaticPolicy &automaticPolicy() = 0;
   virtual bool policyRefreshActive() const = 0;
-  virtual void markPolicyPending() = 0;
   virtual void synchronizePolicy(bool refreshNames) = 0;
   virtual void refreshFirewallStatus() = 0;
   virtual bool setFiltering(bool enabled) = 0;
 
 signals:
-  void tcpScore(double score);
-  void flowScore(double score, int winner);
-  void tcpAlert(const AnomalyProcessing::TcpAlertUpdate &update);
-  void flowAlert(const AnomalyProcessing::AlertUpdate &update);
   void detectorScore(const DetectorScore &score);
   void detectorAlert(const AnomalyProcessing::DetectorAlert &alert);
   void captureFailed(const QString &message);

@@ -2,6 +2,7 @@
 #include "Detection/application/anomaly_processing.h"
 #include "Application/alert_reactions.h"
 #include "Runtime/compose.h"
+#include "Runtime/compose_adapters.h"
 #include "Policy/application/automatic_rules.h"
 #include "Detection/application/detector_training.h"
 #include "Common/policy_backend.h"
@@ -31,10 +32,10 @@ class AnomalyProcessingTest : public QObject {
         link.trackRules = true;
         DetectorScorers scorers;
         QVERIFY(scorers.registerDetector(testDetector(true)));
-        auto capture = std::make_unique<PacksReceiver>(std::move(scorers));
+        auto capture = std::make_unique<PacketReceiver>(std::move(scorers));
         auto &receiver = *capture;
         const auto runtime = composeAdsApplication(std::move(capture), link.takeManager());
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiverFixture packets(receiver);
         auto &application = *runtime;
         packets.tcp(80, true, false);
         packets.tcp(80, false, true);
@@ -72,10 +73,10 @@ class AnomalyProcessingTest : public QObject {
         link.trackRules = true;
         DetectorScorers scorers;
         QVERIFY(scorers.registerDetector(testDetector(supportsCorrection)));
-        auto capture = std::make_unique<PacksReceiver>(std::move(scorers));
+        auto capture = std::make_unique<PacketReceiver>(std::move(scorers));
         auto &receiver = *capture;
         const auto runtime = composeAdsApplication(std::move(capture), link.takeManager());
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiverFixture packets(receiver);
         auto &application = *runtime;
         QList<double> extra;
         QList<double> pst;
@@ -143,8 +144,8 @@ class AnomalyProcessingTest : public QObject {
         NetlinkFixture link;
         link.trackRules = true;
         link.waitForRuleReply = true;
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packets(receiver);
         const auto runtime = bindAdsApplication(receiver, &link.manager());
         auto &application = *runtime;
         packets.tcp(22, false, false);
@@ -190,8 +191,8 @@ class AnomalyProcessingTest : public QObject {
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
         QVERIFY(writeFile("flow.samples", "8\n#window 20\n42 28 1 0 0 0 100 20 0\n"));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packets(receiver);
         CaptureDetection detectors(receiver);
         DetectionSettings settings(detectors);
         auto requested = settings.values();
@@ -201,7 +202,7 @@ class AnomalyProcessingTest : public QObject {
         for (int i = 0; i < 10; ++i)
             packets.udp();
 
-        auto processing = PacksReceiverPacketFixture::holdProcessing(receiver);
+        auto processing = PacketReceiverFixture::holdProcessing(receiver);
         std::optional<bool> applied;
         QVERIFY(!settings.apply(requested, [&](bool result) { applied = result; }));
         QCOMPARE(settings.values().flowWindow, 20);
@@ -210,18 +211,18 @@ class AnomalyProcessingTest : public QObject {
         QTRY_COMPARE(applied, std::optional{true});
         QCOMPARE(settings.values().flowWindow, 40);
         QCOMPARE(receiver.getTcpDepth(), 5);
-        QCOMPARE(receiver.getFlowPacksMaxCount(), 40);
+        QCOMPARE(receiver.flowWindowPacketLimit(), 40);
 
-        AnomalyNodeFlow result{};
+        FlowObservation result{};
         for (int i = 0; i < 39; ++i)
             packets.udp();
-        QVERIFY(!receiver.getFlowAnomalyFromQueue(&result));
+        QVERIFY(!receiver.takeFlowObservation(&result));
         packets.udp();
-        QVERIFY(receiver.getFlowAnomalyFromQueue(&result));
+        QVERIFY(receiver.takeFlowObservation(&result));
         QCOMPARE(result.packetCount, 40);
         QCOMPARE(result.anomaly, 42.);
 
-        PacksReceiver restarted;
+        PacketReceiver restarted;
         CaptureDetection restartedDetectors(restarted);
         DetectionSettings restored(restartedDetectors);
         QCOMPARE(restored.values().flowWindow, 40);
@@ -233,7 +234,7 @@ class AnomalyProcessingTest : public QObject {
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
+        PacketReceiver receiver;
         CaptureDetection detectors(receiver);
         DetectionSettings settings(detectors);
         auto requested = settings.values();
@@ -242,7 +243,7 @@ class AnomalyProcessingTest : public QObject {
         QVERIFY(blocker.tryLock());
         bool completed = false;
         QVERIFY(settings.apply(requested, [&](bool) { completed = true; }));
-        QCOMPARE(receiver.getFlowPacksMaxCount(), 20);
+        QCOMPARE(receiver.flowWindowPacketLimit(), 20);
         QCOMPARE(settings.values().flowWindow, 20);
         QCOMPARE(readFile("ads.settings"), receiverSettings);
         QVERIFY(!settings.applying());
@@ -253,8 +254,8 @@ class AnomalyProcessingTest : public QObject {
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packets(receiver);
         CaptureDetection detectors(receiver);
         FlowTraining training(detectors);
         training.start(42);
@@ -273,12 +274,12 @@ class AnomalyProcessingTest : public QObject {
         packets.udp();
         detectors.reloadFlowModel();
         QVERIFY(receiver.currentFlowModelVersion() != version);
-        AnomalyNodeFlow result{};
+        FlowObservation result{};
         for (int i = 0; i < 19; ++i)
             packets.udp();
-        QVERIFY(!receiver.getFlowAnomalyFromQueue(&result));
+        QVERIFY(!receiver.takeFlowObservation(&result));
         packets.udp();
-        QVERIFY(receiver.getFlowAnomalyFromQueue(&result));
+        QVERIFY(receiver.takeFlowObservation(&result));
         QCOMPARE(result.packetCount, 20);
         QCOMPARE(result.anomaly, 42.);
         QCOMPARE(result.modelVersion, receiver.currentFlowModelVersion());
@@ -293,7 +294,7 @@ class AnomalyProcessingTest : public QObject {
         QList<QByteArray> sequences;
         QList<int> predictors;
         QList<FlowFeatures> windows;
-        PacksReceiver receiver(
+        PacketReceiver receiver(
             DetectorScorers{[&](const TcpSequence &input) {
                                 const auto context = input.history.substr(0, input.contextLength);
                                 const auto sequence = input.history.substr(input.contextLength);
@@ -306,7 +307,7 @@ class AnomalyProcessingTest : public QObject {
                                 windows.append(input);
                                 return FlowScore{83., 17};
                             }});
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiverFixture packets(receiver);
         CaptureDetection detectors(receiver);
         AnomalyProcessing processing(detectors);
         packets.tcp(80, true, false);
@@ -340,7 +341,7 @@ class AnomalyProcessingTest : public QObject {
             const auto *alert = processing.history().find(update.history.id);
             QVERIFY(alert);
             QCOMPARE(alert->result.output.winner, std::optional{17});
-            QCOMPARE(std::get<AnomalyNodeFlow>(alert->result.detail).flow_udp_count, 80.);
+            QCOMPARE(std::get<FlowObservation>(alert->result.detail).flow_udp_count, 80.);
         });
         QCOMPARE(flowAlerts, 1);
     }
@@ -355,8 +356,8 @@ class AnomalyProcessingTest : public QObject {
             {detector, DetectorScorers::ExtensionTcp{[](const TcpSequence &input) {
                  return DetectorOutput{double(input.history.size() - input.contextLength)};
              }}}));
-        PacksReceiver receiver(std::move(scorers));
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver(std::move(scorers));
+        PacketReceiverFixture packets(receiver);
         CaptureDetection detectors(receiver);
         QList<double> observations;
         AnomalyProcessing processing(detectors, nullptr,
@@ -395,9 +396,9 @@ class AnomalyProcessingTest : public QObject {
         QVERIFY(scorers.registerDetector({detector, DetectorScorers::ExtensionFlow{[&](const FlowFeatures &) {
                                               return DetectorOutput{83., ++scored};
                                           }}}));
-        PacksReceiver receiver(std::move(scorers));
-        receiver.setFlowPacksMaxCount(1);
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver(std::move(scorers));
+        receiver.setFlowWindowPacketLimit(1);
+        PacketReceiverFixture packets(receiver);
         CaptureDetection detectors(receiver);
         QList<int> winners;
         AnomalyProcessing processing(detectors, nullptr,
@@ -408,7 +409,7 @@ class AnomalyProcessingTest : public QObject {
                                           winners.append(*score.output.winner);
                                       },
                                       {}});
-        const int limit = PacksReceiver::anomalyQueueLimit;
+        const int limit = PacketReceiver::anomalyQueueLimit;
         for (int i = 0; i < limit + 3; ++i)
             packets.udp();
         QCOMPARE(receiver.droppedAnomalyCount(), quint64(3));
@@ -430,8 +431,8 @@ class AnomalyProcessingTest : public QObject {
         QVERIFY(writeReceiverFiles(receiverSettings));
         DetectorScorers scorers;
         scorers.flow = [](const FlowFeatures &) { return FlowScore{83., 17}; };
-        PacksReceiver receiver(std::move(scorers));
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver(std::move(scorers));
+        PacketReceiverFixture packets(receiver);
         NetlinkFixture link;
         AutomaticRules automatic(bindPolicyKernel(&link.manager()));
         AlertReactions reactions(automatic);
@@ -439,7 +440,7 @@ class AnomalyProcessingTest : public QObject {
         AnomalyProcessing processing(detectors, &reactions);
         packets.tcp(22, false, false);
         packets.udp();
-        for (int i = 2; i < receiver.getFlowPacksMaxCount(); ++i)
+        for (int i = 2; i < receiver.flowWindowPacketLimit(); ++i)
             packets.icmpEcho();
 
         const int threshold = 40;
@@ -464,8 +465,8 @@ class AnomalyProcessingTest : public QObject {
         QVERIFY(directory.enter());
         std::srand(1729);
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packets(receiver);
         NetlinkFixture link;
         link.trackRules = true;
         link.lostReplies = 2;
@@ -491,7 +492,7 @@ class AnomalyProcessingTest : public QObject {
         const auto &update = updates.first().alert;
         const auto *alert = processing.history().find(update.history.id);
         QVERIFY(alert);
-        QCOMPARE(std::get<AnomalyNodeTCP>(alert->result.detail).predictor, 4);
+        QCOMPARE(std::get<TcpObservation>(alert->result.detail).predictor, 4);
         QCOMPARE(alert->result.output.score, scores.last());
         QTRY_COMPARE(automaticRules.installedRules().size(), 1);
         QCOMPARE(link.dynamicRules.size(), 1);
@@ -509,8 +510,8 @@ class AnomalyProcessingTest : public QObject {
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packets(receiver);
         NetlinkFixture link;
         link.trackRules = true;
         AutomaticRules automaticRules(bindPolicyKernel(&link.manager()));
@@ -590,8 +591,8 @@ class AnomalyProcessingTest : public QObject {
         QVERIFY(writeReceiverFiles(receiverSettings));
         QVERIFY(writeFile("flow.samples", "9\n#window 20\n0 84 1 100 0 0 0 0 0 10\n"
                                           "85 84 1 100 0 0 0 0 0 1000\n"));
-        PacksReceiver receiver;
-        PacksReceiverPacketFixture packets(receiver);
+        PacketReceiver receiver;
+        PacketReceiverFixture packets(receiver);
         NetlinkFixture link;
         link.trackRules = true;
         AutomaticRules automaticRules(bindPolicyKernel(&link.manager()));
@@ -599,7 +600,7 @@ class AnomalyProcessingTest : public QObject {
         CaptureDetection detectors(receiver);
         AnomalyProcessing processing(detectors, &reactions);
         for (auto interval : {std::chrono::milliseconds(100), std::chrono::milliseconds(1)}) {
-            for (int i = 0; i < receiver.getFlowPacksMaxCount(); ++i) {
+            for (int i = 0; i < receiver.flowWindowPacketLimit(); ++i) {
                 packets.icmpEcho();
                 packets.advance(interval);
             }
@@ -625,10 +626,10 @@ class AnomalyProcessingTest : public QObject {
         const auto &update = updates.first();
         const auto *alert = processing.history().find(update.history.id);
         QVERIFY(alert);
-        QCOMPARE(std::get<AnomalyNodeFlow>(alert->result.detail).modelVersion,
+        QCOMPARE(std::get<FlowObservation>(alert->result.detail).modelVersion,
                  receiver.currentFlowModelVersion());
         QCOMPARE(alert->result.output.winner, std::optional{winners.last()});
-        QCOMPARE(std::get<AnomalyNodeFlow>(alert->result.detail).flow_icmp_count, 100.);
+        QCOMPARE(std::get<FlowObservation>(alert->result.detail).flow_icmp_count, 100.);
         QTRY_COMPARE(automaticRules.installedRules().size(), 1);
         QCOMPARE(link.dynamicRules.size(), 1);
         QCOMPARE(link.sentCommands().first().protocol, 3u);
@@ -637,7 +638,7 @@ class AnomalyProcessingTest : public QObject {
         QVERIFY(writeFile("flow.samples", replacement));
         receiver.reloadFlowModel();
         QVERIFY(receiver.currentFlowModelVersion() !=
-                std::get<AnomalyNodeFlow>(alert->result.detail).modelVersion);
+                std::get<FlowObservation>(alert->result.detail).modelVersion);
         std::optional<CorrectionStatus> status;
         reactions.correct(processing, update.history.id, [&](const auto &result) { status = result.status; });
         QTRY_COMPARE(status, std::optional{CorrectionStatus::PreviousFlowModel});

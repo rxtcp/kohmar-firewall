@@ -5,7 +5,9 @@
 #ifndef SELFORGANIZEDMAP_H
 #define SELFORGANIZEDMAP_H
 
-#include "samplesom.h"
+#include "som_training_sample.h"
+#include "som_cell.h"
+#include <QList>
 #include <QHash>
 #include <QVector>
 #include <memory>
@@ -16,19 +18,19 @@ public:
   explicit SelfOrganizedMap(int rows, int columns, int dimension, int iterations = 100,
                             double radius = 2., double lambda = 2., double learningRate = .1,
                             const QVector<double> &scales = {});
-  void learn(QList<SampleSom *> *samples);
-  int recognize(const SampleSom *sample, double *distanceToWinner = nullptr) const;
-  double score(const SampleSom *sample, int *winner = nullptr) const;
-  Neuron *getNeuron(int row, int column) const;
+  void learn(const QList<SomTrainingSample> &samples);
+  int recognize(const SomTrainingSample *sample, double *distanceToWinner = nullptr) const;
+  double score(const SomTrainingSample *sample, int *winner = nullptr) const;
+  SomCell *cell(int row, int column) const;
   int getN() const { return rows; }
   int getM() const { return columns; }
 
   static QVector<double> flowScales(int dimension, int referenceWindow);
 
 private:
-  double distance(const SampleSom &sample, const Neuron &neuron) const;
-  double distanceNeurons(int a, int b) const;
-  QByteArray sampleKey(const SampleSom &sample) const;
+  double distance(const SomTrainingSample &sample, const SomCell &neuron) const;
+  double distanceBetweenCells(int a, int b) const;
+  QByteArray sampleKey(const SomTrainingSample &sample) const;
 
   int rows;
   int columns;
@@ -37,7 +39,7 @@ private:
   double radius;
   double lambda;
   double learningRate;
-  std::vector<std::unique_ptr<Neuron>> network;
+  std::vector<std::unique_ptr<SomCell>> network;
   QVector<double> scales;
   QHash<QByteArray, double> knownLabels;
 };

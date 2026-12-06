@@ -1,0 +1,27 @@
+#ifndef ADS_DETECTION_SETTINGS_H
+#define ADS_DETECTION_SETTINGS_H
+
+#include "../../Common/utils/background_task.h"
+#include "detection_port.h"
+
+#include <functional>
+
+class DetectionSettings : public QObject {
+public:
+  using Values = detection::Settings;
+
+  explicit DetectionSettings(DetectionSettingsPort &detectors);
+
+  Values values() const { return current; }
+  int maximumFlowWindow() const { return detectors.maximumFlowWindow(); }
+  bool applying() const { return applyingTask.running(); }
+  void wait() { applyingTask.wait(); }
+  std::optional<QString> apply(const Values &requested, std::function<void(bool)> finished);
+
+private:
+  DetectionSettingsPort &detectors;
+  Values current;
+  BackgroundTask applyingTask;
+};
+
+#endif

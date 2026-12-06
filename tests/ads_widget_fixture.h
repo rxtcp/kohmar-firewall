@@ -2,6 +2,8 @@
 #define ADS_WIDGET_FIXTURE_H
 
 #include "ADS/addruleform.h"
+#include "Common/sqlite_rule_row.h"
+#include "policy_fixture.h"
 
 #include <QApplication>
 #include <QHostAddress>
@@ -14,16 +16,8 @@ class AdsApplication;
 class QTableWidget;
 
 namespace ads_test {
-extern QList<QHostAddress> rotatingAddresses;
-extern QList<QHostAddress> secondHostAddresses;
-extern bool temporaryDnsFailure;
-extern std::function<void()> observeRotatingLookup;
-
-Rule exampleRule();
-bool copyDatabaseFixture();
-bool executeSql(const QString &path, const QStringList &statements);
 void answerMessageBox(int response = QMessageBox::Ok, QString *text = nullptr);
-void setRuleEditor(AddRuleForm &editor, const Rule &rule);
+void setRuleEditor(AddRuleForm &editor, const SqliteRuleRow &rule);
 bool refreshAndWait(AdsApplication &application);
 bool applySettingsAndWait(MainWindow &window);
 QStringList rowText(const QTableWidget &table, int row);

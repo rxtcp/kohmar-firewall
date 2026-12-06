@@ -7,7 +7,7 @@
 #include <utility>
 
 namespace {
-std::optional<policy::ResolvedRule> readResolvedRule(const Rule &row) {
+std::optional<policy::ResolvedRule> readResolvedRule(const SqliteRuleRow &row) {
   const auto match = parseRuleMatch(row);
   if (!match)
     return std::nullopt;
@@ -59,22 +59,22 @@ class SqlitePolicyStore final : public PolicyStore {
   }
 
 public:
-  std::unique_ptr<CommittedChange> commit(const policy::PolicyChange &request,
-                                          bool keepPrevious) const override {
+  Commit commit(const policy::PolicyChange &request, bool keepPrevious) const override {
+    using Error = policy::RuleChangeError;
     using Change = policy::SavedRuleChange;
-    QList<Rule> rules;
+    QList<SqliteRuleRow> rules;
     Change action = Change::Add;
     if (const auto *add = std::get_if<QList<policy::CreateRule>>(&request)) {
       for (const auto &rule : *add) {
         if (!rule.match.valid())
-          return {};
-        rules.append(presentRule(rule));
+          return Error::InvalidRule;
+        rules.append(toSqliteRow(rule));
       }
     } else if (const auto *edit = std::get_if<policy::EditRule>(&request)) {
       if (edit->id.value <= 0 || !edit->criteria.match.valid())
-        return {};
+        return Error::InvalidRule;
       action = Change::Edit;
-      auto rule = presentRule(edit->criteria);
+      auto rule = toSqliteRow(edit->criteria);
       rule.id_rule = edit->id.value;
       rules.append(rule);
     } else {
@@ -82,42 +82,43 @@ public:
       action = Change::Remove;
       if (const auto *id = std::get_if<policy::RuleId>(&remove)) {
         if (id->value <= 0)
-          return {};
-        Rule rule{};
+          return Error::InvalidRule;
+        SqliteRuleRow rule{};
         rule.id_rule = id->value;
         rules.append(rule);
       } else {
-        rules.append(presentRule(std::get<policy::InactiveDnsSelector>(remove)));
+        rules.append(toSqliteRow(std::get<policy::InactiveDnsSelector>(remove)));
       }
     }
-    auto change = DbManager::commitChange(action, rules, keepPrevious);
-    if (!change)
-      return {};
+    auto result = DbManager::commitChange(action, rules, keepPrevious);
+    if (const auto *error = std::get_if<Error>(&result))
+      return *error;
+    auto &change = std::get<DbManager::CommittedChange>(result);
     QList<policy::ResolvedRule> changed;
     if (action != Change::Remove) {
-      for (const auto &row : change->takeRows()) {
+      for (const auto &row : change.takeRows()) {
         // DbManager validates the complete resolved snapshot before committing.
         changed.append(readResolvedRule(row).value());
       }
     }
-    return std::make_unique<Write>(std::move(*change), std::move(changed));
+    return std::make_unique<Write>(std::move(change), std::move(changed));
   }
 
-  std::unique_ptr<Snapshot> read(bool refreshNames) const override {
-    auto saved = DbManager::readSavedPolicy(refreshNames);
+  std::unique_ptr<Snapshot> read(const PolicyNameResolver::Refresh &refresh) const override {
+    auto saved = DbManager::readSavedPolicy(refresh);
     return saved ? readSnapshot(std::move(*saved)) : nullptr;
   }
 
-  bool validate(const QString &path, bool refreshNames) const override {
-    return DbManager::readBootPolicy(path, refreshNames).has_value();
+  bool validate(const QString &path, const PolicyNameResolver::Refresh &refresh) const override {
+    return DbManager::readBootPolicy(path, refresh).has_value();
   }
 
-  BootRead readForBoot(const QString &path) const override {
+  BootRead readForBoot(const QString &path, const PolicyNameResolver::Refresh &refresh) const override {
     const QFileInfo database(path);
     auto writer = std::make_unique<QLockFile>(database.absoluteFilePath() + ".policy.lock");
     if (!writer->tryLock(0) && (database.isWritable() || writer->error() != QLockFile::PermissionError))
       return BootError::LockFailed;
-    auto saved = DbManager::readBootPolicy(path, true);
+    auto saved = DbManager::readBootPolicy(path, refresh);
     if (!saved)
       return BootError::InvalidDatabase;
     saved->writer = std::move(writer);

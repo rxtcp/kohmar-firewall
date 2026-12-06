@@ -14,6 +14,7 @@ TEMPLATE = app
 #INCLUDEPATH += /usr/src/linux-headers-3.5.0-17-generic/include/
 
 SOURCES += main.cpp\
+    policy_cli.cpp \
     ../Common/ads_paths.cpp \
     ../Common/utils/StdThread.cpp \
         mainwindow.cpp \
@@ -25,14 +26,15 @@ SOURCES += main.cpp\
     rulesform.cpp \
     rule_table.cpp \
     addruleform.cpp \
-    ../Common/adressresolver.cpp \
-    ../Common/dns_lookup_batch.cpp \
+    ../Common/dns_resolver.cpp \
+    ../Common/policy_name_resolver.cpp \
     ../Common/netlinkmanager.cpp \
-    ../Common/policy_rule.cpp \
+    ../Common/netlink_codec.cpp \
+    ../Common/sqlite_rule_row.cpp \
     ../Policy/domain/saved_policy.cpp \
     ../Policy/domain/automatic_rule_set.cpp \
     ../Policy/domain/dns_selector.cpp \
-    ../Common/packsreceiver.cpp \
+    ../Common/packet_receiver.cpp \
     ../Common/receiver_capture.cpp \
     ../Common/receiver_settings.cpp \
     ../Common/receiver_tcp_models.cpp \
@@ -42,13 +44,15 @@ SOURCES += main.cpp\
     ../Common/dbmanager.cpp \
     ../Common/sqlite_policy_schema.cpp \
     ../PST/pst_node.cpp \
+    ../PST/pst_dot.cpp \
     ../PST/pst_context.cpp \
     ../PST/pst_builder.cpp \
     ../PST/pst_arithpredictor.cpp \
     ../PST/pst_samples.cpp \
     ../PST/pst_predictor.cpp \
-    ../SOM/neuron.cpp \
-    ../SOM/samplesom.cpp \
+    ../SOM/som_cell.cpp \
+    ../SOM/som_sample_file.cpp \
+    ../SOM/som_training_sample.cpp \
     ../SOM/selforganizedmap.cpp \
     ../SOM/training_parameters.cpp \
     ../Common/utils/ConfigReader.cpp \
@@ -77,20 +81,25 @@ SOURCES += main.cpp\
     ../Detection/domain/training_state.cpp \
     ../Detection/application/anomaly_processing.cpp \
     ../Application/alert_reactions.cpp \
-    anomaly_reader_tcp.cpp \
+    tcp_alert_view.cpp \
     automatic_rule_table.cpp \
+    firewall_rules_view.cpp \
     ../Policy/application/automatic_rules.cpp \
     ../Detection/application/detector_training.cpp \
+    ../Detection/application/detection_settings.cpp \
     learning_tcp_dialog.cpp \
     learning_flow_dialog.cpp \
-    anomaly_reader_flow.cpp
+    flow_alert_view.cpp
 
 HEADERS  += mainwindow.h \
+    policy_cli.h \
         ../Runtime/application.h \
         ../Runtime/policy_monitoring.h \
         ../Runtime/compose.h \
+    ../Runtime/compose_adapters.h \
         ../Common/capture_detection.h \
         ../Detection/application/detection_port.h \
+    ../Detection/application/detector_registry.h \
         ../Common/policy_backend.h \
         ../Policy/application/policy_ports.h \
         ../Policy/application/policy_operations.h \
@@ -99,28 +108,33 @@ HEADERS  += mainwindow.h \
     rulesform.h \
     rule_table.h \
     addruleform.h \
-    ../Common/adressresolver.h \
-    ../Common/dns_lookup_batch.h \
+    ../Common/dns_resolver.h \
+    ../Common/policy_name_resolver.h \
     ../Common/netlinkmanager.h \
-    ../Common/policy_rule.h \
+    ../Common/netlink_codec.h \
+    ../Common/sqlite_rule_row.h \
     ../Policy/domain/saved_policy.h \
     ../Policy/domain/automatic_rule_set.h \
     ../Policy/domain/dns_selector.h \
     ../Policy/domain/rule_commands.h \
     ../Common/packet_ring.h \
-    ../Common/packsreceiver.h \
+    ../Common/packet_receiver.h \
+    ../Common/packet_receiver_impl.h \
+    ../Common/flow_samples.h \
     ../Detection/domain/detection_input.h \
     ../Common/dbmanager.h \
     ../Common/sqlite_policy_schema.h \
     ../PST/pst_node.h \
+    ../PST/pst_dot.h \
     ../PST/pst_context.h \
     ../PST/pst_common.h \
     ../PST/pst_builder.h \
     ../PST/pst_arithpredictor.h \
     ../PST/pst_samples.h \
     ../PST/pst_predictor.h \
-    ../SOM/neuron.h \
-    ../SOM/samplesom.h \
+    ../SOM/som_cell.h \
+    ../SOM/som_sample_file.h \
+    ../SOM/som_training_sample.h \
     ../SOM/selforganizedmap.h \
     ../Common/utils/DaemonService.h \
     ../Common/utils/NullLogger.h \
@@ -140,7 +154,6 @@ HEADERS  += mainwindow.h \
     ../Common/utils/SyslogLogger.h \
     ../Common/utils/SocketSignal.h \
     ../Common/utils/Signal.h \
-    ../Common/rb_connection_tree.h \
     ../Common/ConnectionTree.h \
     ../Common/structs.h \
     anomaly_frame.h \
@@ -157,14 +170,17 @@ HEADERS  += mainwindow.h \
     ../Application/alert_correction.h \
     ../Application/alert_reactions.h \
     ../Detection/domain/reaction_target.h \
-    anomaly_reader_tcp.h \
+    tcp_alert_view.h \
     automatic_rule_table.h \
+    firewall_rules_view.h \
     ../Policy/application/automatic_rules.h \
+    ../Policy/application/automatic_policy.h \
     ../Common/utils/background_task.h \
     ../Detection/application/detector_training.h \
+    ../Detection/application/detection_settings.h \
     learning_tcp_dialog.h \
     learning_flow_dialog.h \
-    anomaly_reader_flow.h
+    flow_alert_view.h
 
 FORMS    += mainwindow.ui \
     rulesform.ui \

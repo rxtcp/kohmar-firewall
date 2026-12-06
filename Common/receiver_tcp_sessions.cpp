@@ -266,7 +266,10 @@ void PacketReceiver::Impl::OutputThread::processTcp(const tcphdr &tcp, const Con
                                                     const Endpoint &source, const Endpoint &destination,
                                                     unsigned direction, Clock::time_point now,
                                                     bool observeFlow, __u64 capturedSequence,
-                                                    unsigned payloadBytes, std::ostringstream &trace) {
+                                                    unsigned payloadBytes) {
+  std::optional<std::ostringstream> trace;
+  if (receiver->logger)
+    trace.emplace();
   const int srcPort = source.second;
   const int destPort = destination.second;
   const auto observed = [&](TcpSessions::Activity activity) {
@@ -279,7 +282,8 @@ void PacketReceiver::Impl::OutputThread::processTcp(const tcphdr &tcp, const Con
   };
   const auto scoreSequence = [&](const QByteArray &sequence, int preceding, bool recording) {
     const auto *states = sequence.constData() + preceding;
-    trace << "states: " << states;
+    if (trace)
+      *trace << "states: " << states;
     if (recording)
       return;
     const int predictor = predictorFor(srcPort, destPort);
@@ -287,7 +291,8 @@ void PacketReceiver::Impl::OutputThread::processTcp(const tcphdr &tcp, const Con
     const TcpSequence input{history, static_cast<std::size_t>(preceding), predictor};
     const auto score = receiver->scorers.tcp(input);
     if (score) {
-      trace << " " << TcpModels::names[predictor - 1] << " score=" << *score;
+      if (trace)
+        *trace << " " << TcpModels::names[predictor - 1] << " score=" << *score;
       receiver->results.publishTcp([&] {
         // The worker continues to extend the session history after publishing the observation.
         return TcpObservation{source.first, destination.first,
@@ -303,4 +308,6 @@ void PacketReceiver::Impl::OutputThread::processTcp(const tcphdr &tcp, const Con
   };
   receiver->tcpSessions.observe(tcp, key, source, destination, now, capturedSequence, payloadBytes,
                                 receiver->states_count, observed, closed, scoreSequence);
+  if (trace)
+    receiver->logger->log(trace->str());
 }

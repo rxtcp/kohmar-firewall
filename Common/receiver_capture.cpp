@@ -63,10 +63,7 @@ void PacketReceiver::Impl::run() {
     return;
   }
 
-  if (logging == "on")
-    capture.loggerOwner = std::make_unique<PrintfLogger>();
-  else
-    capture.loggerOwner = std::make_unique<NullLogger>();
+  capture.loggerOwner = logging == "on" ? std::make_unique<PrintfLogger>() : nullptr;
   logger = capture.loggerOwner.get();
 
   try {

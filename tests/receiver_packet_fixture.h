@@ -2,12 +2,14 @@
 #define TESTS_RECEIVER_PACKET_FIXTURE_H
 
 #include "Common/packet_receiver_impl.h"
+#include "Common/utils/NullLogger.h"
 #include <cstring>
 
 class PacketReceiverFixture {
   public:
-    explicit PacketReceiverFixture(PacketReceiver &receiver) : output(receiver.impl.get()) {
-        receiver.impl->logger = &logger;
+    explicit PacketReceiverFixture(PacketReceiver &receiver, bool formatLogs = true)
+        : output(receiver.impl.get()) {
+        receiver.impl->logger = formatLogs ? &logger : nullptr;
     }
 
     ~PacketReceiverFixture() {

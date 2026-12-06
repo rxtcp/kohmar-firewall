@@ -1,3 +1,4 @@
+#include "Common/dbmanager.h"
 #include "Common/policy_name_resolver.h"
 #include "netlink_fixture.h"
 #include "policy_fixture.h"
@@ -384,6 +385,33 @@ class SqlitePolicyTest : public QObject {
         QCOMPARE(active.first().ip_src, QString("192.0.2.40"));
         QCOMPARE(active.first().priority, saved.priority);
         QVERIFY(active.first().id_rule > saved.id_rule);
+    }
+
+    void dnsRefreshDoesNotRestoreASelectorRemovedDuringLookup() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        SqliteRuleRow saved = exampleRule();
+        saved.host_name_src = "rotating.test";
+        QVERIFY(insertRule(saved));
+        QVERIFY(eraseRule(saved.id_rule));
+        const auto inactive = readPolicyRows(nullptr, false, true);
+        QCOMPARE(inactive.size(), 1);
+        QCOMPARE(inactive.first().id_rule, 0);
+
+        QStringList queried;
+        bool removed = false;
+        const auto refreshed = DbManager::readSavedPolicy(
+            [&](const QStringList &names) -> PolicyNameResolver::Answers {
+                queried = names;
+                removed = std::holds_alternative<DbManager::CommittedChange>(
+                    DbManager::commitChange(DbManager::Change::Remove, inactive, false));
+                return {{saved.host_name_src, QList<quint32>{QHostAddress("192.0.2.42").toIPv4Address()}}};
+            },
+            true);
+        QCOMPARE(queried, QStringList{saved.host_name_src});
+        QVERIFY(removed);
+        QVERIFY(refreshed.has_value());
+        QVERIFY(refreshed->rows.isEmpty());
     }
 
     void temporaryDnsFailureKeepsTheCachedSourceWhenTheDestinationRecovers() {

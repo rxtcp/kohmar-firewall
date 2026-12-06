@@ -195,11 +195,7 @@ void PacketReceiver::Impl::OutputThread::processPacket(const char *data, int len
   Endpoint source(ip.saddr, srcPort), destination(ip.daddr, destPort);
   const ConnectionKey key = std::minmax(source, destination);
   if (proto == 1) {
-    std::ostringstream trace;
-    processTcp(tcp, key, source, destination, direction, now, observeFlow, capturedSequence, tcpPayloadBytes,
-               trace);
-    if (receiver->logger)
-      receiver->logger->log(trace.str());
+    processTcp(tcp, key, source, destination, direction, now, observeFlow, capturedSequence, tcpPayloadBytes);
   } else if (observeFlow && proto == 2) {
     window.observeUdp(key);
   } else if (observeFlow && proto == 3) {

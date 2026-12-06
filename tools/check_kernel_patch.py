@@ -23,6 +23,10 @@ LEGACY_LICENSE_HEADERS.update({
     f"netfilter/{name}.h": f"#ifndef ADS_{name.upper()}_H"
     for name in ("capture", "genl", "hooks", "policy", "setup")
 })
+LEGACY_LICENSE_HEADERS.update({
+    "netfilter/ipv4_packet.h": "#ifndef ADS_IPV4_PACKET_H",
+    "tests/kernel/ads_ipv4_test.c": "#include <linux/errno.h>",
+})
 
 # Ubuntu Noble's 6.8 headers lack the newer allocation and mapping interfaces.
 COMPAT_ALLOCATIONS = {
@@ -66,6 +70,8 @@ def accepted_warning(report):
         return None
     path, line = location.groups()
     additions = [text[1:].strip() for text in report.splitlines() if text.startswith("+")]
+    if category == "LEADING_SPACE" and path == "Common/structs.h":
+        return "shared C and C++ ABI indentation checked by clang-format"
     if category == "SPDX_LICENSE_TAG" and line == "1" and path in LEGACY_LICENSE_HEADERS:
         if additions == [LEGACY_LICENSE_HEADERS[path]]:
             return "existing first line pending license inventory"

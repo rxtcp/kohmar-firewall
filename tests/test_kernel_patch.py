@@ -62,6 +62,23 @@ class KernelPatchWarningTest(unittest.TestCase):
         self.assertIsNone(accepted_warning(report.replace("capture.c", "genl.c")))
         self.assertIsNone(accepted_warning(report.replace("GFP_KERNEL", "GFP_ATOMIC")))
 
+    def test_shared_abi_uses_cpp_indentation_without_exempting_kernel_files(self):
+        report = "WARNING:LEADING_SPACE: please use tabs\n#3: FILE: Common/structs.h:71:\n+  __u32 low;$"
+        self.assertIsNotNone(accepted_warning(report))
+        self.assertIsNone(accepted_warning(report.replace("Common/structs.h", "netfilter/capture.c")))
+        self.assertIsNone(accepted_warning(report.replace("LEADING_SPACE", "TRAILING_WHITESPACE")))
+
+    def test_existing_ipv4_files_keep_their_first_lines_until_license_review(self):
+        for path, first_line in (
+            ("netfilter/ipv4_packet.h", "#ifndef ADS_IPV4_PACKET_H"),
+            ("tests/kernel/ads_ipv4_test.c", "#include <linux/errno.h>"),
+        ):
+            with self.subTest(path=path):
+                report = f"WARNING:SPDX_LICENSE_TAG: missing\n#3: FILE: {path}:1:\n+{first_line}"
+                self.assertIsNotNone(accepted_warning(report))
+                self.assertIsNone(accepted_warning(report.replace(":1:", ":2:")))
+                self.assertIsNone(accepted_warning(report + " changed"))
+
 
 if __name__ == "__main__":
     unittest.main()

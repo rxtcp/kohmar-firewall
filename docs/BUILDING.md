@@ -279,7 +279,7 @@ python3 tools/check_kernel_patch.py --event workflow_dispatch --headers "$KDIR" 
   --kernel-release "$(cat "$KDIR/include/config/kernel.release")" --report-dir build/kernel
 ```
 
-For pull requests CI compares the merge base with the tested checkout. For pushes it uses the previous tip, and for manual runs and first pushes it checks the last commit against its first parent, or the empty tree for a root commit. The artifact includes the patch, both object IDs, kernel release, checkpatch version and checksum, full diagnostics and exit statuses. The tool records the exact compatibility exceptions for older mapping and allocation APIs and the existing SPDX omissions pending a license decision.
+For pull requests CI compares the merge base with the tested checkout. For pushes it uses the previous tip, and for manual runs and first pushes it checks the last commit against its first parent, or the empty tree for a root commit. The artifact includes the patch, both object IDs, kernel release, checkpatch version and checksum, full diagnostics and exit statuses. The tool records exceptions for older mapping and allocation APIs and the existing SPDX omissions pending a license decision. In the shared `Common/structs.h` header, clang-format checks indentation for the C and C++ declarations.
 
 The Qt and Kbuild tests compile the same wire-layout assertions. [Kernel ABI and verified profiles](KERNEL-ABI.md)
 

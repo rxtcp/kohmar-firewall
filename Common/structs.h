@@ -65,8 +65,8 @@ struct AdsCaptureInfo {
   __aligned_u64 dropped_before;
 };
 
-/* Slot zero contains the publication cursor. Each data slot carries the
- * sequence number immediately before its capture trailer. */
+// Slot zero contains the publication cursor. Each data slot carries the
+// sequence number immediately before its capture trailer.
 struct AdsRingCounter {
   __u32 low;
   __u32 high;

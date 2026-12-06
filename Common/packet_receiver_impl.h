@@ -56,7 +56,6 @@
 #include "../Common/utils/Service.h"
 
 #include "../Common/utils/Logger.h"
-#include "../Common/utils/NullLogger.h"
 #include "../Common/utils/PrintfLogger.h"
 #include "../Common/utils/SyslogLogger.h"
 
@@ -273,7 +272,7 @@ private:
 
     void processTcp(const tcphdr &tcp, const ConnectionKey &key, const Endpoint &source,
                     const Endpoint &destination, unsigned direction, Clock::time_point now, bool observeFlow,
-                    __u64 capturedSequence, unsigned payloadBytes, std::ostringstream &trace);
+                    __u64 capturedSequence, unsigned payloadBytes);
 
     void processPacket(const char *data, int len, AdsCaptureInfo info = {},
                        Clock::time_point now = Clock::now(), __u64 capturedSequence = 0);

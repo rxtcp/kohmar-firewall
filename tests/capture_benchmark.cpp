@@ -22,6 +22,12 @@ double cpuSeconds(const rusage &usage) {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    const auto arguments = app.arguments().mid(1);
+    const bool formatLogs = arguments == QStringList{"--format-logs"};
+    if (!arguments.isEmpty() && !formatLogs) {
+        std::cerr << "Usage: capture_benchmark [--format-logs]\n";
+        return 2;
+    }
     constexpr auto flows = "9\n#window 20\n0 28 1 0 0 0 100 20 0 10\n85 84 1 100 0 0 0 0 0 1000\n";
     constexpr int groups = 100000;
     constexpr int packetsPerGroup = 20;
@@ -32,7 +38,7 @@ int main(int argc, char **argv) {
         return 1;
 
     PacketReceiver receiver;
-    PacketReceiverFixture packets(receiver);
+    PacketReceiverFixture packets(receiver, formatLogs);
     QCryptographicHash scores(QCryptographicHash::Sha256);
     std::vector<std::chrono::nanoseconds> latency;
     latency.reserve(groups);
@@ -76,7 +82,8 @@ int main(int argc, char **argv) {
     receiver.reloadFlowModel();
     const auto trainingTime =
         std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - trainingStart);
-    std::cout << "packets_per_second=" << (groups * packetsPerGroup) / elapsed.count()
+    std::cout << "log_formatting=" << (formatLogs ? "on" : "off")
+              << " packets_per_second=" << (groups * packetsPerGroup) / elapsed.count()
               << " cpu_seconds=" << cpuSeconds(after) - cpuSeconds(before) << " rss_kib=" << after.ru_maxrss
               << " window_p95_ns=" << percentile(95) << " window_p99_ns=" << percentile(99)
               << " training_us=" << trainingTime.count()

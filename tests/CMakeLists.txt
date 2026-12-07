@@ -241,6 +241,9 @@ endforeach()
 
 add_test(NAME test_cleanup_scope
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_build_artifacts.py" clean)
+add_test(NAME test_project_lifecycle
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_project_lifecycle.py")
+set_tests_properties(test_project_lifecycle PROPERTIES LABELS integration TIMEOUT 45)
 add_test(NAME test_cpp_analysis_gate
     COMMAND Python3::Interpreter -m unittest discover -s tests -p test_cpp_analysis_gate.py)
 set_tests_properties(test_cpp_analysis_gate PROPERTIES WORKING_DIRECTORY "${REPOSITORY}" TIMEOUT 10)

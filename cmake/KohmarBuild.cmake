@@ -85,6 +85,11 @@ else()
     add_subdirectory("${KOHMAR_SOURCE_DIR}/ADS" "${PROJECT_BINARY_DIR}/components/ADS")
 endif()
 
+if(KOHMAR_BUILD_WIDGETS AND TARGET ads_drvctl)
+    # Build both userspace executables before starting the capture session from CLion.
+    add_custom_target(kohmar_session DEPENDS ADS ads_drvctl)
+endif()
+
 function(check_layer_links target)
     get_target_property(links ${target} LINK_LIBRARIES)
     foreach(dependency IN LISTS links)

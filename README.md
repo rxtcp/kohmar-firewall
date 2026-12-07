@@ -18,6 +18,11 @@ checks capture, policy publication, verdicts and cleanup. An installed controlle
 explicit administrative configuration. [Build guide](docs/BUILDING.md),
 [live stand](tests/README.md#запуск-на-стенде-netfilter), [operations](docs/OPERATIONS.md)
 
+After building ADS, `ads_drvctl` and the module, run `sudo ./start.sh` to start the module
+and open ADS. Run `sudo ./stop.sh` from another terminal to close ADS and unload the module.
+Use the [script setup instructions](docs/OPERATIONS.md#запуск-и-остановка-скриптами) for the
+network interface, desktop environment and administrative configuration.
+
 [Kernel ABI and verified profiles](docs/KERNEL-ABI.md)
 
 <img src="kohmar_screen.png" width="400" />

@@ -1,0 +1,185 @@
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+RUN_LIFECYCLE = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import project_lifecycle
+root = Path(sys.argv[2])
+project_lifecycle.RUNTIME_DIRECTORY = root / 'run'
+project_lifecycle.KERNEL_MODULE = root / 'module'
+raise SystemExit(project_lifecycle.run(project_lifecycle.parse_args(sys.argv[3:])))
+"""
+
+CONTROLLER = """#!/bin/sh
+set -eu
+echo "driver $*" >> "$EVENTS"
+case "$1" in
+    start)
+        test ! -f "$FIXTURE/fail-start"
+        touch "$FIXTURE/module"
+        ;;
+    stop)
+        test ! -f "$FIXTURE/fail-stop"
+        rm "$FIXTURE/module"
+        ;;
+esac
+"""
+
+ADS = """#!/usr/bin/env python3
+import os
+from pathlib import Path
+import signal
+import sys
+
+def event(message):
+    with open(os.environ["EVENTS"], "a") as log:
+        print(message, file=log)
+
+def quit_ads(*_):
+    event("ADS exited")
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, quit_ads)
+event("ADS " + " ".join(sys.argv[1:]))
+if sys.argv[1:2] == ["--check-policy"]:
+    sys.exit(0)
+if Path(os.environ["FIXTURE"], "fail-app").exists():
+    sys.exit(3)
+if Path(os.environ["FIXTURE"], "close-app").exists():
+    sys.exit(0)
+signal.pause()
+"""
+
+
+class ProjectLifecycleTest(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.events = self.root / "events"
+        self.environment = os.environ | {"EVENTS": str(self.events), "FIXTURE": str(self.root)}
+        self.install("ads_drvctl", CONTROLLER)
+        self.install("ADS", ADS)
+        self.start_args = ("start", "--bin-dir", str(self.root))
+
+    def install(self, name, source):
+        executable = self.root / name
+        executable.write_text(source)
+        executable.chmod(0o700)
+
+    def command(self, *args):
+        return [sys.executable, "-B", "-c", RUN_LIFECYCLE, ROOT / "tools", self.root, *args]
+
+    def run_script(self, *args):
+        return subprocess.run(
+            self.command(*args), cwd=self.root, env=self.environment,
+            capture_output=True, text=True, timeout=8,
+        )
+
+    def recorded_events(self):
+        return self.events.read_text().splitlines() if self.events.exists() else []
+
+    def launch_ads(self):
+        process = subprocess.Popen(self.command(*self.start_args), cwd=self.root, env=self.environment)
+
+        def finish():
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=8)
+
+        self.addCleanup(finish)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and process.poll() is None:
+            if "ADS " in self.recorded_events():
+                return process
+            time.sleep(0.02)
+        self.fail(f"ADS did not start ({process.poll()}): {self.recorded_events()}")
+
+    def test_stop_waits_for_ads_before_unloading_and_can_be_repeated(self):
+        process = self.launch_ads()
+        duplicate = self.run_script(*self.start_args)
+        self.assertNotEqual(duplicate.returncode, 0)
+        self.assertIn("already", duplicate.stderr)
+
+        for _ in range(2):
+            stopped = self.run_script("stop")
+            self.assertEqual(stopped.returncode, 0, stopped.stderr)
+
+        self.assertEqual(process.wait(timeout=5), 0)
+        self.assertEqual(self.recorded_events(), ["driver start --lab", "ADS ", "ADS exited", "driver stop --lab"])
+        self.assertFalse((self.root / "module").exists())
+
+    def test_run_stop_signal_shuts_down_ads_before_unloading(self):
+        process = self.launch_ads()
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(timeout=5), 0)
+        self.assertEqual(self.recorded_events(), ["driver start --lab", "ADS ", "ADS exited", "driver stop --lab"])
+        self.assertFalse((self.root / "module").exists())
+
+    def test_selected_lab_config_is_used_for_start_and_unload(self):
+        self.install("ads_drvctl", CONTROLLER.replace("set -eu\n", 'set -eu\ntest "$PWD" = "$FIXTURE"\n'))
+        (self.root / "close-app").touch()
+        result = self.run_script(*self.start_args, "--lab-config-dir", str(self.root))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.recorded_events(), ["driver start --lab", "ADS ", "driver stop --lab"])
+
+    def test_failed_driver_start_does_not_launch_ads(self):
+        (self.root / "fail-start").touch()
+        result = self.run_script(*self.start_args)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.recorded_events(), ["driver start --lab"])
+
+    def test_ads_startup_failure_unloads_the_module(self):
+        (self.root / "fail-app").touch()
+        result = self.run_script(*self.start_args)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertEqual(self.recorded_events(), ["driver start --lab", "ADS ", "driver stop --lab"])
+        self.assertFalse((self.root / "module").exists())
+
+    def test_normal_exit_unloads_the_module_with_the_selected_config(self):
+        (self.root / "close-app").touch()
+        config = self.root / "module config"
+        database = self.root / "policy database"
+        result = self.run_script(*self.start_args, "--config", str(config), "--database", str(database))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.recorded_events(), [
+            f"ADS --check-policy {database}", f"driver start --config {config}",
+            f"ADS --database {database}", "driver stop",
+        ])
+        self.assertFalse((self.root / "module").exists())
+
+    def test_stop_retries_failed_unload(self):
+        process = self.launch_ads()
+        (self.root / "fail-stop").touch()
+        result = self.run_script("stop")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotEqual(process.wait(timeout=5), 0)
+        self.assertTrue((self.root / "module").exists())
+
+        (self.root / "fail-stop").unlink()
+        result = self.run_script("stop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.root / "module").exists())
+
+    def test_scripts_leave_an_independently_loaded_module_alone(self):
+        (self.root / "module").touch()
+        result = self.run_script(*self.start_args)
+        self.assertNotEqual(result.returncode, 0)
+        result = self.run_script("stop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.recorded_events(), [])
+        self.assertTrue((self.root / "module").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

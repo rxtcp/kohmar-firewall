@@ -126,12 +126,14 @@ def source_errors(layers, root=ROOT):
     yield from check(root, files("ads_runtime"), runtime | files("pst_model", "som_model"), ("Runtime",),
                      external_io=True)
     yield from check(root, client_api, client_api | operations | correction, ("Runtime",))
-    yield from check(root, messages, messages | files("policy_domain"), ("ADS",))
-    yield from check(root, files("ads_components"), widgets, ("ADS",), external_io=True, gui=True)
+    yield from check(root, messages, messages | files("policy_domain"), ("ADS/messages",))
+    yield from check(root, files("ads_components"), widgets, ("ADS/widgets",), external_io=True, gui=True)
     yield from check(root, files("ads_cli"), client_api | files("ads_cli", "ads_data_paths") | operations | messages,
-                     ("ADS",))
-    yield from check(root, files("ADS"), widgets | files("ads_cli", "ads_data_paths"), ("ADS",), external_io=True,
-                     gui=bool(files("ads_components")))
+                     ("ADS/cli",))
+    gui = bool(files("ads_components"))
+    entry_directory = "ADS/widgets" if gui else "ADS/cli"
+    yield from check(root, files("ADS"), widgets | files("ads_cli", "ads_data_paths"), (entry_directory,),
+                     external_io=True, gui=gui)
 
 
 def read_graph(file):

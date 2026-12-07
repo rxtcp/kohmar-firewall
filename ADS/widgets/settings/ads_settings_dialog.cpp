@@ -5,8 +5,8 @@
  */
 
 #include "ads_settings_dialog.h"
-#include "../Detection/domain/reaction_target.h"
-#include "../Detection/domain/training_state.h"
+#include "../../../Detection/domain/reaction_target.h"
+#include "../../../Detection/domain/training_state.h"
 #include "ui_ads_settings_dialog.h"
 
 AdsSettingsDialog::AdsSettingsDialog(QWidget *parent, detection::Settings &settings, int maximumFlowWindow)

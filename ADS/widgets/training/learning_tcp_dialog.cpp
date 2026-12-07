@@ -5,7 +5,7 @@
  */
 
 #include "learning_tcp_dialog.h"
-#include "../Detection/application/detector_training.h"
+#include "../../../Detection/application/detector_training.h"
 #include "ui_learning_tcp_dialog.h"
 
 using detection::LearnProtocol;

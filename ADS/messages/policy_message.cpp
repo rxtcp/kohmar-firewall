@@ -1,6 +1,6 @@
 #include "policy_message.h"
 
-#include "../Policy/domain/saved_policy.h"
+#include "../../Policy/domain/saved_policy.h"
 
 #include <QObject>
 

@@ -13,7 +13,7 @@ from tools import check_cpp
 class CppAnalysisGateTest(unittest.TestCase):
     def test_clazy_keeps_compile_flags_and_uses_its_cxx23_spelling(self):
         directory = str(check_cpp.ROOT)
-        source = str(check_cpp.ROOT / "ADS/main.cpp")
+        source = str(check_cpp.ROOT / "ADS/widgets/main.cpp")
         include = "-I/build path/qt"
         commands = [
             {"directory": directory, "file": source, "command": f'clang++ -std=gnu++23 "{include}" -c {source!r}'},
@@ -32,7 +32,7 @@ class CppAnalysisGateTest(unittest.TestCase):
         status, output = self.check_warnings(rows=[80, 90])
         self.assertEqual(status, 1)
         self.assertIn("1 new warnings among 2 total", output)
-        self.assertIn("ADS/main.cpp:90:5", output)
+        self.assertIn("ADS/widgets/main.cpp:90:5", output)
 
     def test_analyzer_failure_reports_its_output(self):
         output = io.StringIO()
@@ -41,7 +41,7 @@ class CppAnalysisGateTest(unittest.TestCase):
         self.assertIn("analysis failed", output.getvalue())
 
     def check_warnings(self, rows):
-        source = check_cpp.ROOT / "ADS/main.cpp"
+        source = check_cpp.ROOT / "ADS/widgets/main.cpp"
         warning = "existing diagnostic [bugprone-sizeof-expression]"
         report = "\n".join(f"{source}:{row}:5: warning: {warning}" for row in rows)
         with tempfile.TemporaryDirectory() as directory:
@@ -50,7 +50,7 @@ class CppAnalysisGateTest(unittest.TestCase):
                 {"directory": str(build), "file": str(source), "command": "c++ -c main.cpp"},
             ]), encoding="utf-8")
             baseline = build / "warnings.txt"
-            baseline.write_text(f"ADS/main.cpp: {warning}\n", encoding="utf-8")
+            baseline.write_text(f"ADS/widgets/main.cpp: {warning}\n", encoding="utf-8")
             output = io.StringIO()
             with contextlib.ExitStack() as stack:
                 stack.enter_context(patch.object(check_cpp, "BASELINE", baseline))

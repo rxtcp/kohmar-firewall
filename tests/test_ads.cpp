@@ -2,15 +2,15 @@
 #include "SOM/som_sample_file.h"
 #include "Runtime/compose.h"
 #include "Runtime/compose_adapters.h"
-#include "ADS/addruleform.h"
-#include "ADS/ads_settings_dialog.h"
-#include "ADS/alert_table.h"
-#include "ADS/anomaly_frame.h"
+#include "ADS/widgets/rules/addruleform.h"
+#include "ADS/widgets/settings/ads_settings_dialog.h"
+#include "ADS/widgets/alerts/alert_table.h"
+#include "ADS/widgets/alerts/anomaly_frame.h"
 #include "Detection/application/detector_training.h"
-#include "ADS/learning_flow_dialog.h"
-#include "ADS/learning_tcp_dialog.h"
-#include "ADS/rulesform.h"
-#include "ADS/mainwindow.h"
+#include "ADS/widgets/training/learning_flow_dialog.h"
+#include "ADS/widgets/training/learning_tcp_dialog.h"
+#include "ADS/widgets/rules/rulesform.h"
+#include "ADS/widgets/mainwindow.h"
 #include "Policy/adapters/sqlite/dbmanager.h"
 #include "netlink_fixture.h"
 #include "registered_detector_fixture.h"
@@ -62,7 +62,7 @@ private slots:
     void shippedTcpModelDistinguishesCommonStatesAndRaisesAnAlertAtItsDefaultThreshold() {
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
-        QDir shipped(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS"));
+        QDir shipped(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS/assets"));
         for (const auto &file : shipped.entryList({"*.samples", "ads.settings"}, QDir::Files))
             QVERIFY(QFile::copy(shipped.filePath(file), file));
         PacketReceiver receiver;
@@ -84,7 +84,7 @@ private slots:
     void shippedSshModelAcceptsAnOrdinaryBidirectionalHandshake() {
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
-        const QDir shipped(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS"));
+        const QDir shipped(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS/assets"));
         for (const auto &name : shipped.entryList({"*.samples", "ads.settings"}, QDir::Files))
             QVERIFY(QFile::copy(shipped.filePath(name), name));
         PacketReceiver receiver;
@@ -253,7 +253,7 @@ private slots:
     }
 
     void shippedFlowSamplesDescribeReproducibleDefaultWindows() {
-        QDir shipped(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS"));
+        QDir shipped(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS/assets"));
         auto reference = loadSomSamples(shipped.filePath("flow.samples"));
         QCOMPARE(reference.size(), 8);
         for (int profile = 0; profile < reference.size(); ++profile) {
@@ -296,7 +296,7 @@ private slots:
     void shippedSomAcceptsATypicalIsolatedUdpDatagram() {
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
-        const QDir shipped(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS"));
+        const QDir shipped(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS/assets"));
         QVERIFY(writeReceiverFiles(readFile(shipped.filePath("ads.settings"))));
         QVERIFY(writeFile("flow.samples", readFile(shipped.filePath("flow.samples"))));
         PacketReceiver receiver;
@@ -314,7 +314,7 @@ private slots:
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         std::srand(1729);
-        QDir shipped(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS"));
+        QDir shipped(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS/assets"));
         QVERIFY(writeReceiverFiles(readFile(shipped.filePath("ads.settings"))));
         QVERIFY(writeFile("flow.samples", readFile(shipped.filePath("flow.samples"))));
         PacketReceiver receiver;
@@ -332,7 +332,7 @@ private slots:
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         std::srand(1729);
-        const QDir shipped(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS"));
+        const QDir shipped(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS/assets"));
         QVERIFY(writeReceiverFiles(readFile(shipped.filePath("ads.settings"))));
         QVERIFY(writeFile("flow.samples", readFile(shipped.filePath("flow.samples"))));
         PacketReceiver receiver;
@@ -643,7 +643,7 @@ private slots:
     void retransmittedHttpsHandshakeSegmentsDoNotAddPstStates() {
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
-        QDir shipped(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS"));
+        QDir shipped(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS/assets"));
         for (const auto &file : shipped.entryList({"*.samples", "ads.settings"}, QDir::Files))
             QVERIFY(QFile::copy(shipped.filePath(file), file));
         PacketReceiver receiver;

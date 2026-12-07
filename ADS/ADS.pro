@@ -13,21 +13,21 @@ TEMPLATE = app
 
 #INCLUDEPATH += /usr/src/linux-headers-3.5.0-17-generic/include/
 
-SOURCES += main.cpp\
-    policy_cli.cpp \
-    policy_message.cpp \
+SOURCES += widgets/main.cpp\
+    cli/policy_cli.cpp \
+    messages/policy_message.cpp \
     ../Runtime/data/ads_paths.cpp \
     ../Platform/qt/StdThread.cpp \
-        mainwindow.cpp \
+        widgets/mainwindow.cpp \
         ../Runtime/application.cpp \
         ../Runtime/policy_monitoring.cpp \
         ../Runtime/adapters/capture_detection.cpp \
     ../Policy/adapters/sqlite/sqlite_policy_store.cpp \
     ../Policy/adapters/netlink/netlink_policy_kernel.cpp \
         ../Policy/application/policy_operations.cpp \
-    rulesform.cpp \
-    rule_table.cpp \
-    addruleform.cpp \
+    widgets/rules/rulesform.cpp \
+    widgets/rules/rule_table.cpp \
+    widgets/rules/addruleform.cpp \
     ../Policy/adapters/dns/dns_resolver.cpp \
     ../Policy/adapters/dns/policy_name_resolver.cpp \
     ../Policy/adapters/netlink/netlinkmanager.cpp \
@@ -60,25 +60,25 @@ SOURCES += main.cpp\
     ../Platform/config/ConfigReader.cpp \
     ../Platform/logging/Logger.cpp \
     ../Platform/logging/PrintfLogger.cpp \
-    anomaly_frame.cpp \
-    ads_settings_dialog.cpp \
+    widgets/alerts/anomaly_frame.cpp \
+    widgets/settings/ads_settings_dialog.cpp \
     ../Detection/domain/alert_history.cpp \
     ../Detection/domain/training_state.cpp \
     ../Detection/application/anomaly_processing.cpp \
     ../Application/alert_reactions.cpp \
-    tcp_alert_view.cpp \
-    automatic_rule_table.cpp \
-    firewall_rules_view.cpp \
+    widgets/alerts/tcp_alert_view.cpp \
+    widgets/rules/automatic_rule_table.cpp \
+    widgets/rules/firewall_rules_view.cpp \
     ../Policy/application/automatic_rules.cpp \
     ../Detection/application/detector_training.cpp \
     ../Detection/application/detection_settings.cpp \
-    learning_tcp_dialog.cpp \
-    learning_flow_dialog.cpp \
-    flow_alert_view.cpp
+    widgets/training/learning_tcp_dialog.cpp \
+    widgets/training/learning_flow_dialog.cpp \
+    widgets/alerts/flow_alert_view.cpp
 
-HEADERS  += mainwindow.h \
-    policy_cli.h \
-    policy_message.h \
+HEADERS  += widgets/mainwindow.h \
+    cli/policy_cli.h \
+    messages/policy_message.h \
         ../Runtime/application.h \
         ../Runtime/policy_monitoring.h \
         ../Runtime/compose.h \
@@ -92,9 +92,9 @@ HEADERS  += mainwindow.h \
         ../Policy/application/policy_operations.h \
     ../Runtime/data/ads_paths.h \
     ../Platform/qt/StdThread.h \
-    rulesform.h \
-    rule_table.h \
-    addruleform.h \
+    widgets/rules/rulesform.h \
+    widgets/rules/rule_table.h \
+    widgets/rules/addruleform.h \
     ../Policy/adapters/dns/dns_resolver.h \
     ../Policy/adapters/dns/policy_name_resolver.h \
     ../Policy/adapters/netlink/netlinkmanager.h \
@@ -128,46 +128,46 @@ HEADERS  += mainwindow.h \
     ../Platform/logging/Logger.h \
     ../Platform/logging/PrintfLogger.h \
     ../KernelAbi/ads_abi.h \
-    anomaly_frame.h \
-    ads_settings_dialog.h \
+    widgets/alerts/anomaly_frame.h \
+    widgets/settings/ads_settings_dialog.h \
     ../Detection/domain/alert_history.h \
     ../Detection/domain/detector_results.h \
     ../Detection/domain/som_view.h \
     ../Detection/domain/training_state.h \
     ../SOM/training_parameters.h \
     ../Detection/domain/som_training_parameters.h \
-    alert_table.h \
+    widgets/alerts/alert_table.h \
     ../Detection/application/anomaly_processing.h \
     ../Detection/application/alert_reaction.h \
     ../Application/alert_correction.h \
     ../Application/alert_reactions.h \
     ../Detection/domain/reaction_target.h \
-    tcp_alert_view.h \
-    automatic_rule_table.h \
-    firewall_rules_view.h \
+    widgets/alerts/tcp_alert_view.h \
+    widgets/rules/automatic_rule_table.h \
+    widgets/rules/firewall_rules_view.h \
     ../Policy/application/automatic_rules.h \
     ../Policy/application/automatic_policy.h \
     ../Platform/qt/background_task.h \
     ../Detection/application/detector_training.h \
     ../Detection/application/detection_settings.h \
-    learning_tcp_dialog.h \
-    learning_flow_dialog.h \
-    flow_alert_view.h
+    widgets/training/learning_tcp_dialog.h \
+    widgets/training/learning_flow_dialog.h \
+    widgets/alerts/flow_alert_view.h
 
-FORMS    += mainwindow.ui \
-    rulesform.ui \
-    addruleform.ui \
-    ads_settings_dialog.ui \
-    learning_tcp_dialog.ui \
-    learning_flow_dialog.ui
+FORMS    += widgets/mainwindow.ui \
+    widgets/rules/rulesform.ui \
+    widgets/rules/addruleform.ui \
+    widgets/settings/ads_settings_dialog.ui \
+    widgets/training/learning_tcp_dialog.ui \
+    widgets/training/learning_flow_dialog.ui
 
 QMAKE_CXXFLAGS = -g
 QMAKE_CXXFLAGS += -std=c++23
 QMAKE_CFLAGS = -g
 
-RESOURCES += ads.qrc
+RESOURCES += widgets/resources/ads.qrc
 
-ads_data.files = $$PWD/ads.settings $$PWD/readerd.conf $$files($$PWD/*.samples) $$PWD/assets/db_firewall.sqlite
+ads_data.files = $$PWD/assets/ads.settings $$PWD/assets/readerd.conf $$files($$PWD/assets/*.samples) $$PWD/assets/db_firewall.sqlite
 ads_data.path = $$OUT_PWD/ads-data
 COPIES += ads_data
 
@@ -176,11 +176,11 @@ COPIES += ads_data
 #QMAKE_CFLAGS = -I/usr/src/linux-headers-3.5.0-17-generic/include/
 
 OTHER_FILES += \
-    http.samples \
-    https.samples \
-    ftp.samples \
-    ssh.samples \
-    telnet.samples \
-    common.samples \
-    flow.samples \
-    ads.settings
+    assets/http.samples \
+    assets/https.samples \
+    assets/ftp.samples \
+    assets/ssh.samples \
+    assets/telnet.samples \
+    assets/common.samples \
+    assets/flow.samples \
+    assets/ads.settings

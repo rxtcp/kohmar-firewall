@@ -5,9 +5,9 @@
  */
 
 #include "policy_cli.h"
-#include "policy_message.h"
-#include "../Runtime/data/ads_paths.h"
-#include "../Runtime/compose.h"
+#include "../messages/policy_message.h"
+#include "../../Runtime/data/ads_paths.h"
+#include "../../Runtime/compose.h"
 
 #include <QCoreApplication>
 #include <QDebug>

@@ -10,7 +10,7 @@
 #include <QMainWindow>
 #include <QPointer>
 
-#include "../Runtime/application.h"
+#include "../../Runtime/application.h"
 #include <memory>
 
 class AnomalyTcpFrame;

@@ -8,7 +8,7 @@
 #define ADS_FIREWALL_RULES_VIEW_H
 
 #include "rule_table.h"
-#include "../Runtime/application.h"
+#include "../../../Runtime/application.h"
 
 #include <QCoreApplication>
 #include <QPointer>

@@ -29,7 +29,7 @@ network interface, desktop environment and administrative configuration.
 
 ### Installed applications
 
-Build ADS with `cmake -S . -B build/ads` and `cmake --build build/ads`. Run `cmake --install build/ads --prefix /your/prefix` to install ADS, SOM, PST demo and the controller with their default data. ADS installs settings, samples and its SQLite database. ADS seeds missing files in its per-user data directory, normally `$XDG_DATA_HOME/ADS` or `~/.local/share/ADS`. ADS can start from any working directory. With local overrides, ADS looks for `db_firewall.sqlite` in the working directory, then at the historical path `../Common/db_firewall.sqlite`, then in `assets/` when launched from the ADS source directory. Use `ADS --database /path/to/db_firewall.sqlite` to select an explicit database.
+Build ADS with `cmake -S . -B build/ads` and `cmake --build build/ads`. Run `cmake --install build/ads --prefix /your/prefix` to install ADS, SOM, PST demo and the controller with their default data. ADS installs settings, samples and its SQLite database from `ADS/assets/`. ADS seeds missing files in its per-user data directory, normally `$XDG_DATA_HOME/ADS` or `~/.local/share/ADS`. ADS can start from any working directory. With local overrides, ADS checks `db_firewall.sqlite`, `../Common/db_firewall.sqlite` and `assets/db_firewall.sqlite` in that order, relative to the working directory. Use `ADS --database /path/to/db_firewall.sqlite` to select an explicit database.
 
 New installations exclude `kohmar-reader`. Installing over an older prefix may leave the old executable and example configuration on disk. Use a clean prefix to verify the installed contents.
 

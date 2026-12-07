@@ -30,7 +30,7 @@ def check_ads_package(qmake, make, compiler, *qmake_spec):
                        check=True)
         assert (build / "ADS").is_file()
         for name in ("ads.settings", "flow.samples", "ssh.samples"):
-            assert (build / "ads-data" / name).read_bytes() == (source / name).read_bytes(), name
+            assert (build / "ads-data" / name).read_bytes() == (source / "assets" / name).read_bytes(), name
         subprocess.run([build / "ADS", "--check-policy", build / "ads-data/db_firewall.sqlite"],
                        cwd=build, check=True, timeout=10)
 

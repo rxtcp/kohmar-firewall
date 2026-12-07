@@ -1,5 +1,5 @@
 #include "ads_widget_fixture.h"
-#include "ADS/mainwindow.h"
+#include "ADS/widgets/mainwindow.h"
 #include "Policy/adapters/sqlite/dbmanager.h"
 #include "Runtime/application.h"
 

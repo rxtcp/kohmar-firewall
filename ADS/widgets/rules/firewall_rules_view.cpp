@@ -7,7 +7,7 @@
 #include "firewall_rules_view.h"
 
 #include "automatic_rule_table.h"
-#include "policy_message.h"
+#include "../../messages/policy_message.h"
 #include "rule_table.h"
 #include "rulesform.h"
 #include "ui_mainwindow.h"

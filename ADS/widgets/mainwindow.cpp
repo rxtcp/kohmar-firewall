@@ -5,13 +5,13 @@
  */
 
 #include "mainwindow.h"
-#include "firewall_rules_view.h"
-#include "ads_settings_dialog.h"
-#include "alert_table.h"
-#include "flow_alert_view.h"
-#include "tcp_alert_view.h"
-#include "learning_flow_dialog.h"
-#include "learning_tcp_dialog.h"
+#include "rules/firewall_rules_view.h"
+#include "settings/ads_settings_dialog.h"
+#include "alerts/alert_table.h"
+#include "alerts/flow_alert_view.h"
+#include "alerts/tcp_alert_view.h"
+#include "training/learning_flow_dialog.h"
+#include "training/learning_tcp_dialog.h"
 #include "ui_mainwindow.h"
 
 #include <QApplication>

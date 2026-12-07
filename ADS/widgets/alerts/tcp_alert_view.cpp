@@ -6,7 +6,7 @@
 
 #include "tcp_alert_view.h"
 #include "alert_table.h"
-#include "../Runtime/application.h"
+#include "../../../Runtime/application.h"
 
 #include <QHostAddress>
 #include <QtEndian>

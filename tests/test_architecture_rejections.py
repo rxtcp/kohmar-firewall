@@ -36,20 +36,20 @@ class ArchitectureRejections(unittest.TestCase):
                     self.assert_rejects_include(layer, source, header)
 
     def test_widget_and_client_interface_cannot_include_model_implementation(self):
-        self.assert_rejects_include("ads_components", "ADS/widget.cpp", "SOM/selforganizedmap.h")
+        self.assert_rejects_include("ads_components", "ADS/widgets/widget.cpp", "SOM/selforganizedmap.h")
         self.assert_rejects_include("runtime-api", "Runtime/application.h", "Capture/packet_receiver.h")
 
     def test_widget_cannot_include_sqlite_or_netlink_adapters(self):
         for header in ("Policy/adapters/sqlite/dbmanager.h", "Policy/adapters/netlink/netlinkmanager.h"):
             with self.subTest(header=header):
-                self.assert_rejects_include("ads_components", "ADS/widget.h", header)
+                self.assert_rejects_include("ads_components", "ADS/widgets/widget.h", header)
 
     def test_non_ui_components_cannot_include_qt_gui_headers(self):
         cases = (
             ("detection_application", "Detection/application/scenario.cpp", "QMainWindow"),
             ("packet_capture", "Capture/capture.cpp", "QtGui/QColor"),
             ("ads_runtime", "Runtime/application.cpp", "QMessageBox"),
-            ("ads_cli", "ADS/policy_cli.cpp", "QtWidgets/QApplication"),
+            ("ads_cli", "ADS/cli/policy_cli.cpp", "QtWidgets/QApplication"),
         )
         for layer, source, header in cases:
             with self.subTest(layer=layer, header=header):

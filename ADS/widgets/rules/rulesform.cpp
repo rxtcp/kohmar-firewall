@@ -5,9 +5,9 @@
  */
 
 #include "rulesform.h"
-#include "policy_message.h"
+#include "../../messages/policy_message.h"
 #include "rule_table.h"
-#include "../Policy/application/automatic_policy.h"
+#include "../../../Policy/application/automatic_policy.h"
 #include "ui_rulesform.h"
 
 #include <QCloseEvent>

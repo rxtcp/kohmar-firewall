@@ -199,7 +199,7 @@ if(KOHMAR_BUILD_WIDGETS)
     target_link_libraries(test_som_startup PRIVATE som_window som_model)
     target_compile_definitions(test_som_startup PRIVATE KOHMAR_STARTUP_GRID="somGrid")
 
-    add_gui_startup_test(ads ../ADS/main.cpp "$<TARGET_FILE_DIR:ADS>/ads-data")
+    add_gui_startup_test(ads "${ads_source_dir}/${ads_entry}" "$<TARGET_FILE_DIR:ADS>/ads-data")
     target_link_libraries(test_ads_startup PRIVATE ads_components ads_data_paths ads_cli)
     target_include_directories(test_ads_startup PRIVATE "${REPOSITORY}")
     target_compile_definitions(test_ads_startup PRIVATE

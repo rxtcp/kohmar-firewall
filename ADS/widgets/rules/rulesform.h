@@ -9,8 +9,8 @@
 
 #include "addruleform.h"
 #include "rule_table.h"
-#include "../Platform/qt/background_task.h"
-#include "../Policy/application/policy_operations.h"
+#include "../../../Platform/qt/background_task.h"
+#include "../../../Policy/application/policy_operations.h"
 #include <QDebug>
 #include <QWidget>
 #include <optional>

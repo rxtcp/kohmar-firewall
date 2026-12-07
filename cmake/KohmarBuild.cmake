@@ -79,7 +79,7 @@ foreach(component IN ITEMS Detection Policy Application PST SOM Runtime/data Pol
 endforeach()
 
 if(CMAKE_CURRENT_SOURCE_DIR STREQUAL "${KOHMAR_SOURCE_DIR}/ADS")
-    include("${KOHMAR_SOURCE_DIR}/ADS/ClientTargets.cmake")
+    include("${KOHMAR_SOURCE_DIR}/ADS/cmake/ClientTargets.cmake")
 else()
     add_subdirectory("${KOHMAR_SOURCE_DIR}/ADS" "${PROJECT_BINARY_DIR}/components/ADS")
 endif()

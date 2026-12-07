@@ -1,7 +1,7 @@
 #ifndef ADS_RULE_TABLE_H
 #define ADS_RULE_TABLE_H
 
-#include "../Policy/domain/rule_commands.h"
+#include "../../../Policy/domain/rule_commands.h"
 
 #include <QMetaType>
 

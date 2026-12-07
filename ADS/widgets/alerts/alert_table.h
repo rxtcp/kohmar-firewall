@@ -1,7 +1,7 @@
 #ifndef ADS_ALERT_TABLE_H
 #define ADS_ALERT_TABLE_H
 
-#include "../Detection/domain/alert_history.h"
+#include "../../../Detection/domain/alert_history.h"
 
 #include <QTableWidget>
 

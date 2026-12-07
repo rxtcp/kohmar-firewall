@@ -6,7 +6,7 @@
 
 #include "flow_alert_view.h"
 #include "alert_table.h"
-#include "../Runtime/application.h"
+#include "../../../Runtime/application.h"
 
 FlowAlertView::FlowAlertView(QObject *parent, QTableWidget *somTable, QTableWidget *anomalies,
                              AnomalyTcpFrame *painter)

@@ -32,7 +32,7 @@ The `ADS/` CMake entry point is compatible with the same options. For Ninja Mult
 
 | Program | Build resources and data installed under `share/kohmar-firewall` |
 | --- | --- |
-| `ADS` | `ads-data/` beside the executable and the top-level installation data. The first run seeds the per-user directory with the settings, training files and SQLite database. The GUI bundles the default icon in its resources. With local overrides, ADS checks the working directory, the historical `../Common/db_firewall.sqlite`, then the source template at `assets/db_firewall.sqlite`. Use `ADS --database path` or pass a database to the CLI explicitly. |
+| `ADS` | `ads-data/` beside the executable and the top-level installation data. The first run seeds the per-user directory with the settings, training files and SQLite database. The GUI bundles the default icon in its resources. With local overrides, ADS checks `db_firewall.sqlite`, `../Common/db_firewall.sqlite` and `assets/db_firewall.sqlite` relative to the working directory. Use `ADS --database path` or pass a database to the CLI explicitly. |
 | `SOM` | `flow.samples` and `toRecognize.dat` beside the executable and in the installed `som/` directory. Files in the working directory take precedence. |
 | `pst_demo` | Example input in `PST/http.samples`. Run from a directory containing `http.samples` to export the trained PST as a DOT file. |
 | `ads_drvctl` | Example configuration in `drvctl/module.conf`. Select an administrative configuration explicitly for installed `start` and `restart`. [Controller operation](#run-the-privileged-controller) |
@@ -128,8 +128,13 @@ held-out predictions.
 | `packet_capture` | `Capture/` | Capture, sessions, windows and evaluation against the current models. |
 | `sqlite_policy`, `dns_resolution`, `netlink_transport` | `Policy/adapters/sqlite/`, `Policy/adapters/dns/`, `Policy/adapters/netlink/` | SQLite storage, name lookup and kernel transport. |
 | `ads_runtime` | `Runtime/` | Composition, timers, queue draining, background work, and shutdown. |
-| `ads_components` | `ADS/` | Qt Widgets for settings, graphs, and rule and alert tables. |
-| `ads_policy_messages` | `ADS/` | Localized publication error messages shared by the GUI and CLI. |
+| `ads_components` | `ADS/widgets/` | Qt Widgets for alerts, rules, settings and training. Each Qt Designer form lives beside its implementation. |
+| `ads_cli` | `ADS/cli/` | Policy commands used by both application entry points. |
+| `ads_policy_messages` | `ADS/messages/` | Localized publication error messages shared by the GUI and CLI. |
+
+`ADS/assets/` holds the default settings, training samples and SQLite template. Both builds copy
+these files into `ads-data/` beside the executable. Archived PST graphs live in `ADS/assets/graphs/`,
+and the bundled GUI icon lives in `ADS/widgets/resources/`.
 
 CMake checks direct links. `test_architecture` reads each target's actual links, public link interface and sources and checks them together with the runtime client headers. `test_architecture_rejections` exercises forbidden dependencies. [Target definitions](../cmake/KohmarBuild.cmake)
 

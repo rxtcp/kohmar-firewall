@@ -11,8 +11,8 @@
 #include <QTime>
 
 #include "anomaly_frame.h"
-#include "../Detection/application/anomaly_processing.h"
-#include "../Detection/domain/som_view.h"
+#include "../../../Detection/application/anomaly_processing.h"
+#include "../../../Detection/domain/som_view.h"
 
 void renderSomMap(QTableWidget &table, const detection::SomMap &map);
 QString somCellText(const detection::SomCellDetails &cell);

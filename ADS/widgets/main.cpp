@@ -4,10 +4,10 @@
  * @authors Chudov, Staroletov
  */
 
-#include "../Runtime/data/ads_paths.h"
-#include "../Runtime/compose.h"
+#include "../../Runtime/data/ads_paths.h"
+#include "../../Runtime/compose.h"
 #include "mainwindow.h"
-#include "policy_cli.h"
+#include "../cli/policy_cli.h"
 #include <QApplication>
 #include <QDebug>
 #include <QFile>

@@ -19,10 +19,6 @@
   <property name="windowTitle">
    <string>KohMar: Anomaly Detection System</string>
   </property>
-  <property name="windowIcon">
-   <iconset>
-    <normaloff>icon.png</normaloff>icon.png</iconset>
-  </property>
   <widget class="QWidget" name="centralWidget">
    <widget class="QTabWidget" name="tabWidgetTCP">
     <property name="geometry">

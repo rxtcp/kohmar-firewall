@@ -9,10 +9,10 @@
 
 #ifdef KOHMAR_ADS_STARTUP
 #include "KernelAbi/ads_abi.h"
-#include "ADS/ads_settings_dialog.h"
-#include "ADS/learning_flow_dialog.h"
-#include "ADS/learning_tcp_dialog.h"
-#include "ADS/rulesform.h"
+#include "ADS/widgets/settings/ads_settings_dialog.h"
+#include "ADS/widgets/training/learning_flow_dialog.h"
+#include "ADS/widgets/training/learning_tcp_dialog.h"
+#include "ADS/widgets/rules/rulesform.h"
 #include "temporary_files.h"
 
 #include <QAction>
@@ -177,7 +177,7 @@ extern "C" int __wrap__ZN12QApplication4execEv() {
         if (!table || table->rowCount() != 15 || table->columnCount() != 15)
             continue;
 #ifdef KOHMAR_ADS_STARTUP
-        if (QApplication::windowIcon().pixmap(16).isNull())
+        if (window->windowIcon().pixmap(16).isNull())
             continue;
         window->resize(580, 420);
         QApplication::processEvents();

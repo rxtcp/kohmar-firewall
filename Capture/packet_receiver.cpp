@@ -99,7 +99,7 @@ QHash<QString, QString> PacketReceiver::Impl::resolveDataFiles(const AdsPaths &p
   QStringList names{"ads.settings", "readerd.conf", "flow.samples"};
   for (const auto *protocol : TcpModels::names) {
     const auto name = QString::fromLatin1(protocol);
-    for (const auto *suffix : {".samples", ".feedback", ".dot"})
+    for (const auto *suffix : {".samples", ".feedback"})
       names.append(name + QString::fromLatin1(suffix));
   }
   QHash<QString, QString> files;
@@ -380,8 +380,9 @@ void PacketReceiver::applySettings(int depth, int window, const TrainingParamete
 }
 detection::ActiveSettings PacketReceiver::activeSettings() const { return impl->activeSettings(); }
 QString PacketReceiver::dataFile(const QString &name) const { return impl->dataFile(name); }
-detection::SettingsUpdate PacketReceiver::applySettings(const detection::Settings &settings,
-                                                        const std::function<std::optional<QString>()> &save) {
+detection::SettingsUpdate
+PacketReceiver::applySettings(const detection::Settings &settings,
+                              const std::function<std::optional<detection::SettingsWriteError>()> &save) {
   return impl->applySettings(settings, save);
 }
 std::optional<QString> PacketReceiver::saveFlowSamples(const QList<SomTrainingSample> &samples, bool append,

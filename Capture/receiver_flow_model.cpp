@@ -106,16 +106,17 @@ void PacketReceiver::Impl::applySettings(int depth, int window, const TrainingPa
   applySettingsLocked(requested, {});
 }
 
-detection::SettingsUpdate
-PacketReceiver::Impl::applySettings(const detection::Settings &settings,
-                                    const std::function<std::optional<QString>()> &save) {
+detection::SettingsUpdate PacketReceiver::Impl::applySettings(
+    const detection::Settings &settings,
+    const std::function<std::optional<detection::SettingsWriteError>()> &save) {
   std::lock_guard update(flowModelUpdates);
   return applySettingsLocked(settings, save);
 }
 
-detection::SettingsUpdate
-PacketReceiver::Impl::applySettingsLocked(const detection::Settings &requested,
-                                          const std::function<std::optional<QString>()> &save) {
+detection::SettingsUpdate PacketReceiver::Impl::applySettingsLocked(
+    const detection::Settings &requested,
+    const std::function<std::optional<detection::SettingsWriteError>()> &save) {
+  using Failure = detection::SettingsUpdate::Failure;
   const auto current = activeSettings();
   bool rebuild;
   {
@@ -128,17 +129,17 @@ PacketReceiver::Impl::applySettingsLocked(const detection::Settings &requested,
   QLockFile samplesLock(path + ".lock");
   if (rebuild) {
     if (!samplesLock.tryLock(0))
-      return {current.modelVersion, tr("The SOM training file is in use.")};
+      return {current.modelVersion, Failure::TrainingFileBusy, {}, path};
     model = FlowModelState::prepare(path, requested.flowWindow, requested.training);
     if (!model->error.isEmpty()) {
       std::lock_guard lock(processingMutex);
       flowState.recordFailure(model->error);
-      return {current.modelVersion, model->error};
+      return {current.modelVersion, Failure::ModelPreparationFailed, model->error};
     }
   }
   if (save) {
     if (auto error = save())
-      return {current.modelVersion, std::move(*error)};
+      return {current.modelVersion, Failure::SaveFailed, std::move(error->detail), std::move(error->path)};
   }
 
   std::lock_guard lock(processingMutex);

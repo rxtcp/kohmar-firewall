@@ -26,6 +26,35 @@
 #include <QVBoxLayout>
 #include <algorithm>
 
+namespace {
+QString settingsRejectionMessage(DetectionSettings::Rejection reason) {
+  switch (reason) {
+  case DetectionSettings::Rejection::Stopping:
+    return QObject::tr("The application is stopping.");
+  case DetectionSettings::Rejection::Busy:
+    return QObject::tr("Settings are already being applied.");
+  case DetectionSettings::Rejection::OutOfRange:
+    return QObject::tr("The requested settings are out of range.");
+  }
+  return {};
+}
+
+QString settingsUpdateMessage(const detection::SettingsUpdate &result) {
+  using Failure = detection::SettingsUpdate::Failure;
+  switch (*result.failure) {
+  case Failure::Interrupted:
+    return QObject::tr("The operation ended before applying the settings.");
+  case Failure::TrainingFileBusy:
+    return QObject::tr("The SOM training file is in use.");
+  case Failure::ModelPreparationFailed:
+    return result.detail;
+  case Failure::SaveFailed:
+    return QObject::tr("Could not save ADS settings in %1. %2").arg(result.path, result.detail);
+  }
+  return {};
+}
+} // namespace
+
 MainWindow::MainWindow(QWidget *parent, AdsApplication &application)
     : QMainWindow(parent), ui(new Ui::MainWindow), application(application) {
   qDebug() << "setup ui";
@@ -174,13 +203,14 @@ void MainWindow::showSettings() {
           refreshSomColors();
           statusBar()->clearMessage();
         } else {
-          statusBar()->showMessage(
-              tr("%1 Active SOM model version %2.").arg(result.error).arg(quint64(result.modelVersion)));
+          statusBar()->showMessage(tr("%1 Active SOM model version %2.")
+                                       .arg(settingsUpdateMessage(result))
+                                       .arg(quint64(result.modelVersion)));
         }
         emit settingsApplied();
       });
   if (error) {
-    statusBar()->showMessage(*error);
+    statusBar()->showMessage(settingsRejectionMessage(*error));
     return;
   }
   ui->actionSettings->setEnabled(false);

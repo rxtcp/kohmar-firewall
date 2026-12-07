@@ -32,9 +32,9 @@ The `ADS/` CMake entry point is compatible with the same options. For Ninja Mult
 
 | Program | Build resources and data installed under `share/kohmar-firewall` |
 | --- | --- |
-| `ADS` | `ads-data/` beside the executable and the top-level installation data. The first run seeds the per-user directory with the settings, icon, training files and SQLite database. With local overrides, ADS checks the working directory, the historical `../Common/db_firewall.sqlite`, then the source template at `assets/db_firewall.sqlite`. Use `ADS --database path` or pass a database to the CLI explicitly. |
+| `ADS` | `ads-data/` beside the executable and the top-level installation data. The first run seeds the per-user directory with the settings, training files and SQLite database. The GUI bundles the default icon in its resources. With local overrides, ADS checks the working directory, the historical `../Common/db_firewall.sqlite`, then the source template at `assets/db_firewall.sqlite`. Use `ADS --database path` or pass a database to the CLI explicitly. |
 | `SOM` | `flow.samples` and `toRecognize.dat` beside the executable and in the installed `som/` directory. Files in the working directory take precedence. |
-| `pst_demo` | Example input in `pst/http.samples`. Run from a directory containing `http.samples`. The demo writes a DOT file there. |
+| `pst_demo` | Example input in `PST/http.samples`. Run from a directory containing `http.samples` to export the trained PST as a DOT file. |
 | `kohmar-reader` | Example configuration in `reader/readerd.conf`. Run `kohmar-reader console` or `kohmar-reader daemon` from the directory containing `readerd.conf`. The userspace reader consumes the current ring ABI at `/dev/ads_sniff_mmap`. Commands `stop` and `reconfig` address the running daemon. |
 | `ads_drvctl` | Example configuration in `drvctl/module.conf`. Select an administrative configuration explicitly for installed `start` and `restart`. [Controller operation](#run-the-privileged-controller) |
 
@@ -124,12 +124,14 @@ held-out predictions.
 | `policy_application` | `Policy/application/` | Reading, changing, publishing, and reconciling policy through `PolicyStore` and `PolicyKernel`. |
 | `alert_reactions` | `Application/` | Association of an alert with an automatic rule and coordination of correction and withdrawal. |
 | `pst_model`, `som_model` | `PST/`, `SOM/` | Models and sample files used by capture and the corresponding demonstrator. Each links Qt Core. |
+| `pst_dot` | `PST/` | DOT exporter used by `pst_demo`. |
 | `ads_platform`, `ads_data_paths` | `Platform/`, `Runtime/data/` | System services and workers, and location of application data. |
 | `packet_capture` | `Capture/` | Capture, sessions, windows and evaluation against the current models. |
 | `sqlite_policy`, `dns_resolution`, `netlink_transport` | `Policy/adapters/sqlite/`, `Policy/adapters/dns/`, `Policy/adapters/netlink/` | SQLite storage, name lookup and kernel transport. |
 | `ads_runtime` | `Runtime/` | Composition, timers, queue draining, background work, and shutdown. |
 | `legacy_reader` | `LegacyReader/`, shared ring headers in `Capture/` | Standalone ring reader with its own workers and service commands. |
 | `ads_components` | `ADS/` | Qt Widgets for settings, graphs, and rule and alert tables. |
+| `ads_policy_messages` | `ADS/` | Localized publication error messages shared by the GUI and CLI. |
 
 CMake checks direct links. `test_architecture` reads each target's actual links, public link interface and sources and checks them together with the runtime client headers. `test_architecture_rejections` exercises forbidden dependencies. [Target definitions](../cmake/KohmarBuild.cmake)
 

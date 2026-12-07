@@ -50,10 +50,19 @@ struct Settings {
 };
 
 struct SettingsUpdate {
-  FlowModelVersion modelVersion;
-  QString error;
+  enum class Failure { Interrupted, TrainingFileBusy, ModelPreparationFailed, SaveFailed };
 
-  bool applied() const { return error.isEmpty(); }
+  FlowModelVersion modelVersion;
+  std::optional<Failure> failure;
+  QString detail{};
+  QString path{};
+
+  bool applied() const { return !failure; }
+};
+
+struct SettingsWriteError {
+  QString path;
+  QString detail;
 };
 
 struct ActiveSettings {

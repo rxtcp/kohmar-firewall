@@ -38,10 +38,20 @@ private slots:
         QVERIFY(!receiver.getIsLearnTcp());
         QVERIFY(!receiver.getIsLearnFlow());
         QVERIFY(receiver.flowModel());
-        QVERIFY(!readFile("http.dot").isEmpty());
 
         receiver.start();
         receiver.wait(); // Missing readerd.conf returns before the device is opened.
+    }
+
+    void loadingTcpModelsDoesNotCreateGraphFiles() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+
+        PacketReceiver receiver;
+
+        QVERIFY(receiver.tcpModelError().isEmpty());
+        QVERIFY(QDir().entryList({"*.dot"}, QDir::Files).isEmpty());
     }
 
     void missingSettingsAndTrainingFilesLeaveTheReceiverUsable() {

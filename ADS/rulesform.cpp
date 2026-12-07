@@ -5,6 +5,7 @@
  */
 
 #include "rulesform.h"
+#include "policy_message.h"
 #include "rule_table.h"
 #include "../Policy/application/automatic_policy.h"
 #include "ui_rulesform.h"
@@ -154,7 +155,7 @@ void RulesForm::on_addRuleButton_clicked() {
       return;
     }
     if (!result || !result->persisted) {
-      status->setText(result && result->issue ? PolicyOperations::publicationMessage(*result->issue)
+      status->setText(result && result->issue ? policyPublicationMessage(*result->issue)
                                               : tr("Could not apply the new rules."));
       return;
     }
@@ -203,7 +204,7 @@ void RulesForm::on_editRuleButton_clicked() {
           return;
         }
         if (!result || !result->persisted) {
-          status->setText(result && result->issue ? PolicyOperations::publicationMessage(*result->issue)
+          status->setText(result && result->issue ? policyPublicationMessage(*result->issue)
                                                   : tr("Could not apply the edit."));
           return;
         }
@@ -253,7 +254,7 @@ void RulesForm::on_removeRuleButton_clicked() {
   writePolicy(selectedRule, [this, matches](const std::optional<PolicyOperations::ChangeResult> &result) {
     setWriteActive(false);
     if (!result || !result->persisted) {
-      status->setText(result && result->issue ? PolicyOperations::publicationMessage(*result->issue)
+      status->setText(result && result->issue ? policyPublicationMessage(*result->issue)
                                               : tr("Could not remove the rule."));
       return;
     }

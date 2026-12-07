@@ -1,5 +1,4 @@
 #include "packet_receiver_impl.h"
-#include "../PST/pst_dot.h"
 
 #include <QFile>
 #include <QFileInfo>
@@ -116,7 +115,6 @@ void PacketReceiver::Impl::TcpModels::load(const QHash<QString, QString> &files,
     auto &predictor = predictors[index];
     predictor.init(64, .0001, 0., scoreFloor, 1.05, order, feedbackCoefficient, '0');
     predictor.learn(&samples);
-    writePstDot(predictor.root.get(), files.value(name + ".dot"));
     QFile feedback(files.value(name + ".feedback"));
     if (QFileInfo(feedback.fileName()).isFile() && feedback.open(QIODevice::ReadOnly)) {
       if (feedback.size() > feedbackLimit) {

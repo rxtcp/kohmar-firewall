@@ -7,6 +7,7 @@
 #include "firewall_rules_view.h"
 
 #include "automatic_rule_table.h"
+#include "policy_message.h"
 #include "rule_table.h"
 #include "rulesform.h"
 #include "ui_mainwindow.h"
@@ -38,8 +39,20 @@ FirewallRulesView::FirewallRulesView(QMainWindow &window, Ui::MainWindow &view, 
   }
 
   auto &automaticRules = application.automaticPolicy();
-  connect(&automaticRules, &AutomaticPolicy::error, this,
-          [this](const QString &message) { this->window.statusBar()->showMessage(message); });
+  connect(&automaticRules, &AutomaticPolicy::error, this, [this](AutomaticPolicy::Error reason, int id) {
+    auto *status = this->window.statusBar();
+    switch (reason) {
+    case AutomaticPolicy::Error::InvalidRule:
+      status->showMessage(tr("Invalid automatic rule."));
+      break;
+    case AutomaticPolicy::Error::QueueOrIdLimit:
+      status->showMessage(tr("Automatic rule queue or ID limit reached."));
+      break;
+    case AutomaticPolicy::Error::NotConfirmed:
+      status->showMessage(tr("The kernel did not confirm automatic rule %1.").arg(-qint64(id)));
+      break;
+    }
+  });
   connect(&automaticRules, &AutomaticPolicy::changed, this, &FirewallRulesView::refreshVisibleRules);
   bindAutomaticRuleTable(automaticRules, *ui->tableWidgetGenRules, AutomaticPolicy::Origin::Tcp);
   bindAutomaticRuleTable(automaticRules, *ui->tableWidgetGroupRules, AutomaticPolicy::Origin::Flow);
@@ -78,7 +91,7 @@ void FirewallRulesView::show() {
 
 void FirewallRulesView::updateSavedPolicy(const std::optional<PolicyOperations::SavedPolicy> &result) {
   if (!result || !result->loaded()) {
-    savedPolicyNotice = result && result->issue ? PolicyOperations::publicationMessage(*result->issue)
+    savedPolicyNotice = result && result->issue ? policyPublicationMessage(*result->issue)
                                                 : tr("Could not refresh the saved firewall policy.");
     window.statusBar()->showMessage(savedPolicyNotice);
     return;
@@ -91,7 +104,7 @@ void FirewallRulesView::updateSavedPolicy(const std::optional<PolicyOperations::
   if (rulesForm)
     rulesForm->reloadUserRules();
   if (result->issue) {
-    savedPolicyNotice = PolicyOperations::publicationMessage(*result->issue);
+    savedPolicyNotice = policyPublicationMessage(*result->issue);
     if (result->status == PolicyOperations::Status::Pending)
       savedPolicyNotice += tr(" Synchronization is pending.");
     window.statusBar()->showMessage(savedPolicyNotice);

@@ -9,6 +9,7 @@
 class DetectionSettings : public QObject {
 public:
   using Values = detection::Settings;
+  enum class Rejection { Stopping, Busy, OutOfRange };
 
   explicit DetectionSettings(DetectionSettingsPort &detectors);
 
@@ -20,8 +21,8 @@ public:
     accepting = false;
     applyingTask.wait();
   }
-  std::optional<QString> apply(const Values &requested,
-                               std::function<void(detection::SettingsUpdate)> finished);
+  std::optional<Rejection> apply(const Values &requested,
+                                 std::function<void(detection::SettingsUpdate)> finished);
 
 private:
   DetectionSettingsPort &detectors;

@@ -41,9 +41,9 @@ bool AdsPaths::initialize(QString &error) {
     error = "Cannot lock the ADS data directory " + state.absolutePath();
     return false;
   }
-  const QStringList assets{"ads.settings",   "readerd.conf",   databaseName,  "flow.samples",
-                           "http.samples",   "https.samples",  "ftp.samples", "ssh.samples",
-                           "telnet.samples", "common.samples", "icon.png"};
+  const QStringList assets{"ads.settings",   "readerd.conf",  databaseName,  "flow.samples",
+                           "http.samples",   "https.samples", "ftp.samples", "ssh.samples",
+                           "telnet.samples", "common.samples"};
   for (const auto &name : assets) {
     if (workingOverride &&
         (name == databaseName ? !workingDatabase().isEmpty() : workingDirectory.exists(name)))
@@ -69,8 +69,7 @@ QString AdsPaths::file(const QString &name) const {
   if (workingOverride) {
     if (workingDirectory.exists(name))
       return workingDirectory.filePath(name);
-    if ((name.endsWith(".feedback") || name.endsWith(".dot")) &&
-        workingDirectory.exists(name.left(name.lastIndexOf('.')) + ".samples"))
+    if (name.endsWith(".feedback") && workingDirectory.exists(name.left(name.lastIndexOf('.')) + ".samples"))
       return workingDirectory.filePath(name);
   }
   return dataDirectory.isEmpty() ? workingDirectory.filePath(name) : QDir(dataDirectory).filePath(name);

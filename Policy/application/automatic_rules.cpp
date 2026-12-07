@@ -27,12 +27,12 @@ std::optional<policy::AutomaticRule> AutomaticRules::enqueue(const policy::RuleM
   if (!kernel || stopped)
     return std::nullopt;
   if (!match.valid()) {
-    emit error(tr("Invalid automatic rule."));
+    emit error(Error::InvalidRule, 0);
     return std::nullopt;
   }
   const auto request = rules.request(match);
   if (!request) {
-    emit error(tr("Automatic rule queue or ID limit reached."));
+    emit error(Error::QueueOrIdLimit, 0);
     return std::nullopt;
   }
   if (request->queued) {
@@ -70,7 +70,7 @@ void AutomaticRules::finishActive() {
   Q_ASSERT(rule);
   const auto id = rule->id.value;
   if (result != Result::Applied)
-    emit error(tr("The kernel did not confirm automatic rule %1.").arg(-qint64(id)));
+    emit error(Error::NotConfirmed, id);
   if (result != Result::Rejected) {
     reportedRules.insert(id);
     emit ruleStatusChanged(*rule, origins.at(id), result == Result::Pending);

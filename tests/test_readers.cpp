@@ -290,6 +290,8 @@ private slots:
         flowQueue = {event};
         reader.processPending();
         QTRY_COMPARE(failure.size(), 1);
+        QCOMPARE(failure.first().at(0).value<AutomaticPolicy::Error>(), AutomaticPolicy::Error::NotConfirmed);
+        QCOMPARE(failure.first().at(1).toInt(), -10);
         QCOMPARE(controller.installedRules().size(), 1);
         link.acknowledgement = true;
         flowQueue = {event, event};

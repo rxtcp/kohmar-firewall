@@ -69,13 +69,33 @@ class HeadlessClientTest : public QObject {
         QTRY_VERIFY(applied.has_value());
         QVERIFY(!applied->applied());
         QCOMPARE(applied->modelVersion, model.version);
-        QVERIFY(applied->error.contains("flow.samples"));
+        QCOMPARE(applied->failure.value(), detection::SettingsUpdate::Failure::ModelPreparationFailed);
+        QVERIFY(applied->detail.contains("flow.samples"));
         QCOMPARE(application->somMap().version, model.version);
         QCOMPARE(application->settings().values().flowWindow, initial.flowWindow);
         QCOMPARE(readFile("ads.settings"), receiverSettings);
         QVERIFY(writeFile("flow.samples", "8\n25 0 0 0 0 0 0 0 0\n"));
         PacketReceiver restarted;
         QCOMPARE(restarted.activeSettings().values.flowWindow, initial.flowWindow);
+    }
+
+    void settingsReportRejectionReasonsWithoutStartingAnUpdate() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        PacketReceiver capture;
+        const auto application = bindAdsApplication(capture, nullptr);
+        auto &settings = application->settings();
+        const auto unexpectedCompletion = [](const auto &) { QFAIL("A rejected request completed"); };
+        auto requested = settings.values();
+        requested.flowWindow = settings.maximumFlowWindow() + 1;
+
+        QCOMPARE(settings.apply(requested, unexpectedCompletion).value(),
+                 DetectionSettings::Rejection::OutOfRange);
+        QVERIFY(!settings.applying());
+        application->stop();
+        QCOMPARE(settings.apply(settings.values(), unexpectedCompletion).value(),
+                 DetectionSettings::Rejection::Stopping);
     }
 
     void pendingPolicyIsReconciledAfterTheSubmittingClientDisconnects() {

@@ -3,20 +3,24 @@
 
 #include "../domain/automatic_rule_set.h"
 
+#include <QMetaType>
 #include <QObject>
 #include <functional>
 
 class AutomaticPolicy : public QObject {
   Q_OBJECT
 public:
-  using QObject::QObject;
   enum class Origin { Tcp, Flow };
+  enum class Error { InvalidRule, QueueOrIdLimit, NotConfirmed };
+  Q_ENUM(Error)
+
+  explicit AutomaticPolicy(QObject *parent = nullptr) : QObject(parent) { qRegisterMetaType<Error>(); }
 
   virtual policy::AppliedPolicy installedRules() const = 0;
   virtual void revoke(policy::AutomaticRule rule, std::function<void(bool)> finished) = 0;
 
 signals:
-  void error(const QString &message);
+  void error(AutomaticPolicy::Error reason, int id);
   void changed();
   void ruleStatusChanged(const policy::AutomaticRule &rule, AutomaticPolicy::Origin origin, bool pending);
   void ruleStatusCleared(int id);

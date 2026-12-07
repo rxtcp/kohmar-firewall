@@ -15,6 +15,7 @@ TEMPLATE = app
 
 SOURCES += main.cpp\
     policy_cli.cpp \
+    policy_message.cpp \
     ../Runtime/data/ads_paths.cpp \
     ../Platform/qt/StdThread.cpp \
         mainwindow.cpp \
@@ -46,7 +47,6 @@ SOURCES += main.cpp\
     ../Policy/adapters/sqlite/dbmanager.cpp \
     ../Policy/adapters/sqlite/sqlite_policy_schema.cpp \
     ../PST/pst_node.cpp \
-    ../PST/pst_dot.cpp \
     ../PST/pst_context.cpp \
     ../PST/pst_builder.cpp \
     ../PST/pst_arithpredictor.cpp \
@@ -78,6 +78,7 @@ SOURCES += main.cpp\
 
 HEADERS  += mainwindow.h \
     policy_cli.h \
+    policy_message.h \
         ../Runtime/application.h \
         ../Runtime/policy_monitoring.h \
         ../Runtime/compose.h \
@@ -114,7 +115,6 @@ HEADERS  += mainwindow.h \
     ../Policy/adapters/sqlite/dbmanager.h \
     ../Policy/adapters/sqlite/sqlite_policy_schema.h \
     ../PST/pst_node.h \
-    ../PST/pst_dot.h \
     ../PST/pst_context.h \
     ../PST/pst_common.h \
     ../PST/pst_builder.h \
@@ -165,7 +165,9 @@ QMAKE_CXXFLAGS = -g
 QMAKE_CXXFLAGS += -std=c++23
 QMAKE_CFLAGS = -g
 
-ads_data.files = $$PWD/ads.settings $$PWD/readerd.conf $$PWD/icon.png $$files($$PWD/*.samples) $$PWD/assets/db_firewall.sqlite
+RESOURCES += ads.qrc
+
+ads_data.files = $$PWD/ads.settings $$PWD/readerd.conf $$files($$PWD/*.samples) $$PWD/assets/db_firewall.sqlite
 ads_data.path = $$OUT_PWD/ads-data
 COPIES += ads_data
 

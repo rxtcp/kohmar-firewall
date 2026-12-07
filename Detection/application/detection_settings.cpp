@@ -4,14 +4,14 @@
 
 DetectionSettings::DetectionSettings(DetectionSettingsPort &detectors) : detectors(detectors) {}
 
-std::optional<QString> DetectionSettings::apply(const Values &requested,
-                                                std::function<void(detection::SettingsUpdate)> finished) {
+std::optional<DetectionSettings::Rejection>
+DetectionSettings::apply(const Values &requested, std::function<void(detection::SettingsUpdate)> finished) {
   if (!accepting)
-    return QObject::tr("The application is stopping.");
+    return Rejection::Stopping;
   if (applying())
-    return QObject::tr("Settings are already being applied.");
+    return Rejection::Busy;
   if (!requested.valid(detection::minimumTcpThreshold, detection::minimumFlowWindow, maximumFlowWindow()))
-    return QObject::tr("The requested settings are out of range.");
+    return Rejection::OutOfRange;
 
   applyingTask.start(
       this, [detectors = &detectors, requested] { return detectors->applySettings(requested); },
@@ -19,7 +19,7 @@ std::optional<QString> DetectionSettings::apply(const Values &requested,
         if (result)
           finished(std::move(*result));
         else
-          finished({active().modelVersion, QObject::tr("The operation ended before applying the settings.")});
+          finished({active().modelVersion, detection::SettingsUpdate::Failure::Interrupted});
       });
   return std::nullopt;
 }

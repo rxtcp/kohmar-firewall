@@ -43,7 +43,7 @@ public:
   detection::SettingsUpdate applySettings(const detection::Settings &settings) override;
 
 private:
-  std::optional<QString> saveSettings(const detection::Settings &settings);
+  std::optional<detection::SettingsWriteError> saveSettings(const detection::Settings &settings);
   PacketReceiver &capture;
 };
 

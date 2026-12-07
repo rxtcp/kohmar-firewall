@@ -44,11 +44,33 @@ class ArchitectureRejections(unittest.TestCase):
             with self.subTest(header=header):
                 self.assert_rejects_include("ads_components", "ADS/widget.h", header)
 
+    def test_non_ui_components_cannot_include_qt_gui_headers(self):
+        cases = (
+            ("detection_application", "Detection/application/scenario.cpp", "QMainWindow"),
+            ("packet_capture", "Capture/capture.cpp", "QtGui/QColor"),
+            ("ads_runtime", "Runtime/application.cpp", "QMessageBox"),
+            ("ads_cli", "ADS/policy_cli.cpp", "QtWidgets/QApplication"),
+        )
+        for layer, source, header in cases:
+            with self.subTest(layer=layer, header=header):
+                with TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    path = root / source
+                    path.parent.mkdir(parents=True)
+                    path.write_text(f'#include <{header}>\n')
+                    self.assertEqual(list(source_errors({layer: {path}}, root)),
+                                     [f"{source} cannot include {header}"])
+
     def test_model_headers_cannot_import_policy_or_sqlite(self):
         for layer, model in (("pst_model", "PST/model.h"), ("som_model", "SOM/model.h")):
             for header in ("Policy/domain/saved_policy.h", "Policy/adapters/sqlite/dbmanager.h"):
                 with self.subTest(layer=layer, header=header):
                     self.assert_rejects_include(layer, model, header)
+
+    def test_capture_cannot_include_or_link_the_pst_exporter(self):
+        self.assert_rejects_include("packet_capture", "Capture/receiver.cpp", "PST/pst_dot.h")
+        graph = {"packet_capture": {"pst_dot"}, "pst_dot": {"pst_model", "Qt::Core"}}
+        self.assertIn("packet_capture links directly to forbidden target pst_dot", list(link_errors(graph)))
 
     def test_legacy_reader_cannot_include_capture_implementation_or_models(self):
         for header in ("Capture/packet_receiver.h", "PST/pst_predictor.h", "SOM/selforganizedmap.h"):

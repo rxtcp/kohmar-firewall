@@ -5,6 +5,7 @@
  */
 
 #include "policy_cli.h"
+#include "policy_message.h"
 #include "../Runtime/data/ads_paths.h"
 #include "../Runtime/compose.h"
 
@@ -49,7 +50,7 @@ int runPolicy(int argc, char **argv, PolicyCommand command) {
     break;
   }
   if (result.issue)
-    qCritical().noquote() << PolicyOperations::publicationMessage(*result.issue);
+    qCritical().noquote() << policyPublicationMessage(*result.issue);
   if (result.issue && result.issue->systemError)
     qCritical("Netlink error %d.", result.issue->systemError);
   return EXIT_FAILURE;

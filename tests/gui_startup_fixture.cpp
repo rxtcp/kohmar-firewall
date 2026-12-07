@@ -20,7 +20,9 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFileInfo>
+#include <QIcon>
 #include <QMessageBox>
+#include <QPixmap>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSpinBox>
@@ -170,6 +172,8 @@ extern "C" int __wrap__ZN12QApplication4execEv() {
         if (!table || table->rowCount() != 15 || table->columnCount() != 15)
             continue;
 #ifdef KOHMAR_ADS_STARTUP
+        if (QApplication::windowIcon().pixmap(16).isNull())
+            continue;
         window->resize(580, 420);
         QApplication::processEvents();
         auto *scroll = qobject_cast<QScrollArea *>(window->centralWidget());

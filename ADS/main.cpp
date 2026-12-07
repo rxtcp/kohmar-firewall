@@ -10,9 +10,11 @@
 #include "policy_cli.h"
 #include <QApplication>
 #include <QDebug>
+#include <QFile>
 #include <QFileInfo>
 #include <QIcon>
 #include <QLabel>
+#include <QResource>
 #include <cstdlib>
 #include <cstring>
 
@@ -37,7 +39,9 @@ int main(int argc, char **argv) {
     qCritical().noquote() << dataError;
     return EXIT_FAILURE;
   }
-  app.setWindowIcon(QIcon(paths.file("icon.png")));
+  Q_INIT_RESOURCE(ads);
+  const auto iconOverride = paths.file("icon.png");
+  app.setWindowIcon(QIcon(QFile::exists(iconOverride) ? iconOverride : QStringLiteral(":/ads/icon.png")));
 
   std::unique_ptr<AdsApplication> application;
   std::unique_ptr<MainWindow> window;

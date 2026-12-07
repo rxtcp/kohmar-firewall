@@ -19,7 +19,7 @@ bool writeSettingsFile(const QString &path, const QList<QPair<QByteArray, QByteA
                        QString &error) {
   QLockFile lock(path + ".lock");
   if (!lock.tryLock(0)) {
-    error = QObject::tr("The settings file is in use.");
+    error = QStringLiteral("The settings file is in use.");
     return false;
   }
   QFile input(path);
@@ -221,7 +221,8 @@ int CaptureDetection::maximumFlowWindow() const { return SomTrainingSample::maxi
 
 detection::ActiveSettings CaptureDetection::readSettings() const { return capture.activeSettings(); }
 
-std::optional<QString> CaptureDetection::saveSettings(const detection::Settings &settings) {
+std::optional<detection::SettingsWriteError>
+CaptureDetection::saveSettings(const detection::Settings &settings) {
   const auto &training = settings.training;
   const QList<QPair<QByteArray, QByteArray>> values{
       {"tcp_anomaly_depth", QByteArray::number(settings.tcpDepth)},
@@ -240,7 +241,7 @@ std::optional<QString> CaptureDetection::saveSettings(const detection::Settings 
   QString error;
   const auto path = capture.dataFile("ads.settings");
   if (!writeSettingsFile(path, values, error))
-    return QObject::tr("Could not save ADS settings in %1. %2").arg(path, error);
+    return detection::SettingsWriteError{path, std::move(error)};
   return std::nullopt;
 }
 

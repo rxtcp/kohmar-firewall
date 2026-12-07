@@ -7,8 +7,15 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', re.MULTILINE)
 EXTERNAL_IO = re.compile(
-    r"^(linux/|arpa/|sys/(socket|mman)\.h|Qt(Sql|Widgets|Network)(/|$)"
-    r"|Q(Sql|Widget|Dialog|HostAddress|HostInfo|TcpSocket|UdpSocket))"
+    r"^(linux/|arpa/|sys/(socket|mman)\.h|Qt(Sql|Network)(/|$)"
+    r"|Q(Sql|HostAddress|HostInfo|TcpSocket|UdpSocket))"
+)
+QT_GUI = re.compile(
+    r"^(Qt(Gui|Widgets|Quick(?:Widgets)?|Qml)(/|$)|ui_.*\.h$"
+    r"|Q(Application|GuiApplication|Widget\w*|MainWindow|Dialog\w*|MessageBox|FileDialog|Window"
+    r"|Action\w*|Color|Font\w*|Icon|Pixmap|Image|Painter\w*|Label|Frame|Layout\w*|TableWidget\w*"
+    r"|Quick\w*|Qml\w*)(\.h)?$)",
+    re.IGNORECASE,
 )
 CORE = {"Qt::Core"}
 THREADS = {"Threads::Threads"}
@@ -22,6 +29,8 @@ PUBLIC_LINKS = {
     "detection_application": {"detection_domain"},
     "alert_reactions": CONTEXT_OPERATIONS,
     "pst_model": CORE,
+    "pst_dot": CORE,
+    "pst_demo": set(),
     "som_model": CORE,
     "ads_platform": CORE | THREADS,
     "ads_data_paths": CORE,
@@ -31,33 +40,40 @@ PUBLIC_LINKS = {
     "packet_capture": {"ads_platform", "detection_domain", "pst_model", "som_model"},
     "legacy_reader": {"ads_platform"},
     "ads_runtime": CONTEXT_OPERATIONS,
+    "ads_policy_messages": CORE,
     "ads_cli": set(),
     "ads_components": {"ads_runtime", "Qt::Widgets"},
     "ADS": set(),
 }
 PRIVATE_LINKS = {
+    "pst_dot": {"pst_model"},
+    "pst_demo": {"pst_model", "pst_dot"},
     "dns_resolution": THREADS | {"policy_application"},
     "sqlite_policy": {"ads_data_paths", "Qt::Sql"} | NETWORK,
     "netlink_transport": THREADS,
     "packet_capture": {"ads_data_paths"},
     "ads_runtime": ADAPTERS | {"alert_reactions", "dns_resolution"},
-    "ads_cli": {"ads_runtime", "ads_data_paths"},
-    "ads_components": NETWORK,
+    "ads_policy_messages": {"policy_domain"},
+    "ads_cli": {"ads_runtime", "ads_data_paths", "ads_policy_messages"},
+    "ads_components": NETWORK | {"ads_policy_messages"},
     "ADS": {"ads_components", "ads_data_paths", "ads_cli"},
 }
 
 
-def check(root, sources, allowed, directories, shared=(), external_io=False):
+def check(root, sources, allowed, directories, shared=(), external_io=False, gui=False):
     for source in sorted(sources):
         relative = source.relative_to(root)
         if not any(relative.is_relative_to(Path(directory)) for directory in directories) and relative not in shared:
             yield f"{relative} belongs outside this target"
             continue
+        if not gui and relative.suffix == ".ui":
+            yield f"{relative} is a Qt Widgets form"
+            continue
         for header in INCLUDE.findall(source.read_text()):
             candidates = ((source.parent / header).resolve(), (root / header).resolve())
             forbidden = any(path.is_file() and path.is_relative_to(root) and path not in allowed
                             for path in candidates)
-            if forbidden or (not external_io and EXTERNAL_IO.match(header)):
+            if forbidden or (not external_io and EXTERNAL_IO.match(header)) or (not gui and QT_GUI.match(header)):
                 yield f"{relative} cannot include {header}"
 
 
@@ -74,7 +90,8 @@ def source_errors(layers, root=ROOT):
     protocol = headers("KernelAbi/ads_abi.h")
     client_api = files("runtime-api")
     operations = files("policy_application", "detection_application", "policy_domain", "detection_domain") | worker
-    widgets = files("ads_components") | client_api | operations | correction
+    messages = files("ads_policy_messages")
+    widgets = files("ads_components") | client_api | operations | correction | messages
     runtime = files("ads_runtime", "alert_reactions", *ADAPTERS) | operations | headers(
         "Policy/adapters/dns/policy_name_resolver.h"
     )
@@ -87,6 +104,8 @@ def source_errors(layers, root=ROOT):
                      ("Detection/application",))
     yield from check(root, files("alert_reactions"), files("alert_reactions") | operations, ("Application",))
     yield from check(root, files("pst_model"), files("pst_model"), ("PST",))
+    yield from check(root, files("pst_dot"), files("pst_dot", "pst_model"), ("PST",))
+    yield from check(root, files("pst_demo"), files("pst_dot", "pst_model"), ("PST",))
     yield from check(root, files("som_model"), files("som_model") | headers("Detection/domain/som_training_parameters.h"),
                      ("SOM",))
     yield from check(root, files("ads_platform"), files("ads_platform"), ("Platform/config", "Platform/logging", "Platform/qt"), external_io=True)
@@ -111,9 +130,12 @@ def source_errors(layers, root=ROOT):
     yield from check(root, files("ads_runtime"), runtime | files("pst_model", "som_model"), ("Runtime",),
                      external_io=True)
     yield from check(root, client_api, client_api | operations | correction, ("Runtime",))
-    yield from check(root, files("ads_components"), widgets, ("ADS",), external_io=True)
-    yield from check(root, files("ads_cli"), client_api | files("ads_cli", "ads_data_paths") | operations, ("ADS",))
-    yield from check(root, files("ADS"), widgets | files("ads_cli", "ads_data_paths"), ("ADS",), external_io=True)
+    yield from check(root, messages, messages | files("policy_domain"), ("ADS",))
+    yield from check(root, files("ads_components"), widgets, ("ADS",), external_io=True, gui=True)
+    yield from check(root, files("ads_cli"), client_api | files("ads_cli", "ads_data_paths") | operations | messages,
+                     ("ADS",))
+    yield from check(root, files("ADS"), widgets | files("ads_cli", "ads_data_paths"), ("ADS",), external_io=True,
+                     gui=bool(files("ads_components")))
 
 
 def read_graph(file):

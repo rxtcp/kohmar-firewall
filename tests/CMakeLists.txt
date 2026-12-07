@@ -32,7 +32,7 @@ endfunction()
 foreach(component IN ITEMS pst som common common_sockets packet_ring receiver receiver_capture receiver_tcp)
     add_characterization_test(test_${component} test_${component}.cpp)
 endforeach()
-target_link_libraries(test_pst PRIVATE pst_model)
+target_link_libraries(test_pst PRIVATE pst_model pst_dot)
 target_link_libraries(test_som PRIVATE som_model)
 add_executable(detection_evaluation detection_evaluation.cpp)
 target_include_directories(detection_evaluation PRIVATE "${REPOSITORY}")
@@ -116,9 +116,9 @@ endforeach()
 set(architecture_graph "${PROJECT_BINARY_DIR}/architecture-links.txt")
 file(WRITE "${architecture_graph}" "")
 foreach(target IN ITEMS policy_domain detection_domain policy_application detection_application
-                        alert_reactions pst_model som_model ads_platform ads_data_paths dns_resolution
+                        alert_reactions pst_model pst_dot pst_demo som_model ads_platform ads_data_paths dns_resolution
                         sqlite_policy netlink_transport packet_capture legacy_reader
-                        ads_runtime ads_components ads_cli ADS)
+                        ads_runtime ads_policy_messages ads_components ads_cli ADS)
     if(TARGET ${target})
         get_target_property(links ${target} LINK_LIBRARIES)
         get_target_property(interface ${target} INTERFACE_LINK_LIBRARIES)

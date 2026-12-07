@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory() as directory:
     shutil.copy2(binary, probe)
     binary = probe
     if fixture_type == "ads":
-        shutil.copytree(sys.argv[3], runtime / "ads-data")
+        shutil.copytree(sys.argv[3], runtime / "ads-data", ignore=shutil.ignore_patterns("icon.png"))
         common = path / "Common"
         common.mkdir()
         shutil.copyfile(pathlib.Path(__file__).resolve().parents[1] / "ADS" / "assets" / "db_firewall.sqlite",

@@ -115,8 +115,9 @@ public:
   void applySettings(int depth, int window, const TrainingParameters &parameters);
   detection::ActiveSettings activeSettings() const;
   QString dataFile(const QString &name) const { return dataFiles.value(name); }
-  detection::SettingsUpdate applySettings(const detection::Settings &settings,
-                                          const std::function<std::optional<QString>()> &save);
+  detection::SettingsUpdate
+  applySettings(const detection::Settings &settings,
+                const std::function<std::optional<detection::SettingsWriteError>()> &save);
   std::optional<QString> saveFlowSamples(const QList<SomTrainingSample> &samples, bool append,
                                          std::optional<FlowModelVersion> correctionVersion);
   detection::FlowModelReload reloadFlowModel();
@@ -401,8 +402,9 @@ private:
   static QHash<QString, QString> resolveDataFiles(const AdsPaths &paths);
   bool installFlowModel(PreparedFlowModel model);
   detection::Settings settingsLocked() const;
-  detection::SettingsUpdate applySettingsLocked(const detection::Settings &settings,
-                                                const std::function<std::optional<QString>()> &save);
+  detection::SettingsUpdate
+  applySettingsLocked(const detection::Settings &settings,
+                      const std::function<std::optional<detection::SettingsWriteError>()> &save);
 };
 
 #endif // ADS_PACKET_RECEIVER_IMPL_H

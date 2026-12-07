@@ -68,7 +68,6 @@ public:
   BootResult
   loadAtStartup(const QString &path,
                 const std::function<policy::PublicationReport(const policy::SavedPolicy &)> &publish) const;
-  static QString publicationMessage(const policy::PublicationIssue &issue);
 
 private:
   struct NameRefreshSchedule {

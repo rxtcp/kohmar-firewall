@@ -61,8 +61,9 @@ public:
   void applySettings(int depth, int window, const TrainingParameters &parameters);
   detection::ActiveSettings activeSettings() const;
   QString dataFile(const QString &name) const;
-  detection::SettingsUpdate applySettings(const detection::Settings &settings,
-                                          const std::function<std::optional<QString>()> &save);
+  detection::SettingsUpdate
+  applySettings(const detection::Settings &settings,
+                const std::function<std::optional<detection::SettingsWriteError>()> &save);
   std::optional<QString> saveFlowSamples(const QList<SomTrainingSample> &samples, bool append,
                                          std::optional<FlowModelVersion> correctionVersion = std::nullopt);
   detection::FlowModelReload reloadFlowModel();

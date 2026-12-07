@@ -9,7 +9,7 @@ import tempfile
 
 cmake, build, probe, bin_dir, data_dir, config = sys.argv[1:]
 expected_files = {
-    "ads.settings", "readerd.conf", "db_firewall.sqlite", "flow.samples", "icon.png",
+    "ads.settings", "readerd.conf", "db_firewall.sqlite", "flow.samples",
     "http.samples", "https.samples", "ftp.samples", "ssh.samples", "telnet.samples", "common.samples",
 }
 
@@ -49,7 +49,8 @@ with tempfile.TemporaryDirectory() as directory:
         assert not any((work / name).exists() for name in expected_files - overrides)
         assert expected_files <= {file.name for file in user_data.iterdir()}
         assert "tcp_anomaly_depth=5" in (user_data / "ads.settings").read_text()
-        assert (user_data / "https.dot").stat().st_size > 0
+        assert not list(user_data.glob("*.dot"))
+        assert not (user_data / "icon.png").exists()
         assert (user_data / "readerd.conf").read_bytes() == before["readerd.conf"]
         with contextlib.closing(sqlite3.connect(user_data / "db_firewall.sqlite")) as db, db:
             assert db.execute("PRAGMA quick_check").fetchone() == ("ok",)

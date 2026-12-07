@@ -281,6 +281,8 @@ class AnomalyProcessingTest : public QObject {
         auto processing = PacketReceiverFixture::holdProcessing(receiver);
         std::optional<detection::SettingsUpdate> applied;
         QVERIFY(!settings.apply(requested, [&](auto result) { applied = result; }));
+        QCOMPARE(settings.apply(requested, [](const auto &) { QFAIL("A busy request completed"); }).value(),
+                 DetectionSettings::Rejection::Busy);
         QCOMPARE(readFile("ads.settings"), receiverSettings);
         QVERIFY(!applied);
         processing.unlock();
@@ -324,7 +326,9 @@ class AnomalyProcessingTest : public QObject {
         QTRY_VERIFY(completed.has_value());
         QVERIFY(!completed->applied());
         QCOMPARE(completed->modelVersion, version);
-        QVERIFY(completed->error.contains("in use"));
+        QCOMPARE(completed->failure.value(), detection::SettingsUpdate::Failure::SaveFailed);
+        QCOMPARE(completed->path, receiver.dataFile("ads.settings"));
+        QVERIFY(completed->detail.contains("in use"));
         QCOMPARE(receiver.flowWindowPacketLimit(), 20);
         QCOMPARE(settings.values().flowWindow, 20);
         QCOMPARE(readFile("ads.settings"), receiverSettings);
@@ -347,10 +351,11 @@ class AnomalyProcessingTest : public QObject {
         ++requested.training.somIterations;
         QSemaphore prepared, commit;
         auto application = std::async(std::launch::async, [&] {
-            return receiver.applySettings(requested, [&]() -> std::optional<QString> {
+            return receiver.applySettings(requested, [&]() -> std::optional<detection::SettingsWriteError> {
                 prepared.release();
                 if (!commit.tryAcquire(1, 2000))
-                    return QString("Test did not release the update");
+                    return detection::SettingsWriteError{receiver.dataFile("ads.settings"),
+                                                         "Test did not release the update"};
                 return {};
             });
         });

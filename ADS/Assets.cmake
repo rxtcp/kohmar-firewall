@@ -1,5 +1,5 @@
 set(ads_data ads.settings readerd.conf icon.png flow.samples http.samples https.samples ftp.samples
-    ssh.samples telnet.samples common.samples ../Common/db_firewall.sqlite)
+    ssh.samples telnet.samples common.samples assets/db_firewall.sqlite)
 foreach(asset IN LISTS ads_data)
     get_filename_component(name "${asset}" NAME)
     configure_file("${asset}" "${PROJECT_BINARY_DIR}/ads-data/${name}" COPYONLY)

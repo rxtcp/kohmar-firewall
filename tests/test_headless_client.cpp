@@ -1,4 +1,4 @@
-#include "Common/packet_receiver.h"
+#include "Capture/packet_receiver.h"
 #include "netlink_fixture.h"
 #include "runtime_client_fixture.h"
 

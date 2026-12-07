@@ -1,7 +1,7 @@
 #ifndef TESTS_NETLINK_FIXTURE_H
 #define TESTS_NETLINK_FIXTURE_H
 
-#include "Common/netlinkmanager.h"
+#include "Policy/adapters/netlink/netlinkmanager.h"
 
 #include <QSemaphore>
 #include <QHash>

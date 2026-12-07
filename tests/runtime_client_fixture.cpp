@@ -1,5 +1,5 @@
 #include "runtime_client_fixture.h"
-#include "Common/packet_receiver.h"
+#include "Capture/packet_receiver.h"
 
 #include <atomic>
 #include <cstdarg>

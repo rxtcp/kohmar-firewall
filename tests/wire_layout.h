@@ -2,7 +2,7 @@
 #ifndef ADS_TEST_WIRE_LAYOUT_H
 #define ADS_TEST_WIRE_LAYOUT_H
 
-#include "../Common/structs.h"
+#include "../KernelAbi/ads_abi.h"
 
 #ifdef __KERNEL__
 #include <linux/build_bug.h>

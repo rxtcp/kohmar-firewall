@@ -32,7 +32,7 @@ The `ADS/` CMake entry point is compatible with the same options. For Ninja Mult
 
 | Program | Build resources and data installed under `share/kohmar-firewall` |
 | --- | --- |
-| `ADS` | `ads-data/` beside the executable and the top-level installation data. The first run seeds the per-user directory with the settings, icon, training files and SQLite database. A local `db_firewall.sqlite` takes precedence over `../Common/db_firewall.sqlite` when running with local overrides. Use `ADS --database path` or pass a database to the CLI explicitly. |
+| `ADS` | `ads-data/` beside the executable and the top-level installation data. The first run seeds the per-user directory with the settings, icon, training files and SQLite database. With local overrides, ADS checks the working directory, the historical `../Common/db_firewall.sqlite`, then the source template at `assets/db_firewall.sqlite`. Use `ADS --database path` or pass a database to the CLI explicitly. |
 | `SOM` | `flow.samples` and `toRecognize.dat` beside the executable and in the installed `som/` directory. Files in the working directory take precedence. |
 | `pst_demo` | Example input in `pst/http.samples`. Run from a directory containing `http.samples`. The demo writes a DOT file there. |
 | `kohmar-reader` | Example configuration in `reader/readerd.conf`. Run `kohmar-reader console` or `kohmar-reader daemon` from the directory containing `readerd.conf`. The userspace reader consumes the current ring ABI at `/dev/ads_sniff_mmap`. Commands `stop` and `reconfig` address the running daemon. |
@@ -124,10 +124,11 @@ held-out predictions.
 | `policy_application` | `Policy/application/` | Reading, changing, publishing, and reconciling policy through `PolicyStore` and `PolicyKernel`. |
 | `alert_reactions` | `Application/` | Association of an alert with an automatic rule and coordination of correction and withdrawal. |
 | `pst_model`, `som_model` | `PST/`, `SOM/` | Models and sample files used by capture and the corresponding demonstrator. Each links Qt Core. |
-| `ads_platform`, `ads_data_paths` | `Common/utils/`, `Common/ads_paths.*` | System services and workers, and location of application data. |
-| `packet_capture` | `Common/receiver_*.cpp`, `Common/packet_receiver.*`, `Common/packet_ring.h` | Capture, sessions, windows and evaluation against the current models. |
-| `sqlite_policy`, `dns_resolution`, `netlink_transport` | Adapters in `Common/` | SQLite storage, name lookup and kernel transport. |
-| `ads_runtime` | `Runtime/`, adapter bindings in `Common/` | Composition, timers, queue draining, background work, and shutdown. |
+| `ads_platform`, `ads_data_paths` | `Platform/`, `Runtime/data/` | System services and workers, and location of application data. |
+| `packet_capture` | `Capture/` | Capture, sessions, windows and evaluation against the current models. |
+| `sqlite_policy`, `dns_resolution`, `netlink_transport` | `Policy/adapters/sqlite/`, `Policy/adapters/dns/`, `Policy/adapters/netlink/` | SQLite storage, name lookup and kernel transport. |
+| `ads_runtime` | `Runtime/` | Composition, timers, queue draining, background work, and shutdown. |
+| `legacy_reader` | `LegacyReader/`, shared ring headers in `Capture/` | Standalone ring reader with its own workers and service commands. |
 | `ads_components` | `ADS/` | Qt Widgets for settings, graphs, and rule and alert tables. |
 
 CMake checks direct links. `test_architecture` reads each target's actual links, public link interface and sources and checks them together with the runtime client headers. `test_architecture_rejections` exercises forbidden dependencies. [Target definitions](../cmake/KohmarBuild.cmake)
@@ -169,11 +170,14 @@ milliseconds of the last saved-policy operation, including storage and any DNS w
 
 Add a detector by supplying a scorer for `TcpSequence` or `FlowFeatures` to `DetectorScorers::registerDetector` at composition. Give it a unique ID, a threshold, and an automatic reaction setting. The scorer can return a winner, a reaction target, and owned feedback data. Supply a writer if the detector accepts correction. Pass the configured registry to `createAdsApplication`. The registered-detector scenario checks scores below and at the threshold, history, and retry after losing an acknowledgement. [Detector registry](../Detection/application/detector_registry.h), [registration fixture](../tests/registered_detector_fixture.h), [scenario](../tests/test_anomaly_processing.cpp)
 
-The ring reader owns its mapping and lends it to the capture pipeline under the queue mutex.
-The packet worker releases that mutex before taking the processing mutex. TCP sessions, detector
-calls and window boundaries are serialized by the processing mutex. Model updates take the
-model-update mutex before briefly taking the processing mutex, and training runs outside the
-processing mutex. The result queues own their own locks. Scorers borrow their inputs for one call
+Within `Capture/`, `CaptureTransport` owns the ring worker, packet buffer, loss counters and wakeups.
+The ring worker lends its mapping under the transport mutex and clears the pointer before unmapping.
+A dequeued packet owns its bytes. The processor releases the transport lock before taking the
+processing mutex for sessions, windows and scoring. Training boundaries take the processing mutex
+first and then sample the ring cursor under the transport mutex. Model updates take the model-update
+mutex before briefly taking the processing mutex, and training runs outside the processing mutex.
+Shutdown wakes both capture workers, waits for startup to finish, then joins the ring worker and
+processor before releasing their resources. The result queues own their own locks. Scorers borrow their inputs for one call
 on the packet worker. They must return promptly and must avoid callbacks into capture. An exception
 stops both capture workers and emits a capture error to the application. Feedback writers run on
 the correction worker, serialized with scorers, and accept at most 64 KiB per alert.
@@ -257,7 +261,7 @@ ctest --preset quality
 python3 tools/check_cpp.py build/quality --tidy-runner /usr/lib/llvm-18/bin/run-clang-tidy
 ```
 
-The C++ checker runs `clang-tidy` on ADS, Application, Common, Detection, Policy, Runtime, PST, SOM and drvctl sources in the compilation database. Clazy checks ADS, Common, Runtime and SOM. The checker rejects warnings above the baseline in `tools/cpp-warnings.txt`. Moving a warning within its file preserves its baseline entry. Run the same command with `--update-baseline` when intentionally updating the analyzer versions or removing verified old warnings. Review the resulting diff.
+The C++ checker runs `clang-tidy` on ADS, Application, Capture, Detection, LegacyReader, Platform, Policy, Runtime, PST, SOM, drvctl and tests/support sources in the compilation database. Clazy checks ADS, Capture, LegacyReader, Platform, Policy/adapters, Runtime, SOM and tests/support. The checker rejects warnings above the baseline in `tools/cpp-warnings.txt`. Moving a warning within its file preserves its baseline entry. Run the same command with `--update-baseline` when intentionally updating the analyzer versions or removing verified old warnings. Review the resulting diff.
 
 Run the sanitizer presets in the same way, substituting `asan-ubsan` or `tsan` in all three commands. The ASan preset uses Qt's `minimal` platform to keep leak detection enabled. Qt 5's offscreen plugin leaves platform allocations alive at exit. The TSan preset builds and tests the flow, TCP and capture suites and file-backed ring fixtures. The hosted runner sets `vm.mmap_rnd_bits` to 28 when needed for LLVM 18 TSan. Use a disposable VM with a compatible address layout if your local runtime reports an incompatible layout.
 
@@ -266,11 +270,15 @@ For coverage, configure and build with the `coverage` preset using Clang, then r
 From the repository root, check formatting and scripts with the following commands. Replace `HEAD` with the base commit to include committed changes in the formatting check.
 
 ```sh
-git-clang-format-18 --binary clang-format-18 --extensions cpp,h --diff HEAD -- \
-  ADS Application Common Detection Policy Runtime PST SOM drvctl tests config.h ':!tests/kernel'
+git diff --find-renames --no-color --no-ext-diff -U0 HEAD -- \
+  ADS Application Capture Common Detection KernelAbi LegacyReader Platform Policy Runtime PST SOM drvctl tests config.h ':!tests/kernel' \
+  | clang-format-diff-18 -p1 -binary clang-format-18
 git ls-files -z -- '*.sh' | xargs -0 -r shellcheck
 ruff check tests tools
 ```
+
+The formatting command prints a patch if any changed lines need formatting. The historical
+`Common` path lets Git match files moved from a pre-migration revision.
 
 For the kernel, run `make -C netfilter KDIR="$KDIR" V=1 C=2 CF=-Wsparse-error` and `make -C "$KDIR" M="$PWD/tests/kernel" V=1 C=2 CF=-Wsparse-error modules`. Use the checkpatch script shipped with those headers.
 
@@ -279,7 +287,7 @@ python3 tools/check_kernel_patch.py --event workflow_dispatch --headers "$KDIR" 
   --kernel-release "$(cat "$KDIR/include/config/kernel.release")" --report-dir build/kernel
 ```
 
-For pull requests CI compares the merge base with the tested checkout. For pushes it uses the previous tip, and for manual runs and first pushes it checks the last commit against its first parent, or the empty tree for a root commit. The artifact includes the patch, both object IDs, kernel release, checkpatch version and checksum, full diagnostics and exit statuses. The tool records exceptions for older mapping and allocation APIs and the existing SPDX omissions pending a license decision. In the shared `Common/structs.h` header, clang-format checks indentation for the C and C++ declarations.
+For pull requests CI compares the merge base with the tested checkout. For pushes it uses the previous tip, and for manual runs and first pushes it checks the last commit against its first parent, or the empty tree for a root commit. The artifact includes the patch, both object IDs, kernel release, checkpatch version and checksum, full diagnostics and exit statuses. The tool records exceptions for older mapping and allocation APIs and the existing SPDX omissions pending a license decision. Clang-format checks the shared `KernelAbi/ads_abi.h` declarations. Checkpatch accepts the C++ indentation on lines carried over from the previous ABI header.
 
 The Qt and Kbuild tests compile the same wire-layout assertions. [Kernel ABI and verified profiles](KERNEL-ABI.md)
 

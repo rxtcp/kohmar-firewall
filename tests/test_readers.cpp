@@ -1,5 +1,6 @@
-#include "Common/capture_detection.h"
-#include "Common/flow_samples.h"
+#include "Detection/domain/reaction_target.h"
+#include "Runtime/adapters/capture_detection.h"
+#include "Capture/flow_samples.h"
 #include "SOM/som_training_sample.h"
 #include "ADS/alert_table.h"
 #include "Application/alert_reactions.h"
@@ -9,9 +10,9 @@
 #include "Runtime/compose_adapters.h"
 #include "Policy/application/automatic_rules.h"
 #include "ADS/automatic_rule_table.h"
-#include "Common/packet_receiver.h"
-#include "Common/policy_backend.h"
-#include "Common/sqlite_rule_row.h"
+#include "Capture/packet_receiver.h"
+#include "Policy/adapters/netlink/netlink_policy_kernel.h"
+#include "Policy/adapters/sqlite/sqlite_rule_row.h"
 #include "netlink_fixture.h"
 #include "receiver_files.h"
 
@@ -118,9 +119,9 @@ private slots:
         QTest::addColumn<int>("dropPorts");
         QTest::addColumn<int>("sourcePort");
         QTest::addColumn<int>("destinationPort");
-        QTest::newRow("all") << TCP_DROP_ALL_PORTS << -1 << -1;
-        QTest::newRow("source") << TCP_DROP_SRC_PORT_ONLY << 12345 << -1;
-        QTest::newRow("destination") << TCP_DROP_DEST_PORT_ONLY << -1 << 80;
+        QTest::newRow("all") << int(detection::TcpReactionPorts::Any) << -1 << -1;
+        QTest::newRow("source") << int(detection::TcpReactionPorts::Source) << 12345 << -1;
+        QTest::newRow("destination") << int(detection::TcpReactionPorts::Destination) << -1 << 80;
     }
 
     void tcpReaderShowsThresholdMatchesAndEmitsOneRulePerTuple() {
@@ -307,7 +308,7 @@ private slots:
         QTableWidget anomalies(0, 6), generated(0, 6);
         AnomalyTcpFrame graph(nullptr, 40);
         NetlinkFixture link;
-        int threshold = 40, ports = TCP_DROP_ALL_PORTS;
+        int threshold = 40, ports = int(detection::TcpReactionPorts::Any);
         bool generate = true;
         AutomaticRules controller(bindPolicyKernel(&link.manager()));
         useAutomaticRules(controller, generated, AutomaticRules::Origin::Tcp);
@@ -333,7 +334,7 @@ private slots:
         QTableWidget anomalies(0, 6), generated(0, 6);
         AnomalyTcpFrame graph(nullptr, 40);
         NetlinkFixture link;
-        int threshold = 40, dropPorts = TCP_DROP_ALL_PORTS;
+        int threshold = 40, dropPorts = int(detection::TcpReactionPorts::Any);
         bool generate = false;
         AutomaticRules controller(bindPolicyKernel(&link.manager()));
         useAutomaticRules(controller, generated, AutomaticRules::Origin::Tcp);
@@ -352,7 +353,7 @@ private slots:
         AnomalyTcpFrame graph(nullptr, 40);
         NetlinkFixture link;
         link.waitForRuleReply = true;
-        int threshold = 40, ports = TCP_DROP_ALL_PORTS;
+        int threshold = 40, ports = int(detection::TcpReactionPorts::Any);
         bool generate = true;
         AutomaticRules controller(bindPolicyKernel(&link.manager()));
         useAutomaticRules(controller, generated, AutomaticRules::Origin::Tcp);
@@ -379,7 +380,7 @@ private slots:
         link.trackRules = true;
         link.lostReplies = 2;
         link.lookupUnreachable = true;
-        int threshold = 40, ports = TCP_DROP_ALL_PORTS;
+        int threshold = 40, ports = int(detection::TcpReactionPorts::Any);
         bool generate = true;
         AutomaticRules controller(bindPolicyKernel(&link.manager()));
         QSignalSpy failure(&controller, &AutomaticRules::error);
@@ -412,7 +413,7 @@ private slots:
         AnomalyTcpFrame graph(nullptr, 40);
         NetlinkFixture link;
         link.trackRules = true;
-        int threshold = 40, ports = TCP_DROP_ALL_PORTS;
+        int threshold = 40, ports = int(detection::TcpReactionPorts::Any);
         bool generate = true;
         AutomaticRules controller(bindPolicyKernel(&link.manager()));
         useAutomaticRules(controller, generated, AutomaticRules::Origin::Tcp);
@@ -438,7 +439,7 @@ private slots:
     void alertHistoryRetainsOnlyRecentRowsAndTheirOwnFlowSamples() {
         QTableWidget tcp(0, 6), flow(0, 2), som(0, 0);
         AnomalyTcpFrame tcpGraph, flowGraph;
-        int threshold = 40, ports = TCP_DROP_ALL_PORTS;
+        int threshold = 40, ports = int(detection::TcpReactionPorts::Any);
         bool generate = false;
         TcpObservations tcpReader(nullptr, &tcp, *processing, &tcpGraph, {threshold, generate}, ports);
         FlowObservations flowReader(nullptr, &som, &flow, *processing, &flowGraph, {threshold, generate});

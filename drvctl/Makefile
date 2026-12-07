@@ -5,7 +5,7 @@ CXX           = g++
 DEFINES       = 
 CFLAGS        = -pipe -O2 -Wall -W -D_REENTRANT $(DEFINES)
 CXXFLAGS      = -std=c++17 -pipe -O2 -Wall -W -D_REENTRANT $(DEFINES)
-INCPATH       = -I. -I../Common/utils -I.
+INCPATH       = -I.
 LINK          = g++
 LFLAGS        = -Wl,-O1
 LIBS          = -L/usr/lib -lpthread 
@@ -38,9 +38,9 @@ OBJECTS_DIR   = ./
 SOURCES       = ads_drvctl.cpp \
 		module_settings.cpp \
 		system_operations.cpp \
-		../Common/utils/PrintfLogger.cpp \
-		../Common/utils/Logger.cpp \
-		../Common/utils/ConfigReader.cpp 
+		../Platform/logging/PrintfLogger.cpp \
+		../Platform/logging/Logger.cpp \
+		../Platform/config/ConfigReader.cpp
 OBJECTS       = ads_drvctl.o \
 		module_settings.o \
 		system_operations.o \
@@ -83,7 +83,7 @@ qmake:  FORCE
 
 dist: 
 	@$(CHK_DIR_EXISTS) .tmp/ads_drvctl1.0.0 || $(MKDIR) .tmp/ads_drvctl1.0.0 
-	$(COPY_FILE) --parents $(SOURCES) $(DIST) .tmp/ads_drvctl1.0.0/ && $(COPY_FILE) --parents module_settings.h system_operations.h ../Common/utils/PrintfLogger.h ../Common/utils/Logger.h ../Common/utils/ConfigReader.h .tmp/ads_drvctl1.0.0/ && $(COPY_FILE) --parents ads_drvctl.cpp ../Common/utils/PrintfLogger.cpp ../Common/utils/Logger.cpp ../Common/utils/ConfigReader.cpp .tmp/ads_drvctl1.0.0/ && (cd `dirname .tmp/ads_drvctl1.0.0` && $(TAR) ads_drvctl1.0.0.tar ads_drvctl1.0.0 && $(COMPRESS) ads_drvctl1.0.0.tar) && $(MOVE) `dirname .tmp/ads_drvctl1.0.0`/ads_drvctl1.0.0.tar.gz . && $(DEL_FILE) -r .tmp/ads_drvctl1.0.0
+	$(COPY_FILE) --parents $(SOURCES) $(DIST) .tmp/ads_drvctl1.0.0/ && $(COPY_FILE) --parents module_settings.h system_operations.h ../Platform/logging/PrintfLogger.h ../Platform/logging/Logger.h ../Platform/config/ConfigReader.h .tmp/ads_drvctl1.0.0/ && $(COPY_FILE) --parents ads_drvctl.cpp ../Platform/logging/PrintfLogger.cpp ../Platform/logging/Logger.cpp ../Platform/config/ConfigReader.cpp .tmp/ads_drvctl1.0.0/ && (cd `dirname .tmp/ads_drvctl1.0.0` && $(TAR) ads_drvctl1.0.0.tar ads_drvctl1.0.0 && $(COMPRESS) ads_drvctl1.0.0.tar) && $(MOVE) `dirname .tmp/ads_drvctl1.0.0`/ads_drvctl1.0.0.tar.gz . && $(DEL_FILE) -r .tmp/ads_drvctl1.0.0
 
 
 clean:compiler_clean 
@@ -126,21 +126,21 @@ compiler_clean:
 ads_drvctl.o: ads_drvctl.cpp module_settings.h system_operations.h
 	$(CXX) -c $(CXXFLAGS) $(INCPATH) -o ads_drvctl.o ads_drvctl.cpp
 
-module_settings.o: module_settings.cpp module_settings.h ../Common/utils/ConfigReader.h
+module_settings.o: module_settings.cpp module_settings.h ../Platform/config/ConfigReader.h
 	$(CXX) -c $(CXXFLAGS) $(INCPATH) -o module_settings.o module_settings.cpp
 
 system_operations.o: system_operations.cpp system_operations.h
 	$(CXX) -c $(CXXFLAGS) $(INCPATH) -o system_operations.o system_operations.cpp
 
-PrintfLogger.o: ../Common/utils/PrintfLogger.cpp ../Common/utils/PrintfLogger.h \
-		../Common/utils/Logger.h
-	$(CXX) -c $(CXXFLAGS) $(INCPATH) -o PrintfLogger.o ../Common/utils/PrintfLogger.cpp
+PrintfLogger.o: ../Platform/logging/PrintfLogger.cpp ../Platform/logging/PrintfLogger.h \
+		../Platform/logging/Logger.h
+	$(CXX) -c $(CXXFLAGS) $(INCPATH) -o PrintfLogger.o ../Platform/logging/PrintfLogger.cpp
 
-Logger.o: ../Common/utils/Logger.cpp ../Common/utils/Logger.h
-	$(CXX) -c $(CXXFLAGS) $(INCPATH) -o Logger.o ../Common/utils/Logger.cpp
+Logger.o: ../Platform/logging/Logger.cpp ../Platform/logging/Logger.h
+	$(CXX) -c $(CXXFLAGS) $(INCPATH) -o Logger.o ../Platform/logging/Logger.cpp
 
-ConfigReader.o: ../Common/utils/ConfigReader.cpp ../Common/utils/ConfigReader.h
-	$(CXX) -c $(CXXFLAGS) $(INCPATH) -o ConfigReader.o ../Common/utils/ConfigReader.cpp
+ConfigReader.o: ../Platform/config/ConfigReader.cpp ../Platform/config/ConfigReader.h
+	$(CXX) -c $(CXXFLAGS) $(INCPATH) -o ConfigReader.o ../Platform/config/ConfigReader.cpp
 
 ####### Install
 

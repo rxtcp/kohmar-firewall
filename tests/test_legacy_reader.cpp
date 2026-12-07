@@ -1,7 +1,7 @@
-#include "Common/reader.h"
-#include "Common/legacy_reader_service.h"
-#include "Common/packet_ring.h"
-#include "Common/utils/Logger.h"
+#include "LegacyReader/reader.h"
+#include "LegacyReader/legacy_reader_service.h"
+#include "Capture/packet_ring.h"
+#include "Platform/logging/Logger.h"
 #include "temporary_files.h"
 #include "protocol_labels.h"
 

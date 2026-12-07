@@ -4,7 +4,7 @@
  * @authors Chudov, Staroletov
  */
 
-#include "../Common/ads_paths.h"
+#include "../Runtime/data/ads_paths.h"
 #include "../Runtime/compose.h"
 #include "mainwindow.h"
 #include "policy_cli.h"

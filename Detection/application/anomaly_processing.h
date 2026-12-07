@@ -5,7 +5,7 @@
 
 #include "../domain/alert_history.h"
 #include "../domain/detection_input.h"
-#include "../../Common/utils/background_task.h"
+#include "../../Platform/qt/background_task.h"
 
 #include <QObject>
 #include <functional>

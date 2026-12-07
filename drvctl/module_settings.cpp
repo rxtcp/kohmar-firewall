@@ -5,7 +5,7 @@
  */
 
 #include "module_settings.h"
-#include "../Common/utils/ConfigReader.h"
+#include "../Platform/config/ConfigReader.h"
 
 #include <algorithm>
 #include <array>

@@ -1,6 +1,6 @@
 #include "ads_widget_fixture.h"
 #include "ADS/mainwindow.h"
-#include "Common/dbmanager.h"
+#include "Policy/adapters/sqlite/dbmanager.h"
 #include "Runtime/application.h"
 
 #include <QCheckBox>

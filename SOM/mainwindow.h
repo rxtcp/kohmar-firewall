@@ -2,7 +2,7 @@
 #define SOM_MAIN_WINDOW_H
 
 #include "som_demo_session.h"
-#include "../Common/utils/background_task.h"
+#include "../Platform/qt/background_task.h"
 
 #include <QMainWindow>
 #include <memory>

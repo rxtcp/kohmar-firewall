@@ -1,4 +1,5 @@
-#include "Common/capture_detection.h"
+#include "Detection/domain/reaction_target.h"
+#include "Runtime/adapters/capture_detection.h"
 #include "Runtime/compose.h"
 #include "Runtime/compose_adapters.h"
 #include "ADS/addruleform.h"
@@ -10,8 +11,7 @@
 #include "ADS/learning_tcp_dialog.h"
 #include "ADS/rulesform.h"
 #include "ADS/mainwindow.h"
-#include "Common/dbmanager.h"
-#include "Common/policy_backend.h"
+#include "Policy/adapters/sqlite/dbmanager.h"
 #include "netlink_fixture.h"
 #include "registered_detector_fixture.h"
 #include "runtime_client_fixture.h"
@@ -165,7 +165,8 @@ private slots:
     }
 
     void settingsAcceptanceWritesValuesAndCancellationKeepsThem() {
-        detection::Settings settings{3, 42, TCP_DROP_SRC_PORT_ONLY, false, 40, 63, true, {}};
+        detection::Settings settings{3,    42, int(detection::TcpReactionPorts::Source), false, 40, 63,
+                                     true, {}};
         AdsSettingsDialog dialog(nullptr, settings, SomTrainingSample::maximumWindow);
         QVERIFY(dialog.findChild<QRadioButton *>("radioButtonBlockOut")->isChecked());
         QCOMPARE(dialog.findChild<QSpinBox *>("spinBoxDepth")->value(), 3);
@@ -181,7 +182,7 @@ private slots:
         QCOMPARE(dialog.result(), int(QDialog::Accepted));
         QCOMPARE(settings.tcpDepth, 5);
         QCOMPARE(settings.tcpThreshold, 58);
-        QCOMPARE(settings.tcpDropPorts, TCP_DROP_DEST_PORT_ONLY);
+        QCOMPARE(settings.tcpDropPorts, int(detection::TcpReactionPorts::Destination));
         QCOMPARE(settings.flowThreshold, 77);
         QCOMPARE(settings.flowWindow, 65);
         QVERIFY(settings.tcpRules);

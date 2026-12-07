@@ -99,6 +99,38 @@ with tempfile.TemporaryDirectory() as directory:
                             capture_output=True, timeout=8, env=headless)
     assert "The kernel did not confirm the saved firewall policy." in result.stderr, result.stderr
 
+    # A partial source-tree override uses the template without seeding a second database.
+    source = work / "source" / "ADS"
+    assets = source / "assets"
+    assets.mkdir(parents=True)
+    (source / "readerd.conf").write_bytes(before["readerd.conf"])
+    template = assets / "db_firewall.sqlite"
+    template.write_bytes(before[template.name])
+    source_home = work / "source-data"
+    source_env = env | {"XDG_DATA_HOME": str(source_home)}
+    result = subprocess.run([installed_probe], cwd=source, text=True, capture_output=True,
+                            timeout=8, env=source_env)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "visible main window with 15x15 SOM grid" in result.stdout
+    assert (source_home / "ADS" / "ads.settings").is_file()
+    assert not (source_home / "ADS" / template.name).exists()
+
+    legacy = source.parent / "Common" / template.name
+    legacy.parent.mkdir()
+    legacy.write_text("invalid legacy database")
+    result = subprocess.run([installed_probe, "--load-policy"], cwd=source, text=True,
+                            capture_output=True, timeout=8, env=headless)
+    assert "Invalid saved policy" in result.stderr and str(legacy) in result.stderr, result.stderr
+
+    local = source / template.name
+    local.write_bytes(before[local.name])
+    result = subprocess.run([installed_probe, "--load-policy"], cwd=source, text=True,
+                            capture_output=True, timeout=8, env=headless)
+    assert "The kernel did not confirm the saved firewall policy." in result.stderr, result.stderr
+    result = subprocess.run([installed_probe, "--load-policy", legacy], cwd=source, text=True,
+                            capture_output=True, timeout=8, env=headless)
+    assert "Invalid saved policy" in result.stderr and str(legacy) in result.stderr, result.stderr
+
     for args, diagnostic in (
         (["--database"], "Usage: ADS --database"),
         (["--database", database, "extra"], "Usage: ADS --database"),

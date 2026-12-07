@@ -15,34 +15,36 @@ TEMPLATE = app
 
 SOURCES += main.cpp\
     policy_cli.cpp \
-    ../Common/ads_paths.cpp \
-    ../Common/utils/StdThread.cpp \
+    ../Runtime/data/ads_paths.cpp \
+    ../Platform/qt/StdThread.cpp \
         mainwindow.cpp \
         ../Runtime/application.cpp \
         ../Runtime/policy_monitoring.cpp \
-        ../Common/capture_detection.cpp \
-        ../Common/policy_backend.cpp \
+        ../Runtime/adapters/capture_detection.cpp \
+    ../Policy/adapters/sqlite/sqlite_policy_store.cpp \
+    ../Policy/adapters/netlink/netlink_policy_kernel.cpp \
         ../Policy/application/policy_operations.cpp \
     rulesform.cpp \
     rule_table.cpp \
     addruleform.cpp \
-    ../Common/dns_resolver.cpp \
-    ../Common/policy_name_resolver.cpp \
-    ../Common/netlinkmanager.cpp \
-    ../Common/netlink_codec.cpp \
-    ../Common/sqlite_rule_row.cpp \
+    ../Policy/adapters/dns/dns_resolver.cpp \
+    ../Policy/adapters/dns/policy_name_resolver.cpp \
+    ../Policy/adapters/netlink/netlinkmanager.cpp \
+    ../Policy/adapters/netlink/netlink_codec.cpp \
+    ../Policy/adapters/sqlite/sqlite_rule_row.cpp \
     ../Policy/domain/saved_policy.cpp \
     ../Policy/domain/automatic_rule_set.cpp \
     ../Policy/domain/dns_selector.cpp \
-    ../Common/packet_receiver.cpp \
-    ../Common/receiver_capture.cpp \
-    ../Common/receiver_settings.cpp \
-    ../Common/receiver_tcp_models.cpp \
-    ../Common/receiver_tcp_sessions.cpp \
-    ../Common/receiver_flow_model.cpp \
-    ../Common/receiver_flow_window.cpp \
-    ../Common/dbmanager.cpp \
-    ../Common/sqlite_policy_schema.cpp \
+    ../Capture/packet_receiver.cpp \
+    ../Capture/receiver_capture.cpp \
+    ../Capture/capture_transport.cpp \
+    ../Capture/receiver_settings.cpp \
+    ../Capture/receiver_tcp_models.cpp \
+    ../Capture/receiver_tcp_sessions.cpp \
+    ../Capture/receiver_flow_model.cpp \
+    ../Capture/receiver_flow_window.cpp \
+    ../Policy/adapters/sqlite/dbmanager.cpp \
+    ../Policy/adapters/sqlite/sqlite_policy_schema.cpp \
     ../PST/pst_node.cpp \
     ../PST/pst_dot.cpp \
     ../PST/pst_context.cpp \
@@ -55,26 +57,9 @@ SOURCES += main.cpp\
     ../SOM/som_training_sample.cpp \
     ../SOM/selforganizedmap.cpp \
     ../SOM/training_parameters.cpp \
-    ../Common/utils/ConfigReader.cpp \
-    ../Common/utils/DaemonService.cpp \
-    ../Common/utils/NullLogger.cpp \
-    ../Common/utils/LowLevelThread.cpp \
-    ../Common/utils/LowLevelSocket.cpp \
-    ../Common/utils/Logger.cpp \
-    ../Common/utils/Service.cpp \
-    ../Common/utils/Semaphore.cpp \
-    ../Common/utils/PrintfLogger.cpp \
-    ../Common/utils/PosixThread.cpp \
-    ../Common/utils/Pool.cpp \
-    ../Common/utils/PlatformFactory.cpp \
-    ../Common/utils/service_pid_files.cpp \
-    ../Common/utils/UnixSemaphore.cpp \
-    ../Common/utils/UnixLowLevelSocket.cpp \
-    ../Common/utils/Thread.cpp \
-    ../Common/utils/SyslogLogger.cpp \
-    ../Common/utils/SocketSignal.cpp \
-    ../Common/utils/Signal.cpp \
-    ../Common/ConnectionTree.cpp \
+    ../Platform/config/ConfigReader.cpp \
+    ../Platform/logging/Logger.cpp \
+    ../Platform/logging/PrintfLogger.cpp \
     anomaly_frame.cpp \
     ads_settings_dialog.cpp \
     ../Detection/domain/alert_history.cpp \
@@ -97,35 +82,37 @@ HEADERS  += mainwindow.h \
         ../Runtime/policy_monitoring.h \
         ../Runtime/compose.h \
     ../Runtime/compose_adapters.h \
-        ../Common/capture_detection.h \
+        ../Runtime/adapters/capture_detection.h \
         ../Detection/application/detection_port.h \
     ../Detection/application/detector_registry.h \
-        ../Common/policy_backend.h \
+    ../Policy/adapters/sqlite/sqlite_policy_store.h \
+    ../Policy/adapters/netlink/netlink_policy_kernel.h \
         ../Policy/application/policy_ports.h \
         ../Policy/application/policy_operations.h \
-    ../Common/ads_paths.h \
-    ../Common/utils/StdThread.h \
+    ../Runtime/data/ads_paths.h \
+    ../Platform/qt/StdThread.h \
     rulesform.h \
     rule_table.h \
     addruleform.h \
-    ../Common/dns_resolver.h \
-    ../Common/policy_name_resolver.h \
-    ../Common/netlinkmanager.h \
-    ../Common/netlink_codec.h \
-    ../Common/sqlite_rule_row.h \
+    ../Policy/adapters/dns/dns_resolver.h \
+    ../Policy/adapters/dns/policy_name_resolver.h \
+    ../Policy/adapters/netlink/netlinkmanager.h \
+    ../Policy/adapters/netlink/netlink_codec.h \
+    ../Policy/adapters/sqlite/sqlite_rule_row.h \
     ../Policy/domain/saved_policy.h \
     ../Policy/domain/automatic_rule_set.h \
     ../Policy/domain/dns_selector.h \
     ../Policy/domain/rule_commands.h \
-    ../Common/packet_ring.h \
-    ../Common/utils/ip_protocol_names.h \
-    ../Common/packet_receiver.h \
-    ../Common/packet_receiver_impl.h \
-    ../Common/flow_samples.h \
+    ../Capture/packet_ring.h \
+    ../Capture/ip_protocol_names.h \
+    ../Capture/packet_receiver.h \
+    ../Capture/packet_receiver_impl.h \
+    ../Capture/capture_transport.h \
+    ../Capture/flow_samples.h \
     ../Detection/domain/detection_input.h \
     ../Detection/domain/capture_statistics.h \
-    ../Common/dbmanager.h \
-    ../Common/sqlite_policy_schema.h \
+    ../Policy/adapters/sqlite/dbmanager.h \
+    ../Policy/adapters/sqlite/sqlite_policy_schema.h \
     ../PST/pst_node.h \
     ../PST/pst_dot.h \
     ../PST/pst_context.h \
@@ -138,26 +125,9 @@ HEADERS  += mainwindow.h \
     ../SOM/som_sample_file.h \
     ../SOM/som_training_sample.h \
     ../SOM/selforganizedmap.h \
-    ../Common/utils/DaemonService.h \
-    ../Common/utils/NullLogger.h \
-    ../Common/utils/LowLevelThread.h \
-    ../Common/utils/LowLevelSocket.h \
-    ../Common/utils/Logger.h \
-    ../Common/utils/Service.h \
-    ../Common/utils/Semaphore.h \
-    ../Common/utils/PrintfLogger.h \
-    ../Common/utils/PosixThread.h \
-    ../Common/utils/Pool.h \
-    ../Common/utils/PlatformFactory.h \
-    ../Common/utils/service_pid_files.h \
-    ../Common/utils/UnixSemaphore.h \
-    ../Common/utils/UnixLowLevelSocket.h \
-    ../Common/utils/Thread.h \
-    ../Common/utils/SyslogLogger.h \
-    ../Common/utils/SocketSignal.h \
-    ../Common/utils/Signal.h \
-    ../Common/ConnectionTree.h \
-    ../Common/structs.h \
+    ../Platform/logging/Logger.h \
+    ../Platform/logging/PrintfLogger.h \
+    ../KernelAbi/ads_abi.h \
     anomaly_frame.h \
     ads_settings_dialog.h \
     ../Detection/domain/alert_history.h \
@@ -177,7 +147,7 @@ HEADERS  += mainwindow.h \
     firewall_rules_view.h \
     ../Policy/application/automatic_rules.h \
     ../Policy/application/automatic_policy.h \
-    ../Common/utils/background_task.h \
+    ../Platform/qt/background_task.h \
     ../Detection/application/detector_training.h \
     ../Detection/application/detection_settings.h \
     learning_tcp_dialog.h \
@@ -195,7 +165,7 @@ QMAKE_CXXFLAGS = -g
 QMAKE_CXXFLAGS += -std=c++23
 QMAKE_CFLAGS = -g
 
-ads_data.files = $$PWD/ads.settings $$PWD/readerd.conf $$PWD/icon.png $$files($$PWD/*.samples) $$PWD/../Common/db_firewall.sqlite
+ads_data.files = $$PWD/ads.settings $$PWD/readerd.conf $$PWD/icon.png $$files($$PWD/*.samples) $$PWD/assets/db_firewall.sqlite
 ads_data.path = $$OUT_PWD/ads-data
 COPIES += ads_data
 

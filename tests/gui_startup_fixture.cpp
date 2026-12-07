@@ -8,7 +8,7 @@
 #include <algorithm>
 
 #ifdef KOHMAR_ADS_STARTUP
-#include "Common/structs.h"
+#include "KernelAbi/ads_abi.h"
 #include "ADS/ads_settings_dialog.h"
 #include "ADS/learning_flow_dialog.h"
 #include "ADS/learning_tcp_dialog.h"

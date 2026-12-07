@@ -1,4 +1,4 @@
-#include "Common/packet_ring.h"
+#include "Capture/packet_ring.h"
 #include "wire_layout.h"
 
 #include <QtTest>

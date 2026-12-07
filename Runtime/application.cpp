@@ -3,13 +3,14 @@
 #include "policy_monitoring.h"
 
 #include "../Application/alert_reactions.h"
-#include "../Common/ads_paths.h"
-#include "../Common/capture_detection.h"
+#include "data/ads_paths.h"
+#include "adapters/capture_detection.h"
 
-#include "../Common/netlinkmanager.h"
-#include "../Common/packet_receiver.h"
-#include "../Common/policy_backend.h"
-#include "../Common/policy_name_resolver.h"
+#include "../Policy/adapters/netlink/netlinkmanager.h"
+#include "../Capture/packet_receiver.h"
+#include "../Policy/adapters/netlink/netlink_policy_kernel.h"
+#include "../Policy/adapters/sqlite/sqlite_policy_store.h"
+#include "../Policy/adapters/dns/policy_name_resolver.h"
 
 #include <QTimer>
 #include <utility>

@@ -36,13 +36,21 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang-format-18 shellcheck
       - name: Check changed C++ lines
         run: |
+          set -o pipefail
           base="$QUALITY_BASE"
           if [[ "$base" == 0000000000000000000000000000000000000000 ]]; then
             base=HEAD^
           fi
           git diff --check "$base" HEAD
-          git-clang-format-18 --binary clang-format-18 --extensions cpp,h --diff "$base" HEAD -- \
-            ADS Application Common Detection Policy Runtime PST SOM drvctl tests config.h ':!tests/kernel'
+          # Include the previous directory so Git can match moves before selecting changed lines.
+          format_diff="$(mktemp)"
+          git diff --find-renames --no-color --no-ext-diff -U0 "$base" HEAD -- \
+            ADS Application Capture Common Detection KernelAbi LegacyReader Platform Policy Runtime PST SOM drvctl tests config.h ':!tests/kernel' \
+            | clang-format-diff-18 -p1 -binary clang-format-18 > "$format_diff"
+          if [[ -s "$format_diff" ]]; then
+            cat "$format_diff"
+            exit 1
+          fi
       - name: Check shell scripts
         run: git ls-files -z -- '*.sh' | xargs -0 -r shellcheck
       - name: Check Python
@@ -112,7 +120,7 @@ jobs:
         run: |
           ctest --test-dir "$BUILD_DIR" -N | tee "$BUILD_DIR/registered-tests.txt"
           names=(test_architecture test_architecture_rejections test_policy_context
-                 test_detection_context test_headless_client test_policy_cli test_drvctl test_pst_cli
+                 test_detection_context test_headless_client test_ads_paths test_policy_cli test_drvctl test_pst_cli
                  test_sqlite_policy test_netlink_transport test_legacy_reader_cli)
           if [[ "$CLIENT" == widgets ]]; then
             names+=(test_ads_policy test_som_window test_ads_install test_installed_products

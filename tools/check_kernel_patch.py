@@ -2,6 +2,7 @@
 """Check the kernel patch selected by a GitHub Actions event."""
 
 import argparse
+from difflib import SequenceMatcher
 import hashlib
 import os
 import re
@@ -10,9 +11,10 @@ import tempfile
 from pathlib import Path
 
 KERNEL_PATHS = (
-    "netfilter/*.c", "netfilter/*.h", "tests/kernel/*.c", "tests/kernel/*.h",
-    "Common/structs.h", "tests/wire_layout.h",
+    "netfilter/*.c", "netfilter/*.h", "tests/kernel/*.c", "tests/kernel/*.h", "tests/wire_layout.h",
 )
+PREVIOUS_ABI_PATH = "Common/structs.h"
+ABI_PATH = "KernelAbi/ads_abi.h"
 
 # This legacy code predates the license inventory. Keep checking new files and
 # changes to these lines while the owners decide on SPDX identifiers.
@@ -61,7 +63,32 @@ def patch_range(event, base_ref):
     return base, head
 
 
-def accepted_warning(report):
+def retained_abi_indentation(head):
+    # Compare with the pre-move header even if the CI base predates its rewrite.
+    parents = git("log", "-1", "--no-renames", "--diff-filter=A", "--format=%P", head, "--", ABI_PATH).split()
+    if not parents:
+        return {}
+    previous = subprocess.run(
+        ["git", "show", f"{parents[0]}:{PREVIOUS_ABI_PATH}"], capture_output=True, text=True, check=False,
+    )
+    if previous.returncode:
+        return {}
+    moved = subprocess.run(
+        ["git", "show", f"{head}:{ABI_PATH}"], capture_output=True, text=True, check=False,
+    )
+    if moved.returncode:
+        return {}
+    current = moved.stdout.splitlines()
+    matching = SequenceMatcher(None, previous.stdout.splitlines(), current, autojunk=False)
+    return {
+        str(index + 1): current[index].strip()
+        for block in matching.get_matching_blocks()
+        for index in range(block.b, block.b + block.size)
+        if current[index].startswith(" ")
+    }
+
+
+def accepted_warning(report, abi_indentation=None):
     category = report.split(":", 2)[1]
     if category == "FILE_PATH_CHANGES":
         return "repository is outside the Linux MAINTAINERS tree"
@@ -70,7 +97,8 @@ def accepted_warning(report):
         return None
     path, line = location.groups()
     additions = [text[1:].strip() for text in report.splitlines() if text.startswith("+")]
-    if category == "LEADING_SPACE" and path == "Common/structs.h":
+    if (category == "LEADING_SPACE" and path == ABI_PATH and len(additions) == 1
+            and additions[0].removesuffix("$") == (abi_indentation or {}).get(line)):
         return "shared C and C++ ABI indentation checked by clang-format"
     if category == "SPDX_LICENSE_TAG" and line == "1" and path in LEGACY_LICENSE_HEADERS:
         if additions == [LEGACY_LICENSE_HEADERS[path]]:
@@ -84,7 +112,7 @@ def accepted_warning(report):
     return None
 
 
-def check_patch(checkpatch, patch, report_dir, metadata):
+def check_patch(checkpatch, patch, report_dir, metadata, abi_indentation):
     with tempfile.TemporaryDirectory() as config:
         (Path(config) / ".checkpatch.conf").touch()
         result = subprocess.run(
@@ -102,7 +130,7 @@ def check_patch(checkpatch, patch, report_dir, metadata):
             or result.returncode != bool(warnings)):
         return 1
     for warning in warnings:
-        reason = accepted_warning(warning) if warning.startswith("WARNING:") else None
+        reason = accepted_warning(warning, abi_indentation) if warning.startswith("WARNING:") else None
         if reason is None:
             return 1
         print(f"Accepted {warning.splitlines()[0]} ({reason})", file=metadata)
@@ -134,12 +162,16 @@ def main():
             print(f"checkpatch_sha256={hashlib.sha256(checkpatch.read_bytes()).hexdigest()}", file=metadata)
             patch = report_dir / "netfilter.patch"
             with patch.open("wb") as output:
-                subprocess.run(
-                    ["git", "diff", "--no-color", "--no-ext-diff", base, head, "--", *KERNEL_PATHS],
-                    stdout=output, check=True,
-                )
+                # Old branches can contain a substantially different ABI header. Apply the
+                # lower similarity threshold only to the two known paths of the move.
+                for renames, paths in (("--find-renames", KERNEL_PATHS),
+                                       ("--find-renames=10%", (PREVIOUS_ABI_PATH, ABI_PATH))):
+                    subprocess.run(
+                        ["git", "diff", renames, "--no-color", "--no-ext-diff", base, head, "--", *paths],
+                        stdout=output, check=True,
+                    )
             if patch.stat().st_size:
-                status = check_patch(checkpatch, patch, report_dir, metadata)
+                status = check_patch(checkpatch, patch, report_dir, metadata, retained_abi_indentation(head))
             else:
                 (report_dir / "checkpatch.log").write_text("No kernel or shared ABI changes.\n")
                 status = 0

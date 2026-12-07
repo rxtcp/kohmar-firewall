@@ -12,7 +12,7 @@
 #include <linux/netfilter_ipv4.h>
 #include <linux/uaccess.h>
 
-#include "../Common/structs.h"
+#include "../KernelAbi/ads_abi.h"
 #include "../config.h"
 #include "capture.h"
 #include "hooks.h"

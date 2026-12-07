@@ -14,7 +14,7 @@
 #include <linux/slab.h>
 #include <net/sock.h>
 
-#include "../Common/structs.h"
+#include "../KernelAbi/ads_abi.h"
 #include "policy.h"
 
 static atomic64_t unclassified_drops;

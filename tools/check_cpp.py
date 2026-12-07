@@ -12,7 +12,11 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "tools" / "cpp-warnings.txt"
-SOURCE_DIRS = {"ADS", "Application", "Common", "Detection", "Policy", "Runtime", "PST", "SOM", "drvctl"}
+SOURCE_DIRS = {
+    "ADS", "Application", "Capture", "Detection", "KernelAbi", "LegacyReader", "Platform",
+    "Policy", "Runtime", "PST", "SOM", "drvctl", "tests/support",
+}
+CLAZY_DIRS = {"ADS", "Capture", "LegacyReader", "Platform", "Policy/adapters", "Runtime", "SOM", "tests/support"}
 CLAZY_CHECKS = ",".join((
     "connect-non-signal",
     "connect-3arg-lambda",
@@ -29,7 +33,7 @@ def project_file(path):
     path = Path(path).resolve()
     if path.is_relative_to(ROOT):
         relative = path.relative_to(ROOT)
-        if relative.parts and (relative.parts[0] in SOURCE_DIRS or relative == Path("config.h")):
+        if relative == Path("config.h") or any(relative.is_relative_to(directory) for directory in SOURCE_DIRS):
             return relative
     return None
 
@@ -49,7 +53,7 @@ def clazy_commands(commands):
     selected = []
     for entry in commands:
         path = project_file(Path(entry["directory"]) / entry["file"])
-        if path is None or path.suffix != ".cpp" or path.parts[0] not in {"ADS", "Common", "Runtime", "SOM"}:
+        if path is None or path.suffix != ".cpp" or not any(path.is_relative_to(directory) for directory in CLAZY_DIRS):
             continue
         arguments = entry["arguments"] if "arguments" in entry else shlex.split(entry["command"])
         selected.append({
@@ -110,7 +114,7 @@ def main():
         parser.error(f"compilation database missing: {database}. Build the quality preset first.")
     commands = clazy_commands(json.loads(database.read_text(encoding="utf-8")))
     if not commands:
-        parser.error("the compilation database has no ADS, Common, Runtime or SOM sources")
+        parser.error("the compilation database has no sources selected for Clazy")
 
     warnings = analyze_cpp(build, commands, args.tidy_runner, args.clazy, args.jobs)
     counts = Counter({key: len(locations) for key, locations in warnings.items()})

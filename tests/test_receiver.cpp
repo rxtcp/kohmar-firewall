@@ -1,3 +1,4 @@
+#include "Detection/domain/reaction_target.h"
 #include "receiver_packet_fixture.h"
 #include "receiver_files.h"
 #include "protocol_labels.h"
@@ -28,7 +29,7 @@ private slots:
         PacketReceiver receiver;
         QCOMPARE(receiver.getTcpDepth(), 4);
         QCOMPARE(receiver.getTcpAnomalyLimit(), 40);
-        QCOMPARE(receiver.getTcpDropPorts(), TCP_DROP_ALL_PORTS);
+        QCOMPARE(receiver.getTcpDropPorts(), int(detection::TcpReactionPorts::Any));
         QVERIFY(!receiver.getTcpGenerateRules());
         QCOMPARE(receiver.flowWindowPacketLimit(), 30);
         QCOMPARE(receiver.getFlowMinCountPacksInConn(), 2);

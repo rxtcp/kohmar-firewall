@@ -2,7 +2,7 @@
 #define ADS_WIDGET_FIXTURE_H
 
 #include "ADS/addruleform.h"
-#include "Common/sqlite_rule_row.h"
+#include "Policy/adapters/sqlite/sqlite_rule_row.h"
 #include "policy_fixture.h"
 
 #include <QApplication>

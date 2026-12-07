@@ -1,8 +1,8 @@
 #include "Runtime/compose.h"
 #include "Runtime/compose_adapters.h"
-#include "Common/netlinkmanager.h"
+#include "Policy/adapters/netlink/netlinkmanager.h"
 #include "Policy/domain/automatic_rule_set.h"
-#include "Common/packet_receiver.h"
+#include "Capture/packet_receiver.h"
 #include "receiver_files.h"
 #include "receiver_packet_fixture.h"
 #include "receiver_ring_files.h"
@@ -372,6 +372,10 @@ private:
         if (next.src_port != 22 || next.dest_port != 51001 || next.predictor != 4 ||
             next.states != "1")
             return fail("IPv4 options changed the TCP tuple or state");
+        FlowObservation idleWindow{};
+        if (!waitFor([&] { return receiver.takeFlowObservation(&idleWindow); }, 5000) ||
+            idleWindow.packetCount != 1 || idleWindow.packetsPerSecond != 0.5)
+            return fail("one packet must close its flow window after capture goes idle");
         return 0;
     }
 

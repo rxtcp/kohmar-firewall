@@ -27,7 +27,7 @@ PUBLIC_LINKS = {
     "ads_data_paths": CORE,
     "dns_resolution": NETWORK,
     "sqlite_policy": {"policy_application"},
-    "netlink_transport": {"policy_domain"},
+    "netlink_transport": {"policy_domain", "policy_application"},
     "packet_capture": {"ads_platform", "detection_domain", "pst_model", "som_model"},
     "legacy_reader": {"ads_platform"},
     "ads_runtime": CONTEXT_OPERATIONS,
@@ -68,15 +68,15 @@ def source_errors(layers, root=ROOT):
     def headers(*paths):
         return {root / path for path in paths}
 
-    background = Path("Common/utils/background_task.h")
+    background = Path("Platform/qt/background_task.h")
     worker = {root / background}
     correction = headers("Application/alert_correction.h")
-    protocol = headers("Common/structs.h")
+    protocol = headers("KernelAbi/ads_abi.h")
     client_api = files("runtime-api")
     operations = files("policy_application", "detection_application", "policy_domain", "detection_domain") | worker
     widgets = files("ads_components") | client_api | operations | correction
     runtime = files("ads_runtime", "alert_reactions", *ADAPTERS) | operations | headers(
-        "Common/policy_name_resolver.h"
+        "Policy/adapters/dns/policy_name_resolver.h"
     )
 
     yield from check(root, files("policy_domain"), files("policy_domain"), ("Policy/domain",))
@@ -89,26 +89,26 @@ def source_errors(layers, root=ROOT):
     yield from check(root, files("pst_model"), files("pst_model"), ("PST",))
     yield from check(root, files("som_model"), files("som_model") | headers("Detection/domain/som_training_parameters.h"),
                      ("SOM",))
-    yield from check(root, files("ads_platform"), files("ads_platform"), ("Common/utils",), external_io=True)
-    yield from check(root, files("ads_data_paths"), files("ads_data_paths"), ("Common",))
+    yield from check(root, files("ads_platform"), files("ads_platform"), ("Platform/config", "Platform/logging", "Platform/qt"), external_io=True)
+    yield from check(root, files("ads_data_paths"), files("ads_data_paths"), ("Runtime/data",))
     yield from check(root, files("dns_resolution"), files("dns_resolution") | headers(
         "Policy/application/policy_ports.h"
-    ), ("Common",), external_io=True)
+    ), ("Policy/adapters/dns",), external_io=True)
     yield from check(root, files("sqlite_policy"),
                      files("sqlite_policy", "policy_domain", "ads_data_paths")
-                     | headers("Policy/application/policy_ports.h")
-                     | protocol, ("Common",), external_io=True)
+                     | headers("Policy/application/policy_ports.h"),
+                     ("Policy/adapters/sqlite",), external_io=True)
     yield from check(root, files("netlink_transport"),
-                     files("netlink_transport", "policy_domain") | protocol,
-                     ("Common",), external_io=True)
+                     files("netlink_transport", "policy_domain") | protocol | headers("Policy/application/policy_ports.h"),
+                     ("Policy/adapters/netlink",), external_io=True)
     yield from check(root, files("packet_capture"),
                      files("packet_capture", "ads_platform", "ads_data_paths", "detection_domain", "pst_model", "som_model")
                      | protocol | headers("config.h", "Detection/application/detector_registry.h"),
-                     ("Common",), external_io=True)
+                     ("Capture",), external_io=True)
     yield from check(root, files("legacy_reader"),
-                     files("legacy_reader", "ads_platform") | headers("Common/packet_ring.h", "config.h"),
-                     ("Common",), external_io=True)
-    yield from check(root, files("ads_runtime"), runtime | files("pst_model", "som_model"), ("Runtime", "Common"),
+                     files("legacy_reader", "ads_platform") | headers("Capture/packet_ring.h", "Capture/ip_protocol_names.h", "config.h"),
+                     ("LegacyReader",), external_io=True)
+    yield from check(root, files("ads_runtime"), runtime | files("pst_model", "som_model"), ("Runtime",),
                      external_io=True)
     yield from check(root, client_api, client_api | operations | correction, ("Runtime",))
     yield from check(root, files("ads_components"), widgets, ("ADS",), external_io=True)

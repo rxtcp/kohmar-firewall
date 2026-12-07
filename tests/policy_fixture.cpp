@@ -1,8 +1,8 @@
 #include "policy_fixture.h"
-#include "Common/dbmanager.h"
-#include "Common/dns_resolver.h"
-#include "Common/policy_name_resolver.h"
-#include "Common/structs.h"
+#include "Policy/adapters/sqlite/dbmanager.h"
+#include "Policy/adapters/dns/dns_resolver.h"
+#include "Policy/adapters/dns/policy_name_resolver.h"
+#include "KernelAbi/ads_abi.h"
 
 #include <QDir>
 #include <QFile>
@@ -51,7 +51,7 @@ SqliteRuleRow exampleRule() { return SqliteRuleRow{0, 1, "192.0.2.12", "-", 80, 
 
 bool copyDatabaseFixture() {
     return QDir().mkpath("../Common") &&
-           QFile::copy(QStringLiteral(KOHMAR_SOURCE_DIR "/Common/db_firewall.sqlite"),
+           QFile::copy(QStringLiteral(KOHMAR_SOURCE_DIR "/ADS/assets/db_firewall.sqlite"),
                        "../Common/db_firewall.sqlite");
 }
 

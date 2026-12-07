@@ -1,11 +1,12 @@
-#include "Common/capture_detection.h"
+#include "Detection/domain/reaction_target.h"
+#include "Runtime/adapters/capture_detection.h"
 #include "Detection/application/anomaly_processing.h"
 #include "Application/alert_reactions.h"
 #include "Runtime/compose.h"
 #include "Runtime/compose_adapters.h"
 #include "Policy/application/automatic_rules.h"
 #include "Detection/application/detector_training.h"
-#include "Common/policy_backend.h"
+#include "Policy/adapters/netlink/netlink_policy_kernel.h"
 #include "netlink_fixture.h"
 #include "registered_detector_fixture.h"
 #include "receiver_files.h"
@@ -448,11 +449,12 @@ class AnomalyProcessingTest : public QObject {
         const int threshold = 40;
         const bool generate = false;
         int tcpAlerts = 0;
-        processing.processTcp({threshold, generate}, TCP_DROP_ALL_PORTS, {}, [&](const auto &update) {
-            ++tcpAlerts;
-            QCOMPARE(update.alert.score, 71.);
-            QCOMPARE(processing.history().find(update.alert.history.id)->result.output.score, 71.);
-        });
+        processing.processTcp(
+            {threshold, generate}, int(detection::TcpReactionPorts::Any), {}, [&](const auto &update) {
+                ++tcpAlerts;
+                QCOMPARE(update.alert.score, 71.);
+                QCOMPARE(processing.history().find(update.alert.history.id)->result.output.score, 71.);
+            });
         QCOMPARE(tcpAlerts, 4);
         int flowAlerts = 0;
         processing.processFlow({threshold, generate}, {}, [&](const auto &update) {
@@ -494,7 +496,7 @@ class AnomalyProcessingTest : public QObject {
         QList<double> pst;
         const int threshold = 40;
         const bool generate = false;
-        processing.processTcp({threshold, generate}, TCP_DROP_ALL_PORTS,
+        processing.processTcp({threshold, generate}, int(detection::TcpReactionPorts::Any),
                               [&](double score) { pst.append(score); });
         QCOMPARE(pst.size(), 2);
         QVERIFY(std::abs(pst.first() - 7.5932750813616812) < 1e-10);
@@ -566,7 +568,7 @@ class AnomalyProcessingTest : public QObject {
         const int threshold = 40;
         const bool disabled = false, enabled = true;
         int tcpAlerts = 0, flowAlerts = 0;
-        processing.processTcp({threshold, disabled}, TCP_DROP_ALL_PORTS, {},
+        processing.processTcp({threshold, disabled}, int(detection::TcpReactionPorts::Any), {},
                               [&](const auto &) { ++tcpAlerts; });
         processing.processFlow({threshold, enabled}, {}, [&](const auto &update) {
             ++flowAlerts;
@@ -602,8 +604,8 @@ class AnomalyProcessingTest : public QObject {
         QList<double> scores;
         QList<AnomalyProcessing::TcpAlertUpdate> updates;
         processing.processTcp(
-            {threshold, generate}, TCP_DROP_SRC_PORT_ONLY, [&](double score) { scores.append(score); },
-            [&](const auto &update) { updates.append(update); });
+            {threshold, generate}, int(detection::TcpReactionPorts::Source),
+            [&](double score) { scores.append(score); }, [&](const auto &update) { updates.append(update); });
 
         QCOMPARE(scores.size(), 2);
         QVERIFY(scores.first() < threshold);
@@ -643,7 +645,7 @@ class AnomalyProcessingTest : public QObject {
         const bool generate = true;
         const int threshold = receiver.getTcpAnomalyLimit();
         AlertId id = AlertId::Invalid;
-        processing.processTcp({threshold, generate}, TCP_DROP_ALL_PORTS, {},
+        processing.processTcp({threshold, generate}, int(detection::TcpReactionPorts::Any), {},
                               [&](const auto &update) { id = update.alert.history.id; });
         QVERIFY(id != AlertId::Invalid);
         QTRY_COMPARE(automaticRules.installedRules().size(), 1);

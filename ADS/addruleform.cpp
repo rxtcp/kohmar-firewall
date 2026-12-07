@@ -5,7 +5,7 @@
  */
 
 #include "addruleform.h"
-#include "../Common/utils/background_task.h"
+#include "../Platform/qt/background_task.h"
 #include "ui_addruleform.h"
 
 #include <QMessageBox>

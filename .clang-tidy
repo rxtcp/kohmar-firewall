@@ -10,4 +10,4 @@ Checks: >-
   bugprone-sizeof-expression,
   bugprone-suspicious-memset-usage,
   bugprone-use-after-move
-HeaderFilterRegex: '(^|/)(ADS|Application|Common|Detection|Policy|Runtime|PST|SOM|drvctl)/|(^|/)config\.h$'
+HeaderFilterRegex: '(^|/)(ADS|Application|Capture|Detection|KernelAbi|LegacyReader|Platform|Policy|Runtime|PST|SOM|drvctl|tests/support)/|(^|/)config\.h$'

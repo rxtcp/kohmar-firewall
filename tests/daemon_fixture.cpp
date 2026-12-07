@@ -1,6 +1,6 @@
-#include "Common/utils/DaemonService.h"
-#include "Common/utils/service_pid_files.h"
-#include "Common/utils/PrintfLogger.h"
+#include "LegacyReader/service/DaemonService.h"
+#include "LegacyReader/service/service_pid_files.h"
+#include "Platform/logging/PrintfLogger.h"
 
 #include <cerrno>
 #include <csignal>

@@ -1,4 +1,4 @@
-#include "Common/packet_receiver.h"
+#include "Capture/packet_receiver.h"
 #include "receiver_files.h"
 
 #include <QtTest>

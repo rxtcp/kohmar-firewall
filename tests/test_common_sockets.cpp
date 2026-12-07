@@ -1,6 +1,6 @@
-#include "Common/utils/PlatformFactory.h"
-#include "Common/utils/SocketSignal.h"
-#include "Common/utils/UnixLowLevelSocket.h"
+#include "tests/support/PlatformFactory.h"
+#include "tests/support/sockets/SocketSignal.h"
+#include "tests/support/sockets/UnixLowLevelSocket.h"
 
 #include <QtTest>
 #include <arpa/inet.h>

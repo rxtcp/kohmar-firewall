@@ -16,7 +16,7 @@
 #include <linux/spinlock.h>
 #include <linux/version.h>
 
-#include "../Common/structs.h"
+#include "../KernelAbi/ads_abi.h"
 #include "capture.h"
 
 struct new_packet_header {

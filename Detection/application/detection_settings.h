@@ -1,7 +1,7 @@
 #ifndef ADS_DETECTION_SETTINGS_H
 #define ADS_DETECTION_SETTINGS_H
 
-#include "../../Common/utils/background_task.h"
+#include "../../Platform/qt/background_task.h"
 #include "detection_port.h"
 
 #include <functional>

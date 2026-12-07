@@ -1,7 +1,7 @@
 #ifndef ADS_AUTOMATIC_RULES_H
 #define ADS_AUTOMATIC_RULES_H
 
-#include "../../Common/utils/background_task.h"
+#include "../../Platform/qt/background_task.h"
 #include "automatic_policy.h"
 #include "policy_ports.h"
 

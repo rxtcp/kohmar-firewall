@@ -15,12 +15,13 @@ ctest --test-dir build/tests --output-on-failure
 | PST | Формат выборок и DOT, циклический контекст, вероятности и логарифмическая оценка, дообучение и коды возврата консольного примера |
 | SOM | Инициализация, выбор победителя, обновление соседей, округление при сравнении расстояний, формат данных и отображение результата обучения |
 | `test_receiver` | Потоковые окна, очереди, модели и потери |
-| `test_receiver_capture`, `test_receiver_ring_*` | Захват, чтение кольца, подготовка работников, восстановление, остановка и счётчики |
+| `test_receiver_capture`, `test_receiver_ring_*` | Захват, чтение кольца, подготовка работников, восстановление, остановка, закрытие потокового окна в простое и счётчики |
 | `test_receiver_tcp` | Состояние TCP-сессий, запись выборок и воспроизведение обратной связи |
 | `test_common`, `test_packet_ring`, `test_common_sockets` | Конфигурация, ресурс кольца, дерево, потоки и очереди, обмен через локальные сокеты и владение адресом сигнала |
 | `test_ads` | Запуск окна, наблюдение оценок, пороги, таблицы тревог, коррекция и показ SOM |
 | `test_ads_policy` | Редактор и таблицы правил, ошибки DNS, публикация из приложения и статусы фильтрации |
 | `test_sqlite_policy`, `test_netlink_transport` | Миграция и атомарность хранилища, wire-формат, ответы и поколения страниц |
+| `test_ads_paths` | Приоритет локальной базы, исторического пути и шаблона, путь без рабочего override |
 | `test_installed_products`, `test_ads_install`, `test_ads_qmake_package`, `test_som_qmake_package` | Установка и запуск продуктов, ресурсы, переносимый префикс, совместимые qmake-входы |
 | `test_ads_training` | Настройки и обучение через диалоги, сохранность и повтор чтения выборок |
 | `test_detection_evaluation` | Сравнение PST, SOM и базовой модели на фиксированных синтетических профилях |
@@ -156,13 +157,13 @@ python3 tests/run_branch_coverage.py build/branches
 cmake -S . -B build/coverage -DBUILD_TESTING=ON -DKOHMAR_COVERAGE=ON -DCMAKE_BUILD_TYPE=Debug
 cmake --build build/coverage
 ctest --test-dir build/coverage --output-on-failure
-gcovr --root . --filter '^(ADS|Common|Detection|Policy|PST|SOM|drvctl)/' \
+gcovr --root . --filter '^(ADS|Application|Capture|Detection|KernelAbi|LegacyReader|Platform|Policy|Runtime|PST|SOM|drvctl|tests/support)/' \
   --object-directory build/coverage --txt \
   --html-details build/coverage/index.html \
   --json-summary build/coverage/summary.json build/coverage
 ```
 
-В отчёт входят исходники, собранные из этих каталогов. Отчёт ядра требует инструментированного тестового ядра и собирается отдельно. Резервные объявления `ADS/structs-old.h` и пустой `Common/rb_connection_tree.h` не содержат исполняемых строк.
+В отчёт входят исходники, собранные из этих каталогов. Отчёт ядра требует инструментированного тестового ядра и собирается отдельно.
 
 Исторические замеры до исправлений выполнены на Linux x86-64 с GCC 16.2.1 и Qt 5.15.18.
 
@@ -175,10 +176,15 @@ gcovr --root . --filter '^(ADS|Common|Detection|Policy|PST|SOM|drvctl)/' \
 | Компонент | Строки в базовом замере | Строки после интеграционных тестов | Строки в замере до аудита `eb8a924` |
 | --- | ---: | ---: | ---: |
 | ADS | 991 / 1399 | 1126 / 1399 | 1237 / 1399 |
-| Common | 1711 / 2873 | 2067 / 2873 | 2540 / 2873 |
+| Common (исторический каталог) | 1711 / 2873 | 2067 / 2873 | 2540 / 2873 |
 | PST | 405 / 460 | 405 / 460 | 405 / 460 |
 | SOM | 204 / 211 | 204 / 211 | 204 / 211 |
 | drvctl | 118 / 120 | 118 / 120 | 118 / 120 |
+
+Порядок выбора базы до инициализации проверяет `ctest --test-dir build/tests -N -R '^test_ads_paths$'`,
+затем `ctest --test-dir build/tests -R '^test_ads_paths$' --output-on-failure`. Сценарий
+`test_ads_install` проверяет инициализацию ресурсов из установленного ADS, включая частичный
+override и запуск из постороннего каталога.
 
 ## Запуск на стенде netfilter
 

@@ -10,7 +10,7 @@
 #include <net/genetlink.h>
 #include <net/sock.h>
 
-#include "../Common/structs.h"
+#include "../KernelAbi/ads_abi.h"
 #include "genl.h"
 #include "policy.h"
 #include "setup.h"

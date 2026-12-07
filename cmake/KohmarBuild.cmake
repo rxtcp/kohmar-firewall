@@ -20,13 +20,17 @@ if(KOHMAR_COVERAGE)
         file(GENERATE OUTPUT "${coverage_sources}" CONTENT "[clang]
 src:${coverage_root}/ADS/*
 src:${coverage_root}/Application/*
-src:${coverage_root}/Common/*
+src:${coverage_root}/Capture/*
+src:${coverage_root}/LegacyReader/*
+src:${coverage_root}/Platform/*
+src:${coverage_root}/KernelAbi/*
 src:${coverage_root}/Detection/*
 src:${coverage_root}/Policy/*
 src:${coverage_root}/Runtime/*
 src:${coverage_root}/PST/*
 src:${coverage_root}/SOM/*
 src:${coverage_root}/drvctl/*
+src:${coverage_root}/tests/support/*
 default:skip
 ")
         add_compile_options(-fprofile-instr-generate -fcoverage-mapping
@@ -70,7 +74,8 @@ if(QT_VERSION_MAJOR EQUAL 5)
 else()
     find_package(Qt6 REQUIRED COMPONENTS ${ads_qt_components})
 endif()
-foreach(component IN ITEMS Detection Policy Application PST SOM Common Runtime)
+foreach(component IN ITEMS Detection Policy Application PST SOM Runtime/data Policy/adapters/dns Policy/adapters/sqlite
+                           Policy/adapters/netlink Platform Capture LegacyReader Runtime)
     add_subdirectory("${KOHMAR_SOURCE_DIR}/${component}" "${PROJECT_BINARY_DIR}/components/${component}")
 endforeach()
 
@@ -98,7 +103,7 @@ check_layer_links(ads_data_paths Qt${QT_VERSION_MAJOR}::Core)
 check_layer_links(dns_resolution Qt${QT_VERSION_MAJOR}::Network policy_application Threads::Threads)
 check_layer_links(sqlite_policy policy_application Qt${QT_VERSION_MAJOR}::Sql
     ads_data_paths Qt${QT_VERSION_MAJOR}::Network)
-check_layer_links(netlink_transport policy_domain Threads::Threads)
+check_layer_links(netlink_transport policy_domain policy_application Threads::Threads)
 check_layer_links(packet_capture ads_platform detection_domain pst_model som_model ads_data_paths)
 check_layer_links(policy_application policy_domain)
 check_layer_links(detection_application detection_domain)

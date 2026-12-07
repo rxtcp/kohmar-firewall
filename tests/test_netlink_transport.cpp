@@ -1,7 +1,7 @@
 #include "netlink_fixture.h"
 #include "policy_fixture.h"
 #include "wire_layout.h"
-#include "Common/netlink_codec.h"
+#include "Policy/adapters/netlink/netlink_codec.h"
 #include "Policy/domain/automatic_rule_set.h"
 
 #include <QtTest>

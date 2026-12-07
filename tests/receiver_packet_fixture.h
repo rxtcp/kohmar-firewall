@@ -1,14 +1,14 @@
 #ifndef TESTS_RECEIVER_PACKET_FIXTURE_H
 #define TESTS_RECEIVER_PACKET_FIXTURE_H
 
-#include "Common/packet_receiver_impl.h"
-#include "Common/utils/NullLogger.h"
+#include "Capture/packet_receiver_impl.h"
+#include "tests/support/NullLogger.h"
 #include <cstring>
 
 class PacketReceiverFixture {
   public:
     explicit PacketReceiverFixture(PacketReceiver &receiver, bool formatLogs = true)
-        : output(receiver.impl.get()) {
+        : output(*receiver.impl) {
         receiver.impl->logger = formatLogs ? &logger : nullptr;
     }
 
@@ -151,7 +151,7 @@ private:
 
     std::chrono::steady_clock::time_point now{};
     NullLogger logger;
-    PacketReceiver::Impl::OutputThread output;
+    PacketReceiver::Impl::PacketProcessor output;
     AdsRingControl control{};
     PacketRingReader publication{reinterpret_cast<char *>(&control), 2};
 };

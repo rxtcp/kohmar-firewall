@@ -4,9 +4,9 @@ function(add_drvctl_program target)
         "${component}/ads_drvctl.cpp"
         "${component}/module_settings.cpp"
         "${component}/system_operations.cpp"
-        "${component}/../Common/utils/ConfigReader.cpp"
-        "${component}/../Common/utils/Logger.cpp"
-        "${component}/../Common/utils/PrintfLogger.cpp"
+        "${component}/../Platform/config/ConfigReader.cpp"
+        "${component}/../Platform/logging/Logger.cpp"
+        "${component}/../Platform/logging/PrintfLogger.cpp"
         ${ARGN}
     )
     set_target_properties(${target} PROPERTIES

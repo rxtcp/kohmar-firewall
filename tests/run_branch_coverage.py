@@ -67,7 +67,10 @@ def write_coverage_report(binaries, profile, report):
 
     # LLVM 18 supports explicit source paths for both export and show.
     root = Path(__file__).resolve().parents[1]
-    components = ("ADS", "Application", "Common", "Detection", "Policy", "Runtime", "PST", "SOM", "drvctl")
+    components = (
+        "ADS", "Application", "Capture", "Detection", "KernelAbi", "LegacyReader", "Platform",
+        "Policy", "Runtime", "PST", "SOM", "drvctl", "tests/support",
+    )
     prefixes = tuple(f"{root / component}/" for component in components)
     # Debug output can precede JSON on stdout, so validate the hashes separately.
     _, placeholders = run_coverage("report", ["-dump", *options], output=subprocess.DEVNULL)

@@ -13,7 +13,7 @@ add_library(policy_application STATIC
     application/automatic_rules.cpp application/automatic_rules.h
     application/policy_operations.cpp application/policy_operations.h
     application/policy_ports.h
-    ../Common/utils/background_task.h
+    ../Platform/qt/background_task.h
 )
 target_link_libraries(policy_application PUBLIC policy_domain)
 set_target_properties(policy_application PROPERTIES AUTOUIC OFF)

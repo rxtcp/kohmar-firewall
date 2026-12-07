@@ -31,24 +31,41 @@ class ArchitectureRejections(unittest.TestCase):
             ("detection_application", "Detection/application/scenario.cpp"),
             ("alert_reactions", "Application/scenario.cpp"),
         ):
-            for header in ("Common/dbmanager.h", "Common/netlinkmanager.h"):
+            for header in ("Policy/adapters/sqlite/dbmanager.h", "Policy/adapters/netlink/netlinkmanager.h"):
                 with self.subTest(layer=layer, header=header):
                     self.assert_rejects_include(layer, source, header)
 
     def test_widget_and_client_interface_cannot_include_model_implementation(self):
         self.assert_rejects_include("ads_components", "ADS/widget.cpp", "SOM/selforganizedmap.h")
-        self.assert_rejects_include("runtime-api", "Runtime/application.h", "Common/packet_receiver.h")
+        self.assert_rejects_include("runtime-api", "Runtime/application.h", "Capture/packet_receiver.h")
 
     def test_widget_cannot_include_sqlite_or_netlink_adapters(self):
-        for header in ("Common/dbmanager.h", "Common/netlinkmanager.h"):
+        for header in ("Policy/adapters/sqlite/dbmanager.h", "Policy/adapters/netlink/netlinkmanager.h"):
             with self.subTest(header=header):
                 self.assert_rejects_include("ads_components", "ADS/widget.h", header)
 
     def test_model_headers_cannot_import_policy_or_sqlite(self):
         for layer, model in (("pst_model", "PST/model.h"), ("som_model", "SOM/model.h")):
-            for header in ("Policy/domain/saved_policy.h", "Common/dbmanager.h"):
+            for header in ("Policy/domain/saved_policy.h", "Policy/adapters/sqlite/dbmanager.h"):
                 with self.subTest(layer=layer, header=header):
                     self.assert_rejects_include(layer, model, header)
+
+    def test_legacy_reader_cannot_include_capture_implementation_or_models(self):
+        for header in ("Capture/packet_receiver.h", "PST/pst_predictor.h", "SOM/selforganizedmap.h"):
+            with self.subTest(header=header):
+                self.assert_rejects_include("legacy_reader", "LegacyReader/reader.cpp", header)
+
+    def test_sqlite_cannot_include_kernel_abi(self):
+        self.assert_rejects_include("sqlite_policy", "Policy/adapters/sqlite/dbmanager.cpp", "KernelAbi/ads_abi.h")
+
+    def test_adapter_source_must_belong_to_its_target(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Policy/adapters/netlink/transport.cpp"
+            source.parent.mkdir(parents=True)
+            source.touch()
+            self.assertEqual(list(source_errors({"sqlite_policy": {source}}, root)),
+                             ["Policy/adapters/netlink/transport.cpp belongs outside this target"])
 
     def test_transitive_project_link_cannot_bypass_context_boundary(self):
         graph = {

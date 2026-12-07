@@ -1,5 +1,5 @@
 #include "SOM/mainwindow.h"
-#include "Common/packet_receiver.h"
+#include "Capture/packet_receiver.h"
 #include "temporary_files.h"
 
 #include <QtTest>

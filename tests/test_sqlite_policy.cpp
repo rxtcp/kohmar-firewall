@@ -1,5 +1,5 @@
-#include "Common/dbmanager.h"
-#include "Common/policy_name_resolver.h"
+#include "Policy/adapters/sqlite/dbmanager.h"
+#include "Policy/adapters/dns/policy_name_resolver.h"
 #include "netlink_fixture.h"
 #include "policy_fixture.h"
 #include "temporary_files.h"

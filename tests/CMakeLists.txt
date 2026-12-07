@@ -39,11 +39,34 @@ target_include_directories(detection_evaluation PRIVATE "${REPOSITORY}")
 target_link_libraries(detection_evaluation PRIVATE pst_model som_model)
 add_test(NAME test_detection_evaluation COMMAND detection_evaluation)
 set_tests_properties(test_detection_evaluation PROPERTIES TIMEOUT 30)
-target_link_libraries(test_common PRIVATE packet_capture dns_resolution)
-target_link_libraries(test_common_sockets PRIVATE ads_platform)
-target_link_libraries(test_receiver PRIVATE packet_capture Qt${QT_VERSION_MAJOR}::Network)
+add_library(legacy_platform_test_support STATIC
+    support/PlatformFactory.cpp
+    support/PlatformFactory.h
+    support/sockets/LowLevelSocket.cpp
+    support/sockets/LowLevelSocket.h
+    support/sockets/Semaphore.cpp
+    support/sockets/Semaphore.h
+    support/sockets/Signal.cpp
+    support/sockets/Signal.h
+    support/sockets/SocketSignal.cpp
+    support/sockets/SocketSignal.h
+    support/sockets/UnixLowLevelSocket.cpp
+    support/sockets/UnixLowLevelSocket.h
+    support/sockets/UnixSemaphore.cpp
+    support/sockets/UnixSemaphore.h
+)
+target_link_libraries(legacy_platform_test_support PRIVATE legacy_reader)
+set_target_properties(legacy_platform_test_support PROPERTIES AUTOUIC OFF)
+add_library(test_logging STATIC support/NullLogger.cpp)
+target_link_libraries(test_logging PRIVATE ads_platform)
+set_target_properties(test_logging PROPERTIES AUTOMOC OFF AUTOUIC OFF)
+
+target_sources(test_common PRIVATE support/ConnectionTree.cpp support/Pool.cpp)
+target_link_libraries(test_common PRIVATE legacy_platform_test_support legacy_reader test_logging ads_platform dns_resolution)
+target_link_libraries(test_common_sockets PRIVATE legacy_platform_test_support)
+target_link_libraries(test_receiver PRIVATE test_logging packet_capture Qt${QT_VERSION_MAJOR}::Network)
 target_link_libraries(test_receiver_capture PRIVATE packet_capture)
-target_link_libraries(test_receiver_tcp PRIVATE packet_capture Qt${QT_VERSION_MAJOR}::Network)
+target_link_libraries(test_receiver_tcp PRIVATE test_logging packet_capture Qt${QT_VERSION_MAJOR}::Network)
 
 target_link_options(test_common PRIVATE
     -Wl,--wrap=getaddrinfo,--wrap=syslog,--wrap=openlog,--wrap=closelog,--wrap=pthread_create)
@@ -54,8 +77,11 @@ target_link_options(test_receiver_capture PRIVATE -Wl,--wrap=_ZN9StdThread5start
 set_tests_properties(test_receiver test_receiver_tcp PROPERTIES TIMEOUT 45)
 set_tests_properties(test_packet_ring test_receiver_capture PROPERTIES LABELS integration)
 
+add_characterization_test(test_ads_paths test_ads_paths.cpp)
+target_link_libraries(test_ads_paths PRIVATE ads_data_paths)
+
 add_characterization_test(test_anomaly_processing test_anomaly_processing.cpp netlink_fixture.cpp)
-target_link_libraries(test_anomaly_processing PRIVATE ads_runtime alert_reactions packet_capture netlink_transport Qt${QT_VERSION_MAJOR}::Network)
+target_link_libraries(test_anomaly_processing PRIVATE test_logging ads_runtime alert_reactions packet_capture netlink_transport Qt${QT_VERSION_MAJOR}::Network)
 add_characterization_test(test_headless_client test_headless_client.cpp runtime_client_fixture.cpp netlink_fixture.cpp)
 target_link_libraries(test_headless_client PRIVATE ads_runtime packet_capture sqlite_policy netlink_transport ads_data_paths Qt${QT_VERSION_MAJOR}::Network)
 target_link_options(test_headless_client PRIVATE -Wl,--wrap=open)
@@ -143,7 +169,7 @@ if(KOHMAR_BUILD_WIDGETS)
         Qt${QT_VERSION_MAJOR}::Test)
     foreach(target IN ITEMS test_ads test_ads_policy test_ads_training)
         add_characterization_test(${target} ${target}.cpp)
-        target_link_libraries(${target} PRIVATE ads_widget_test_support policy_test_support
+        target_link_libraries(${target} PRIVATE ads_widget_test_support policy_test_support test_logging
             ads_components packet_capture sqlite_policy
             netlink_transport dns_resolution ads_data_paths)
         target_compile_definitions(${target} PRIVATE KOHMAR_SOURCE_DIR="${REPOSITORY}")
@@ -233,11 +259,11 @@ include(DrvctlTest.cmake)
 
 add_executable(capture_benchmark EXCLUDE_FROM_ALL capture_benchmark.cpp)
 target_include_directories(capture_benchmark PRIVATE "${REPOSITORY}")
-target_link_libraries(capture_benchmark PRIVATE packet_capture)
+target_link_libraries(capture_benchmark PRIVATE test_logging packet_capture)
 
 add_executable(receiver_ring_test test_receiver_ring.cpp)
 target_include_directories(receiver_ring_test PRIVATE "${REPOSITORY}")
-target_link_libraries(receiver_ring_test PRIVATE ads_runtime packet_capture netlink_transport Qt${QT_VERSION_MAJOR}::Network)
+target_link_libraries(receiver_ring_test PRIVATE test_logging ads_runtime packet_capture netlink_transport Qt${QT_VERSION_MAJOR}::Network)
 target_link_options(receiver_ring_test PRIVATE -Wl,--wrap=open,--wrap=mmap,--wrap=recvmsg)
 foreach(mode IN ITEMS fixture overrun queue-pressure scorer-failure incompatible missing recovery read-only stop-idle application application-idle)
     add_test(NAME test_receiver_ring_${mode} COMMAND receiver_ring_test "${mode}")
@@ -270,7 +296,7 @@ set_tests_properties(test_legacy_reader_cli PROPERTIES TIMEOUT 15)
 
 add_executable(daemon_test_process daemon_fixture.cpp)
 target_include_directories(daemon_test_process PRIVATE "${REPOSITORY}")
-target_link_libraries(daemon_test_process PRIVATE ads_platform)
+target_link_libraries(daemon_test_process PRIVATE legacy_reader)
 target_link_options(daemon_test_process PRIVATE -Wl,--wrap=open,--wrap=fork,--wrap=ftruncate,--wrap=pipe2,--wrap=setsid)
 add_test(NAME test_daemon
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_daemon.py"

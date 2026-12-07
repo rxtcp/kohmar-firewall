@@ -2,7 +2,7 @@
 #define TESTS_RECEIVER_RING_FILES_H
 
 #include "receiver_files.h"
-#include "Common/packet_ring.h"
+#include "Capture/packet_ring.h"
 
 #include <arpa/inet.h>
 #include <cstring>

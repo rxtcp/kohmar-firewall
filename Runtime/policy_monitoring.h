@@ -2,7 +2,7 @@
 #define ADS_RUNTIME_POLICY_MONITORING_H
 
 #include "application.h"
-#include "../Common/utils/background_task.h"
+#include "../Platform/qt/background_task.h"
 
 #include <QTimer>
 #include <condition_variable>

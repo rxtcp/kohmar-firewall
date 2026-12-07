@@ -1,7 +1,7 @@
 #ifndef ADS_POLICY_FIXTURE_H
 #define ADS_POLICY_FIXTURE_H
 
-#include "Common/sqlite_rule_row.h"
+#include "Policy/adapters/sqlite/sqlite_rule_row.h"
 
 #include <QHostAddress>
 #include <functional>

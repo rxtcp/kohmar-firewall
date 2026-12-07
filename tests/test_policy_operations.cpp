@@ -1,10 +1,11 @@
 #include "Policy/application/policy_operations.h"
 #include "Runtime/compose.h"
-#include "Common/dbmanager.h"
-#include "Common/policy_backend.h"
+#include "Policy/adapters/sqlite/dbmanager.h"
+#include "Policy/adapters/sqlite/sqlite_policy_store.h"
+#include "Policy/adapters/netlink/netlink_policy_kernel.h"
 #include "netlink_fixture.h"
 #include "policy_fixture.h"
-#include "Common/policy_name_resolver.h"
+#include "Policy/adapters/dns/policy_name_resolver.h"
 #include "receiver_files.h"
 
 #include <QtTest>

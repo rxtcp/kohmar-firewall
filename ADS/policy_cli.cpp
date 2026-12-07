@@ -5,7 +5,7 @@
  */
 
 #include "policy_cli.h"
-#include "../Common/ads_paths.h"
+#include "../Runtime/data/ads_paths.h"
 #include "../Runtime/compose.h"
 
 #include <QCoreApplication>

@@ -15,8 +15,12 @@
 #include <QIcon>
 #include <QLabel>
 #include <QResource>
+#include <QSocketNotifier>
+#include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <sys/signalfd.h>
+#include <unistd.h>
 
 int main(int argc, char **argv) {
   if (const auto status = runPolicyCommand(argc, argv))
@@ -29,7 +33,33 @@ int main(int argc, char **argv) {
   }
   const auto database = explicitDatabase ? QFileInfo(QString::fromLocal8Bit(argv[2])).absoluteFilePath() : QString{};
 
+  // Block shutdown signals before Qt and ADS create worker threads.
+  sigset_t shutdownSignals;
+  sigemptyset(&shutdownSignals);
+  sigaddset(&shutdownSignals, SIGTERM);
+  if (sigprocmask(SIG_BLOCK, &shutdownSignals, nullptr) < 0) {
+    qErrnoWarning("Cannot block ADS shutdown signal");
+    return EXIT_FAILURE;
+  }
+
   QApplication app(argc, argv);
+  const int shutdownFd = signalfd(-1, &shutdownSignals, SFD_CLOEXEC | SFD_NONBLOCK);
+  if (shutdownFd < 0) {
+    qErrnoWarning("Cannot open ADS shutdown signal descriptor");
+    return EXIT_FAILURE;
+  }
+  QFile shutdownFile;
+  if (!shutdownFile.open(shutdownFd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+    qCritical().noquote() << "Cannot monitor ADS shutdown signal:" << shutdownFile.errorString();
+    close(shutdownFd);
+    return EXIT_FAILURE;
+  }
+  QSocketNotifier shutdownNotifier(shutdownFd, QSocketNotifier::Read);
+  QObject::connect(&shutdownNotifier, &QSocketNotifier::activated, &app, [&] {
+    shutdownNotifier.setEnabled(false);
+    app.quit();
+  });
+
   QCoreApplication::setApplicationName("ADS");
   if (explicitDatabase && !validatePolicyFile(database, false))
     return EXIT_FAILURE;

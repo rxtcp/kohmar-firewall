@@ -28,6 +28,7 @@
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QTimer>
+#include <csignal>
 #include <cstdarg>
 #include <cstring>
 #include <fcntl.h>
@@ -144,6 +145,10 @@ bool exerciseAdsWindow(QMainWindow &window, QTableWidget &som) {
 #endif
 }
 
+#ifdef KOHMAR_ADS_STARTUP
+extern "C" int __real__ZN12QApplication4execEv();
+#endif
+
 extern "C" int __wrap__ZN12QApplication4execEv() {
     QElapsedTimer startup;
     startup.start();
@@ -186,7 +191,14 @@ extern "C" int __wrap__ZN12QApplication4execEv() {
             continue;
 #endif
         std::puts("visible main window with 15x15 SOM grid");
+#ifdef KOHMAR_ADS_STARTUP
+        // A stop request must leave the real event loop through normal shutdown.
+        QTimer::singleShot(0, [] { std::raise(SIGTERM); });
+        QTimer::singleShot(2000, [] { QApplication::exit(2); });
+        return __real__ZN12QApplication4execEv();
+#else
         return 0;
+#endif
     }
 
     std::fputs("expected a visible main window with a 15x15 SOM grid\n", stderr);

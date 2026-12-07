@@ -25,6 +25,9 @@ class InstalledProductsTest(unittest.TestCase):
 
             binaries = prefix / BINDIR
             data = prefix / DATADIR
+            self.assertFalse((binaries / "kohmar-reader").exists(), "kohmar-reader is still installed")
+            self.assertFalse((data / "reader/readerd.conf").exists(), "Reader example is still installed")
+            self.assertTrue((data / "readerd.conf").is_file(), "ADS capture configuration is missing")
             environment = os.environ | {"XDG_DATA_HOME": str(root / "user"), "HOME": str(root / "home")}
 
             def run(product, *args):
@@ -58,11 +61,6 @@ class InstalledProductsTest(unittest.TestCase):
             self.assertEqual(pst.returncode, 0, pst.stderr)
             self.assertIn("logEval", pst.stdout)
             self.assertTrue((cwd / ".dot").is_file())
-
-            reader = run("kohmar-reader", "unknown")
-            self.assertEqual(reader.returncode, 2, reader.stderr)
-            self.assertIn("Usage: reader", reader.stderr)
-            self.assertTrue((data / "reader/readerd.conf").is_file())
 
             controller = run("ads_drvctl", "unknown")
             self.assertEqual(controller.returncode, 2, controller.stdout + controller.stderr)

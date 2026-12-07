@@ -1,4 +1,3 @@
-#include "tests/support/PlatformFactory.h"
 #include "tests/support/sockets/SocketSignal.h"
 #include "tests/support/sockets/UnixLowLevelSocket.h"
 
@@ -11,6 +10,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
 
 namespace {
@@ -97,25 +97,25 @@ private slots:
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const std::string socketPath = directory.filePath("listener").toStdString();
-        std::unique_ptr<LowLevelSocket> server(PlatformFactory::getInstance()->createLowLevelSocket());
-        std::unique_ptr<LowLevelSocket> client(PlatformFactory::getInstance()->createLowLevelSocket());
-        server->initialize(LowLevelSocket::AF_UNIX_, LowLevelSocket::SOCK_STREAM_, 0);
-        server->setReuse(true);
-        server->bindAndListen(socketPath, 0, LowLevelSocket::AF_UNIX_, 1);
-        client->initialize(LowLevelSocket::AF_UNIX_, LowLevelSocket::SOCK_STREAM_, 0);
-        client->connect(socketPath, 0, LowLevelSocket::AF_UNIX_);
-        std::unique_ptr<LowLevelSocket> accepted(server->accept());
+        UnixLowLevelSocket server;
+        UnixLowLevelSocket client;
+        server.initialize(LowLevelSocket::AF_UNIX_, LowLevelSocket::SOCK_STREAM_, 0);
+        server.setReuse(true);
+        server.bindAndListen(socketPath, 0, LowLevelSocket::AF_UNIX_, 1);
+        client.initialize(LowLevelSocket::AF_UNIX_, LowLevelSocket::SOCK_STREAM_, 0);
+        client.connect(socketPath, 0, LowLevelSocket::AF_UNIX_);
+        std::unique_ptr<LowLevelSocket> accepted(server.accept());
         QVERIFY(accepted);
         QVERIFY(accepted->getAddress().empty());
         accepted->setSendBufSize(2048);
-        client->setRcvBufSize(2048);
+        client.setRcvBufSize(2048);
         QCOMPARE(accepted->send(std::string("z")), 1);
         std::string reply;
-        QCOMPARE(client->receive(reply), 1);
+        QCOMPARE(static_cast<LowLevelSocket &>(client).receive(reply), 1);
         QCOMPARE(reply, std::string("z"));
         accepted->close();
-        client->close();
-        server->close();
+        client.close();
+        server.close();
     }
 
     void tcpSocketRoundTripsOnLoopbackWithEitherBindOverload_data() {
@@ -304,10 +304,10 @@ private slots:
         const QString path = signalPath(suffix.toStdString());
         SocketSignal waiter(suffix.toStdString(), Signal::ROLE_WAITER);
         QVERIFY(QFileInfo::exists(path));
-        std::unique_ptr<LowLevelSocket> sender(PlatformFactory::getInstance()->createLowLevelSocket());
-        sender->initialize(LowLevelSocket::AF_UNIX_, LowLevelSocket::SOCK_STREAM_, 0);
-        sender->connect(path.toStdString(), 0, LowLevelSocket::AF_UNIX_);
-        sender->close();
+        UnixLowLevelSocket sender;
+        sender.initialize(LowLevelSocket::AF_UNIX_, LowLevelSocket::SOCK_STREAM_, 0);
+        sender.connect(path.toStdString(), 0, LowLevelSocket::AF_UNIX_);
+        sender.close();
         QSemaphore returned;
         std::thread consumer([&] { waiter.wait(); returned.release(); });
         const bool premature = returned.tryAcquire(1, 30);

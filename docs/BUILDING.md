@@ -35,7 +35,6 @@ The `ADS/` CMake entry point is compatible with the same options. For Ninja Mult
 | `ADS` | `ads-data/` beside the executable and the top-level installation data. The first run seeds the per-user directory with the settings, training files and SQLite database. The GUI bundles the default icon in its resources. With local overrides, ADS checks the working directory, the historical `../Common/db_firewall.sqlite`, then the source template at `assets/db_firewall.sqlite`. Use `ADS --database path` or pass a database to the CLI explicitly. |
 | `SOM` | `flow.samples` and `toRecognize.dat` beside the executable and in the installed `som/` directory. Files in the working directory take precedence. |
 | `pst_demo` | Example input in `PST/http.samples`. Run from a directory containing `http.samples` to export the trained PST as a DOT file. |
-| `kohmar-reader` | Example configuration in `reader/readerd.conf`. Run `kohmar-reader console` or `kohmar-reader daemon` from the directory containing `readerd.conf`. The userspace reader consumes the current ring ABI at `/dev/ads_sniff_mmap`. Commands `stop` and `reconfig` address the running daemon. |
 | `ads_drvctl` | Example configuration in `drvctl/module.conf`. Select an administrative configuration explicitly for installed `start` and `restart`. [Controller operation](#run-the-privileged-controller) |
 
 Installed ADS and SOM resolve data relative to the installed executable as well as local overrides. `CMAKE_INSTALL_BINDIR` and `CMAKE_INSTALL_DATADIR` control executable and data locations. The installation tests use a temporary prefix, an unrelated working directory and an empty user data directory. [Product checks](../tests/test_installed_products.py)
@@ -92,7 +91,7 @@ defaults for gaps in a local override.
 | `module.conf` | `path_to_ads_drv`, `iface`, `target` (legacy `targert`), `priority`, `policy_loader`, `policy_database`, `sniffer_memory_map_size` in bytes (4096–67108864), `min_packet_size` in bytes (at least 0) and `sniffer`, `drop_packets`, `logging` as on or off. See the [example](../drvctl/module.conf). |
 
 Missing ADS keys use their defaults. Invalid values use the same defaults and report the settings
-file and key. The GUI, reader and apply scenario share validation ranges for detection and training.
+file and key. The GUI, configuration loader and apply scenario share validation ranges for detection and training.
 The apply command reports invalid requests and preserves comments and unknown keys when saving
 a valid update.
 
@@ -129,7 +128,6 @@ held-out predictions.
 | `packet_capture` | `Capture/` | Capture, sessions, windows and evaluation against the current models. |
 | `sqlite_policy`, `dns_resolution`, `netlink_transport` | `Policy/adapters/sqlite/`, `Policy/adapters/dns/`, `Policy/adapters/netlink/` | SQLite storage, name lookup and kernel transport. |
 | `ads_runtime` | `Runtime/` | Composition, timers, queue draining, background work, and shutdown. |
-| `legacy_reader` | `LegacyReader/`, shared ring headers in `Capture/` | Standalone ring reader with its own workers and service commands. |
 | `ads_components` | `ADS/` | Qt Widgets for settings, graphs, and rule and alert tables. |
 | `ads_policy_messages` | `ADS/` | Localized publication error messages shared by the GUI and CLI. |
 
@@ -265,7 +263,7 @@ ctest --preset quality
 python3 tools/check_cpp.py build/quality --tidy-runner /usr/lib/llvm-18/bin/run-clang-tidy
 ```
 
-The C++ checker runs `clang-tidy` on ADS, Application, Capture, Detection, LegacyReader, Platform, Policy, Runtime, PST, SOM, drvctl and tests/support sources in the compilation database. Clazy checks ADS, Capture, LegacyReader, Platform, Policy/adapters, Runtime, SOM and tests/support. The checker rejects warnings above the baseline in `tools/cpp-warnings.txt`. Moving a warning within its file preserves its baseline entry. Run the same command with `--update-baseline` when intentionally updating the analyzer versions or removing verified old warnings. Review the resulting diff.
+The C++ checker runs `clang-tidy` on ADS, Application, Capture, Detection, Platform, Policy, Runtime, PST, SOM, drvctl and tests/support sources in the compilation database. Clazy checks ADS, Capture, Platform, Policy/adapters, Runtime, SOM and tests/support. The checker rejects warnings above the baseline in `tools/cpp-warnings.txt`. Moving a warning within its file preserves its baseline entry. Run the same command with `--update-baseline` when intentionally updating the analyzer versions or removing verified old warnings. Review the resulting diff.
 
 Run the sanitizer presets in the same way, substituting `asan-ubsan` or `tsan` in all three commands. The ASan preset uses Qt's `minimal` platform to keep leak detection enabled. Qt 5's offscreen plugin leaves platform allocations alive at exit. The TSan preset builds and tests the flow, TCP and capture suites and file-backed ring fixtures. The hosted runner sets `vm.mmap_rnd_bits` to 28 when needed for LLVM 18 TSan. Use a disposable VM with a compatible address layout if your local runtime reports an incompatible layout.
 
@@ -275,7 +273,7 @@ From the repository root, check formatting and scripts with the following comman
 
 ```sh
 git diff --find-renames --no-color --no-ext-diff -U0 HEAD -- \
-  ADS Application Capture Common Detection KernelAbi LegacyReader Platform Policy Runtime PST SOM drvctl tests config.h ':!tests/kernel' \
+  ADS Application Capture Common Detection KernelAbi Platform Policy Runtime PST SOM drvctl tests config.h ':!tests/kernel' \
   | clang-format-diff-18 -p1 -binary clang-format-18
 git ls-files -z -- '*.sh' | xargs -0 -r shellcheck
 ruff check tests tools

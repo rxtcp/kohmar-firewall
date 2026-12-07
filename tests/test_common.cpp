@@ -4,10 +4,8 @@
 
 #include "Platform/config/ConfigReader.h"
 #include "tests/support/NullLogger.h"
-#include "tests/support/PlatformFactory.h"
 #include "Platform/logging/PrintfLogger.h"
 #include "Platform/qt/StdThread.h"
-#include "LegacyReader/service/SyslogLogger.h"
 #include "tests/support/sockets/UnixSemaphore.h"
 #include "temporary_files.h"
 
@@ -15,15 +13,14 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <array>
-#include <cstdarg>
 #include <cstring>
 #include <fcntl.h>
 #include <memory>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
-#include <system_error>
 #include <sys/socket.h>
+#include <thread>
 #include <utility>
 #include <iostream>
 #include <atomic>
@@ -33,31 +30,11 @@ static_assert(!std::is_copy_constructible_v<ConnectionTree>);
 static_assert(!std::is_copy_assignable_v<ConnectionTree>);
 
 namespace {
-std::string loggedMessage;
-std::string loggedIdentity;
-const char *activeLogIdentity = nullptr;
-thread_local bool refuseNextThread = false;
 QSemaphore releaseSlowLookup, slowLookupReturned;
-
-
 }
 
 extern "C" {
 int __real_getaddrinfo(const char *, const char *, const addrinfo *, addrinfo **);
-int __real_pthread_create(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
-
-void __wrap_syslog(int, const char *format, ...) {
-    char text[256];
-    va_list arguments;
-    va_start(arguments, format);
-    std::vsnprintf(text, sizeof(text), format, arguments);
-    va_end(arguments);
-    loggedMessage = text;
-    loggedIdentity = activeLogIdentity ? activeLogIdentity : "";
-}
-
-void __wrap_openlog(const char *identity, int, int) { activeLogIdentity = identity; }
-void __wrap_closelog() { activeLogIdentity = nullptr; }
 
 int __wrap_getaddrinfo(const char *name, const char *service, const addrinfo *hints, addrinfo **result) {
     if (std::strcmp(name, "absent.test") == 0 || std::strcmp(name, "missing.test") == 0)
@@ -70,13 +47,6 @@ int __wrap_getaddrinfo(const char *name, const char *service, const addrinfo *hi
         return EAI_NONAME;
     }
     return __real_getaddrinfo(name, service, hints, result);
-}
-
-int __wrap_pthread_create(pthread_t *thread, const pthread_attr_t *attributes,
-                          void *(*entry)(void *), void *argument) {
-    if (std::exchange(refuseNextThread, false))
-        return EAGAIN;
-    return __real_pthread_create(thread, attributes, entry, argument);
 }
 }
 
@@ -402,29 +372,6 @@ private slots:
         QCOMPARE(tree.balanceCount(root), 0);
     }
 
-    void factoryThreadRunsAndJoinsThroughPublicInterface() {
-        auto *factory = PlatformFactory::getInstance();
-        QCOMPARE(PlatformFactory::getInstance(), factory);
-        std::unique_ptr<LowLevelThread> thread(factory->createLowLevelThread());
-        QVERIFY(thread);
-        int result = 0;
-        thread->create([](void *value) -> void * {
-            *static_cast<int *>(value) = 47;
-            return nullptr;
-        }, &result);
-        thread->join();
-        QCOMPARE(result, 47);
-
-        std::unique_ptr<Service> service(factory->createService());
-        QVERIFY(service);
-        std::unique_ptr<Semaphore> lock(factory->createSemaphore());
-        QVERIFY(lock);
-        lock->open();
-        lock->wait();
-        lock->post();
-        lock->close();
-    }
-
     void stdThreadCanBeStartedAgainAfterJoining() {
         class CountingThread : public StdThread {
         public:
@@ -444,7 +391,7 @@ private slots:
         QVERIFY(!thread.stopped());
     }
 
-    void standardAndPosixThreadsRejectAnUnjoinedSecondStart() {
+    void stdThreadRejectsAnUnjoinedSecondStart() {
         std::atomic<int> runs{0};
         StdThread thread;
         const auto count = [&] { ++runs; };
@@ -452,16 +399,6 @@ private slots:
         thread.start(count);
         thread.wait();
         QCOMPARE(runs.load(), 1);
-        std::unique_ptr<LowLevelThread> posix(PlatformFactory::getInstance()->createLowLevelThread());
-        const auto entry = [](void *value) -> void * {
-            ++*static_cast<std::atomic<int> *>(value);
-            return nullptr;
-        };
-        posix->join();
-        posix->create(entry, &runs);
-        posix->create(entry, &runs);
-        posix->join();
-        QCOMPARE(runs.load(), 2);
     }
 
     void stdThreadOwnsItsOperationAndReportsWorkerExceptions() {
@@ -480,23 +417,6 @@ private slots:
             QCOMPARE(failures.first().first().toString(), QString("controlled worker failure"));
         }
         QVERIFY(lifetime.expired());
-    }
-
-    void failedPosixThreadCreationLeavesTheWrapperReusable() {
-        std::unique_ptr<LowLevelThread> posix(PlatformFactory::getInstance()->createLowLevelThread());
-        QVERIFY_EXCEPTION_THROWN(posix->create(nullptr, nullptr), std::invalid_argument);
-        std::atomic<int> runs{0};
-        const auto entry = [](void *value) -> void * {
-            ++*static_cast<std::atomic<int> *>(value);
-            return nullptr;
-        };
-        refuseNextThread = true;
-        QVERIFY_EXCEPTION_THROWN(posix->create(entry, &runs), std::system_error);
-        posix->join();
-        QCOMPARE(runs.load(), 0);
-        posix->create(entry, &runs);
-        posix->join();
-        QCOMPARE(runs.load(), 1);
     }
 
     void fullUnstartedPoolRejectsAnotherTaskWithoutWaiting() {
@@ -561,6 +481,7 @@ private slots:
 
     void semaphoreCanBePostedByAnotherThreadAndPreservesTokens() {
         UnixSemaphore semaphore;
+        semaphore.open();
         semaphore.wait();
         std::thread producer([&] {
             semaphore.post();
@@ -569,6 +490,7 @@ private slots:
         producer.join();
         semaphore.wait();
         semaphore.wait();
+        semaphore.close();
     }
 
     void namedSemaphoreHandlesShareOneCounter() {
@@ -622,7 +544,7 @@ private slots:
         QVERIFY(pool.stopAllTasks());
     }
 
-    void loggersPreservePrintFormattingAndAcceptSyslogMessages() {
+    void printLoggerPreservesFormattingAndNullLoggerStaysSilent() {
         std::ostringstream output;
         auto *previous = std::cout.rdbuf(output.rdbuf());
         PrintfLogger printer;
@@ -635,25 +557,6 @@ private slots:
         QCOMPARE(PrintfLogger::itos(-7), std::string("-7"));
         QCOMPARE(PrintfLogger::itos(std::numeric_limits<int>::min()),
                  std::to_string(std::numeric_limits<int>::min()));
-
-        SyslogLogger syslog;
-        syslog.setName("kohmar-characterization");
-        syslog.log("100%% complete");
-        QCOMPARE(loggedMessage, std::string("100%% complete"));
-    }
-
-    void syslogUsesTheIdentityOfTheLoggerThatEmittedTheMessage() {
-        SyslogLogger first, second;
-        first.setName(std::string(90, 'a'));
-        second.setName(std::string(90, 'b'));
-        first.log("first");
-        QCOMPARE(loggedIdentity, std::string(90, 'a'));
-        QCOMPARE(loggedMessage, std::string("first"));
-        QVERIFY(activeLogIdentity == nullptr);
-        second.log("second");
-        QCOMPARE(loggedIdentity, std::string(90, 'b'));
-        QCOMPARE(loggedMessage, std::string("second"));
-        QVERIFY(activeLogIdentity == nullptr);
     }
 
     void rotatingAnInteriorSubtreeUpdatesAllAncestorHeights() {

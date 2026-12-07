@@ -38,7 +38,6 @@ PUBLIC_LINKS = {
     "sqlite_policy": {"policy_application"},
     "netlink_transport": {"policy_domain", "policy_application"},
     "packet_capture": {"ads_platform", "detection_domain", "pst_model", "som_model"},
-    "legacy_reader": {"ads_platform"},
     "ads_runtime": CONTEXT_OPERATIONS,
     "ads_policy_messages": CORE,
     "ads_cli": set(),
@@ -124,9 +123,6 @@ def source_errors(layers, root=ROOT):
                      files("packet_capture", "ads_platform", "ads_data_paths", "detection_domain", "pst_model", "som_model")
                      | protocol | headers("config.h", "Detection/application/detector_registry.h"),
                      ("Capture",), external_io=True)
-    yield from check(root, files("legacy_reader"),
-                     files("legacy_reader", "ads_platform") | headers("Capture/packet_ring.h", "Capture/ip_protocol_names.h", "config.h"),
-                     ("LegacyReader",), external_io=True)
     yield from check(root, files("ads_runtime"), runtime | files("pst_model", "som_model"), ("Runtime",),
                      external_io=True)
     yield from check(root, client_api, client_api | operations | correction, ("Runtime",))

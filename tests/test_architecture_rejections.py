@@ -72,11 +72,6 @@ class ArchitectureRejections(unittest.TestCase):
         graph = {"packet_capture": {"pst_dot"}, "pst_dot": {"pst_model", "Qt::Core"}}
         self.assertIn("packet_capture links directly to forbidden target pst_dot", list(link_errors(graph)))
 
-    def test_legacy_reader_cannot_include_capture_implementation_or_models(self):
-        for header in ("Capture/packet_receiver.h", "PST/pst_predictor.h", "SOM/selforganizedmap.h"):
-            with self.subTest(header=header):
-                self.assert_rejects_include("legacy_reader", "LegacyReader/reader.cpp", header)
-
     def test_sqlite_cannot_include_kernel_abi(self):
         self.assert_rejects_include("sqlite_policy", "Policy/adapters/sqlite/dbmanager.cpp", "KernelAbi/ads_abi.h")
 

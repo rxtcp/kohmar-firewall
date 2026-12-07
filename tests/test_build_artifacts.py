@@ -61,7 +61,7 @@ def check_coverage_manifests(directory, current, *configurations):
     build = pathlib.Path(directory)
     binaries_by_config = {}
     required = {
-        "ADS", "kohmar-reader", "pst_demo", "test_ads", "test_ads_policy", "test_ads_training",
+        "ADS", "pst_demo", "test_ads", "test_ads_policy", "test_ads_training",
         "test_common", "test_common_sockets", "test_packet_ring", "test_receiver", "test_receiver_tcp",
         "test_receiver_capture", "test_sqlite_policy", "test_netlink_transport",
     }
@@ -69,7 +69,9 @@ def check_coverage_manifests(directory, current, *configurations):
         suffix = f"-{config}" if config else ""
         manifest = build / f"llvm-coverage-objects{suffix}.txt"
         paths = {pathlib.Path(line) for line in manifest.read_text().splitlines() if line}
-        assert required <= {path.name for path in paths}, manifest
+        names = {path.name for path in paths}
+        assert required <= names, manifest
+        assert "kohmar-reader" not in names, manifest
         if config:
             assert all(path.parent.name == config for path in paths), manifest
         if not config or config == current:

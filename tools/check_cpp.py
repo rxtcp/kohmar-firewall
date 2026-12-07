@@ -13,10 +13,10 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "tools" / "cpp-warnings.txt"
 SOURCE_DIRS = {
-    "ADS", "Application", "Capture", "Detection", "KernelAbi", "LegacyReader", "Platform",
+    "ADS", "Application", "Capture", "Detection", "KernelAbi", "Platform",
     "Policy", "Runtime", "PST", "SOM", "drvctl", "tests/support",
 }
-CLAZY_DIRS = {"ADS", "Capture", "LegacyReader", "Platform", "Policy/adapters", "Runtime", "SOM", "tests/support"}
+CLAZY_DIRS = {"ADS", "Capture", "Platform", "Policy/adapters", "Runtime", "SOM", "tests/support"}
 CLAZY_CHECKS = ",".join((
     "connect-non-signal",
     "connect-3arg-lambda",

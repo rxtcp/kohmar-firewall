@@ -21,7 +21,6 @@ if(KOHMAR_COVERAGE)
 src:${coverage_root}/ADS/*
 src:${coverage_root}/Application/*
 src:${coverage_root}/Capture/*
-src:${coverage_root}/LegacyReader/*
 src:${coverage_root}/Platform/*
 src:${coverage_root}/KernelAbi/*
 src:${coverage_root}/Detection/*
@@ -75,7 +74,7 @@ else()
     find_package(Qt6 REQUIRED COMPONENTS ${ads_qt_components})
 endif()
 foreach(component IN ITEMS Detection Policy Application PST SOM Runtime/data Policy/adapters/dns Policy/adapters/sqlite
-                           Policy/adapters/netlink Platform Capture LegacyReader Runtime)
+                           Policy/adapters/netlink Platform Capture Runtime)
     add_subdirectory("${KOHMAR_SOURCE_DIR}/${component}" "${PROJECT_BINARY_DIR}/components/${component}")
 endforeach()
 
@@ -117,7 +116,6 @@ check_layer_links(detection_application detection_domain)
 check_layer_links(alert_reactions detection_application policy_application)
 check_layer_links(ads_runtime detection_application policy_application alert_reactions
     packet_capture sqlite_policy netlink_transport ads_data_paths dns_resolution)
-check_layer_links(legacy_reader ads_platform)
 check_layer_links(ads_policy_messages policy_domain Qt${QT_VERSION_MAJOR}::Core)
 check_layer_links(ads_cli ads_runtime ads_data_paths ads_policy_messages)
 if(TARGET ads_components)

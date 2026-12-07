@@ -68,7 +68,7 @@ def write_coverage_report(binaries, profile, report):
     # LLVM 18 supports explicit source paths for both export and show.
     root = Path(__file__).resolve().parents[1]
     components = (
-        "ADS", "Application", "Capture", "Detection", "KernelAbi", "LegacyReader", "Platform",
+        "ADS", "Application", "Capture", "Detection", "KernelAbi", "Platform",
         "Policy", "Runtime", "PST", "SOM", "drvctl", "tests/support",
     )
     prefixes = tuple(f"{root / component}/" for component in components)

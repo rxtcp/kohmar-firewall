@@ -39,9 +39,7 @@ target_include_directories(detection_evaluation PRIVATE "${REPOSITORY}")
 target_link_libraries(detection_evaluation PRIVATE pst_model som_model)
 add_test(NAME test_detection_evaluation COMMAND detection_evaluation)
 set_tests_properties(test_detection_evaluation PROPERTIES TIMEOUT 30)
-add_library(legacy_platform_test_support STATIC
-    support/PlatformFactory.cpp
-    support/PlatformFactory.h
+add_library(socket_test_support STATIC
     support/sockets/LowLevelSocket.cpp
     support/sockets/LowLevelSocket.h
     support/sockets/Semaphore.cpp
@@ -55,21 +53,21 @@ add_library(legacy_platform_test_support STATIC
     support/sockets/UnixSemaphore.cpp
     support/sockets/UnixSemaphore.h
 )
-target_link_libraries(legacy_platform_test_support PRIVATE legacy_reader)
-set_target_properties(legacy_platform_test_support PROPERTIES AUTOUIC OFF)
+target_compile_features(socket_test_support PRIVATE cxx_std_17)
+target_link_libraries(socket_test_support PUBLIC Threads::Threads)
+set_target_properties(socket_test_support PROPERTIES AUTOMOC OFF AUTOUIC OFF)
 add_library(test_logging STATIC support/NullLogger.cpp)
 target_link_libraries(test_logging PRIVATE ads_platform)
 set_target_properties(test_logging PROPERTIES AUTOMOC OFF AUTOUIC OFF)
 
 target_sources(test_common PRIVATE support/ConnectionTree.cpp support/Pool.cpp)
-target_link_libraries(test_common PRIVATE legacy_platform_test_support legacy_reader test_logging ads_platform dns_resolution)
-target_link_libraries(test_common_sockets PRIVATE legacy_platform_test_support)
+target_link_libraries(test_common PRIVATE socket_test_support test_logging ads_platform dns_resolution)
+target_link_libraries(test_common_sockets PRIVATE socket_test_support)
 target_link_libraries(test_receiver PRIVATE test_logging packet_capture Qt${QT_VERSION_MAJOR}::Network)
 target_link_libraries(test_receiver_capture PRIVATE packet_capture)
 target_link_libraries(test_receiver_tcp PRIVATE test_logging packet_capture Qt${QT_VERSION_MAJOR}::Network)
 
-target_link_options(test_common PRIVATE
-    -Wl,--wrap=getaddrinfo,--wrap=syslog,--wrap=openlog,--wrap=closelog,--wrap=pthread_create)
+target_link_options(test_common PRIVATE -Wl,--wrap=getaddrinfo)
 target_link_options(test_common_sockets PRIVATE -Wl,--wrap=bind,--wrap=sleep,--wrap=gethostbyname)
 target_link_options(test_pst PRIVATE -Wl,--wrap=strlen,--wrap=_ZN7PstNode13subTreeHeightEv,--wrap=_ZN7PstNode7predictEPd)
 target_link_options(test_receiver_capture PRIVATE -Wl,--wrap=_ZN9StdThread5startESt8functionIFvvEE)
@@ -117,7 +115,7 @@ set(architecture_graph "${PROJECT_BINARY_DIR}/architecture-links.txt")
 file(WRITE "${architecture_graph}" "")
 foreach(target IN ITEMS policy_domain detection_domain policy_application detection_application
                         alert_reactions pst_model pst_dot pst_demo som_model ads_platform ads_data_paths dns_resolution
-                        sqlite_policy netlink_transport packet_capture legacy_reader
+                        sqlite_policy netlink_transport packet_capture
                         ads_runtime ads_policy_messages ads_components ads_cli ADS)
     if(TARGET ${target})
         get_target_property(links ${target} LINK_LIBRARIES)
@@ -289,32 +287,13 @@ if(KOHMAR_NETFILTER_STAND)
         TIMEOUT 30)
 endif()
 
-add_characterization_test(test_legacy_reader test_legacy_reader.cpp)
-target_link_libraries(test_legacy_reader PRIVATE legacy_reader)
-target_link_options(test_legacy_reader PRIVATE -Wl,--wrap=open,--wrap=mmap,--wrap=pthread_cond_timedwait,--wrap=pthread_mutex_lock,--wrap=sem_wait,--wrap=fork)
-add_test(NAME test_legacy_reader_cli
-    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_legacy_reader_cli.py"
-            $<TARGET_FILE:test_legacy_reader> $<TARGET_FILE:kohmar-reader>)
-set_tests_properties(test_legacy_reader_cli PROPERTIES TIMEOUT 15)
-
-add_executable(daemon_test_process daemon_fixture.cpp)
-target_include_directories(daemon_test_process PRIVATE "${REPOSITORY}")
-target_link_libraries(daemon_test_process PRIVATE legacy_reader)
-target_link_options(daemon_test_process PRIVATE -Wl,--wrap=open,--wrap=fork,--wrap=ftruncate,--wrap=pipe2,--wrap=setsid)
-add_test(NAME test_daemon
-    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_daemon.py"
-            $<TARGET_FILE:daemon_test_process>)
-set_tests_properties(test_daemon PROPERTIES TIMEOUT 15)
-
 if(KOHMAR_COVERAGE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    foreach(target IN ITEMS daemon_test_process test_common_sockets test_legacy_reader)
-        target_sources(${target} PRIVATE coverage_exit_fixture.cpp)
-        target_link_options(${target} PRIVATE -Wl,--wrap=_Exit)
-    endforeach()
+    target_sources(test_common_sockets PRIVATE coverage_exit_fixture.cpp)
+    target_link_options(test_common_sockets PRIVATE -Wl,--wrap=_Exit)
     get_property(test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
     list(REMOVE_ITEM test_targets capture_benchmark)
     set(coverage_objects "")
-    foreach(target IN ITEMS ADS SOM pst_demo kohmar-reader ads_drvctl)
+    foreach(target IN ITEMS ADS SOM pst_demo ads_drvctl)
         if(TARGET ${target})
             string(APPEND coverage_objects "$<TARGET_FILE:${target}>\n")
         endif()

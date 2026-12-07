@@ -37,7 +37,8 @@ enum class Device {
     Idle,
     Application,
     ApplicationIdle,
-    ScorerFailure
+    ScorerFailure,
+    ScorerReadsSettings
 };
 enum class Mapping { Pending, OpenFailed, MapFailed, Ready };
 
@@ -62,7 +63,7 @@ public:
                                        "buffer_delay=60000\nlogging=off\n")))
             return fail("could not create idle ring");
         if ((device == Device::File || device == Device::ReadOnly || device == Device::Application ||
-             device == Device::ScorerFailure) &&
+             device == Device::ScorerFailure || device == Device::ScorerReadsSettings) &&
             !writeRing())
             return fail("could not create ring file");
         if ((device == Device::Overrun || device == Device::QueuePressure) && !writeRing(true))
@@ -82,6 +83,27 @@ public:
 
         std::srand(1729);
         DetectorScorers scorers;
+        PacketReceiver *activeReceiver = nullptr;
+        bool modelReloaded = false;
+        if (device == Device::ScorerReadsSettings) {
+            scorers.flow = [&](const FlowFeatures &) {
+                const auto before = activeReceiver->currentFlowModelVersion();
+                const auto after = activeReceiver->reloadFlowModel();
+                modelReloaded = after.error.isEmpty() && after.version != before;
+                return FlowScore{20., 0};
+            };
+            const auto score = [&](const TcpSequence &) {
+                return DetectorOutput{double(activeReceiver->flowWindowPacketLimit())};
+            };
+            const auto feedback = [&](const QByteArray &) -> std::optional<QString> {
+                if (activeReceiver->flowWindowPacketLimit() == 2)
+                    return std::nullopt;
+                return QStringLiteral("wrong limit");
+            };
+            if (!scorers.registerDetector(
+                    {DetectorId{71}, DetectorScorers::ExtensionTcp{score}, {}, feedback}))
+                return fail("could not register the detector that reads settings");
+        }
         if (device == Device::Application &&
             !scorers.registerDetector(
                 {DetectorId{71}, DetectorScorers::ExtensionTcp{[](const TcpSequence &input) {
@@ -96,6 +118,7 @@ public:
                  }}}))
             return fail("could not register the throwing detector");
         PacketReceiver receiver(std::move(scorers));
+        activeReceiver = &receiver;
         receiver.setFlowWindowPacketLimit(2);
         if (device == Device::Application || device == Device::ApplicationIdle)
             return checkApplication(receiver);
@@ -134,6 +157,19 @@ public:
                 waitFor([&] { return receiver.captureError().contains("test scorer failed"); });
             receiver.stop();
             return diagnosed ? 0 : fail("the capture worker did not report the exception");
+        }
+        if (device == Device::ScorerReadsSettings) {
+            std::optional<DetectorScore> score;
+            if (!waitFor([&] { return bool(score = receiver.takeDetectorScore()); }) ||
+                score->output.score != 2. || receiver.saveDetectorFeedback(DetectorId{71}, {}))
+                return fail("scoring and feedback must be able to read receiver settings");
+            if (!waitFor([&] { return bool(receiver.takeDetectorScore()); }))
+                return fail("the second TCP observation was not scored");
+            receiver.stop();
+            FlowObservation flow{};
+            if (!modelReloaded || receiver.takeFlowObservation(&flow))
+                return fail("a SOM score completed after its model was replaced");
+            return 0;
         }
         if (device == Device::Overrun)
             return checkOverrun(receiver);
@@ -485,6 +521,8 @@ int main(int argc, char **argv) {
         device = Device::QueuePressure;
     else if (mode == "scorer-failure")
         device = Device::ScorerFailure;
+    else if (mode == "scorer-reads-settings")
+        device = Device::ScorerReadsSettings;
     else if (mode == "incompatible")
         device = Device::Incompatible;
     else if (mode == "application")

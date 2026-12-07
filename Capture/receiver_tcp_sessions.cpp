@@ -259,14 +259,12 @@ void PacketReceiver::Impl::PacketProcessor::expireConnections(Clock::time_point 
   nextExpiry = now + std::chrono::minutes(1);
 }
 
-void PacketReceiver::Impl::PacketProcessor::processTcp(const tcphdr &tcp, const ConnectionKey &key,
-                                                       const Endpoint &source, const Endpoint &destination,
-                                                       unsigned direction, Clock::time_point now,
-                                                       bool observeFlow, __u64 capturedSequence,
-                                                       unsigned payloadBytes) {
-  std::optional<std::ostringstream> trace;
-  if (receiver->logger)
-    trace.emplace();
+std::optional<PacketReceiver::Impl::PacketProcessor::TcpAssessment>
+PacketReceiver::Impl::PacketProcessor::observeTcp(const tcphdr &tcp, const ConnectionKey &key,
+                                                  const Endpoint &source, const Endpoint &destination,
+                                                  unsigned direction, Clock::time_point now, bool observeFlow,
+                                                  __u64 capturedSequence, unsigned payloadBytes) {
+  std::optional<TcpAssessment> assessment;
   const int srcPort = source.second;
   const int destPort = destination.second;
   const auto observed = [&](TcpSessions::Activity activity) {
@@ -277,34 +275,51 @@ void PacketReceiver::Impl::PacketProcessor::processTcp(const tcphdr &tcp, const 
     if (observeFlow)
       window.closeTcp(finished);
   };
-  const auto scoreSequence = [&](const QByteArray &sequence, int preceding, bool recording) {
-    const auto *states = sequence.constData() + preceding;
-    if (trace)
-      *trace << "states: " << states;
-    if (recording)
+  const auto assessSequence = [&](const QByteArray &sequence, int preceding, bool recording) {
+    if (recording) {
+      if (receiver->logger)
+        receiver->logger->log(std::string("states: ") + (sequence.constData() + preceding));
       return;
+    }
     const int predictor = predictorFor(srcPort, destPort);
     const auto history = std::string_view(sequence.constData(), sequence.size());
-    const TcpSequence input{history, static_cast<std::size_t>(preceding), predictor};
-    const auto score = receiver->scorers.tcp(input);
-    if (score) {
-      if (trace)
-        *trace << " " << TcpModels::names[predictor - 1] << " score=" << *score;
-      receiver->results.publishTcp([&] {
-        // The worker continues to extend the session history after publishing the observation.
-        return TcpObservation{source.first, destination.first,
-                              srcPort,      destPort,
-                              _TCP,         *score,
-                              predictor,    QByteArray(states, sequence.size() - preceding),
-                              direction,    sequence.left(preceding)};
-      });
-    }
-    receiver->scorers.scoreAdditional(input, [receiver = receiver](DetectorScore observation) {
-      receiver->results.publishAdditional(std::move(observation));
-    });
+    const auto builtIn = receiver->scorers.tcp ? std::nullopt
+                                               : receiver->tcpModels.predictors[predictor - 1].scoreWindow(
+                                                     history, preceding, TcpModels::scoreFloor);
+    assessment = TcpAssessment{
+        {source.first, destination.first, srcPort, destPort, _TCP, 0., predictor, {}, direction, {}},
+        sequence,
+        preceding,
+        builtIn};
   };
   receiver->tcpSessions.observe(tcp, key, source, destination, now, capturedSequence, payloadBytes,
-                                receiver->states_count, observed, closed, scoreSequence);
-  if (trace)
-    receiver->logger->log(trace->str());
+                                receiver->states_count, observed, closed, assessSequence);
+  return assessment;
+}
+
+void PacketReceiver::Impl::PacketProcessor::publishTcpAssessment(TcpAssessment assessment) {
+  auto &observation = assessment.observation;
+  const auto &history = assessment.history;
+  const TcpSequence input{std::string_view(history.constData(), history.size()),
+                          static_cast<std::size_t>(assessment.preceding), observation.predictor};
+  std::lock_guard callbacks(receiver->detectorCallbacks);
+  const auto score = receiver->scorers.tcp ? receiver->scorers.tcp(input) : assessment.builtInScore;
+  if (receiver->logger) {
+    std::ostringstream trace;
+    trace << "states: " << history.constData() + assessment.preceding;
+    if (score)
+      trace << " " << TcpModels::names[observation.predictor - 1] << " score=" << *score;
+    receiver->logger->log(trace.str());
+  }
+  if (score) {
+    observation.anomaly = *score;
+    // The packet processor will extend the session history on the next packet.
+    observation.states =
+        QByteArray(history.constData() + assessment.preceding, history.size() - assessment.preceding);
+    observation.context = history.left(assessment.preceding);
+    receiver->results.publishTcp([&] { return std::move(observation); });
+  }
+  receiver->scorers.scoreAdditional(input, [receiver = receiver](DetectorScore result) {
+    receiver->results.publishAdditional(std::move(result));
+  });
 }

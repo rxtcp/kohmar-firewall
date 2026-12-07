@@ -35,7 +35,7 @@ void PacketReceiver::Impl::PacketProcessor::run(CaptureTransport &transport) {
   while (true) {
     const auto idleDeadline = Clock::now() + FlowWindow::duration;
     const auto deadline = window.count() ? std::min(idleDeadline, window.deadline()) : idleDeadline;
-    const auto event = transport.next(deadline, window.count() != 0);
+    const auto event = transport.next(deadline);
     // next() releases the transport lock before processing takes processingMutex.
     if (const auto *packet = std::get_if<CaptureTransport::CapturedPacket>(&event)) {
       const auto capturedAt = packet->info.captured_at_ns
@@ -52,15 +52,19 @@ void PacketReceiver::Impl::PacketProcessor::run(CaptureTransport &transport) {
 
 void PacketReceiver::Impl::PacketProcessor::processIdle(
     const std::optional<PacketRingReader::Publication> &published) {
-  std::lock_guard processing(receiver->processingMutex);
+  std::optional<FlowAssessment> flow;
+  std::unique_lock processing(receiver->processingMutex);
   const auto now = Clock::now();
   if (published && (published->sequence > lastCaptureSequence || published->dropped != lastProducerLosses))
     resetAfterCaptureGap(published->sequence, published->dropped);
   if (window.expired(now)) {
     if (flowGeneration == receiver->flowGeneration)
-      finishFlowWindow(true);
+      flow = finishFlowWindow(true);
     else
       window.clear();
   }
   expireConnections(now, true);
+  processing.unlock();
+  if (flow)
+    publishFlowAssessment(std::move(*flow));
 }

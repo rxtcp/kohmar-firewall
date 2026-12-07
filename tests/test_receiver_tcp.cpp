@@ -12,6 +12,25 @@ class ReceiverTcpTest : public QObject {
     Q_OBJECT
 
 private slots:
+  void unreadRingFramesDoNotResetTcpHistoryBetweenFlowWindows() {
+      TemporaryWorkingDirectory directory;
+      QVERIFY(directory.enter());
+      QVERIFY(writeReceiverFiles(receiverSettings));
+      PacketReceiver receiver;
+      receiver.setFlowWindowPacketLimit(1);
+      PacketReceiverFixture packets(receiver);
+      packets.tcp(80, true, false, true, false, false, 1, "10.0.0.8", "192.168.64.3", 1);
+      TcpObservation score{};
+      QVERIFY(receiver.takeTcpObservation(&score));
+      QCOMPARE(score.states, QByteArray("1"));
+
+      packets.publishUpTo(2);
+      packets.pollAtIdleDeadline();
+      packets.tcp(80, false, true, true, false, false, 2, "10.0.0.8", "192.168.64.3", 2);
+      QVERIFY(receiver.takeTcpObservation(&score));
+      QCOMPARE(score.states, QByteArray("12"));
+  }
+
     void tcpResetAndIdleExpiryStartFreshSequencesAndKeepTrainingData() {
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());

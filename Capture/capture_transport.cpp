@@ -113,14 +113,15 @@ __u64 CaptureTransport::sequence() const {
   return readThrough;
 }
 
-CaptureTransport::Event CaptureTransport::next(Clock::time_point deadline, bool windowPending) {
+CaptureTransport::Event CaptureTransport::next(Clock::time_point deadline) {
   std::unique_lock lock(mutex);
   const bool packetReady = ready.wait_until(lock, deadline, [this] { return stopping || queued; });
   if (stopping)
     return Stopped{};
   if (!packetReady) {
     const auto published = ring ? ring->publication() : std::nullopt;
-    if (windowPending && ring && (!published || published->sequence > readThrough)) {
+    // An empty queue can mean that the reader has yet to poll the ring.
+    if (ring && (!published || published->sequence > readThrough)) {
       pollRequested = true;
       wakeReader.notify_one();
       ready.wait_for(lock, std::chrono::milliseconds(10));

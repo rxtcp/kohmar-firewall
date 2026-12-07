@@ -117,20 +117,6 @@ PacketReceiver::Impl::Impl(PacketReceiver &owner, DetectorScorers detectors, con
   loadSettings();
   tcpModels.load(dataFiles, training.tcpFeedback);
   installFlowModel(FlowModelState::prepare(dataFiles.value("flow.samples"), flow_packs_max_count, training));
-  if (!scorers.tcp) {
-    scorers.tcp = [this](const TcpSequence &input) {
-      return tcpModels.predictors[input.predictor - 1].scoreWindow(input.history, input.contextLength,
-                                                                   TcpModels::scoreFloor);
-    };
-  }
-  if (!scorers.flow) {
-    scorers.flow = [this](const FlowFeatures &features) -> std::optional<FlowScore> {
-      if (!flowState.trained())
-        return std::nullopt;
-      const auto sample = makeFlowSample(features, 0.);
-      return flowState.score(sample);
-    };
-  }
 }
 
 PacketReceiver::Impl::~Impl() { stop(); }
@@ -172,7 +158,10 @@ void PacketReceiver::Impl::PacketProcessor::processPacket(const char *data, int 
     return;
   const auto &[ip, tcp, wireLength, srcPort, destPort, proto, tcpPayloadBytes] = *packet;
 
-  std::lock_guard<std::mutex> lock(receiver->processingMutex);
+  std::optional<FlowAssessment> expiredFlow;
+  std::optional<TcpAssessment> tcpAssessment;
+  std::optional<FlowAssessment> fullFlow;
+  std::unique_lock lock(receiver->processingMutex);
   if (capturedSequence) {
     if ((lastCaptureSequence && capturedSequence != lastCaptureSequence + 1) ||
         info.dropped_before != lastProducerLosses) {
@@ -190,7 +179,7 @@ void PacketReceiver::Impl::PacketProcessor::processPacket(const char *data, int 
       flowGeneration = currentGeneration;
     }
     if (window.expired(now))
-      finishFlowWindow(true);
+      expiredFlow = finishFlowWindow(true);
     window.observe({direction, ip.saddr, ip.daddr, proto}, wireLength, now);
   }
 
@@ -198,26 +187,37 @@ void PacketReceiver::Impl::PacketProcessor::processPacket(const char *data, int 
   Endpoint source(ip.saddr, srcPort), destination(ip.daddr, destPort);
   const ConnectionKey key = std::minmax(source, destination);
   if (proto == 1) {
-    processTcp(tcp, key, source, destination, direction, now, observeFlow, capturedSequence, tcpPayloadBytes);
+    tcpAssessment = observeTcp(tcp, key, source, destination, direction, now, observeFlow, capturedSequence,
+                               tcpPayloadBytes);
   } else if (observeFlow && proto == 2) {
     window.observeUdp(key);
   } else if (observeFlow && proto == 3) {
     window.observeIcmp();
   }
   if (observeFlow && window.count() >= receiver->flow_packs_max_count)
-    finishFlowWindow();
+    fullFlow = finishFlowWindow();
+  lock.unlock();
+
+  if (expiredFlow)
+    publishFlowAssessment(std::move(*expiredFlow));
+  if (tcpAssessment)
+    publishTcpAssessment(std::move(*tcpAssessment));
+  if (fullFlow)
+    publishFlowAssessment(std::move(*fullFlow));
 }
 
 SomTrainingSample makeFlowSample(const FlowObservation &flow) {
   return makeFlowSample(flowFeatures(flow), flow.anomaly);
 }
 
-void PacketReceiver::Impl::PacketProcessor::finishFlowWindow(bool timedOut) {
+std::optional<PacketReceiver::Impl::PacketProcessor::FlowAssessment>
+PacketReceiver::Impl::PacketProcessor::finishFlowWindow(bool timedOut) {
   const auto model = receiver->flowState.metadata();
   auto flow = window.summarize(model.referenceWindow, receiver->flow_packs_max_count,
                                receiver->flow_min_count_packs_in_conn, timedOut);
   flow.dimension = model.dimension;
   flow.modelVersion = model.version;
+  window.clear();
 
   if (receiver->logger) {
     std::ostringstream trace;
@@ -236,20 +236,31 @@ void PacketReceiver::Impl::PacketProcessor::finishFlowWindow(bool timedOut) {
     } else if (receiver->missedFlowLearningSamples < std::numeric_limits<unsigned>::max()) {
       ++receiver->missedFlowLearningSamples;
     }
-  } else {
-    const auto input = flowFeatures(flow);
-    const auto score = receiver->scorers.flow(input);
-    if (score && score->winner >= 0) {
-      flow.anomaly = score->anomaly;
-      flow.winner = score->winner;
-      receiver->results.publishFlow(flow);
-    }
-    receiver->scorers.scoreAdditional(input, [receiver = receiver](DetectorScore observation) {
-      receiver->results.publishAdditional(std::move(observation));
-    });
+    return std::nullopt;
   }
 
-  window.clear();
+  std::optional<FlowScore> builtInScore;
+  if (!receiver->scorers.flow && receiver->flowState.trained())
+    builtInScore = receiver->flowState.score(makeFlowSample(flowFeatures(flow), 0.));
+  return FlowAssessment{std::move(flow), builtInScore};
+}
+
+void PacketReceiver::Impl::PacketProcessor::publishFlowAssessment(FlowAssessment assessment) {
+  auto &flow = assessment.observation;
+  const auto input = flowFeatures(flow);
+  std::lock_guard callbacks(receiver->detectorCallbacks);
+  const auto score = receiver->scorers.flow ? receiver->scorers.flow(input) : assessment.builtInScore;
+  if (score && score->winner >= 0) {
+    flow.anomaly = score->anomaly;
+    flow.winner = score->winner;
+    // Installing a model clears queued SOM scores. Keep an in-flight score out of the new queue.
+    std::lock_guard processing(receiver->processingMutex);
+    if (flow.modelVersion == receiver->flowState.metadata().version)
+      receiver->results.publishFlow(flow);
+  }
+  receiver->scorers.scoreAdditional(input, [receiver = receiver](DetectorScore observation) {
+    receiver->results.publishAdditional(std::move(observation));
+  });
 }
 
 bool PacketReceiver::Impl::takeTcpObservation(TcpObservation *result) { return results.takeTcp(result); }
@@ -261,10 +272,10 @@ std::optional<DetectorScore> PacketReceiver::Impl::takeDetectorScore() { return 
 std::optional<QString> PacketReceiver::Impl::saveDetectorFeedback(DetectorId id, const QByteArray &data) {
   if (data.size() > DetectorScorers::maximumFeedbackBytes)
     return tr("Detector feedback exceeds 64 KiB.");
-  std::lock_guard<std::mutex> lock(processingMutex);
   const auto *detector = scorers.find(id);
   if (!detector || !detector->writeFeedback)
     return tr("This detector does not support correction.");
+  std::lock_guard callbacks(detectorCallbacks);
   return detector->writeFeedback(data);
 }
 

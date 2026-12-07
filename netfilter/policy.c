@@ -420,7 +420,7 @@ static bool replace_saved_rules(const struct DynamicRuleFromKernel *entries, uns
 		list_move_tail(&rule->list, &retired);
 	}
 	list_splice_init(&replacement, &policy_list);
-	WRITE_ONCE(policy_ready, true);
+	policy_ready = true;
 	ordered_snapshot = count > 0;
 	claim_owner(&policy_owner, sender, port);
 	saved_rule_count = count;
@@ -556,7 +556,13 @@ bool ads_policy_filter_configured(void)
 
 bool ads_policy_ready(void)
 {
-	return READ_ONCE(policy_ready);
+	bool ready;
+
+	/* Wait for the first ready snapshot to be published before enabling hooks. */
+	mutex_lock(&policy_updates);
+	ready = policy_ready;
+	mutex_unlock(&policy_updates);
+	return ready;
 }
 
 void ads_policy_configure_filter(bool enabled)

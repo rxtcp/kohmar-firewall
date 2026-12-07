@@ -139,7 +139,7 @@ CMake checks direct links. `test_architecture` reads each target's actual links,
 
 | Value | Creation and conversion |
 | --- | --- |
-| `TcpSequence`, `FlowFeatures` | Capture prepares a TCP state sequence per session and numerical features per flow window. Scorers borrow these inputs for a synchronous call. The TCP history is a view into session storage. |
+| `TcpSequence`, `FlowFeatures` | Capture prepares a TCP state sequence per session and numerical features per flow window. Scorers borrow these inputs for a synchronous call. The TCP history is a view into a snapshot of the session history. |
 | `DetectorScore`, `AlertId`, `Alert` | The capture adapter supplies PST and SOM results and scores from registered detectors. `AnomalyProcessing` publishes observations. `AlertHistory` checks the threshold, assigns alert IDs and owns the retained alerts and correction state. |
 | `TrainingSample`, `SomCell`, `ModelVersion`, `PredictorEpoch` | PST and SOM adapters read training samples into their models. Each SOM cell has model state and a corresponding read view. Corrections carry the SOM model version or PST predictor epoch of the observation that created the alert. |
 | `RuleMatch`, `RuleId`, `RulePriority`, `DnsSelector` | Policy uses `RuleMatch` for IPv4 criteria. The rule ID identifies a row. The priority and then the ID set its publication order. A DNS selector carries names, last resolved addresses and exceptions. |
@@ -157,9 +157,11 @@ Create a client with `createAdsApplication`. Subscribe to `detectorScore` to rec
 
 Call the lifecycle, settings and asynchronous submission methods on the application thread.
 `submitPolicyChange` copies the command and reserves a writer slot before returning success.
-The application owns the write and subsequent reconciliation. The supplied `QObject` owns the
-completion notification and can be destroyed while the write continues. On shutdown the
-application stops command admission and timers, waits for accepted settings and feedback work,
+The slot stays reserved through publication of the saved policy notification.
+The application owns the write and subsequent reconciliation. The completion runs on the supplied
+`QObject`'s thread and is skipped if the client is destroyed before delivery. The write continues
+when the client is destroyed. On shutdown the application stops command admission and timers,
+waits for accepted settings and feedback work,
 wakes and joins capture, and waits for accepted policy writes before releasing their resources.
 A pending policy remains durable in SQLite for the next application startup.
 

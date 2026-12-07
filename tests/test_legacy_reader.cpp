@@ -32,6 +32,10 @@ bool trackWaits = false;
 bool trackCaptureWait = false;
 bool captureWaiting = false;
 bool monotonicDeadline = false;
+bool pauseBeforeCaptureWait = false;
+bool captureAboutToWait = false;
+long captureDelayMs = -1;
+thread_local bool reloadCaller = false;
 LegacyReaderSession *session = nullptr;
 
 void setFrame(char *memory, int slot, int protocol) {
@@ -90,6 +94,19 @@ int __wrap_sem_wait(sem_t *sem) {
 int __real_open(const char *, int, ...);
 void *__real_mmap(void *, size_t, int, int, int, off_t);
 int __real_pthread_cond_timedwait(pthread_cond_t *, pthread_mutex_t *, const timespec *);
+int __real_pthread_mutex_lock(pthread_mutex_t *);
+
+int __wrap_pthread_mutex_lock(pthread_mutex_t *mutex) {
+    if (session && mutex == &session->captureWaitMutex && !reloadCaller) {
+        std::unique_lock lock(waitMutex);
+        if (pauseBeforeCaptureWait) {
+            captureAboutToWait = true;
+            waitChanged.notify_all();
+            waitChanged.wait(lock, [] { return !pauseBeforeCaptureWait; });
+        }
+    }
+    return __real_pthread_mutex_lock(mutex);
+}
 
 int __wrap_open(const char *path, int flags, ...) {
     std::string redirected;
@@ -128,6 +145,9 @@ int __wrap_pthread_cond_timedwait(pthread_cond_t *condition, pthread_mutex_t *mu
             timespec now{};
             monotonicDeadline = clock_gettime(CLOCK_MONOTONIC, &now) == 0 && deadline->tv_sec >= now.tv_sec &&
                                 deadline->tv_sec <= now.tv_sec + 6;
+            if (!captureWaiting && monotonicDeadline)
+                captureDelayMs =
+                    (deadline->tv_sec - now.tv_sec) * 1000 + (deadline->tv_nsec - now.tv_nsec) / 1000000;
             captureWaiting = true;
             waitChanged.notify_all();
         }
@@ -338,6 +358,49 @@ private slots:
         QVERIFY(waiting);
         QVERIFY(usesMonotonicClock);
         QVERIFY(elapsed.elapsed() < 500);
+    }
+
+    void reloadBeforeCaptureWaitUsesTheNewDelay() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QByteArray frames(mappingBytes, '\0');
+        const AdsRingControl control{0, ADS_RING_VERSION, {}};
+        std::memcpy(frames.data(), &control, sizeof(control));
+        QVERIFY(writeFile("legacy-ring.fixture", frames));
+        QVERIFY(writeFile("readerd.conf", "max_buffer_memory=8192\nbuffer_delay=50\nlogging=off\n"));
+        session->configPath = "readerd.conf";
+        session->bufferLength = mappingBytes;
+        session->pollDelay = 5000;
+        std::unique_lock lock(waitMutex);
+        captureAboutToWait = false;
+        captureWaiting = false;
+        captureDelayMs = -1;
+        pauseBeforeCaptureWait = true;
+        reloadCaller = true;
+        lock.unlock();
+        const int started = session->start();
+        lock.lock();
+        const bool reached = started == 0 && waitChanged.wait_for(lock, std::chrono::seconds(2),
+                                                                  [] { return captureAboutToWait; });
+        lock.unlock();
+        const int reloaded = session->reload();
+        lock.lock();
+        trackCaptureWait = true;
+        pauseBeforeCaptureWait = false;
+        waitChanged.notify_all();
+        const bool waiting =
+            waitChanged.wait_for(lock, std::chrono::seconds(2), [] { return captureWaiting; });
+        const auto delay = captureDelayMs;
+        trackCaptureWait = false;
+        lock.unlock();
+        session->stop();
+        reloadCaller = false;
+
+        QCOMPARE(started, 0);
+        QVERIFY(reached);
+        QCOMPARE(reloaded, 0);
+        QVERIFY(waiting);
+        QVERIFY(delay >= 0 && delay < 1000);
     }
 
     void reloadAppliesAValidConfigurationAndKeepsItAfterAnInvalidFile() {

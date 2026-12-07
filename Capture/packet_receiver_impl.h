@@ -248,14 +248,28 @@ private:
     __u64 lastProducerLosses = 0;
     quint64 flowGeneration = 0;
 
-    void processTcp(const tcphdr &tcp, const ConnectionKey &key, const Endpoint &source,
-                    const Endpoint &destination, unsigned direction, Clock::time_point now, bool observeFlow,
-                    __u64 capturedSequence, unsigned payloadBytes);
+    struct TcpAssessment {
+      TcpObservation observation;
+      QByteArray history;
+      int preceding;
+      std::optional<double> builtInScore;
+    };
+    struct FlowAssessment {
+      FlowObservation observation;
+      std::optional<FlowScore> builtInScore;
+    };
+
+    std::optional<TcpAssessment> observeTcp(const tcphdr &tcp, const ConnectionKey &key,
+                                            const Endpoint &source, const Endpoint &destination,
+                                            unsigned direction, Clock::time_point now, bool observeFlow,
+                                            __u64 capturedSequence, unsigned payloadBytes);
 
     void processPacket(const char *data, int len, AdsCaptureInfo info = {},
                        Clock::time_point now = Clock::now(), __u64 capturedSequence = 0);
     void processIdle(const std::optional<PacketRingReader::Publication> &published);
-    void finishFlowWindow(bool timedOut = false);
+    std::optional<FlowAssessment> finishFlowWindow(bool timedOut = false);
+    void publishTcpAssessment(TcpAssessment assessment);
+    void publishFlowAssessment(FlowAssessment assessment);
     void expireConnections(Clock::time_point now, bool observeFlow);
     void resetAfterCaptureGap(__u64 sequence, __u64 producerLosses);
   };
@@ -310,7 +324,9 @@ private:
 
   TcpModels tcpModels;
   FlowModelState flowState;
-  DetectorScorers scorers;
+  const DetectorScorers scorers;
+  // Supplied callbacks can query capture state. Acquire this without processingMutex.
+  std::mutex detectorCallbacks;
 
   // Model and sample writers acquire this before processingMutex. Packet
   // processing only takes processingMutex and continues during preparation.

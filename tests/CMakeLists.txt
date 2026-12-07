@@ -268,7 +268,7 @@ add_executable(receiver_ring_test test_receiver_ring.cpp)
 target_include_directories(receiver_ring_test PRIVATE "${REPOSITORY}")
 target_link_libraries(receiver_ring_test PRIVATE test_logging ads_runtime packet_capture netlink_transport Qt${QT_VERSION_MAJOR}::Network)
 target_link_options(receiver_ring_test PRIVATE -Wl,--wrap=open,--wrap=mmap,--wrap=recvmsg)
-foreach(mode IN ITEMS fixture overrun queue-pressure scorer-failure incompatible missing recovery read-only stop-idle application application-idle)
+foreach(mode IN ITEMS fixture overrun queue-pressure scorer-failure scorer-reads-settings incompatible missing recovery read-only stop-idle application application-idle)
     add_test(NAME test_receiver_ring_${mode} COMMAND receiver_ring_test "${mode}")
     set_tests_properties(test_receiver_ring_${mode} PROPERTIES
         ENVIRONMENT "${qpa_environment}"
@@ -291,7 +291,7 @@ endif()
 
 add_characterization_test(test_legacy_reader test_legacy_reader.cpp)
 target_link_libraries(test_legacy_reader PRIVATE legacy_reader)
-target_link_options(test_legacy_reader PRIVATE -Wl,--wrap=open,--wrap=mmap,--wrap=pthread_cond_timedwait,--wrap=sem_wait,--wrap=fork)
+target_link_options(test_legacy_reader PRIVATE -Wl,--wrap=open,--wrap=mmap,--wrap=pthread_cond_timedwait,--wrap=pthread_mutex_lock,--wrap=sem_wait,--wrap=fork)
 add_test(NAME test_legacy_reader_cli
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_legacy_reader_cli.py"
             $<TARGET_FILE:test_legacy_reader> $<TARGET_FILE:kohmar-reader>)

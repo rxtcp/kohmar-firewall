@@ -11,6 +11,29 @@ using Status = PolicyOperations::Status;
 using Clock = AdsApplication::PolicySynchronization::Clock;
 constexpr int firstRetryMs = 3000;
 constexpr int longestRetryMs = 30000;
+
+class PolicyChangeNotification final : public QObject {
+  Q_OBJECT
+
+public:
+  PolicyChangeNotification(QObject &client, AdsApplication::PolicyCompletion complete) {
+    connect(this, &PolicyChangeNotification::ready, &client,
+            [result = result, complete = std::move(complete)] { complete(*result); });
+  }
+
+  void deliver(std::optional<PolicyOperations::ChangeResult> change) {
+    *result = std::move(change);
+    emit ready();
+  }
+
+signals:
+  void ready();
+
+private:
+  // The queued connection owns the result even after this notifier is destroyed.
+  std::shared_ptr<std::optional<PolicyOperations::ChangeResult>> result =
+      std::make_shared<std::optional<PolicyOperations::ChangeResult>>();
+};
 }
 
 PolicyMonitoring::PolicyMonitoring(AdsApplication &application, PolicyOperations &policy,
@@ -93,7 +116,8 @@ bool PolicyMonitoring::begin(Operation operation) {
     return false;
   activeOperation = operation;
   operationStarted = Clock::now();
-  const bool immediate = operation != Operation::Mutation && QThread::currentThread() == application.thread();
+  const bool mutation = operation == Operation::Mutation || operation == Operation::SubmittedMutation;
+  const bool immediate = !mutation && QThread::currentThread() == application.thread();
   if (immediate)
     lock.unlock();
   notifyActivity(immediate ? Qt::DirectConnection : Qt::QueuedConnection);
@@ -102,9 +126,10 @@ bool PolicyMonitoring::begin(Operation operation) {
 
 void PolicyMonitoring::finish(std::optional<bool> pending) {
   std::unique_lock lock(activityMutex);
-  const bool immediate =
-      activeOperation != Operation::Mutation && QThread::currentThread() == application.thread();
-  if (activeOperation == Operation::Refresh || activeOperation == Operation::Mutation)
+  const bool mutation =
+      activeOperation == Operation::Mutation || activeOperation == Operation::SubmittedMutation;
+  const bool immediate = !mutation && QThread::currentThread() == application.thread();
+  if (activeOperation == Operation::Refresh || mutation)
     state.lastOperationDuration =
         std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - operationStarted);
   if (pending) {
@@ -168,19 +193,18 @@ PolicyOperations::ChangeResult PolicyMonitoring::mutate(const PolicyOperations::
 
 bool PolicyMonitoring::submit(policy::PolicyChange change, QObject &client,
                               AdsApplication::PolicyCompletion complete) {
-  if (policyWrite.running() || !begin(Operation::Mutation))
+  if (policyWrite.running() || !begin(Operation::SubmittedMutation))
     return false;
+  auto notification =
+      complete ? std::make_shared<PolicyChangeNotification>(client, std::move(complete)) : nullptr;
   using Result = std::pair<PolicyOperations::ChangeResult, std::optional<PolicyOperations::SavedPolicy>>;
   policyWrite.start(
       &application,
       [this, operations = policy.withMutationRunner({}), change = std::move(change)]() mutable -> Result {
-        std::optional<bool> pending;
-        const auto release = qScopeGuard([&] { finish(pending); });
         auto result = operations.execute(std::move(change));
         recordPublication(result.status, result.desired, result.issue);
         std::optional<PolicyOperations::SavedPolicy> saved;
         if (result.status != Status::Rejected) {
-          pending = result.status == Status::Pending;
           saved = operations.readSaved(false);
           if (saved->loaded()) {
             saved->status = result.status;
@@ -189,16 +213,22 @@ bool PolicyMonitoring::submit(policy::PolicyChange change, QObject &client,
         }
         return {std::move(result), std::move(saved)};
       },
-      [this, client = QPointer<QObject>(&client),
-       complete = std::move(complete)](std::optional<Result> result) {
+      [this, notification = std::move(notification)](std::optional<Result> result) {
         if (stopped)
           return;
-        if (result && result->second) {
+        // Keep the write reserved while publishing its snapshot.
+        if (result && result->second)
           emit application.savedPolicyUpdated(result->second);
+        if (stopped)
+          return;
+        const auto pending = result && result->first.status != Status::Rejected
+                                 ? std::optional{result->first.status == Status::Pending}
+                                 : std::nullopt;
+        finish(pending);
+        if (result && result->second)
           refreshFirewallStatus();
-        }
-        if (client && complete)
-          complete(result ? std::optional{std::move(result->first)} : std::nullopt);
+        if (notification)
+          notification->deliver(result ? std::optional{std::move(result->first)} : std::nullopt);
       });
   return true;
 }
@@ -236,8 +266,10 @@ void PolicyMonitoring::synchronizePolicy(bool refreshNames) {
           return;
         if (result)
           recordPublication(result->status, result->desired, result->issue);
-        finish(result && result->loaded() ? std::optional{result->status != Status::Applied} : std::nullopt);
         emit application.savedPolicyUpdated(result);
+        if (stopped)
+          return;
+        finish(result && result->loaded() ? std::optional{result->status != Status::Applied} : std::nullopt);
         refreshFirewallStatus();
         emit application.savedPolicyRefreshed();
       });
@@ -273,3 +305,5 @@ bool PolicyMonitoring::setFiltering(bool enabled) {
   refreshFirewallStatus();
   return true;
 }
+
+#include "policy_monitoring.moc"

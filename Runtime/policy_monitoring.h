@@ -29,7 +29,7 @@ public:
   bool setFiltering(bool enabled);
 
 private:
-  enum class Operation { Idle, Mutation, Refresh, FilterChange };
+  enum class Operation { Idle, Mutation, SubmittedMutation, Refresh, FilterChange };
 
   bool begin(Operation operation);
   void finish(std::optional<bool> pending = std::nullopt);

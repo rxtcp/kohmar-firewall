@@ -287,7 +287,13 @@ void KernelDataReaderThread::run() {
         session.outputQueue->publish(batch, budget, lost);
       session.droppedPackets += lost;
       timespec deadline{};
+      pthread_mutex_lock(&session.captureWaitMutex);
+      if (session.captureStopping) {
+        pthread_mutex_unlock(&session.captureWaitMutex);
+        return;
+      }
       if (clock_gettime(CLOCK_MONOTONIC, &deadline) < 0) {
+        pthread_mutex_unlock(&session.captureWaitMutex);
         session.logPacket("Cannot read the monotonic capture clock.");
         return;
       }
@@ -296,9 +302,7 @@ void KernelDataReaderThread::run() {
       deadline.tv_nsec += (ms % 1000) * 1000000L;
       deadline.tv_sec += deadline.tv_nsec / 1000000000L;
       deadline.tv_nsec %= 1000000000L;
-      pthread_mutex_lock(&session.captureWaitMutex);
-      if (!session.captureStopping)
-        pthread_cond_timedwait(&session.captureWait, &session.captureWaitMutex, &deadline);
+      pthread_cond_timedwait(&session.captureWait, &session.captureWaitMutex, &deadline);
       pthread_mutex_unlock(&session.captureWaitMutex);
     }
 }

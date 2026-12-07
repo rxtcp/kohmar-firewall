@@ -3,6 +3,8 @@
 #include "runtime_client_fixture.h"
 
 #include <QtTest>
+#include <QScopeGuard>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <future>
@@ -98,8 +100,15 @@ class HeadlessClientTest : public QObject {
                  DetectionSettings::Rejection::Stopping);
     }
 
+    void pendingPolicyIsReconciledAfterTheSubmittingClientDisconnects_data() {
+        QTest::addColumn<bool>("asynchronous");
+        QTest::newRow("direct") << false;
+        QTest::newRow("submitted") << true;
+    }
+
     void pendingPolicyIsReconciledAfterTheSubmittingClientDisconnects() {
         using namespace runtime_client_fixture;
+        QFETCH(bool, asynchronous);
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
         QVERIFY(writeInputs());
@@ -111,18 +120,35 @@ class HeadlessClientTest : public QObject {
         link.clearSentCommands();
         link.discardReplacement = true;
         link.lostReplies = 2;
-        {
+        if (asynchronous) {
+            std::optional<PolicyOperations::Status> published;
+            bool notified = false;
+            const auto update =
+                connect(application.get(), &AdsApplication::savedPolicyUpdated, this, [&](const auto &saved) {
+                    if (saved)
+                        published = saved->status;
+                });
+            const auto disconnectUpdate = qScopeGuard([&] { disconnect(update); });
+            {
+                QObject client;
+                QVERIFY(application->submitPolicyChange(QList<policy::CreateRule>{manualRule}, client,
+                                                        [&](const auto &) { notified = true; }));
+            }
+            QTRY_COMPARE(published, std::optional{PolicyOperations::Status::Pending});
+            QVERIFY(!notified);
+            QCOMPARE(application->policyOperations().readSaved(false).rules.size(), 1);
+        } else {
             QObject client;
             connect(application.get(), &AdsApplication::savedPolicyRefreshed, &client,
                     [] { QFAIL("Reconciliation finished before the client disconnected"); });
             const auto outcome = application->policyOperations().add({manualRule});
             QCOMPARE(outcome.status, PolicyOperations::Status::Pending);
             QVERIFY(outcome.persisted);
-            const auto synchronization = application->policySynchronization();
-            QVERIFY(synchronization.issue);
-            QVERIFY(synchronization.desired && synchronization.desired->rules().size() == 1);
-            QVERIFY(synchronization.lastConfirmed && synchronization.lastConfirmed->rules().empty());
         }
+        const auto synchronization = application->policySynchronization();
+        QVERIFY(synchronization.issue);
+        QVERIFY(synchronization.desired && synchronization.desired->rules().size() == 1);
+        QVERIFY(synchronization.lastConfirmed && synchronization.lastConfirmed->rules().empty());
         QVERIFY(link.savedRules.isEmpty());
 
         QSignalSpy reconciled(application.get(), &AdsApplication::savedPolicyRefreshed);
@@ -170,6 +196,56 @@ class HeadlessClientTest : public QObject {
         QVERIFY(saved.loaded());
         QCOMPARE(saved.rules.size(), 1);
         QCOMPARE(saved.rules.first().rule.match, manualRule.match);
+    }
+
+    void aFollowingMutationWaitsForPublicationToSubscribers() {
+        using namespace runtime_client_fixture;
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeInputs());
+        PacketReceiver capture;
+        const auto application = bindAdsApplication(capture, nullptr);
+        QObject client;
+        auto following = manualRule;
+        following.match.destinationPort = 8443;
+        std::optional<PolicyOperations::ChangeResult> duringPublication;
+        connect(application.get(), &AdsApplication::savedPolicyUpdated, &client, [&](const auto &saved) {
+            if (saved && saved->rules.size() == 1)
+                duringPublication = application->policyOperations().add({following});
+        });
+        QVERIFY(application->submitPolicyChange(QList<policy::CreateRule>{manualRule}, client, {}));
+        QTRY_VERIFY(duringPublication.has_value());
+        QCOMPARE(duringPublication->error, std::optional{policy::RuleChangeError::Busy});
+        QCOMPARE(application->policyOperations().add({following}).status,
+                 PolicyOperations::Status::SavedLocally);
+    }
+
+    void policyCompletionRunsOnTheClientsThread() {
+        using namespace runtime_client_fixture;
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeInputs());
+        PacketReceiver capture;
+        const auto application = bindAdsApplication(capture, nullptr);
+        std::atomic<int> delivered = 0;
+        QThread clientThread;
+        auto *client = new QObject;
+        client->moveToThread(&clientThread);
+        connect(&clientThread, &QThread::finished, client, &QObject::deleteLater);
+        clientThread.start();
+        const auto stop = qScopeGuard([&] {
+            clientThread.quit();
+            clientThread.wait();
+        });
+        QVERIFY(application->submitPolicyChange(
+            QList<policy::CreateRule>{manualRule}, *client, [&](const auto &result) {
+                delivered = result && result->status == PolicyOperations::Status::SavedLocally &&
+                                    QThread::currentThread() == &clientThread
+                                ? 1
+                                : -1;
+            }));
+        QTRY_VERIFY(delivered.load() != 0);
+        QCOMPARE(delivered.load(), 1);
     }
 
     void conflictingPolicyOperationsAreRejectedWhilePublicationIsInFlight() {

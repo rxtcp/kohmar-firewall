@@ -26,6 +26,12 @@ class PacketReceiverFixture {
         output.receiver->capture.ring = &publication;
     }
 
+    void pollAtIdleDeadline() {
+        const auto event = output.receiver->capture.next(now);
+        if (const auto *idle = std::get_if<CaptureTransport::Idle>(&event))
+            output.processIdle(idle->publication);
+    }
+
     static const char *protocolLabel(PacketReceiver &receiver, int number) {
         return receiver.impl->protocol_from_number(number);
     }

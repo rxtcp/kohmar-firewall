@@ -43,7 +43,7 @@ public:
   void requestStop(); // Safe during startup and from a worker.
   void join();        // Called by the owner after startup finishes.
 
-  Event next(Clock::time_point deadline, bool windowPending);
+  Event next(Clock::time_point deadline);
   __u64 sequence() const;
   void reportFailure(const QString &message);
   QString error() const;

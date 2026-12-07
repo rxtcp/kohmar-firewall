@@ -10,7 +10,6 @@ function(add_drvctl_program target)
         ${ARGN}
     )
     set_target_properties(${target} PROPERTIES
-        CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS OFF
         AUTOMOC OFF AUTOUIC OFF RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}"
     )
     target_link_libraries(${target} PRIVATE Threads::Threads)

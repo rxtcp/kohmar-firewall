@@ -12,7 +12,6 @@ endif()
 
 function(add_characterization_test name)
     add_executable(${name} ${ARGN})
-    target_compile_features(${name} PRIVATE cxx_std_17)
     target_include_directories(${name} PRIVATE "${REPOSITORY}")
     target_link_libraries(${name} PRIVATE Qt${QT_VERSION_MAJOR}::Test)
     if(KOHMAR_TSAN_QTTEST_GDB AND name MATCHES "^test_receiver(_capture|_tcp)?$")
@@ -53,7 +52,6 @@ add_library(socket_test_support STATIC
     support/sockets/UnixSemaphore.cpp
     support/sockets/UnixSemaphore.h
 )
-target_compile_features(socket_test_support PRIVATE cxx_std_17)
 target_link_libraries(socket_test_support PUBLIC Threads::Threads)
 set_target_properties(socket_test_support PROPERTIES AUTOMOC OFF AUTOUIC OFF)
 add_library(test_logging STATIC support/NullLogger.cpp)
@@ -215,9 +213,11 @@ if(KOHMAR_BUILD_WIDGETS)
 
     find_program(KOHMAR_MAKE NAMES make gmake)
     if(TARGET Qt${QT_VERSION_MAJOR}::qmake AND KOHMAR_MAKE)
+        # qmake parses the compiler's search paths using the selected mkspec.
         if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-            # qmake parses the compiler's search paths using the selected mkspec.
-            set(qmake_spec -spec linux-clang)
+            set(qmake_spec linux-clang)
+        else()
+            set(qmake_spec linux-g++)
         endif()
         add_test(NAME test_som_qmake_package
             COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_build_artifacts.py" som
@@ -245,6 +245,9 @@ set_tests_properties(test_project_lifecycle PROPERTIES LABELS integration TIMEOU
 add_test(NAME test_cpp_analysis_gate
     COMMAND Python3::Interpreter -m unittest discover -s tests -p test_cpp_analysis_gate.py)
 set_tests_properties(test_cpp_analysis_gate PROPERTIES WORKING_DIRECTORY "${REPOSITORY}" TIMEOUT 10)
+add_test(NAME test_cxx_standard_gate
+    COMMAND Python3::Interpreter -m unittest discover -s tests -p test_cxx_standard_gate.py)
+set_tests_properties(test_cxx_standard_gate PROPERTIES WORKING_DIRECTORY "${REPOSITORY}" TIMEOUT 10)
 add_test(NAME test_kernel_patch
     COMMAND Python3::Interpreter -m unittest discover -s tests -p test_kernel_patch.py)
 set_tests_properties(test_kernel_patch PROPERTIES WORKING_DIRECTORY "${REPOSITORY}" TIMEOUT 10)

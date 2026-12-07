@@ -1,3 +1,7 @@
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
 option(BUILD_TESTING "Build the characterization tests" OFF)
 option(KOHMAR_BUILD_WIDGETS "Build Qt Widgets applications and tests" ON)
 option(KOHMAR_BUILD_QT "Build applications and libraries using Qt" ON)

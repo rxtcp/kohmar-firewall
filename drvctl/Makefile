@@ -4,7 +4,7 @@ CC            = gcc
 CXX           = g++
 DEFINES       = 
 CFLAGS        = -pipe -O2 -Wall -W -D_REENTRANT $(DEFINES)
-CXXFLAGS      = -std=c++17 -pipe -O2 -Wall -W -D_REENTRANT $(DEFINES)
+CXXFLAGS      = -std=c++23 -pipe -O2 -Wall -W -D_REENTRANT $(DEFINES)
 INCPATH       = -I.
 LINK          = g++
 LFLAGS        = -Wl,-O1
@@ -74,6 +74,8 @@ first: all
 ####### Build rules
 
 all: Makefile $(TARGET)
+
+$(OBJECTS): Makefile
 
 $(TARGET):  $(OBJECTS)  
 	$(LINK) $(LFLAGS) -o $(TARGET) $(OBJECTS) $(OBJCOMP) $(LIBS)

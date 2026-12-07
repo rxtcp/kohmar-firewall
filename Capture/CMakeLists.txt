@@ -13,4 +13,4 @@ add_library(packet_capture STATIC
 )
 target_link_libraries(packet_capture PUBLIC ads_platform detection_domain pst_model som_model
     PRIVATE ads_data_paths)
-set_target_properties(packet_capture PROPERTIES CXX_EXTENSIONS ON AUTOUIC OFF)
+set_target_properties(packet_capture PROPERTIES AUTOUIC OFF)

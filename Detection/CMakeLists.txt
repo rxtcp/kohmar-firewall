@@ -9,7 +9,6 @@ add_library(detection_domain STATIC
     domain/som_training_parameters.h
 )
 set_target_properties(detection_domain PROPERTIES AUTOMOC OFF AUTOUIC OFF)
-target_compile_features(detection_domain PUBLIC cxx_std_17)
 target_link_libraries(detection_domain PUBLIC Qt${QT_VERSION_MAJOR}::Core)
 
 add_library(detection_application STATIC

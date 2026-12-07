@@ -6,28 +6,47 @@ import tempfile
 import shutil
 
 
-def check_som_package(qmake, make, compiler, *qmake_spec):
+def build_and_check_standard(command, build):
+    log = build / "build.log"
+    with log.open("w", encoding="utf-8") as output, subprocess.Popen(
+        command, cwd=build, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    ) as process:
+        for line in process.stdout:
+            output.write(line)
+            print(line, end="", flush=True)
+        if process.wait():
+            raise subprocess.CalledProcessError(process.returncode, command)
+    checker = pathlib.Path(__file__).resolve().parents[1] / "tools/check_cxx_standard.py"
+    subprocess.run([sys.executable, checker, "--build-log", log], check=True)
+
+
+def qmake_command(qmake, compiler, spec):
+    # Some Qt packages export a CMake wrapper whose configuration uses different host tool paths.
+    host_bins = subprocess.check_output([qmake, "-query", "QT_HOST_BINS"], text=True).strip()
+    native_qmake = pathlib.Path(host_bins) / "qmake"
+    executable = str(native_qmake) if native_qmake.is_file() else qmake
+    return [executable, "-spec", spec, "-early", f"QMAKE_CXX={compiler}", f"QMAKE_LINK={compiler}"]
+
+
+def check_som_package(qmake, make, compiler, qmake_spec):
     source = pathlib.Path(__file__).resolve().parents[1] / "SOM"
+    command = qmake_command(qmake, compiler, qmake_spec)
     with tempfile.TemporaryDirectory(prefix="som-qmake-") as directory:
         build = pathlib.Path(directory)
-        subprocess.run(
-            [qmake, source / "SOM.pro", *qmake_spec, f"QMAKE_CXX={compiler}", f"QMAKE_LINK={compiler}"],
-            cwd=build, check=True,
-        )
-        subprocess.run([make, "-j2"], cwd=build, check=True)
+        subprocess.run([*command, source / "SOM.pro"], cwd=build, check=True)
+        build_and_check_standard([make, "-j2"], build)
         assert (build / "SOM").is_file()
         for name in ("flow.samples", "toRecognize.dat"):
             assert (build / name).read_bytes() == (source / name).read_bytes(), name
 
 
-def check_ads_package(qmake, make, compiler, *qmake_spec):
+def check_ads_package(qmake, make, compiler, qmake_spec):
     source = pathlib.Path(__file__).resolve().parents[1] / "ADS"
+    qmake, *qmake_args = qmake_command(qmake, compiler, qmake_spec)
     with tempfile.TemporaryDirectory(prefix="ads-qmake-") as directory:
         build = pathlib.Path(directory)
-        qmake_args = shlex.join([*qmake_spec, f"QMAKE_CXX={compiler}", f"QMAKE_LINK={compiler}"])
-        subprocess.run([make, "-C", source, f"QMAKE={qmake}", f"BUILD_DIR={build}",
-                        f"QMAKE_ARGS={qmake_args}", "-j2"],
-                       check=True)
+        build_and_check_standard([make, "-C", source, f"QMAKE={qmake}", f"BUILD_DIR={build}",
+                                  f"QMAKE_ARGS={shlex.join(qmake_args)}", "-j2"], build)
         assert (build / "ADS").is_file()
         for name in ("ads.settings", "flow.samples", "ssh.samples"):
             assert (build / "ads-data" / name).read_bytes() == (source / "assets" / name).read_bytes(), name

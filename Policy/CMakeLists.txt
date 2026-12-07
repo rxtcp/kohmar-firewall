@@ -5,7 +5,6 @@ add_library(policy_domain STATIC
     domain/rule_commands.h
 )
 set_target_properties(policy_domain PROPERTIES AUTOMOC OFF AUTOUIC OFF)
-target_compile_features(policy_domain PUBLIC cxx_std_17)
 target_link_libraries(policy_domain PUBLIC Qt${QT_VERSION_MAJOR}::Core)
 
 add_library(policy_application STATIC

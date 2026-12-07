@@ -1,7 +1,7 @@
 TEMPLATE = app
 TARGET = ads_drvctl
 CONFIG -= qt
-QMAKE_CXXFLAGS += -std=c++17
+QMAKE_CXXFLAGS += -std=c++23
 
 SOURCES += ads_drvctl.cpp \
     module_settings.cpp \

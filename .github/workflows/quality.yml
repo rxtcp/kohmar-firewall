@@ -98,7 +98,9 @@ jobs:
             printf 'Revision %s\n' "$GITHUB_SHA"
             "$CXX" --version
             cmake --version
-            dpkg-query -W "${qt_packages[@]}"
+            dpkg-query -W libstdc++6 "${qt_packages[@]}"
+            printf '#include <version>\n' | "$CXX" -std=c++23 -dM -E -x c++ - \
+              | grep -E '^#define (__cplusplus|__GLIBCXX__|_GLIBCXX_RELEASE) '
           } > "$BUILD_DIR/toolchain.txt"
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
@@ -112,7 +114,9 @@ jobs:
         run: |
           cmake -S . -B "$BUILD_DIR" -G Ninja -DKOHMAR_QT_MAJOR_VERSION="$QT_MAJOR" \
             -DKOHMAR_BUILD_WIDGETS="$WIDGETS" -DBUILD_TESTING=ON \
-            -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+            -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          python3 tools/check_cxx_standard.py --compile-commands "$BUILD_DIR/compile_commands.json"
           cmake --build "$BUILD_DIR" --parallel 2
       - name: Check CTest registration and run tests
         env:
@@ -121,7 +125,8 @@ jobs:
           ctest --test-dir "$BUILD_DIR" -N | tee "$BUILD_DIR/registered-tests.txt"
           names=(test_architecture test_architecture_rejections test_policy_context
                  test_detection_context test_headless_client test_ads_paths test_policy_cli test_drvctl test_pst_cli
-                 test_sqlite_policy test_netlink_transport test_receiver_ring_application)
+                 test_sqlite_policy test_netlink_transport test_receiver_ring_application
+                 test_detection_evaluation test_packet_ring test_cxx_standard_gate)
           if [[ "$CLIENT" == widgets ]]; then
             names+=(test_ads_policy test_som_window test_ads_install test_installed_products
                     test_ads_qmake_package test_som_qmake_package)
@@ -137,20 +142,34 @@ jobs:
         run: |
           cmake -S ADS -B "$BUILD_DIR/ads-entry" -G Ninja \
             -DKOHMAR_QT_MAJOR_VERSION="$QT_MAJOR" -DBUILD_TESTING=OFF \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          python3 tools/check_cxx_standard.py --compile-commands "$BUILD_DIR/ads-entry/compile_commands.json"
           cmake --build "$BUILD_DIR/ads-entry" --target ADS --parallel 2
-          make -C drvctl -j2
+          (cd "$BUILD_DIR" && ./ads-entry/ADS --check-policy ./ads-entry/ads-data/db_firewall.sqlite)
+
           repo_root="$PWD"
+          compiler="$(command -v "$CXX")"
+          make -C drvctl -B -j2 CXX="$compiler" LINK="$compiler" | tee "$BUILD_DIR/drvctl-make.log"
+          python3 tools/check_cxx_standard.py --build-log "$BUILD_DIR/drvctl-make.log"
+
           qmake=qmake
           if [[ "$QT_MAJOR" == 6 ]]; then qmake=qmake6; fi
+          spec=linux-g++
+          if [[ "$CXX" == clang++-18 ]]; then spec=linux-clang; fi
           mkdir -p "$RUNNER_TEMP/qmake-drvctl"
-          cd "$RUNNER_TEMP/qmake-drvctl"
-          "$qmake" "$repo_root/drvctl/ads_drvctl.pro"
-          make -j2
+          (
+            cd "$RUNNER_TEMP/qmake-drvctl"
+            "$qmake" -spec "$spec" -early "QMAKE_CXX=$compiler" "QMAKE_LINK=$compiler" \
+              "$repo_root/drvctl/ads_drvctl.pro"
+            make -j2
+          ) | tee "$BUILD_DIR/drvctl-qmake.log"
+          python3 tools/check_cxx_standard.py --build-log "$BUILD_DIR/drvctl-qmake.log"
       - name: Build the controller without Qt
         if: matrix.client == 'headless' && matrix.qt == 6
         run: |
-          cmake -S . -B "$BUILD_DIR/controller" -G Ninja -DKOHMAR_BUILD_QT=OFF -DBUILD_TESTING=ON
+          cmake -S . -B "$BUILD_DIR/controller" -G Ninja -DKOHMAR_BUILD_QT=OFF \
+            -DBUILD_TESTING=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          python3 tools/check_cxx_standard.py --compile-commands "$BUILD_DIR/controller/compile_commands.json"
           cmake --build "$BUILD_DIR/controller" --parallel 2
           ctest --test-dir "$BUILD_DIR/controller" -N | tee "$BUILD_DIR/controller/registered-tests.txt"
           grep -Eq 'Test +#[0-9]+: test_drvctl$' "$BUILD_DIR/controller/registered-tests.txt"
@@ -162,6 +181,11 @@ jobs:
           name: qt${{ matrix.qt }}-${{ matrix.client }}-${{ matrix.cxx }}-${{ github.sha }}
           path: |
             ${{ env.BUILD_DIR }}/toolchain.txt
+            ${{ env.BUILD_DIR }}/compile_commands.json
+            ${{ env.BUILD_DIR }}/ads-entry/compile_commands.json
+            ${{ env.BUILD_DIR }}/controller/compile_commands.json
+            ${{ env.BUILD_DIR }}/drvctl-make.log
+            ${{ env.BUILD_DIR }}/drvctl-qmake.log
             ${{ env.BUILD_DIR }}/registered-tests.txt
             ${{ env.BUILD_DIR }}/Testing/Temporary/
             ${{ env.BUILD_DIR }}/controller/registered-tests.txt
@@ -209,12 +233,15 @@ jobs:
       - name: Configure and build
         run: |
           cmake --preset "$QUALITY_PRESET" -DKOHMAR_QT_MAJOR_VERSION=5
+          python3 tools/check_cxx_standard.py --compile-commands "build/$QUALITY_PRESET/compile_commands.json"
           cmake --build --preset "$QUALITY_PRESET" --parallel 2
           {
             printf 'Revision %s\n' "$GITHUB_SHA"
             "$CXX" --version
             cmake --version
-            dpkg-query -W qtbase5-dev libqt5sql5-sqlite
+            dpkg-query -W libstdc++6 qtbase5-dev libqt5sql5-sqlite
+            printf '#include <version>\n' | "$CXX" -std=c++23 -dM -E -x c++ - \
+              | grep -E '^#define (__cplusplus|__GLIBCXX__|_GLIBCXX_RELEASE) '
           } > "build/$QUALITY_PRESET/toolchain.txt"
       - name: Run CTest
         id: run_ctest
@@ -236,7 +263,10 @@ jobs:
             | tee build/tsan/repeat.txt
       - name: Build the real driver controller
         if: matrix.preset == 'quality'
-        run: make -C drvctl -j2
+        run: |
+          compiler="$(command -v "$CXX")"
+          make -C drvctl -B -j2 CXX="$compiler" LINK="$compiler" | tee build/quality/drvctl-make.log
+          python3 tools/check_cxx_standard.py --build-log build/quality/drvctl-make.log
       - name: Run clang-tidy and Clazy
         if: matrix.preset == 'quality'
         run: |
@@ -256,6 +286,8 @@ jobs:
           name: ${{ matrix.preset }}-qt5-clang18-${{ github.sha }}
           path: |
             build/${{ matrix.preset }}/toolchain.txt
+            build/${{ matrix.preset }}/compile_commands.json
+            build/${{ matrix.preset }}/drvctl-make.log
             build/${{ matrix.preset }}/registered-tests.txt
             build/${{ matrix.preset }}/cpp-analysis.txt
             build/${{ matrix.preset }}/coverage.txt

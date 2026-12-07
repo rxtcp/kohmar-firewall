@@ -1,13 +1,13 @@
 # Building and testing on Linux
 
-The userspace build requires Linux, CMake 3.20 or newer, and a C++23 compiler. ADS and SOM use Qt 5.15 or Qt 6. ADS requires Qt Core, Network and Sql with the QSQLITE driver. The Widgets build also requires Qt Gui and Widgets. Tests require Qt Test and Python 3.9 or newer. The controller builds with C++17 and can be built independently. The kernel module uses Kbuild against the target kernel headers.
+All Linux userspace targets use ISO C++23, including the controller, test fixtures and benchmarks. Use a compiler and standard library that support the C++23 code in this repository. The Make and qmake builds use the `-std=c++23` spelling. Probe any new library API with the target compiler and standard library before adopting it. The kernel module builds as C through Kbuild against the target kernel headers.
 
 | Profile | Required build and verification tools |
 | --- | --- |
-| ADS and SOM Widgets | CMake 3.20, a C++23 compiler and standard library, Qt 5.15 or Qt 6 Core, Network, Sql, Gui and Widgets with QSQLITE. CTest uses Qt Test and Python 3.9. |
-| Headless ADS | Same CMake, compiler and standard library, Qt Core, Network and Sql with QSQLITE. CTest adds Qt Test and Python 3.9. |
-| Controller only | CMake 3.20 or native Make, a C++17 compiler and standard library. The standalone CTest fixture needs Python 3.9. |
-| Quality presets | CMake 3.20 with Ninja. The coverage runner requires CTest 3.26 and the matching LLVM profiling tools. |
+| ADS and SOM Widgets | CMake 3.20 or newer, or qmake and GNU Make. Use Qt 5.15 or Qt 6 Core, Network, Sql, Gui and Widgets with QSQLITE. CTest uses Qt Test and Python 3.9 or newer. |
+| Headless ADS | CMake 3.20 or newer, Qt 5.15 or Qt 6 Core, Network and Sql with QSQLITE. CTest uses Qt Test and Python 3.9 or newer. |
+| Controller only | CMake 3.20 or newer, or GNU Make. Both paths are Qt-free. The qmake entry needs qmake from Qt 5.15 or Qt 6 to generate the Makefile. The controller has no Qt link dependency. The standalone CTest fixture needs Python 3.9 or newer. |
+| Quality presets | CMake 3.20 or newer with Ninja and the Widgets dependencies. The coverage runner requires CTest 3.26 or newer and the matching LLVM profiling tools. |
 
 ```sh
 cmake -S . -B build/controller -G Ninja -DKOHMAR_BUILD_QT=OFF -DBUILD_TESTING=ON
@@ -230,6 +230,8 @@ mkdir -p "$build_root/ads" "$build_root/som" "$build_root/drvctl"
 
 `make -C ADS` can also run qmake in a separate directory. Set `BUILD_DIR` to choose that directory and `QMAKE` to choose the executable. The SOM build copies `flow.samples` and `toRecognize.dat` next to the executable. The demonstrator uses those copies when its working directory contains no replacement files.
 
+To select a compiler explicitly, pass `-spec linux-g++` or `-spec linux-clang` and use `-early QMAKE_CXX=/path/to/compiler QMAKE_LINK=/path/to/compiler` before the project path. For `make -C ADS`, pass these options via `QMAKE_ARGS`. For native `make -C drvctl`, use the `CXX` and `LINK` Make arguments.
+
 ## Build the driver and controller
 
 ```sh
@@ -255,7 +257,9 @@ The packet and signal tests use local fixtures. `test_common_sockets` uses local
 
 ## Code quality checks
 
-The [Code quality workflow](../.github/workflows/quality.yml) runs on pull requests and pushes to `main`. Its Ubuntu 24.04 matrix pairs Qt 5.15 and Qt 6 with GCC 14 and Clang 18 across Widgets and headless builds. The workflow records the compiler and Qt package versions, test registration and test reports by revision. Compiler caches are keyed by runner architecture, compiler, Qt major, client, CMake inputs and revision. Check the repository's `main` ruleset separately when making CI a merge condition.
+The [Code quality workflow](../.github/workflows/quality.yml) runs on pull requests and pushes to `main`. Its Ubuntu 24.04 matrix covers Qt 5.15 Widgets with GCC 14, Qt 5.15 headless with Clang 18, Qt 6 Widgets with Clang 18 and Qt 6 headless with GCC 14. The workflow records compiler, standard library and Qt versions, compilation commands, test registration and reports by revision. Compiler caches are keyed by runner architecture, compiler, Qt major, client, CMake inputs and revision. Check the repository's `main` ruleset separately when making CI a merge condition.
+
+The standard checker verifies the last `-std=` option of each C++ compile command. It accepts the ISO spellings `-std=c++23` and `-std=c++2b`. Configure CMake with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON` and run `python3 tools/check_cxx_standard.py --compile-commands build/quality/compile_commands.json`. To verify Make or qmake, capture a full build's command output and pass it with `--build-log`. The two qmake packaging tests check their build commands and the packaged resources. Run `ctest --preset quality -R '^test_cxx_standard_gate$'` to exercise the checker on accepted and rejected commands.
 
 Use the presets from the repository root. Start in a separate build directory for each Qt version or compiler. The compatibility presets under `ADS/` configure the same targets.
 

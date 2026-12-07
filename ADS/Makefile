@@ -8,7 +8,7 @@ build := $(abspath $(BUILD_DIR))
 .PHONY: all clean
 all:
 	mkdir -p "$(build)"
-	cd "$(build)" && "$(QMAKE)" "$(project)" $(QMAKE_ARGS)
+	cd "$(build)" && "$(QMAKE)" $(QMAKE_ARGS) "$(project)"
 	$(MAKE) -C "$(build)"
 
 clean:

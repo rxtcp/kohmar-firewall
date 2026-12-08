@@ -4,42 +4,41 @@
 #include "LowLevelSocket.h"
 #include "UnixSemaphore.h"
 
+#include <memory>
+
 /*
  * Realization of abstract base class as unix socket
  */
 class UnixLowLevelSocket : public LowLevelSocket {
 public:
   UnixLowLevelSocket();
+  // Adopts an already open socket descriptor.
+  UnixLowLevelSocket(int descriptor, std::string address);
   UnixLowLevelSocket(const UnixLowLevelSocket &) = delete;
   UnixLowLevelSocket &operator=(const UnixLowLevelSocket &) = delete;
-  UnixLowLevelSocket(int descriptor, std::string addr) {
-    this->sd = descriptor;
-    this->addr = addr;
-  };
-  void initialize(int domain, int type, int protocol);
+  void initialize(int domain, int type, int protocol) override;
 
-  void setSendBufSize(int buf);
-  void setRcvBufSize(int buf);
+  void setSendBufSize(int buf) override;
+  void setRcvBufSize(int buf) override;
 
-  void connect(std::string address, int port, int protocol);
-  void bindAndListen(int address, int port, int protocol, int queueSize);
-  void bindAndListen(std::string address, int port, int protocol,
-                     int queueSize);
-  UnixLowLevelSocket *accept();
+  void connect(std::string address, int port, int protocol) override;
+  void bindAndListen(std::uint32_t address, int port, int protocol, int queueSize) override;
+  void bindAndListen(std::string address, int port, int protocol, int queueSize) override;
+  std::unique_ptr<UnixLowLevelSocket> accept();
 
-  int send(const char *buf, int size);
+  ssize_t send(const char *buf, std::size_t size) override;
 
-  int receive(char *buf, int size);
+  ssize_t receive(char *buf, std::size_t size) override;
 
-  void setUnblocking(bool unblocking);
+  void setUnblocking(bool unblocking) override;
 
-  void close();
+  void close() override;
 
-  std::string &getAddress() { return addr; }
+  std::string &getAddress() override { return addr; }
   bool peerIsSameUser() const;
   void setReceiveTimeout(int milliseconds);
 
-  virtual ~UnixLowLevelSocket();
+  ~UnixLowLevelSocket() override;
 
 private:
   int sd = -1;

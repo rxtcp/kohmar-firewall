@@ -9,7 +9,6 @@
 
 #include "pst_arithpredictor.h"
 #include "pst_builder.h"
-#include "pst_common.h"
 #include "pst_node.h"
 #include "pst_samples.h"
 #include <math.h>
@@ -35,8 +34,8 @@ public:
   ~PstPredictor();
   void init(int _abSize, double _pMin, double _alpha, double _gamma, double _r,
             int _vmmOrder, double _retrainKoeff, unsigned firstSymbol = 0);
-  void learn(char *trainingSequence);
-  void learn(Samples *smps);
+  void learn(std::string_view trainingSequence);
+  void learn(const Samples &samples);
   void setRetrainCoefficient(double value) { retrainKoeff = value; }
   void retrainForSeq(std::string_view sequence, size_t first = 0);
   double logEval(std::string_view sequence, size_t first = 0) const;

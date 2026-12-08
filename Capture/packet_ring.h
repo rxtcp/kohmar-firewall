@@ -8,6 +8,9 @@
 #include <cerrno>
 #include <cstring>
 #include <optional>
+#ifndef Q_MOC_RUN
+#include <span>
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -30,9 +33,12 @@ public:
     __u64 dropped = 0;
   };
 
-  PacketRingReader(char *memory, int frameCount)
-      : memory(memory), control(reinterpret_cast<const AdsRingControl *>(memory)),
-        capacity(frameCount > 1 ? frameCount - 1 : 0) {}
+  // The mapped storage must remain valid and aligned for the ring headers.
+  explicit PacketRingReader(std::span<char> memory)
+      : memory(memory), control(reinterpret_cast<const AdsRingControl *>(memory.data())),
+        capacity(memory.size() >= 2 * ADS_FRAME_BYTES && memory.size() % ADS_FRAME_BYTES == 0
+                     ? memory.size() / ADS_FRAME_BYTES - 1
+                     : 0) {}
 
   bool compatible() const {
     return capacity != 0 && __atomic_load_n(&control->version, __ATOMIC_ACQUIRE) == ADS_RING_VERSION;
@@ -46,7 +52,7 @@ public:
       *live = S_ISCHR(status.st_mode);
     if (S_ISREG(status.st_mode) && status.st_size >= ADS_FRAME_BYTES * 2 &&
         status.st_size <= ADS_MAX_RING_BYTES && status.st_size % ADS_FRAME_BYTES == 0)
-      return status.st_size; // Recorded rings use the file length.
+      return static_cast<std::size_t>(status.st_size); // Recorded rings use the file length.
 
     AdsRingInfo info{};
     ssize_t length;
@@ -65,6 +71,8 @@ public:
   }
 
   std::optional<Publication> publication() const {
+    if (!capacity)
+      return std::nullopt;
     // A writer can be interrupted between the two changes of publication.
     // Let the caller poll again and honor its stop request in the meantime.
     for (int attempt = 0; attempt < 32; ++attempt) {
@@ -101,7 +109,7 @@ public:
 
     while (consumed < published && !stopping) {
       const auto sequence = ++consumed;
-      auto *frame = memory + (1 + (sequence - 1) % capacity) * ADS_FRAME_BYTES;
+      auto *frame = memory.data() + (1 + (sequence - 1) % capacity) * ADS_FRAME_BYTES;
       auto *header = reinterpret_cast<NewPacketHeader *>(frame);
       int expected = 1;
       if (!__atomic_compare_exchange_n(&header->flagReady, &expected, 2, false,
@@ -123,7 +131,8 @@ public:
       if (size > 0 && size <= ADS_CAPTURE_BYTES) {
         AdsCaptureInfo info;
         std::memcpy(&info, frame + ADS_FRAME_BYTES - sizeof(info), sizeof(info));
-        receive(reinterpret_cast<const char *>(header + 1), size, info, sequence);
+        receive(std::span<const char>(frame + ADS_FRAME_HEADER_BYTES, static_cast<std::size_t>(size)), info,
+                sequence);
       } else {
         ++skipped;
       }
@@ -139,7 +148,7 @@ private:
     return (__u64(high) << 32) | low;
   }
 
-  char *memory;
+  std::span<char> memory;
   const AdsRingControl *control;
   const __u64 capacity;
   __u64 consumed = 0;

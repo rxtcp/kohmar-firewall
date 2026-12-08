@@ -42,9 +42,9 @@ public:
   virtual ~AlertFeedback() = default;
 
   virtual FlowModelVersion flowVersion() = 0;
-  virtual bool saveTcpCorrection(const TcpCorrection &result) = 0;
-  virtual std::optional<QString> saveFlowCorrection(const FlowObservation &result) = 0;
-  virtual std::optional<QString> saveDetectorFeedback(DetectorId detector, const QByteArray &data) = 0;
+  virtual detection::FeedbackFailure saveTcpCorrection(const TcpCorrection &result) = 0;
+  virtual detection::FeedbackFailure saveFlowCorrection(const FlowObservation &result) = 0;
+  virtual detection::FeedbackFailure saveDetectorFeedback(DetectorId detector, const QByteArray &data) = 0;
   virtual detection::FlowModelReload reloadFlowModel() = 0;
 };
 
@@ -53,11 +53,11 @@ class AlertProcessingPort : public AlertObservations, public AlertFeedback {};
 class TcpTrainingPort {
 public:
   virtual ~TcpTrainingPort() = default;
-  virtual void recordTcp(int protocol, bool enabled) = 0;
-  virtual detection::TcpTrainingBatch tcpTraining(int protocol) = 0;
+  virtual void recordTcp(detection::LearnProtocol protocol, bool enabled) = 0;
+  virtual detection::TcpTrainingBatch tcpTraining(detection::LearnProtocol protocol) = 0;
   virtual void clearTcpTraining() = 0;
-  virtual std::optional<QString> saveTcpTraining(int protocol, const QList<QByteArray> &sequences,
-                                                 bool append) = 0;
+  virtual std::optional<QString> saveTcpTraining(detection::LearnProtocol protocol,
+                                                 const QList<QByteArray> &sequences, bool append) = 0;
 };
 
 class FlowTrainingPort {

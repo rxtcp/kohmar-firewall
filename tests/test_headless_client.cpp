@@ -1,5 +1,6 @@
 #include "Capture/packet_receiver.h"
 #include "netlink_fixture.h"
+#include "receiver_packet_fixture.h"
 #include "runtime_client_fixture.h"
 
 #include <QtTest>
@@ -30,6 +31,7 @@ class HeadlessClientTest : public QObject {
 
         auto requested = first->settings().values();
         requested.flowWindow = 30;
+        requested.tcpDropPorts = detection::TcpReactionPorts::Destination;
         std::optional<detection::SettingsUpdate> applied;
         QVERIFY(!first->settings().apply(requested, [&](auto result) { applied = result; }));
         QTRY_VERIFY(applied.has_value());
@@ -38,10 +40,12 @@ class HeadlessClientTest : public QObject {
         QCOMPARE(readFile("ads.settings"), receiverSettings);
         const auto persisted = readFile("../first/ads.settings");
         QVERIFY(persisted.contains("flow_packs_max_count=30"));
+        QVERIFY(persisted.contains("tcp_drop_ports=3"));
         QVERIFY(persisted.contains("# preserved\nextra_setting=experimental\n"));
         QVERIFY(QDir::setCurrent("../first"));
         PacketReceiver restarted;
         QCOMPARE(restarted.activeSettings().values.flowWindow, requested.flowWindow);
+        QCOMPARE(restarted.getTcpDropPorts(), requested.tcpDropPorts);
         QVERIFY(QDir::setCurrent("../second"));
 
         const auto written = first->policyOperations().add({runtime_client_fixture::manualRule});
@@ -50,6 +54,36 @@ class HeadlessClientTest : public QObject {
         QVERIFY(!QFileInfo::exists("db_firewall.sqlite"));
         QCOMPARE(first->policyOperations().readSaved(false).rules.size(), 1);
         QVERIFY(second->policyOperations().readSaved(false).rules.isEmpty());
+    }
+
+    void tcpTrainingProfilesWriteTheirOwnSamples_data() {
+        using detection::LearnProtocol;
+        QTest::addColumn<LearnProtocol>("profile");
+        QTest::addColumn<int>("port");
+        QTest::addColumn<QString>("file");
+        QTest::newRow("ftp") << LearnProtocol::Ftp << 21 << QString("ftp.samples");
+        QTest::newRow("https") << LearnProtocol::Https << 443 << QString("https.samples");
+        QTest::newRow("other") << LearnProtocol::Other << 65535 << QString("common.samples");
+        QTest::newRow("all") << LearnProtocol::All << 443 << QString("common.samples");
+    }
+
+    void tcpTrainingProfilesWriteTheirOwnSamples() {
+        QFETCH(detection::LearnProtocol, profile);
+        QFETCH(int, port);
+        QFETCH(QString, file);
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        PacketReceiver capture;
+        PacketReceiverFixture packets(capture);
+        const auto application = bindAdsApplication(capture, nullptr);
+        auto training = application->tcpTraining();
+        const auto before = readFile(file);
+        training.start(profile);
+        packets.tcp(static_cast<std::uint16_t>(port), true, false);
+        packets.tcp(static_cast<std::uint16_t>(port), false, true, false);
+        QCOMPARE(training.stopAndSave(true).status, TcpTraining::SaveStatus::Saved);
+        QCOMPARE(readFile(file), before + "12\n");
     }
 
     void rejectedSomRebuildLeavesActiveAndSavedSettingsUntouched() {
@@ -358,6 +392,8 @@ class HeadlessClientTest : public QObject {
         QVERIFY(map.winner);
         const auto cell = application->somCell(*map.winner / map.columns, *map.winner % map.columns);
         QVERIFY(cell);
+        QVERIFY(!application->somCell(-1, 0));
+        QVERIFY(!application->somCell(0, map.columns));
         QCOMPARE(cell->version, map.version);
         QCOMPARE(cell->weights.size(), std::size_t(8));
         QCOMPARE(cell->score, map.cells.at(*map.winner));

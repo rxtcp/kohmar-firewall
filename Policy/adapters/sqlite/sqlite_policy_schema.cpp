@@ -36,9 +36,10 @@ std::optional<int> schemaVersion(QSqlDatabase &db, const QString &attached = {})
   if (!query.exec(attached.isEmpty() ? "PRAGMA user_version" : "PRAGMA persisted.user_version") ||
       !query.next())
     return std::nullopt;
-  const int version = query.value(0).toInt();
-  if (version < 0 || version > currentVersion) {
-    qWarning().noquote() << "Unsupported saved policy schema version" << version << "in"
+  bool parsed = false;
+  const int version = query.value(0).toInt(&parsed);
+  if (!parsed || version < 0 || version > currentVersion) {
+    qWarning().noquote() << "Unsupported saved policy schema version" << query.value(0).toString() << "in"
                          << (attached.isEmpty() ? db.databaseName() : attached) << "(supports through"
                          << currentVersion << ")";
     return std::nullopt;

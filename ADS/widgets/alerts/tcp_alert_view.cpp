@@ -22,11 +22,8 @@ void TcpAlertView::subscribe(AdsApplication &application) {
   connect(&application, &AdsApplication::detectorAlert, this, [this](const auto &event) {
     const auto &alert = event.alert;
     if (const auto *packet = std::get_if<TcpObservation>(&alert.result.detail))
-      showAlert({{event.history, alert.time, alert.result.output.score},
-                 packet->src_ip,
-                 packet->src_port,
-                 packet->dest_ip,
-                 packet->dest_port});
+      showAlert(
+          {{event.history, alert.time, alert.result.output.score}, packet->source, packet->destination});
   });
 }
 
@@ -39,10 +36,10 @@ void TcpAlertView::showAlert(const AnomalyProcessing::TcpAlertUpdate &update) {
   const auto &added = update.alert.history;
   const QStringList values{update.alert.time.toString("hh:mm:ss"),
                            QString::number(update.alert.score),
-                           QHostAddress(qFromBigEndian(update.source)).toString(),
-                           QString::number(update.sourcePort),
-                           QHostAddress(qFromBigEndian(update.destination)).toString(),
-                           QString::number(update.destinationPort)};
+                           QHostAddress(qFromBigEndian(update.source.address)).toString(),
+                           QString::number(update.source.port),
+                           QHostAddress(qFromBigEndian(update.destination.address)).toString(),
+                           QString::number(update.destination.port)};
   if (added.evicted)
     removeAlertRow(*anomalies, *added.evicted);
   const int row = anomalies->rowCount();

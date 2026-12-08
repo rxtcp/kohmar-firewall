@@ -28,7 +28,7 @@ std::optional<policy::RuleMatch> parseRuleMatch(const SqliteRuleRow &rule) {
 
 std::optional<policy::SavedPolicy> makeSavedPolicy(const QList<SqliteRuleRow> &rows) {
   std::vector<policy::SavedRule> rules;
-  rules.reserve(rows.size());
+  rules.reserve(static_cast<std::size_t>(rows.size()));
   for (const auto &row : rows) {
     const auto match = parseRuleMatch(row);
     if (!match)

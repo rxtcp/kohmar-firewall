@@ -73,7 +73,9 @@ void renderSomMap(QTableWidget &table, const detection::SomMap &map) {
         table.setItem(row, column, cell);
       }
       const int index = row * map.columns + column;
-      cell->setBackground(QColor::fromRgbF(1., 0., 0., map.cells.at(index) / 100.));
+      const auto opacity =
+          static_cast<decltype(QColor{}.alphaF())>(map.cells.at(static_cast<std::size_t>(index)) / 100.);
+      cell->setBackground(QColor::fromRgbF(1., 0., 0., opacity));
       const bool winner = map.winner && *map.winner == index;
       cell->setText(winner ? QStringLiteral("*") : QString());
       if (winner)

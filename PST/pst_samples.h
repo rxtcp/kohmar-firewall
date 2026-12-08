@@ -7,12 +7,14 @@
 #ifndef SAMPLES_H
 #define SAMPLES_H
 
-#include "pst_common.h"
 #include <QByteArray>
 #include <QList>
 #include <QString>
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 class Samples {
@@ -21,14 +23,14 @@ private:
 
 public:
   static constexpr int maximumRecordBytes = 65536;
-  void add(const char *smp);
-  BYTE getElem(int sampleIndex, int index) const;
-  int sizeSample(int sampleIndex) const;
+  void add(std::string_view sequence);
+  std::optional<std::uint8_t> getElem(std::size_t sampleIndex, std::size_t index) const;
   std::size_t sizeAll() const;
-  int numOfSamples() const;
+  std::size_t numOfSamples() const;
   int loadFromFile(const char *filename, QString *feedbackEpoch = nullptr, unsigned char firstSymbol = 1,
                    unsigned char lastSymbol = 255, QString *error = nullptr);
-  const char *getSample(int index) const;
+  // The view borrows the record until the samples are modified or destroyed.
+  std::optional<std::string_view> getSample(std::size_t index) const;
   static bool save(const QString &path, const QList<QByteArray> &lines, bool append, QString &error,
                    const QString &feedbackEpoch = {});
 };

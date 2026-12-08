@@ -30,11 +30,11 @@ void AnomalyProcessing::publish(const DetectorScore &result,
     reaction->request(added->id, *result.output.target, result.source);
 }
 
-void AnomalyProcessing::processTcp(Settings settings, int dropPorts, const std::function<void(double)> &score,
+void AnomalyProcessing::processTcp(Settings settings, detection::TcpReactionPorts ports,
+                                   const std::function<void(double)> &score,
                                    const std::function<void(const TcpAlertUpdate &)> &alert) {
   if (alerts.tcpCorrectionPending())
     return;
-  const auto ports = static_cast<detection::TcpReactionPorts>(dropPorts);
   for (int count = 0; count < batchLimit; ++count) {
     const auto observation = observations.takeTcpScore(settings, ports);
     if (!observation)
@@ -43,7 +43,7 @@ void AnomalyProcessing::processTcp(Settings settings, int dropPorts, const std::
       score(observation->output.score);
     publish(*observation, [&](const AlertUpdate &update) {
       if (const auto *result = std::get_if<TcpObservation>(&observation->detail); result && alert)
-        alert({update, result->src_ip, result->src_port, result->dest_ip, result->dest_port});
+        alert({update, result->source, result->destination});
     });
   }
 }
@@ -107,7 +107,9 @@ void AnomalyProcessing::prepareCorrection(AlertId id, std::function<void(Correct
       [this, finished = std::move(finished), flowModelReloaded](std::optional<CorrectionResult> saved) {
         if (!acceptingCorrections)
           return;
-        const auto result = saved.value_or(CorrectionResult{CorrectionStatus::SaveFailed, {}});
+        const auto result = saved.value_or(
+            CorrectionResult{CorrectionStatus::SaveFailed,
+                             detection::FeedbackError{detection::FeedbackError::Reason::Interrupted}});
         if (result.feedbackSaved)
           alerts.markCorrectionSaved();
         else
@@ -122,11 +124,11 @@ AnomalyProcessing::CorrectionResult
 AnomalyProcessing::saveCorrection(const AlertHistory::CorrectionWork &work) {
   std::optional<detection::FlowModelReload> model;
   if (const auto *tcp = std::get_if<TcpCorrection>(&work)) {
-    if (!feedback.saveTcpCorrection(*tcp))
-      return {CorrectionStatus::SaveFailed, {}};
+    if (auto failure = feedback.saveTcpCorrection(*tcp))
+      return {CorrectionStatus::SaveFailed, std::move(failure)};
   } else if (const auto *flow = std::get_if<FlowObservation>(&work)) {
-    if (const auto error = feedback.saveFlowCorrection(*flow))
-      return {CorrectionStatus::SaveFailed, *error};
+    if (auto failure = feedback.saveFlowCorrection(*flow))
+      return {CorrectionStatus::SaveFailed, std::move(failure)};
     try {
       model = feedback.reloadFlowModel();
     } catch (const std::exception &error) {
@@ -134,8 +136,8 @@ AnomalyProcessing::saveCorrection(const AlertHistory::CorrectionWork &work) {
     }
   } else {
     const auto &recorded = std::get<AlertHistory::DetectorFeedback>(work);
-    if (const auto error = feedback.saveDetectorFeedback(recorded.detector, recorded.data))
-      return {CorrectionStatus::SaveFailed, *error};
+    if (auto failure = feedback.saveDetectorFeedback(recorded.detector, recorded.data))
+      return {CorrectionStatus::SaveFailed, std::move(failure)};
   }
   return {CorrectionStatus::Prepared, {}, true, std::move(model)};
 }

@@ -39,20 +39,21 @@ FirewallRulesView::FirewallRulesView(QMainWindow &window, Ui::MainWindow &view, 
   }
 
   auto &automaticRules = application.automaticPolicy();
-  connect(&automaticRules, &AutomaticPolicy::error, this, [this](AutomaticPolicy::Error reason, int id) {
-    auto *status = this->window.statusBar();
-    switch (reason) {
-    case AutomaticPolicy::Error::InvalidRule:
-      status->showMessage(tr("Invalid automatic rule."));
-      break;
-    case AutomaticPolicy::Error::QueueOrIdLimit:
-      status->showMessage(tr("Automatic rule queue or ID limit reached."));
-      break;
-    case AutomaticPolicy::Error::NotConfirmed:
-      status->showMessage(tr("The kernel did not confirm automatic rule %1.").arg(-qint64(id)));
-      break;
-    }
-  });
+  connect(&automaticRules, &AutomaticPolicy::error, this,
+          [this](AutomaticPolicy::Error reason, policy::RuleId id) {
+            auto *status = this->window.statusBar();
+            switch (reason) {
+            case AutomaticPolicy::Error::InvalidRule:
+              status->showMessage(tr("Invalid automatic rule."));
+              break;
+            case AutomaticPolicy::Error::QueueOrIdLimit:
+              status->showMessage(tr("Automatic rule queue or ID limit reached."));
+              break;
+            case AutomaticPolicy::Error::NotConfirmed:
+              status->showMessage(tr("The kernel did not confirm automatic rule %1.").arg(-qint64(id.value)));
+              break;
+            }
+          });
   connect(&automaticRules, &AutomaticPolicy::changed, this, &FirewallRulesView::refreshVisibleRules);
   bindAutomaticRuleTable(automaticRules, *ui->tableWidgetGenRules, AutomaticPolicy::Origin::Tcp);
   bindAutomaticRuleTable(automaticRules, *ui->tableWidgetGroupRules, AutomaticPolicy::Origin::Flow);
@@ -169,9 +170,9 @@ void FirewallRulesView::refreshVisibleRules() {
     rulesForm->setFirewallView(installed, state);
   for (auto *table : {ui->tableWidgetGenRules, ui->tableWidgetGroupRules}) {
     for (int row = 0; row < table->rowCount(); ++row) {
-      const int id = table->item(row, 0)->data(Qt::UserRole).toInt();
+      const auto id = table->item(row, 0)->data(Qt::UserRole).value<policy::RuleId>();
       const auto found = std::find_if(automatic.cbegin(), automatic.cend(),
-                                      [&](const policy::AppliedRule &rule) { return rule.id.value == id; });
+                                      [&](const policy::AppliedRule &rule) { return rule.id == id; });
       if (found != automatic.cend()) {
         const auto status = rule_table::status(rule_table::project(*found), installed, state);
         for (int column = 0; column < table->columnCount(); ++column)

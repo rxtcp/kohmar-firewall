@@ -24,9 +24,13 @@ QString displayAddress(std::optional<std::uint32_t> address) {
   return address ? QHostAddress(*address).toString() : QStringLiteral("-");
 }
 
-int rowForId(const QTableWidget &table, int id) {
+Row readRow(const QTableWidget &table, int row) {
+  return table.item(row, 0)->data(Qt::UserRole).value<Row>();
+}
+
+int rowForId(const QTableWidget &table, policy::RuleId id) {
   for (int row = 0; row < table.rowCount(); ++row)
-    if (table.item(row, 0)->data(Qt::UserRole).toInt() == id)
+    if (readRow(table, row).id == id)
       return row;
   return -1;
 }
@@ -58,10 +62,8 @@ void writeRow(QTableWidget *table, int row, const Row &rule) {
   for (int i = 0; i < columns.size(); ++i) {
     auto *item = new QTableWidgetItem(columns.at(i));
     item->setFlags(item->flags() & ~Qt::ItemIsEditable);
-    if (i == 0) {
-      item->setData(Qt::UserRole, rule.id.value);
-      item->setData(Qt::UserRole + 1, QVariant::fromValue(rule));
-    }
+    if (i == 0)
+      item->setData(Qt::UserRole, QVariant::fromValue(rule));
     table->setItem(row, i, item);
   }
   table->setSortingEnabled(sorting);
@@ -87,7 +89,7 @@ QString status(const Row &rule, const policy::AppliedPolicy &kernelRules,
            (!a.destinationPort || a.destinationPort == b.destinationPort);
   };
   const auto current = std::find_if(kernelRules.cbegin(), kernelRules.cend(), [&](const auto &candidate) {
-    return candidate.id.value == rule.id.value && candidate.match == rule.criteria.match;
+    return candidate.id == rule.id && candidate.match == rule.criteria.match;
   });
   if (current == kernelRules.cend())
     return QCoreApplication::translate("RulesForm", "Awaiting kernel synchronization");
@@ -112,7 +114,7 @@ void updateStatuses(QTableWidget &table, const policy::AppliedPolicy &kernelRule
   const bool sorted = table.isSortingEnabled();
   table.setSortingEnabled(false);
   for (int row = 0; row < table.rowCount(); ++row) {
-    const auto rule = table.item(row, 0)->data(Qt::UserRole + 1).value<Row>();
+    const auto rule = readRow(table, row);
     auto *cell = new QTableWidgetItem(status(rule, kernelRules, state));
     cell->setFlags(cell->flags() & ~Qt::ItemIsEditable);
     table.setItem(row, statusColumn, cell);

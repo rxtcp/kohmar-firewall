@@ -13,8 +13,12 @@ inline DetectorScorers::Additional testDetector(bool correction) {
         fixtureDetector, DetectorScorers::ExtensionTcp{[correction](const TcpSequence &input) {
             DetectorOutput result{double(input.history.size())};
             if (correction) {
-                result.target = detection::ReactionTarget{
-                    1, qToBigEndian(0xc0000201u), qToBigEndian(0xc6336402u), {}, 80, 1};
+                result.target = detection::ReactionTarget{detection::ReactionDirection::Input,
+                                                          qToBigEndian(0xc0000201u),
+                                                          qToBigEndian(0xc6336402u),
+                                                          {},
+                                                          80,
+                                                          detection::ReactionProtocol::Tcp};
                 result.feedback = QByteArray(input.history.data(), int(input.history.size()));
             }
             return result;

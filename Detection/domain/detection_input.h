@@ -10,6 +10,9 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#ifndef Q_MOC_RUN
+#include <span>
+#endif
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -19,13 +22,23 @@
 struct TcpSequence {
   std::string_view history;
   std::size_t contextLength;
-  int predictor;
+  detection::TcpPredictor predictor;
 };
 
-struct FlowFeatures {
-  // The coefficients follow the order used in the training samples.
+class FlowFeatures {
+public:
+  enum class Layout { Legacy, WithPacketRate };
+
+  FlowFeatures(std::array<double, 9> values, Layout layout) : values(values), layout(layout) {}
+
+  // Coefficients follow the order used in the training samples.
+  std::span<const double> coefficients() const {
+    return std::span(values).first(layout == Layout::WithPacketRate ? 9 : 8);
+  }
+
+private:
   std::array<double, 9> values;
-  int dimension;
+  Layout layout;
 };
 
 struct FlowScore {

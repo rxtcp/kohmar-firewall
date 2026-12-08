@@ -134,10 +134,11 @@ private slots:
         QVERIFY(writeFile("toRecognize.dat", "1500 1 0 0 0 100 0 0\n"));
         SomTrainingSample input(8);
         const double values[]{1500, 1, 0, 0, 0, 100, 0, 0};
-        QVERIFY(input.setCoefficients(values, 8));
+        QVERIFY(input.setCoefficients(values));
         PacketReceiver ads;
-        const auto expected = ads.flowModel()->score(&input);
+        const auto expected = ads.flowModel()->score(input);
         MainWindow demo;
+        QVERIFY(QMetaObject::invokeMethod(&demo, "on_somGrid_cellClicked", Q_ARG(int, -1), Q_ARG(int, 0)));
         auto *train = demo.findChild<QPushButton *>("trainButton");
         auto *recognize = demo.findChild<QPushButton *>("recognizeButton");
         QTRY_VERIFY(train->isEnabled());
@@ -146,7 +147,7 @@ private slots:
         recognize->click();
         auto *result = demo.findChild<QListWidget *>("recognitionResult");
         QVERIFY(result->count() >= 2);
-        QCOMPARE(result->item(1)->text(), "Anomaly = " + QString::number(expected));
+        QCOMPARE(result->item(1)->text(), "Anomaly = " + QString::number(expected.value().anomaly));
     }
 };
 

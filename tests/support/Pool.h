@@ -1,6 +1,8 @@
 #pragma once
 
+#include <chrono>
 #include <condition_variable>
+#include <memory>
 #include <mutex>
 #include <queue>
 #include <thread>
@@ -27,10 +29,10 @@ public:
 
   void initialize();
   // Zero waits for the queue to drain. A positive limit permits a later join.
-  bool stopAllTasks(int maxPollSecs = 0);
-  // Successful submission transfers the task to the worker or caller of fetchWork.
-  bool addTask(Task *task);
-  bool fetchWork(Task **task);
+  bool stopAllTasks(std::chrono::seconds waitLimit = std::chrono::seconds::zero());
+  // Submission moves the task into the queue only on success.
+  bool addTask(std::unique_ptr<Task> &task);
+  std::unique_ptr<Task> fetchWork();
 
 private:
   void startWorkers(bool draining);
@@ -38,7 +40,7 @@ private:
   std::mutex mutex;
   std::mutex lifecycle;
   std::condition_variable work, space, finished;
-  std::queue<Task *> queue;
+  std::queue<std::unique_ptr<Task>> queue;
   std::vector<std::thread> workers;
   size_t runningWorkers = 0;
   bool started = false;

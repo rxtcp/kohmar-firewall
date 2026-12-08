@@ -421,32 +421,35 @@ private slots:
 
     void fullUnstartedPoolRejectsAnotherTaskWithoutWaiting() {
         TaskPool pool(1);
-        QVERIFY(pool.addTask(new Task(1)));
-        Task extra(2);
-        QVERIFY(!pool.addTask(&extra));
+        auto first = std::make_unique<Task>(1);
+        QVERIFY(pool.addTask(first));
+        QVERIFY(!first);
+        auto extra = std::make_unique<Task>(2);
+        QVERIFY(!pool.addTask(extra));
+        QVERIFY(extra);
     }
 
     void poolFetchesTheTaskSubmittedToItsSingleSlot() {
         TaskPool pool(0);
-        Task submitted(17);
-        Task *fetched = nullptr;
-        QVERIFY(pool.addTask(&submitted));
-        QVERIFY(pool.fetchWork(&fetched));
-        QCOMPARE(fetched, &submitted);
+        auto submitted = std::make_unique<Task>(17);
+        const auto *identity = submitted.get();
+        QVERIFY(pool.addTask(submitted));
+        QVERIFY(!submitted);
+        const auto fetched = pool.fetchWork();
+        QCOMPARE(fetched.get(), identity);
         QCOMPARE(fetched->taskNum, 17);
         QCOMPARE(fetched->run(0), 0u);
     }
 
     void defaultPoolReturnsTwoQueuedTasksInOrder() {
         TaskPool pool;
-        Task first(1), second(2);
-        QVERIFY(pool.addTask(&first));
-        QVERIFY(pool.addTask(&second));
-        Task *result = nullptr;
-        QVERIFY(pool.fetchWork(&result));
-        QCOMPARE(result, &first);
-        QVERIFY(pool.fetchWork(&result));
-        QCOMPARE(result, &second);
+        auto first = std::make_unique<Task>(1);
+        auto second = std::make_unique<Task>(2);
+        QVERIFY(pool.addTask(first));
+        QVERIFY(pool.addTask(second));
+        QCOMPARE(pool.fetchWork()->taskNum, 1);
+        QCOMPARE(pool.fetchWork()->taskNum, 2);
+        QVERIFY(!pool.fetchWork());
     }
 
     void stoppingPoolDrainsAndJoinsItsWorkers() {
@@ -458,12 +461,14 @@ private slots:
         };
         TaskPool pool(2);
         pool.initialize();
-        for (int i = 0; i < 10; ++i)
-            QVERIFY(pool.addTask(new Count(completed)));
-        pool.stopAllTasks(0);
+        for (int i = 0; i < 10; ++i) {
+            std::unique_ptr<Task> task = std::make_unique<Count>(completed);
+            QVERIFY(pool.addTask(task));
+        }
+        QVERIFY(pool.stopAllTasks());
         QCOMPARE(completed.load(), 10);
-        Task afterStop(11);
-        QVERIFY(!pool.addTask(&afterStop));
+        auto afterStop = std::make_unique<Task>(11);
+        QVERIFY(!pool.addTask(afterStop));
     }
 
     void stoppingUnstartedPoolRunsPreviouslyAcceptedTasks() {
@@ -474,7 +479,8 @@ private slots:
         };
         int completed = 0;
         TaskPool pool(1);
-        QVERIFY(pool.addTask(new Count(completed)));
+        std::unique_ptr<Task> task = std::make_unique<Count>(completed);
+        QVERIFY(pool.addTask(task));
         QVERIFY(pool.stopAllTasks());
         QCOMPARE(completed, 1);
     }
@@ -519,8 +525,10 @@ private slots:
         };
         TaskPool pool(2);
         bool stoppedInWorker = true;
-        QVERIFY(pool.addTask(new Throws));
-        QVERIFY(pool.addTask(new Stop(pool, stoppedInWorker)));
+        std::unique_ptr<Task> throws = std::make_unique<Throws>();
+        std::unique_ptr<Task> stops = std::make_unique<Stop>(pool, stoppedInWorker);
+        QVERIFY(pool.addTask(throws));
+        QVERIFY(pool.addTask(stops));
         pool.initialize();
         QVERIFY(pool.stopAllTasks());
         QVERIFY(!stoppedInWorker);
@@ -535,9 +543,10 @@ private slots:
         };
         TaskPool pool(1);
         pool.initialize();
-        QVERIFY(pool.addTask(new Waits(gate, started)));
+        std::unique_ptr<Task> task = std::make_unique<Waits>(gate, started);
+        QVERIFY(pool.addTask(task));
         const bool running = started.tryAcquire(1, 2000);
-        const bool finished = running && pool.stopAllTasks(1);
+        const bool finished = running && pool.stopAllTasks(std::chrono::seconds(1));
         gate.release();
         QVERIFY(running);
         QVERIFY(!finished);

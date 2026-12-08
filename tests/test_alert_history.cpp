@@ -50,7 +50,8 @@ class AlertHistoryTest : public QObject {
 
     void registrationPublishesConfiguredScoreAndIndependentCapabilities() {
         const DetectorId detector{42};
-        const detection::ReactionTarget target{1, 123, 456, {}, 80, 1};
+        const detection::ReactionTarget target{detection::ReactionDirection::Input, 123, 456, {}, 80,
+                                               detection::ReactionProtocol::Tcp};
         DetectorScorers scorers;
         const DetectorScorers::Additional scoring{
             detector, DetectorScorers::ExtensionTcp{[target](const TcpSequence &) {
@@ -60,7 +61,7 @@ class AlertHistoryTest : public QObject {
         QVERIFY(scorers.registerDetector(scoring));
         QVERIFY(!scorers.registerDetector(scoring));
         std::optional<DetectorScore> observed;
-        scorers.scoreAdditional(TcpSequence{"12", 0, 1},
+        scorers.scoreAdditional(TcpSequence{"12", 0, detection::TcpPredictor::Http},
                                 [&](DetectorScore result) { observed = std::move(result); });
         QVERIFY(observed);
         QCOMPARE(observed->detector, detector);
@@ -72,7 +73,8 @@ class AlertHistoryTest : public QObject {
         QCOMPARE(observed->output.target->destinationPort, std::optional<quint16>(80));
         QCOMPARE(observed->output.feedback, std::optional{QByteArray("evidence")});
 
-        const detection::Settings settings{3, 43, 3, true, 20, 72, false, {}};
+        const detection::Settings settings{3,     43, detection::TcpReactionPorts::Destination, true, 20, 72,
+                                           false, {}};
         QCOMPARE(settings.pstPolicy().threshold, std::optional{43.});
         QVERIFY(settings.pstPolicy().automaticReaction);
         QCOMPARE(settings.somPolicy().threshold, std::optional{72.});

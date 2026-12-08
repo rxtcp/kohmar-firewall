@@ -11,8 +11,7 @@
 using detection::LearnProtocol;
 
 LearningTcpDialog::LearningTcpDialog(QWidget *parent, TcpTraining &training)
-    : QDialog(parent), ui(new Ui::LearningTcpDialog), learned_protocol(int(LearnProtocol::Http)),
-      training(training) {
+    : QDialog(parent), ui(new Ui::LearningTcpDialog), training(training) {
   ui->setupUi(this);
   ui->pushButton->setEnabled(true);
   ui->pushButton_2->setEnabled(false);
@@ -33,23 +32,23 @@ void LearningTcpDialog::on_pushButton_clicked() {
   ui->pushButton_2->setEnabled(true);
 
   if (ui->radioButton->isChecked())
-    learned_protocol = int(LearnProtocol::Http);
+    learnedProtocol = LearnProtocol::Http;
 
   if (ui->radioButton_2->isChecked())
-    learned_protocol = int(LearnProtocol::Ftp);
+    learnedProtocol = LearnProtocol::Ftp;
 
   if (ui->radioButton_3->isChecked())
-    learned_protocol = int(LearnProtocol::Ssh);
+    learnedProtocol = LearnProtocol::Ssh;
 
   if (ui->learnHttps->isChecked())
-    learned_protocol = int(LearnProtocol::Https);
+    learnedProtocol = LearnProtocol::Https;
   if (ui->learnTelnet->isChecked())
-    learned_protocol = int(LearnProtocol::Telnet);
+    learnedProtocol = LearnProtocol::Telnet;
   if (ui->radioButton_4->isChecked())
-    learned_protocol = int(LearnProtocol::Other);
+    learnedProtocol = LearnProtocol::Other;
 
   setProtocolSelectionEnabled(false);
-  training.start(learned_protocol);
+  training.start(learnedProtocol);
 }
 
 void LearningTcpDialog::setProtocolSelectionEnabled(bool enabled) {

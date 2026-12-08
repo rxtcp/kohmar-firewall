@@ -67,7 +67,7 @@ target_link_libraries(test_receiver_tcp PRIVATE test_logging packet_capture Qt${
 
 target_link_options(test_common PRIVATE -Wl,--wrap=getaddrinfo)
 target_link_options(test_common_sockets PRIVATE -Wl,--wrap=bind,--wrap=sleep,--wrap=gethostbyname)
-target_link_options(test_pst PRIVATE -Wl,--wrap=strlen,--wrap=_ZN7PstNode13subTreeHeightEv,--wrap=_ZN7PstNode7predictEPd)
+target_link_options(test_pst PRIVATE -Wl,--wrap=strlen,--wrap=_ZN7PstNode13subTreeHeightEv,--wrap=_ZN7PstNode7predictESt4spanIdLm18446744073709551615EE)
 target_link_options(test_receiver_capture PRIVATE -Wl,--wrap=_ZN9StdThread5startESt8functionIFvvEE)
 
 set_tests_properties(test_receiver test_receiver_tcp PROPERTIES TIMEOUT 45)
@@ -79,7 +79,7 @@ target_link_libraries(test_ads_paths PRIVATE ads_data_paths)
 add_characterization_test(test_anomaly_processing test_anomaly_processing.cpp netlink_fixture.cpp)
 target_link_libraries(test_anomaly_processing PRIVATE test_logging ads_runtime alert_reactions packet_capture netlink_transport Qt${QT_VERSION_MAJOR}::Network)
 add_characterization_test(test_headless_client test_headless_client.cpp runtime_client_fixture.cpp netlink_fixture.cpp)
-target_link_libraries(test_headless_client PRIVATE ads_runtime packet_capture sqlite_policy netlink_transport ads_data_paths Qt${QT_VERSION_MAJOR}::Network)
+target_link_libraries(test_headless_client PRIVATE ads_runtime test_logging packet_capture sqlite_policy netlink_transport ads_data_paths Qt${QT_VERSION_MAJOR}::Network)
 target_link_options(test_headless_client PRIVATE -Wl,--wrap=open)
 add_characterization_test(test_detection_context test_detection_context.cpp)
 target_link_libraries(test_detection_context PRIVATE detection_application)
@@ -176,8 +176,8 @@ if(KOHMAR_BUILD_WIDGETS)
     target_link_libraries(test_readers PRIVATE ads_components alert_reactions packet_capture netlink_transport sqlite_policy
         Qt${QT_VERSION_MAJOR}::Network)
     target_link_options(test_readers PRIVATE
-        -Wl,--wrap=_ZN14PacketReceiver18takeTcpObservationEP14TcpObservation
-        -Wl,--wrap=_ZN14PacketReceiver19takeFlowObservationEP15FlowObservation
+        -Wl,--wrap=_ZN14PacketReceiver18takeTcpObservationEv
+        -Wl,--wrap=_ZN14PacketReceiver19takeFlowObservationEv
         -Wl,--wrap=_ZN9QDateTime15currentDateTimeEv)
 
     add_characterization_test(test_som_window test_som_window.cpp)

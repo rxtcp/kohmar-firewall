@@ -59,7 +59,7 @@ class PacketRingTest : public QObject {
         frame[sizeof(header)] = 'A';
         const __u64 publication = (1ULL << 32) + 4;
         std::memcpy(frame + ADS_FRAME_SEQUENCE_OFFSET, &publication, sizeof(publication));
-        PacketRingReader reader(memory, 2);
+        PacketRingReader reader(memory);
         QVERIFY(reader.compatible());
         const auto observed = reader.publication();
         QVERIFY(observed);
@@ -69,9 +69,9 @@ class PacketRingTest : public QObject {
         std::atomic<bool> stop{false};
         QList<__u64> delivered;
         QByteArray payload;
-        const auto receive = [&](const char *bytes, int size, AdsCaptureInfo, __u64 sequence) {
+        const auto receive = [&](std::span<const char> bytes, AdsCaptureInfo, __u64 sequence) {
             delivered.append(sequence);
-            payload.append(bytes, size);
+            payload.append(bytes.data(), static_cast<int>(bytes.size()));
         };
         QCOMPARE(reader.readAvailable(stop, receive), publication - 1);
         QCOMPARE(delivered, QList<__u64>{publication});
@@ -126,11 +126,11 @@ class PacketRingTest : public QObject {
         const __u64 sequence = 1;
         std::memcpy(frame + ADS_FRAME_SEQUENCE_OFFSET, &sequence, sizeof(sequence));
 
-        PacketRingReader reader(memory, 2);
+        PacketRingReader reader(memory);
         std::atomic<bool> stopping{false};
         QByteArray payload;
-        const auto receive = [&](const char *data, int size, AdsCaptureInfo, __u64) {
-            payload.append(data, size);
+        const auto receive = [&](std::span<const char> data, AdsCaptureInfo, __u64) {
+            payload.append(data.data(), static_cast<int>(data.size()));
         };
         QVERIFY(!reader.publication());
         QCOMPARE(reader.readAvailable(stopping, receive), 0ULL);
@@ -164,11 +164,13 @@ class PacketRingTest : public QObject {
         std::memcpy(frame, &header, sizeof(header));
         const __u64 sequence = 1;
         std::memcpy(frame + ADS_FRAME_SEQUENCE_OFFSET, &sequence, sizeof(sequence));
-        PacketRingReader reader(memory, 2);
+        PacketRingReader reader(memory);
         std::atomic<bool> stopping{false};
         int delivered = 0;
-        const auto skipped = reader.readAvailable(
-            stopping, [&](const char *, int length, AdsCaptureInfo, __u64) { delivered += length; });
+        const auto skipped =
+            reader.readAvailable(stopping, [&](std::span<const char> bytes, AdsCaptureInfo, __u64) {
+                delivered += static_cast<int>(bytes.size());
+            });
         QCOMPARE(delivered, available);
         QCOMPARE(skipped, __u64(available == 0));
     }

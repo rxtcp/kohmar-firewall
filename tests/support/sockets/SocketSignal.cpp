@@ -101,17 +101,17 @@ void SocketSignal::wait() {
   if (!socket)
     throw SocketException("signal sender cannot wait");
   for (;;) {
-    std::unique_ptr<UnixLowLevelSocket> accepted(socket->accept());
-    if (!accepted->peerIsSameUser())
-      continue;
-    char byte = 0;
-    accepted->setReceiveTimeout(100);
-    try {
-      if (accepted->receive(&byte, 1) == 1 && byte == signalByte)
-        return;
-    } catch (const SocketException &) {
-      // A peer may disconnect without delivering a signal.
-    }
+      auto accepted = socket->accept();
+      if (!accepted->peerIsSameUser())
+          continue;
+      char byte = 0;
+      accepted->setReceiveTimeout(100);
+      try {
+          if (accepted->receive(&byte, 1) == 1 && byte == signalByte)
+              return;
+      } catch (const SocketException &) {
+          // A peer may disconnect without delivering a signal.
+      }
   }
 }
 

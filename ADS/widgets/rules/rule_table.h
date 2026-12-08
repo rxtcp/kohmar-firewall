@@ -19,7 +19,8 @@ Row project(const policy::InactiveDnsSelector &selector);
 Row project(const policy::AppliedRule &rule);
 QString displayAddress(std::optional<std::uint32_t> address);
 void configureStatus(QTableWidget &table);
-int rowForId(const QTableWidget &table, int id);
+Row readRow(const QTableWidget &table, int row);
+int rowForId(const QTableWidget &table, policy::RuleId id);
 void writeRow(QTableWidget *table, int row, const Row &rule);
 QString status(const Row &rule, const policy::AppliedPolicy &kernelRules,
                const std::optional<policy::FilterState> &state);

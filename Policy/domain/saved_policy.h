@@ -10,11 +10,14 @@ namespace policy {
 enum class SavedRuleChange { Add, Edit, Remove };
 
 struct RuleId {
-  int value;
+  int value = 0;
+  bool operator==(const RuleId &) const = default;
+  bool operator<(RuleId other) const { return value < other.value; }
 };
 
 struct RulePriority {
-  int value;
+  int value = 0;
+  bool operator==(const RulePriority &) const = default;
   static RulePriority effective(RulePriority priority, RuleId id);
 };
 

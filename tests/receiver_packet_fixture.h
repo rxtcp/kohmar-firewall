@@ -22,7 +22,7 @@ class PacketReceiverFixture {
 
     void publishUpTo(__u64 sequence) {
         std::lock_guard<std::mutex> lock(output.receiver->capture.mutex);
-        control.sequence = {__u32(sequence), __u32(sequence >> 32)};
+        ringMemory.control.sequence = {__u32(sequence), __u32(sequence >> 32)};
         output.receiver->capture.ring = &publication;
     }
 
@@ -64,7 +64,7 @@ class PacketReceiverFixture {
         packet.tcp.ack_seq = htonl(acknowledgement);
         QByteArray bytes(reinterpret_cast<const char *>(&packet), sizeof(packet));
         bytes.append(QByteArray(payloadBytes, '\0'));
-        output.processPacket(bytes.constData(), bytes.size(),
+        output.processPacket({bytes.constData(), static_cast<std::size_t>(bytes.size())},
                              {unsigned(bytes.size()), inbound ? 1u : 2u, 0, droppedBefore}, now,
                              capturedSequence);
     }
@@ -82,7 +82,7 @@ class PacketReceiverFixture {
         packet.udp.len = htons(udpLength);
         packet.udp.source = htons(53);
         packet.udp.dest = htons(51000);
-        output.processPacket(reinterpret_cast<const char *>(&packet), sizeof(packet), {sizeof(packet), 1},
+        output.processPacket({reinterpret_cast<const char *>(&packet), sizeof(packet)}, {sizeof(packet), 1},
                              now, capturedSequence);
     }
 
@@ -97,7 +97,7 @@ class PacketReceiverFixture {
         tcp.ack = 1;
         std::memcpy(bytes.data(), &ip, sizeof(ip));
         std::memcpy(bytes.data() + sizeof(ip), &tcp, sizeof(tcp));
-        output.processPacket(bytes.constData(), bytes.size(), {length, 1}, now);
+        output.processPacket({bytes.constData(), static_cast<std::size_t>(bytes.size())}, {length, 1}, now);
     }
 
     void ipOnly(int protocol, const char *source = "10.0.0.8",
@@ -109,12 +109,12 @@ class PacketReceiverFixture {
         packet.protocol = protocol;
         packet.saddr = inet_addr(source);
         packet.daddr = inet_addr(destination);
-        output.processPacket(reinterpret_cast<const char *>(&packet), sizeof(packet), {sizeof(packet), 1},
+        output.processPacket({reinterpret_cast<const char *>(&packet), sizeof(packet)}, {sizeof(packet), 1},
                              now);
     }
 
     void observeRecord(const QByteArray &bytes, AdsCaptureInfo info) {
-        output.processPacket(bytes.constData(), bytes.size(), info, now);
+        output.processPacket({bytes.constData(), static_cast<std::size_t>(bytes.size())}, info, now);
     }
 
     void icmpEcho() {
@@ -122,7 +122,7 @@ class PacketReceiverFixture {
         setIp(packet.ip, IPPROTO_ICMP, true);
         packet.ip.tot_len = htons(sizeof(packet));
         packet.echo[0] = 8; // echo request
-        output.processPacket(reinterpret_cast<const char *>(&packet), sizeof(packet), {sizeof(packet), 1},
+        output.processPacket({reinterpret_cast<const char *>(&packet), sizeof(packet)}, {sizeof(packet), 1},
                              now);
     }
 
@@ -141,7 +141,8 @@ class PacketReceiverFixture {
         udp.len = htons(wireLength - sizeof(ip) - padding);
         std::memcpy(bytes.data(), &ip, sizeof(ip));
         std::memcpy(bytes.data() + sizeof(ip), &udp, sizeof(udp));
-        output.processPacket(bytes.constData(), bytes.size(), {unsigned(wireLength), direction}, now);
+        output.processPacket({bytes.constData(), static_cast<std::size_t>(bytes.size())},
+                             {unsigned(wireLength), direction}, now);
     }
 
 private:
@@ -158,8 +159,11 @@ private:
     std::chrono::steady_clock::time_point now{};
     NullLogger logger;
     PacketReceiver::Impl::PacketProcessor output;
-    AdsRingControl control{};
-    PacketRingReader publication{reinterpret_cast<char *>(&control), 2};
+    struct {
+        AdsRingControl control{};
+        std::array<char, 2 * ADS_FRAME_BYTES - sizeof(AdsRingControl)> frames{};
+    } ringMemory;
+    PacketRingReader publication{{reinterpret_cast<char *>(&ringMemory), sizeof(ringMemory)}};
 };
 
 #endif

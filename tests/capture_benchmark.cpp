@@ -58,17 +58,15 @@ int main(int argc, char **argv) {
             packets.udp();
             packets.advance(std::chrono::milliseconds(50));
         }
-        TcpObservation tcp{};
-        while (receiver.takeTcpObservation(&tcp)) {
+        while (auto tcp = receiver.takeTcpObservation()) {
             ++tcpCount;
-            scores.addData(tcp.states + ',' + QByteArray::number(tcp.anomaly, 'g', 14) + '\n');
+            scores.addData(tcp->states + ',' + QByteArray::number(tcp->anomaly, 'g', 14) + '\n');
         }
-        FlowObservation flow{};
-        while (receiver.takeFlowObservation(&flow)) {
+        while (auto flow = receiver.takeFlowObservation()) {
             ++flowCount;
             latency.push_back(Clock::now() - windowStart);
-            scores.addData(QByteArray::number(flow.winner) + ',' + QByteArray::number(flow.anomaly, 'g', 14) +
-                           '\n');
+            scores.addData(QByteArray::number(flow->winner) + ',' +
+                           QByteArray::number(flow->anomaly, 'g', 14) + '\n');
         }
     }
     const std::chrono::duration<double> elapsed = Clock::now() - start;

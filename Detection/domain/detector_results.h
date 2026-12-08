@@ -4,32 +4,47 @@
 #include <QByteArray>
 #include <QMetaType>
 
+#include <cstdint>
+
+namespace detection {
+struct Ipv4Endpoint {
+  std::uint32_t address = 0; // Network byte order.
+  std::uint16_t port = 0;    // Host byte order.
+
+  bool operator==(const Ipv4Endpoint &) const = default;
+  bool operator<(const Ipv4Endpoint &other) const {
+    return address < other.address || (address == other.address && port < other.port);
+  }
+};
+
+enum class ObservedDirection { Unknown, Input, Output };
+enum class IpProtocol : std::uint8_t { Other = 0, Icmp = 1, Tcp = 6, Udp = 17 };
+enum class TcpPredictor { Unknown, Http, Ftp, Https, Ssh, Telnet, Common };
+} // namespace detection
+
 enum class FlowModelVersion : quint64 { Unknown = 0 };
 
 struct TcpObservation {
-  unsigned int src_ip = 0;
-  unsigned int dest_ip = 0;
-  int src_port = 0;
-  int dest_port = 0;
-  unsigned int proto = 0;
+  detection::Ipv4Endpoint source;
+  detection::Ipv4Endpoint destination;
   double anomaly = 0;
-  int predictor = 0;
+  detection::TcpPredictor predictor = detection::TcpPredictor::Unknown;
   QByteArray states;
-  unsigned int direction = 0;
+  detection::ObservedDirection direction = detection::ObservedDirection::Unknown;
   QByteArray context;
 };
 
 struct TcpCorrection {
   QByteArray states;
-  int predictor;
+  detection::TcpPredictor predictor;
   QByteArray context;
 };
 
 struct FlowRuleTarget {
-  unsigned int direction = 0;
-  unsigned int source = 0;
-  unsigned int destination = 0;
-  unsigned int protocol = 0; // rule protocol number (1 TCP, 2 UDP, 3 ICMP)
+  detection::ObservedDirection direction = detection::ObservedDirection::Unknown;
+  std::uint32_t source = 0; // Network byte order.
+  std::uint32_t destination = 0;
+  detection::IpProtocol protocol = detection::IpProtocol::Other;
 };
 
 struct FlowObservation {
@@ -51,5 +66,7 @@ struct FlowObservation {
   FlowModelVersion modelVersion = FlowModelVersion::Unknown;
 };
 Q_DECLARE_METATYPE(FlowObservation)
+Q_DECLARE_METATYPE(detection::IpProtocol)
+Q_DECLARE_METATYPE(detection::TcpPredictor)
 
 #endif

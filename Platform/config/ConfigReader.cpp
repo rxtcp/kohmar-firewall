@@ -18,7 +18,7 @@ std::string trim(std::string text) {
 
 bool ConfigReader::readConfig(bool show) {
   std::ifstream input(filename);
-  int lineNumber = 0;
+  std::size_t lineNumber = 0;
   auto fail = [&](const char *reason) {
     std::cerr << filename;
     if (lineNumber)

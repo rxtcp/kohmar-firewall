@@ -58,7 +58,7 @@ bool CaptureTransport::configure(const QString &configPath) {
     return false;
   }
   try {
-    packets.resize(bufferLength / sizeof(CapturedPacket));
+    packets.resize(static_cast<std::size_t>(bufferLength) / sizeof(CapturedPacket));
   } catch (const std::bad_alloc &) {
     reportFailure("Cannot allocate the configured packet buffer");
     return false;
@@ -166,7 +166,6 @@ void CaptureTransport::readRing() {
     reportFailure(QString("read /dev/ads_sniff_mmap layout: %1").arg(strerror(error)));
     return;
   }
-  const int frameCount = static_cast<int>(mappedSize / ADS_FRAME_BYTES);
 
   void *address = mmap(nullptr, mappedSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
   const int mapError = errno;
@@ -178,7 +177,7 @@ void CaptureTransport::readRing() {
 
   const auto unmap = [mappedSize](char *data) { munmap(data, mappedSize); };
   std::unique_ptr<char, decltype(unmap)> mapping(static_cast<char *>(address), unmap);
-  PacketRingReader mappedRing(mapping.get(), frameCount);
+  PacketRingReader mappedRing({mapping.get(), mappedSize});
   if (!mappedRing.compatible()) {
     reportFailure("Incompatible packet ring. Use ADS and the kernel module from the same revision.");
     return;
@@ -213,7 +212,7 @@ void CaptureTransport::readRing() {
       kernelLosses += observed->dropped - producerLosses;
     producerLosses = observed->dropped;
     const auto skipped = mappedRing.readAvailable(
-        *observed, stopping, [this](const char *payload, int size, AdsCaptureInfo info, __u64 sequence) {
+        *observed, stopping, [this](std::span<const char> payload, AdsCaptureInfo info, __u64 sequence) {
           {
             std::lock_guard<std::mutex> lock(mutex);
             auto &queue = packets;
@@ -222,8 +221,9 @@ void CaptureTransport::readRing() {
               return;
             }
             auto &packet = queue[(head + queued) % queue.size()];
-            std::memcpy(packet.bytes.data(), payload, size);
-            packet.length = size;
+            std::memcpy(packet.bytes.data(), payload.data(), payload.size());
+            static_assert(ADS_CAPTURE_BYTES <= std::numeric_limits<decltype(packet.length)>::max());
+            packet.length = static_cast<decltype(packet.length)>(payload.size());
             packet.info = info;
             packet.sequence = sequence;
             ++queued;

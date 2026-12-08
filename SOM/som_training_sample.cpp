@@ -9,23 +9,24 @@
 #include <algorithm>
 #include <cmath>
 
-SomTrainingSample::SomTrainingSample(int dimension) : coefficients(std::max(dimension, 0)) {}
+SomTrainingSample::SomTrainingSample(int dimension)
+    : coefficients(static_cast<std::size_t>(std::max(dimension, 0))) {}
 
 double SomTrainingSample::coefficient(int index) const {
-  return index >= 0 && index < getDimension() ? coefficients[index] : 0.;
+  return index >= 0 && index < getDimension() ? coefficients[static_cast<std::size_t>(index)] : 0.;
 }
 
 bool SomTrainingSample::setCoefficient(int index, double value) {
   if (index < 0 || index >= getDimension())
     return false;
-  coefficients[index] = value;
+  coefficients[static_cast<std::size_t>(index)] = value;
   return true;
 }
 
-bool SomTrainingSample::setCoefficients(const double *values, std::size_t count) {
-  if (!values || count != coefficients.size())
+bool SomTrainingSample::setCoefficients(std::span<const double> values) {
+  if (values.empty() || values.size() != coefficients.size())
     return false;
-  std::copy_n(values, count, coefficients.begin());
+  std::ranges::copy(values, coefficients.begin());
   return true;
 }
 

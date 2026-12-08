@@ -15,6 +15,9 @@
 #include <chrono>
 #include <linux/netlink.h>
 #include <mutex>
+#ifndef Q_MOC_RUN
+#include <span>
+#endif
 #include <sys/socket.h>
 
 namespace policy {
@@ -58,7 +61,7 @@ private:
   bool openSocket();
   bool findFamily();
   bool sendAttribute(__u16 family, __u8 command, __u8 version, __u16 attribute,
-                     const void *payload, size_t size, const QByteArray *rules = nullptr);
+                     std::span<const std::byte> payload, const QByteArray *rules = nullptr);
   QByteArray receiveAttribute(__u16 family, __u8 command, __u8 version, __u16 attribute);
   bool sendRequest(const Command &command, const QByteArray *rules = nullptr);
   QByteArray receiveReply();

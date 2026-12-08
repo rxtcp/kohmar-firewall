@@ -7,23 +7,22 @@
 #ifndef NEURON_H
 #define NEURON_H
 
-#include <memory>
+#ifndef Q_MOC_RUN
+#include <span>
+#endif
+#include <vector>
 
 class SomCell {
 
 private:
-  int dimension;
-  std::unique_ptr<double[]> koeffs;
-  double anomaly;
+  std::vector<double> coefficients;
+  double anomaly = 0.;
 
 public:
   explicit SomCell(int dimension, bool randomize = true);
-  bool setCoefficients(const double *values, size_t count);
-  // Legacy pointer callers supply an array of getDimension() elements.
-  bool setCoefficients(double *values) { return setCoefficients(values, dimension); }
+  bool setCoefficients(std::span<const double> values);
   bool setCoefficient(int index, double value);
   int getDimension() const;
-  double *coefficientData();
   double coefficient(int index) const;
   void setAnomaly(double _anomaly);
   double getAnomaly() const;

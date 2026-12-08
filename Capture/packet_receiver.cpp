@@ -14,62 +14,76 @@
 #include <cstring>
 
 namespace {
+using detection::IpProtocol;
+using detection::ObservedDirection;
+
+ObservedDirection observedDirection(std::uint32_t mask) {
+  switch (mask) {
+  case 1:
+    return ObservedDirection::Input;
+  case 2:
+    return ObservedDirection::Output;
+  default:
+    return ObservedDirection::Unknown;
+  }
+}
+
 constexpr int maxPacketSize = ADS_CAPTURE_BYTES;
 struct CapturedIpv4Packet {
   iphdr ip{};
   tcphdr tcp{};
   unsigned wireLength = 0;
-  unsigned sourcePort = 0;
-  unsigned destinationPort = 0;
-  unsigned protocol = 0;
+  std::uint16_t sourcePort = 0;
+  std::uint16_t destinationPort = 0;
+  IpProtocol protocol = IpProtocol::Other;
   unsigned tcpPayloadBytes = 0;
 };
 
-std::optional<CapturedIpv4Packet> readCapturedIpv4(const char *data, int len, unsigned reportedLength) {
+std::optional<CapturedIpv4Packet> readCapturedIpv4(std::span<const char> bytes, unsigned reportedLength) {
   CapturedIpv4Packet packet;
   auto &ip = packet.ip;
   auto &tcp = packet.tcp;
-  if (len < static_cast<int>(sizeof(ip)))
+  if (bytes.size() < sizeof(ip))
     return std::nullopt;
-  std::memcpy(&ip, data, sizeof(ip));
-  const int ipLength = ip.ihl * 4;
+  std::memcpy(&ip, bytes.data(), sizeof(ip));
+  const unsigned ipLength = ip.ihl * 4u;
   auto &wireLength = packet.wireLength;
   wireLength = ntohs(ip.tot_len);
   if (wireLength == 0 && ip.protocol == IPPROTO_TCP && reportedLength > 65535)
     wireLength = reportedLength;
-  if (ip.version != 4 || ipLength < static_cast<int>(sizeof(ip)) || ipLength > len ||
-      wireLength < static_cast<unsigned>(ipLength) ||
-      (wireLength > static_cast<unsigned>(len) && (len != maxPacketSize || reportedLength != wireLength)))
+  if (ip.version != 4 || ipLength < sizeof(ip) || ipLength > bytes.size() || wireLength < ipLength ||
+      (wireLength > bytes.size() && (bytes.size() != maxPacketSize || reportedLength != wireLength)))
     return std::nullopt;
 
-  const int transportLength = std::min(wireLength, static_cast<unsigned>(len)) - ipLength;
+  const auto transport = bytes.subspan(ipLength, std::min<std::size_t>(wireLength, bytes.size()) - ipLength);
   if (ntohs(ip.frag_off) & 0x3fff)
     return std::nullopt; // Capture points normally see reassembled datagrams.
   if (ip.protocol == IPPROTO_TCP) {
-    if (transportLength < static_cast<int>(sizeof(tcp)))
+    if (transport.size() < sizeof(tcp))
       return std::nullopt;
-    std::memcpy(&tcp, data + ipLength, sizeof(tcp));
-    if (tcp.doff * 4 < static_cast<int>(sizeof(tcp)) || tcp.doff * 4 > transportLength)
+    std::memcpy(&tcp, transport.data(), sizeof(tcp));
+    const unsigned tcpLength = tcp.doff * 4u;
+    if (tcpLength < sizeof(tcp) || tcpLength > transport.size())
       return std::nullopt;
     packet.sourcePort = ntohs(tcp.source);
     packet.destinationPort = ntohs(tcp.dest);
-    packet.protocol = 1;
-    packet.tcpPayloadBytes = wireLength - ipLength - tcp.doff * 4;
+    packet.protocol = IpProtocol::Tcp;
+    packet.tcpPayloadBytes = wireLength - ipLength - tcpLength;
   } else if (ip.protocol == IPPROTO_UDP) {
     udphdr udp{};
-    if (transportLength < static_cast<int>(sizeof(udp)))
+    if (transport.size() < sizeof(udp))
       return std::nullopt;
-    std::memcpy(&udp, data + ipLength, sizeof(udp));
+    std::memcpy(&udp, transport.data(), sizeof(udp));
     const auto udpLength = ntohs(udp.len);
     if (udpLength < sizeof(udp) || unsigned(udpLength) > wireLength - ipLength)
       return std::nullopt;
     packet.sourcePort = ntohs(udp.source);
     packet.destinationPort = ntohs(udp.dest);
-    packet.protocol = 2;
+    packet.protocol = IpProtocol::Udp;
   } else if (ip.protocol == IPPROTO_ICMP) {
-    if (transportLength < 8)
+    if (transport.size() < 8)
       return std::nullopt;
-    packet.protocol = 3;
+    packet.protocol = IpProtocol::Icmp;
   }
   return packet;
 }
@@ -81,16 +95,14 @@ FlowFeatures flowFeatures(const FlowObservation &flow) {
   return {{flow.flow_size_average, static_cast<double>(flow.flow_diff_ip_src_count), flow.flow_icmp_count,
            flow.flow_low_active_conn_count, scale * flow.flow_new_tcp_conn_count, flow.flow_udp_count,
            scale * flow.flow_little_count, scale * flow.flow_big_count, flow.packetsPerSecond},
-          flow.dimension};
+          flow.dimension == 9 ? FlowFeatures::Layout::WithPacketRate : FlowFeatures::Layout::Legacy};
 }
 
 SomTrainingSample makeFlowSample(const FlowFeatures &features, double label) {
-  SomTrainingSample sample(features.dimension);
+  const auto coefficients = features.coefficients();
+  SomTrainingSample sample(static_cast<int>(coefficients.size()));
   sample.setAnomaly(label);
-  for (int i = 0; i < 8; ++i)
-    sample.setCoefficient(i, features.values[i]);
-  if (features.dimension == 9)
-    sample.setCoefficient(8, features.values[8]);
+  sample.setCoefficients(coefficients);
   return sample;
 }
 } // namespace
@@ -151,9 +163,9 @@ void PacketReceiver::Impl::PacketProcessor::resetAfterCaptureGap(__u64 sequence,
   lastProducerLosses = producerLosses;
 }
 
-void PacketReceiver::Impl::PacketProcessor::processPacket(const char *data, int len, AdsCaptureInfo info,
+void PacketReceiver::Impl::PacketProcessor::processPacket(std::span<const char> bytes, AdsCaptureInfo info,
                                                           Clock::time_point now, __u64 capturedSequence) {
-  const auto packet = readCapturedIpv4(data, len, info.wire_length);
+  const auto packet = readCapturedIpv4(bytes, info.wire_length);
   if (!packet)
     return;
   const auto &[ip, tcp, wireLength, srcPort, destPort, proto, tcpPayloadBytes] = *packet;
@@ -172,7 +184,7 @@ void PacketReceiver::Impl::PacketProcessor::processPacket(const char *data, int 
   }
   const auto currentGeneration = receiver->flowGeneration;
   const bool observeFlow = !capturedSequence || capturedSequence > receiver->flowAfterSequence;
-  const unsigned direction = info.direction <= 2 ? info.direction : 0;
+  const auto direction = observedDirection(info.direction);
   if (observeFlow) {
     if (flowGeneration != currentGeneration) {
       window.clear();
@@ -184,14 +196,14 @@ void PacketReceiver::Impl::PacketProcessor::processPacket(const char *data, int 
   }
 
   expireConnections(now, observeFlow);
-  Endpoint source(ip.saddr, srcPort), destination(ip.daddr, destPort);
+  const Endpoint source{ip.saddr, srcPort}, destination{ip.daddr, destPort};
   const ConnectionKey key = std::minmax(source, destination);
-  if (proto == 1) {
+  if (proto == IpProtocol::Tcp) {
     tcpAssessment = observeTcp(tcp, key, source, destination, direction, now, observeFlow, capturedSequence,
                                tcpPayloadBytes);
-  } else if (observeFlow && proto == 2) {
+  } else if (observeFlow && proto == IpProtocol::Udp) {
     window.observeUdp(key);
-  } else if (observeFlow && proto == 3) {
+  } else if (observeFlow && proto == IpProtocol::Icmp) {
     window.observeIcmp();
   }
   if (observeFlow && window.count() >= receiver->flow_packs_max_count)
@@ -263,20 +275,23 @@ void PacketReceiver::Impl::PacketProcessor::publishFlowAssessment(FlowAssessment
   });
 }
 
-bool PacketReceiver::Impl::takeTcpObservation(TcpObservation *result) { return results.takeTcp(result); }
+std::optional<TcpObservation> PacketReceiver::Impl::takeTcpObservation() { return results.takeTcp(); }
 
-bool PacketReceiver::Impl::takeFlowObservation(FlowObservation *result) { return results.takeFlow(result); }
+std::optional<FlowObservation> PacketReceiver::Impl::takeFlowObservation() { return results.takeFlow(); }
 
 std::optional<DetectorScore> PacketReceiver::Impl::takeDetectorScore() { return results.takeAdditional(); }
 
-std::optional<QString> PacketReceiver::Impl::saveDetectorFeedback(DetectorId id, const QByteArray &data) {
+detection::FeedbackFailure PacketReceiver::Impl::saveDetectorFeedback(DetectorId id, const QByteArray &data) {
+  using Error = detection::FeedbackError;
   if (data.size() > DetectorScorers::maximumFeedbackBytes)
-    return tr("Detector feedback exceeds 64 KiB.");
+    return Error{Error::Reason::InvalidRecord};
   const auto *detector = scorers.find(id);
   if (!detector || !detector->writeFeedback)
-    return tr("This detector does not support correction.");
+    return Error{Error::Reason::Unsupported};
   std::lock_guard callbacks(detectorCallbacks);
-  return detector->writeFeedback(data);
+  if (auto failure = detector->writeFeedback(data))
+    return Error{Error::Reason::WriteFailed, std::move(*failure)};
+  return std::nullopt;
 }
 
 quint64 PacketReceiver::Impl::droppedAnomalyCount() { return results.droppedCount(); }
@@ -295,7 +310,9 @@ detection::CaptureStatistics PacketReceiver::Impl::captureStatistics() {
 int PacketReceiver::Impl::getTcpAnomalyLimit() { return activeSettings().values.tcpThreshold; }
 int PacketReceiver::Impl::getTcpDepth() { return activeSettings().values.tcpDepth; }
 bool PacketReceiver::Impl::getTcpGenerateRules() { return activeSettings().values.tcpRules; }
-int PacketReceiver::Impl::getTcpDropPorts() { return activeSettings().values.tcpDropPorts; }
+detection::TcpReactionPorts PacketReceiver::Impl::getTcpDropPorts() {
+  return activeSettings().values.tcpDropPorts;
+}
 int PacketReceiver::Impl::getFlowAnomalyLimit() { return activeSettings().values.flowThreshold; }
 bool PacketReceiver::Impl::getFlowGenerateRules() { return activeSettings().values.flowRules; }
 int PacketReceiver::Impl::getFlowMinCountPacksInConn() { return flow_min_count_packs_in_conn; }
@@ -352,32 +369,35 @@ PacketReceiver::~PacketReceiver() = default;
 void PacketReceiver::start() { impl->start(); }
 void PacketReceiver::run() { impl->run(); }
 void PacketReceiver::stop() { impl->stop(); }
-void PacketReceiver::setIsLearnTcp(bool enabled, int protocol) { impl->setIsLearnTcp(enabled, protocol); }
+void PacketReceiver::setIsLearnTcp(bool enabled, detection::LearnProtocol protocol) {
+  impl->setIsLearnTcp(enabled, protocol);
+}
 bool PacketReceiver::getIsLearnTcp() { return impl->getIsLearnTcp(); }
 void PacketReceiver::setIsLearnFlow(bool enabled) { impl->setIsLearnFlow(enabled); }
 bool PacketReceiver::getIsLearnFlow() { return impl->getIsLearnFlow(); }
-bool PacketReceiver::takeTcpObservation(TcpObservation *result) { return impl->takeTcpObservation(result); }
-bool PacketReceiver::takeFlowObservation(FlowObservation *result) {
-  return impl->takeFlowObservation(result);
-}
+std::optional<TcpObservation> PacketReceiver::takeTcpObservation() { return impl->takeTcpObservation(); }
+std::optional<FlowObservation> PacketReceiver::takeFlowObservation() { return impl->takeFlowObservation(); }
 std::optional<DetectorScore> PacketReceiver::takeDetectorScore() { return impl->takeDetectorScore(); }
-std::optional<QString> PacketReceiver::saveDetectorFeedback(DetectorId detector, const QByteArray &data) {
+detection::FeedbackFailure PacketReceiver::saveDetectorFeedback(DetectorId detector, const QByteArray &data) {
   return impl->saveDetectorFeedback(detector, data);
 }
-bool PacketReceiver::packCanLearned(unsigned int portDest, unsigned int portSrc) {
-  return impl->packCanLearned(portDest, portSrc);
+bool PacketReceiver::packCanLearned(std::uint16_t destinationPort, std::uint16_t sourcePort) {
+  return impl->packCanLearned(destinationPort, sourcePort);
 }
 QList<SomTrainingSample> PacketReceiver::getFlowLearningSamplesFromQueue() {
   return impl->getFlowLearningSamplesFromQueue();
 }
-QList<QByteArray> PacketReceiver::getLearningStrings(int protocol, int *maxLength) {
+QList<QByteArray> PacketReceiver::getLearningStrings(detection::LearnProtocol protocol, int *maxLength) {
   return impl->getLearningStrings(protocol, maxLength);
 }
 void PacketReceiver::clearFlowLearningSamples() { impl->clearFlowLearningSamples(); }
+QString PacketReceiver::tcpTrainingFile(detection::LearnProtocol protocol) const {
+  return impl->tcpTrainingFile(protocol);
+}
 void PacketReceiver::clearLearningStrings() { impl->clearLearningStrings(); }
 int PacketReceiver::getTcpDepth() { return impl->getTcpDepth(); }
 int PacketReceiver::getTcpAnomalyLimit() { return impl->getTcpAnomalyLimit(); }
-int PacketReceiver::getTcpDropPorts() { return impl->getTcpDropPorts(); }
+detection::TcpReactionPorts PacketReceiver::getTcpDropPorts() { return impl->getTcpDropPorts(); }
 bool PacketReceiver::getTcpGenerateRules() { return impl->getTcpGenerateRules(); }
 int PacketReceiver::flowWindowPacketLimit() { return impl->flowWindowPacketLimit(); }
 int PacketReceiver::getFlowMinCountPacksInConn() { return impl->getFlowMinCountPacksInConn(); }
@@ -396,8 +416,9 @@ PacketReceiver::applySettings(const detection::Settings &settings,
                               const std::function<std::optional<detection::SettingsWriteError>()> &save) {
   return impl->applySettings(settings, save);
 }
-std::optional<QString> PacketReceiver::saveFlowSamples(const QList<SomTrainingSample> &samples, bool append,
-                                                       std::optional<FlowModelVersion> correctionVersion) {
+detection::FeedbackFailure
+PacketReceiver::saveFlowSamples(const QList<SomTrainingSample> &samples, bool append,
+                                std::optional<FlowModelVersion> correctionVersion) {
   return impl->saveFlowSamples(samples, append, correctionVersion);
 }
 detection::FlowModelReload PacketReceiver::reloadFlowModel() { return impl->reloadFlowModel(); }
@@ -405,8 +426,10 @@ FlowModelVersion PacketReceiver::currentFlowModelVersion() { return impl->curren
 int PacketReceiver::sampleReferenceWindow() const { return impl->sampleReferenceWindow(); }
 QString PacketReceiver::captureError() { return impl->captureError(); }
 QString PacketReceiver::flowModelError() const { return impl->flowModelError(); }
-bool PacketReceiver::retrainPredictor(const QByteArray &sequence, int predictor, const QByteArray &context) {
-  return impl->retrainPredictor(sequence, predictor, context);
+detection::FeedbackFailure PacketReceiver::saveTcpFeedback(const QByteArray &sequence,
+                                                           detection::TcpPredictor predictor,
+                                                           const QByteArray &context) {
+  return impl->saveTcpFeedback(sequence, predictor, context);
 }
 QString PacketReceiver::tcpModelError() const { return impl->tcpModelError(); }
 std::shared_ptr<const SelfOrganizedMap> PacketReceiver::flowModel() const { return impl->flowModel(); }

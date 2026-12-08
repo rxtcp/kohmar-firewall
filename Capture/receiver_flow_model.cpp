@@ -33,10 +33,11 @@ bool PacketReceiver::Impl::FlowModelState::rebuildRequired(const TrainingParamet
                                                         windowChanged && referenceWindow == 0);
 }
 
-FlowScore PacketReceiver::Impl::FlowModelState::score(const SomTrainingSample &sample) const {
-  FlowScore result{0., -1};
-  result.anomaly = map->score(&sample, &result.winner);
-  return result;
+std::optional<FlowScore> PacketReceiver::Impl::FlowModelState::score(const SomTrainingSample &sample) const {
+  const auto result = map->score(sample);
+  if (!result)
+    return std::nullopt;
+  return FlowScore{result->anomaly, result->match.index};
 }
 
 int PacketReceiver::Impl::sampleReferenceWindow() const {
@@ -160,18 +161,19 @@ detection::SettingsUpdate PacketReceiver::Impl::applySettingsLocked(
   return {flowState.metadata().version, {}};
 }
 
-std::optional<QString>
+detection::FeedbackFailure
 PacketReceiver::Impl::saveFlowSamples(const QList<SomTrainingSample> &samples, bool append,
                                       std::optional<FlowModelVersion> correctionVersion) {
+  using Error = detection::FeedbackError;
   std::lock_guard update(flowModelUpdates);
+  const auto path = dataFiles.value("flow.samples");
   if (correctionVersion && *correctionVersion != FlowModelVersion::Unknown &&
       *correctionVersion != currentFlowModelVersion())
-    return tr("The observation belongs to an earlier SOM model.");
+    return Error{Error::Reason::PreviousFlowModel, {}, path};
   QString error;
-  if (saveSomSamples(dataFiles.value("flow.samples"), samples, sampleReferenceWindow(), append,
-                     correctionVersion.has_value(), error))
+  if (saveSomSamples(path, samples, sampleReferenceWindow(), append, correctionVersion.has_value(), error))
     return std::nullopt;
-  return error;
+  return Error{Error::Reason::WriteFailed, std::move(error), path};
 }
 
 bool PacketReceiver::Impl::FlowModelState::install(PreparedFlowModel model) {

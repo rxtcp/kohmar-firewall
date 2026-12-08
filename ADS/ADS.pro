@@ -116,7 +116,6 @@ HEADERS  += widgets/mainwindow.h \
     ../Policy/adapters/sqlite/sqlite_policy_schema.h \
     ../PST/pst_node.h \
     ../PST/pst_context.h \
-    ../PST/pst_common.h \
     ../PST/pst_builder.h \
     ../PST/pst_arithpredictor.h \
     ../PST/pst_samples.h \

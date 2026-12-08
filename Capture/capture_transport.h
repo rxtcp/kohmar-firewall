@@ -10,6 +10,10 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
+#ifndef Q_MOC_RUN
+#include <span>
+#endif
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -25,9 +29,11 @@ public:
 
   struct CapturedPacket {
     std::array<char, ADS_CAPTURE_BYTES> bytes;
-    int length = 0;
+    std::uint16_t length = 0;
     AdsCaptureInfo info{};
     __u64 sequence = 0;
+
+    std::span<const char> payload() const { return std::span(bytes).first(length); }
   };
   struct Idle {
     std::optional<PacketRingReader::Publication> publication;

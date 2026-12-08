@@ -12,18 +12,18 @@
 
 class PstArithPredictor {
 private:
-  PstNode *pst;
+  PstNode &pst;
   Context context;
 
 public:
-  PstArithPredictor(PstNode *node);
+  explicit PstArithPredictor(PstNode &node);
   PstArithPredictor(const PstArithPredictor &) = delete;
   PstArithPredictor &operator=(const PstArithPredictor &) = delete;
   virtual ~PstArithPredictor();
 
   int alphabetSize();
   void increment(int symbol);
-  PstNode *predict(double *prediction);
+  PstNode *predict(std::span<double> prediction);
 };
 
 #endif // PSTARITHPREDICTOR_H_

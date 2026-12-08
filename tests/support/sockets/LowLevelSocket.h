@@ -1,7 +1,10 @@
 #ifndef LOWLEVELSOCKET_H_
 #define LOWLEVELSOCKET_H_
 
+#include <cstddef>
+#include <cstdint>
 #include <ios>
+#include <sys/types.h>
 #include <string>
 #include <system_error>
 
@@ -43,18 +46,15 @@ public:
   // connect
   virtual void connect(std::string address, int port, int protocol) = 0;
   // bind and listen
-  virtual void bindAndListen(int address, int port, int protocol,
-                             int queueSize) = 0;
+  virtual void bindAndListen(std::uint32_t address, int port, int protocol, int queueSize) = 0;
   virtual void bindAndListen(std::string address, int port, int protocol,
                              int queueSize) = 0;
-  // accept
-  virtual LowLevelSocket *accept() = 0;
   // send
-  virtual int send(const char *buf, int size) = 0;
-  int send(std::string buf);
+  virtual ssize_t send(const char *buf, std::size_t size) = 0;
+  ssize_t send(const std::string &buf);
   // receive
-  virtual int receive(char *buf, int size) = 0;
-  int receive(std::string &buf);
+  virtual ssize_t receive(char *buf, std::size_t size) = 0;
+  ssize_t receive(std::string &buf);
   // getmyaddress
   virtual std::string &getAddress() = 0;
   // set reuse socket

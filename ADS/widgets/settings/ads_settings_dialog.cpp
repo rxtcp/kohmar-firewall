@@ -35,11 +35,11 @@ AdsSettingsDialog::AdsSettingsDialog(QWidget *parent, detection::Settings &setti
   ui->spinBoxFlowAnomTh->setValue(settings.flowThreshold);
   ui->checkBoxGenRuleFlow->setChecked(settings.flowRules);
 
-  if (settings.tcpDropPorts == int(detection::TcpReactionPorts::Any))
+  if (settings.tcpDropPorts == detection::TcpReactionPorts::Any)
     ui->radioButtonBlockAll->setChecked(true);
-  else if (settings.tcpDropPorts == int(detection::TcpReactionPorts::Source))
+  else if (settings.tcpDropPorts == detection::TcpReactionPorts::Source)
     ui->radioButtonBlockOut->setChecked(true);
-  else if (settings.tcpDropPorts == int(detection::TcpReactionPorts::Destination))
+  else if (settings.tcpDropPorts == detection::TcpReactionPorts::Destination)
     ui->radioButtonBlockInc->setChecked(true);
 }
 
@@ -60,9 +60,9 @@ void AdsSettingsDialog::on_buttonBox_accepted() {
   settings.flowWindow = ui->spinBoxStreamSize->value();
 
   if (ui->radioButtonBlockAll->isChecked())
-    settings.tcpDropPorts = int(detection::TcpReactionPorts::Any);
+    settings.tcpDropPorts = detection::TcpReactionPorts::Any;
   else if (ui->radioButtonBlockOut->isChecked())
-    settings.tcpDropPorts = int(detection::TcpReactionPorts::Source);
+    settings.tcpDropPorts = detection::TcpReactionPorts::Source;
   if (ui->radioButtonBlockInc->isChecked())
-    settings.tcpDropPorts = int(detection::TcpReactionPorts::Destination);
+    settings.tcpDropPorts = detection::TcpReactionPorts::Destination;
 }

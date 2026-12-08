@@ -43,7 +43,7 @@ std::vector<Observation> generate(int group) {
                 length, anomalous ? 7. : 1., 0., anomalous ? 50. : 10., anomalous ? 3. : 1., 40.,
                 2.,     shifted ? 3. : 1.};
             SomTrainingSample flow(8);
-            flow.setCoefficients(features, 8);
+            flow.setCoefficients(features);
             flow.setAnomaly(anomalous ? 100. : 0.);
             observations.push_back(
                 {group * sessionsPerGroup + session, window, anomalous, std::move(states), std::move(flow)});
@@ -127,7 +127,7 @@ int main() {
     }
     PstPredictor pst;
     pst.init(64, .0001, 0., .0001, 1.05, 6, 2., '0');
-    pst.learn(&trainingStates);
+    pst.learn(trainingStates);
     SelfOrganizedMap som(15, 15, 8, 150, 4., 1., .1, SelfOrganizedMap::flowScales(8, windowPackets));
     if (!pst.root || !som.learn(trainingFlows))
         return 1;
@@ -141,7 +141,7 @@ int main() {
             if (model == 0)
                 return pst.scoreWindow(row.states, 3, .0001).value_or(0.);
             if (model == 1)
-                return som.score(&row.flow);
+                return som.score(row.flow).value().anomaly;
             return std::clamp(std::abs(row.flow.coefficient(0) - 260.) / 4., 0., 100.);
         };
         const auto scores = [&](int group) {

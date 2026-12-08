@@ -106,12 +106,11 @@ bool allocateRuleId(QSqlDatabase &database, SqliteRuleRow &rule) {
   QSqlQuery query(database);
   if (!query.exec("SELECT next_id FROM rule_sequence WHERE singleton = 1") || !query.next())
     return false;
-  const auto id = query.value(0).toLongLong();
+  const auto id = readInteger(query.value(0), 1, std::numeric_limits<int>::max());
   query.finish();
-  if (id < 1 || id > std::numeric_limits<int>::max() ||
-      !query.exec("UPDATE rule_sequence SET next_id = next_id + 1 WHERE singleton = 1"))
+  if (!id || !query.exec("UPDATE rule_sequence SET next_id = next_id + 1 WHERE singleton = 1"))
     return false;
-  rule.id_rule = static_cast<int>(id);
+  rule.id_rule = *id;
   rule.priority = policy::RulePriority::effective({rule.priority}, {rule.id_rule}).value;
   return true;
 }
@@ -219,7 +218,7 @@ bool backupRules(QSqlDatabase &db) {
 std::optional<int> dataVersion(QSqlDatabase &db) {
   QSqlQuery query(db);
   if (query.exec("PRAGMA data_version") && query.next())
-    return query.value(0).toInt();
+    return readInteger(query.value(0), std::numeric_limits<int>::min(), std::numeric_limits<int>::max());
   return std::nullopt;
 }
 
@@ -625,7 +624,7 @@ bool refreshGroup(QSqlDatabase &db, const QString &key, const QList<SqliteRuleRo
   remaining = expansion->remaining;
   QList<SqliteRuleRow> stale;
   using PairChange = policy::DnsSelector::ResolvedPairChange;
-  for (qsizetype i = 0; i < rows.size(); ++i) {
+  for (decltype(rows.size()) i = 0; i < rows.size(); ++i) {
     if (expansion->changes.at(i) == PairChange::Remove) {
       stale.append(rows.at(i));
     } else if (expansion->changes.at(i) == PairChange::SetPriority) {
@@ -659,11 +658,11 @@ std::optional<QStringList> groupNames(const Groups &groups) {
   return names;
 }
 
-bool refreshGroups(QSqlDatabase &db, const Groups &groups, int rulesCount,
+bool refreshGroups(QSqlDatabase &db, const Groups &groups, QList<SqliteRuleRow>::size_type rulesCount,
                    const PolicyNameResolver::Answers &resolved) {
   if (rulesCount > policy::SavedPolicy::ruleLimit)
     return false;
-  int remaining = policy::SavedPolicy::ruleLimit - rulesCount;
+  int remaining = policy::SavedPolicy::ruleLimit - static_cast<int>(rulesCount);
   for (auto it = groups.cbegin(); it != groups.cend(); ++it)
     if (!refreshGroup(db, it.key(), it.value(), resolved, remaining))
       return false;

@@ -38,10 +38,12 @@ void PacketReceiver::Impl::PacketProcessor::run(CaptureTransport &transport) {
     const auto event = transport.next(deadline);
     // next() releases the transport lock before processing takes processingMutex.
     if (const auto *packet = std::get_if<CaptureTransport::CapturedPacket>(&event)) {
-      const auto capturedAt = packet->info.captured_at_ns
-                                  ? Clock::time_point(std::chrono::nanoseconds(packet->info.captured_at_ns))
+      using Nanoseconds = std::chrono::nanoseconds;
+      const auto recorded = packet->info.captured_at_ns;
+      const auto capturedAt = recorded && std::in_range<Nanoseconds::rep>(recorded)
+                                  ? Clock::time_point(Nanoseconds(static_cast<Nanoseconds::rep>(recorded)))
                                   : Clock::now();
-      processPacket(packet->bytes.data(), packet->length, packet->info, capturedAt, packet->sequence);
+      processPacket(packet->payload(), packet->info, capturedAt, packet->sequence);
     } else if (const auto *idle = std::get_if<CaptureTransport::Idle>(&event)) {
       processIdle(idle->publication);
     } else if (std::holds_alternative<CaptureTransport::Stopped>(event)) {

@@ -30,24 +30,25 @@ public:
   void run();
   void stop();
 
-  void setIsLearnTcp(bool enabled, int protocol);
+  void setIsLearnTcp(bool enabled, detection::LearnProtocol protocol);
   bool getIsLearnTcp();
   void setIsLearnFlow(bool enabled);
   bool getIsLearnFlow();
 
-  bool takeTcpObservation(TcpObservation *result);
-  bool takeFlowObservation(FlowObservation *result);
+  std::optional<TcpObservation> takeTcpObservation();
+  std::optional<FlowObservation> takeFlowObservation();
   std::optional<DetectorScore> takeDetectorScore();
-  std::optional<QString> saveDetectorFeedback(DetectorId detector, const QByteArray &data);
-  bool packCanLearned(unsigned int portDest, unsigned int portSrc);
+  detection::FeedbackFailure saveDetectorFeedback(DetectorId detector, const QByteArray &data);
+  bool packCanLearned(std::uint16_t destinationPort, std::uint16_t sourcePort);
   QList<SomTrainingSample> getFlowLearningSamplesFromQueue();
-  QList<QByteArray> getLearningStrings(int protocol, int *maxLength);
+  QList<QByteArray> getLearningStrings(detection::LearnProtocol protocol, int *maxLength);
   void clearFlowLearningSamples();
   void clearLearningStrings();
+  QString tcpTrainingFile(detection::LearnProtocol protocol) const;
 
   int getTcpDepth();
   int getTcpAnomalyLimit();
-  int getTcpDropPorts();
+  detection::TcpReactionPorts getTcpDropPorts();
   bool getTcpGenerateRules();
 
   int flowWindowPacketLimit();
@@ -64,14 +65,16 @@ public:
   detection::SettingsUpdate
   applySettings(const detection::Settings &settings,
                 const std::function<std::optional<detection::SettingsWriteError>()> &save);
-  std::optional<QString> saveFlowSamples(const QList<SomTrainingSample> &samples, bool append,
-                                         std::optional<FlowModelVersion> correctionVersion = std::nullopt);
+  detection::FeedbackFailure
+  saveFlowSamples(const QList<SomTrainingSample> &samples, bool append,
+                  std::optional<FlowModelVersion> correctionVersion = std::nullopt);
   detection::FlowModelReload reloadFlowModel();
   FlowModelVersion currentFlowModelVersion();
   int sampleReferenceWindow() const;
   QString captureError();
   QString flowModelError() const;
-  bool retrainPredictor(const QByteArray &sequence, int predictor, const QByteArray &context = {});
+  detection::FeedbackFailure saveTcpFeedback(const QByteArray &sequence, detection::TcpPredictor predictor,
+                                             const QByteArray &context = {});
   QString tcpModelError() const;
   std::shared_ptr<const SelfOrganizedMap> flowModel() const;
   struct FlowModelSnapshot {

@@ -7,6 +7,9 @@
 #include <QByteArray>
 #include <linux/netlink.h>
 #include <optional>
+#ifndef Q_MOC_RUN
+#include <span>
+#endif
 #include <vector>
 
 namespace netlink_codec {
@@ -18,8 +21,9 @@ struct AttributeReply {
 };
 
 std::vector<char> encodeRequest(__u16 family, __u8 command, __u8 version, __u16 attribute,
-                                const void *payload, size_t size, const QByteArray *rules, unsigned sequence);
-AttributeReply decodeReply(const char *buffer, const nlmsghdr &header, __u16 family, __u8 command,
+                                std::span<const std::byte> payload,
+                                std::optional<std::span<const char>> rules, unsigned sequence);
+AttributeReply decodeReply(std::span<const char> bytes, const nlmsghdr &header, __u16 family, __u8 command,
                            __u8 version, __u16 attribute);
 
 void encodeMatch(const policy::RuleMatch &match, Command &command);

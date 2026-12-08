@@ -94,7 +94,7 @@ private slots:
         packets.tcp(22, false, true, false, false, false, 101, "10.0.0.8", "192.168.64.3", 0, 501);
         TcpObservation result{};
         for (const QByteArray &states : {QByteArray("1"), QByteArray("13"), QByteArray("132")}) {
-            QVERIFY(receiver.takeTcpObservation(&result));
+            QVERIFY(assignObservation(receiver.takeTcpObservation(), result));
             QCOMPARE(result.states, states);
             QVERIFY2(result.anomaly < receiver.getTcpAnomalyLimit(), qPrintable(QString::number(result.anomaly)));
         }
@@ -246,8 +246,8 @@ private slots:
             replay.udp();
         }
         FlowObservation live{}, fromDisk{};
-        QVERIFY(receiver.takeFlowObservation(&live));
-        QVERIFY(restarted.takeFlowObservation(&fromDisk));
+        QVERIFY(assignObservation(receiver.takeFlowObservation(), live));
+        QVERIFY(assignObservation(restarted.takeFlowObservation(), fromDisk));
         QCOMPARE(live.anomaly, 0.);
         QCOMPARE(fromDisk.anomaly, live.anomaly);
     }
@@ -305,7 +305,7 @@ private slots:
         packets.advance(std::chrono::seconds(3));
         packets.datagram(640);
         FlowObservation result{};
-        QVERIFY(receiver.takeFlowObservation(&result));
+        QVERIFY(assignObservation(receiver.takeFlowObservation(), result));
         QCOMPARE(result.packetsPerSecond, .5);
         QVERIFY(result.anomaly < receiver.getFlowAnomalyLimit());
     }
@@ -321,7 +321,9 @@ private slots:
         auto samples = loadSomSamples("flow.samples");
         const auto map = receiver.flowModel();
         for (const auto &s : samples) {
-            const int winner = map->recognize(&s);
+            const auto match = map->recognize(s);
+            QVERIFY(match);
+            const int winner = match->index;
             const auto estimated = map->cell(winner / map->getM(), winner % map->getM())->getAnomaly();
             QCOMPARE(estimated >= receiver.getFlowAnomalyLimit(),
                      s.getAnomaly() >= receiver.getFlowAnomalyLimit());
@@ -345,7 +347,7 @@ private slots:
                 packets.advance(std::chrono::milliseconds(1));
             }
             FlowObservation result{};
-            QVERIFY(receiver.takeFlowObservation(&result));
+            QVERIFY(assignObservation(receiver.takeFlowObservation(), result));
             QCOMPARE(result.flow_size_average, double(wireLength));
             const bool anomalous = wireLength > 2000;
             const bool alarm = result.anomaly >= receiver.getFlowAnomalyLimit();
@@ -495,8 +497,8 @@ private slots:
         packet.tcp(8080, true, true, true, false, false, 1);
         packet.tcp(8080, true, true, true, false, false, 2);
         TcpObservation event;
-        QVERIFY(receiver.takeTcpObservation(&event));
-        QVERIFY(receiver.takeTcpObservation(&event));
+        QVERIFY(assignObservation(receiver.takeTcpObservation(), event));
+        QVERIFY(assignObservation(receiver.takeTcpObservation(), event));
         QCOMPARE(event.states, QByteArray("33"));
         QVERIFY(event.anomaly < before);
         QVERIFY(event.anomaly < receiver.getTcpAnomalyLimit());
@@ -505,8 +507,8 @@ private slots:
         PacketReceiverFixture replay(restarted);
         replay.tcp(8080, true, true, true, false, false, 1);
         replay.tcp(8080, true, true, true, false, false, 2);
-        QVERIFY(restarted.takeTcpObservation(&event));
-        QVERIFY(restarted.takeTcpObservation(&event));
+        QVERIFY(assignObservation(restarted.takeTcpObservation(), event));
+        QVERIFY(assignObservation(restarted.takeTcpObservation(), event));
         QCOMPARE(event.states, QByteArray("33"));
         QVERIFY(std::abs(event.anomaly - corrected) < 1e-10);
     }
@@ -651,20 +653,20 @@ private slots:
         for (int i = 0; i < 3; ++i)
             packets.tcp(443, true, false, true, false, false, 100);
         TcpObservation event{};
-        QVERIFY(receiver.takeTcpObservation(&event));
+        QVERIFY(assignObservation(receiver.takeTcpObservation(), event));
         QCOMPARE(event.states, QByteArray("1"));
         QVERIFY(event.anomaly < receiver.getTcpAnomalyLimit());
-        QVERIFY(!receiver.takeTcpObservation(&event));
+        QVERIFY(!assignObservation(receiver.takeTcpObservation(), event));
         for (int i = 0; i < 2; ++i)
             packets.tcp(443, true, true, false, false, false, 200);
-        QVERIFY(receiver.takeTcpObservation(&event));
+        QVERIFY(assignObservation(receiver.takeTcpObservation(), event));
         QCOMPARE(event.states, QByteArray("13"));
-        QVERIFY(!receiver.takeTcpObservation(&event));
+        QVERIFY(!assignObservation(receiver.takeTcpObservation(), event));
         packets.tcp(443, false, true);
-        QVERIFY(receiver.takeTcpObservation(&event));
+        QVERIFY(assignObservation(receiver.takeTcpObservation(), event));
         QCOMPARE(event.states, QByteArray("132"));
         packets.tcp(443, true, false, true, false, false, 101);
-        QVERIFY(receiver.takeTcpObservation(&event));
+        QVERIFY(assignObservation(receiver.takeTcpObservation(), event));
         QCOMPARE(event.states, QByteArray("1"));
     }
 

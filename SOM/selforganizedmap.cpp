@@ -10,6 +10,7 @@
 #include <limits>
 #include <random>
 #include <stdexcept>
+#include <utility>
 
 SelfOrganizedMap::SelfOrganizedMap(int rows, int columns, int dimension, int iterations,
                                    double radius, double lambda, double learningRate,
@@ -31,7 +32,7 @@ SelfOrganizedMap::SelfOrganizedMap(int rows, int columns, int dimension, int ite
     this->scales = scales;
   }
 
-  network.reserve(rows * columns);
+  network.reserve(static_cast<std::size_t>(rows) * static_cast<std::size_t>(columns));
   // Map initialization must not depend on recognition or file reads elsewhere.
   std::mt19937 generator(1729);
   for (int i = 0; i < rows * columns; ++i) {
@@ -57,7 +58,7 @@ bool SelfOrganizedMap::learn(const QList<SomTrainingSample> &samples, const std:
   if (samples.size() > maximumTrainingWork / rows / columns / dimension / iterations)
     return false;
   std::vector<const SomTrainingSample *> ordered;
-  ordered.reserve(samples.size());
+  ordered.reserve(static_cast<std::size_t>(samples.size()));
   for (const auto &sample : samples) {
     if (stopping && stopping->load())
       return false;
@@ -81,14 +82,14 @@ bool SelfOrganizedMap::learn(const QList<SomTrainingSample> &samples, const std:
     for (const auto *sample : ordered) {
       if (stopping && stopping->load())
         return false;
-      const int winner = recognize(sample);
-      if (winner < 0)
+      const auto winner = recognize(*sample);
+      if (!winner)
         continue;
       for (int i = 0; i < rows * columns; ++i) {
-        const double distance = distanceBetweenCells(winner, i);
+        const double distance = distanceBetweenCells(winner->index, i);
         if (distance > neighborhood)
           continue;
-        auto &neuron = *network[i];
+        auto &neuron = *network[static_cast<std::size_t>(i)];
         const double spread = distance / lambda;
         const double amount = rate * std::exp(-spread * spread);
         neuron.setAnomaly(std::clamp(std::lerp(neuron.getAnomaly(), sample->getAnomaly(), amount), 0., 100.));
@@ -100,36 +101,33 @@ bool SelfOrganizedMap::learn(const QList<SomTrainingSample> &samples, const std:
   return true;
 }
 
-int SelfOrganizedMap::recognize(const SomTrainingSample *sample, double *distanceToWinner) const {
-  int winner = -1;
+std::optional<SelfOrganizedMap::Match> SelfOrganizedMap::recognize(const SomTrainingSample &sample) const {
+  if (sample.getDimension() != dimension || !sample.isValid())
+    return std::nullopt;
+  std::optional<Match> winner;
   double best = std::numeric_limits<double>::infinity();
-  if (sample && sample->getDimension() == dimension && sample->isValid()) {
-    for (int i = 0; i < rows * columns; ++i) {
-      const auto current = distance(*sample, *network[i]);
-      if (current < best) {
-        best = current;
-        winner = i;
-      }
+  for (std::size_t i = 0; i < network.size(); ++i) {
+    const auto current = distance(sample, *network[i]);
+    if (current < best) {
+      best = current;
+      // The constructor bounds rows * columns to int.
+      winner = Match{static_cast<int>(i), current};
     }
   }
-  if (distanceToWinner)
-    *distanceToWinner = best;
   return winner;
 }
 
-double SelfOrganizedMap::score(const SomTrainingSample *sample, int *winningIndex) const {
-  double deviation;
-  const int winner = recognize(sample, &deviation);
-  if (winningIndex)
-    *winningIndex = winner;
-  if (winner < 0)
-    return std::numeric_limits<double>::quiet_NaN();
+std::optional<SelfOrganizedMap::Assessment> SelfOrganizedMap::score(const SomTrainingSample &sample) const {
+  const auto winner = recognize(sample);
+  if (!winner)
+    return std::nullopt;
 
-  const auto found = knownLabels.constFind(sampleKey(*sample));
+  const auto found = knownLabels.constFind(sampleKey(sample));
   if (found != knownLabels.cend())
-    return *found;
-  const auto scaled = deviation / 1.25;
-  return 100. - (100. - network[winner]->getAnomaly()) * std::exp(-scaled * scaled);
+    return Assessment{*winner, *found};
+  const auto scaled = winner->distance / 1.25;
+  const auto label = network[static_cast<std::size_t>(winner->index)]->getAnomaly();
+  return Assessment{*winner, 100. - (100. - label) * std::exp(-scaled * scaled)};
 }
 
 double SelfOrganizedMap::distance(const SomTrainingSample &sample, const SomCell &neuron) const {
@@ -145,10 +143,15 @@ double SelfOrganizedMap::distanceBetweenCells(int a, int b) const {
   return std::hypot(a / columns - b / columns, a % columns - b % columns);
 }
 
-SomCell *SelfOrganizedMap::cell(int row, int column) const {
+const SomCell *SelfOrganizedMap::cell(int row, int column) const {
   if (row < 0 || row >= rows || column < 0 || column >= columns)
     return nullptr;
-  return network[row * columns + column].get();
+  return network[static_cast<std::size_t>(row * columns + column)].get();
+}
+
+SomCell *SelfOrganizedMap::editCell(int row, int column) {
+  // The checked lookup refers to a cell owned by this mutable map.
+  return const_cast<SomCell *>(std::as_const(*this).cell(row, column));
 }
 
 QVector<double> SelfOrganizedMap::flowScales(int dimension, int referenceWindow) {

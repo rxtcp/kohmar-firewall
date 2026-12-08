@@ -15,26 +15,24 @@
 #include <fstream>
 #include <iomanip>
 #include <iterator>
+#include <utility>
 
 namespace {
 constexpr auto maximumFileBytes = 8 * 1024 * 1024;
-constexpr auto maximumRecords = 65536;
-constexpr auto maximumStates = 1024 * 1024;
+constexpr std::size_t maximumRecords = 65536;
+constexpr std::size_t maximumStates = 1024 * 1024;
 } // namespace
 
-void Samples::add(const char *smp) { samples.emplace_back(smp); }
+void Samples::add(std::string_view sequence) { samples.emplace_back(sequence); }
 
-BYTE Samples::getElem(int sampleIndex, int index) const {
-  if (index < 0 || index >= sizeSample(sampleIndex))
-    return BYTE(-1);
-  return samples[sampleIndex][index];
+std::optional<std::uint8_t> Samples::getElem(std::size_t sampleIndex, std::size_t index) const {
+  const auto sample = getSample(sampleIndex);
+  if (!sample || index >= sample->size())
+    return std::nullopt;
+  return static_cast<std::uint8_t>((*sample)[index]);
 }
 
-int Samples::sizeSample(int sampleIndex) const {
-  return sampleIndex >= 0 && sampleIndex < numOfSamples() ? static_cast<int>(samples[sampleIndex].size()) : -1;
-}
-
-int Samples::numOfSamples() const { return samples.size(); }
+std::size_t Samples::numOfSamples() const { return samples.size(); }
 
 std::size_t Samples::sizeAll() const {
   std::size_t res = 0;
@@ -88,14 +86,18 @@ int Samples::loadFromFile(const char *filename, QString *feedbackEpoch, unsigned
   }
   if (file.bad() || !file.eof())
     return fail("Cannot complete the PST training sample read");
-  const int count = loaded.size();
+  const auto count = static_cast<int>(loaded.size()); // Bounded by maximumRecords.
   samples.insert(samples.end(), std::make_move_iterator(loaded.begin()), std::make_move_iterator(loaded.end()));
   if (feedbackEpoch)
     *feedbackEpoch = std::move(epoch);
   return count;
 }
 
-const char *Samples::getSample(int index) const { return samples[index].c_str(); }
+std::optional<std::string_view> Samples::getSample(std::size_t index) const {
+  if (index >= samples.size())
+    return std::nullopt;
+  return samples[index];
+}
 
 bool Samples::save(const QString &path, const QList<QByteArray> &lines, bool append, QString &error,
                    const QString &feedbackEpoch) {
@@ -114,13 +116,14 @@ bool Samples::save(const QString &path, const QList<QByteArray> &lines, bool app
       error = "PST training record exceeds 65536 bytes";
       return false;
     }
-    if (static_cast<std::size_t>(line.size()) > maximumStates - states) {
+    const auto length = static_cast<std::size_t>(line.size());
+    if (length > maximumStates - states) {
       error = "PST training sample exceeds the state budget";
       return false;
     }
-    states += line.size();
+    states += length;
   }
-  if (lines.size() > maximumRecords - previousSamples.numOfSamples()) {
+  if (std::cmp_greater(lines.size(), maximumRecords - previousSamples.numOfSamples())) {
     error = "PST training sample exceeds the record budget";
     return false;
   }

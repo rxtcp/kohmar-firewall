@@ -152,7 +152,7 @@ bool runTool(LaunchMode mode, const char *stage, const std::string &tool,
   return WIFEXITED(status);
 }
 
-bool createDevice(const char *path, int majorNumber, std::vector<const char *> &configured) {
+bool createDevice(const char *path, unsigned majorNumber, std::vector<const char *> &configured) {
   const auto device = makedev(majorNumber, 0);
   if (mknod(path, S_IFCHR | 0600, device) < 0) {
     struct stat existing{};
@@ -176,7 +176,7 @@ bool removeDevice(const char *path) {
   return false;
 }
 
-int deviceMajor(const char *deviceName) {
+std::optional<unsigned> deviceMajor(const char *deviceName) {
   std::ifstream devices(ADS_PROC_DEVICES_PATH);
   std::string line, name;
   int number;
@@ -185,18 +185,18 @@ int deviceMajor(const char *deviceName) {
       break;
     std::istringstream entry(line);
     if (entry >> number >> name && name == deviceName && number > 0)
-      return number;
+      return static_cast<unsigned>(number);
   }
-  return -1;
+  return std::nullopt;
 }
 
-bool removeRegisteredDevice(const char *path, int majorNumber) {
+bool removeRegisteredDevice(const char *path, std::optional<unsigned> majorNumber) {
   struct stat entry{};
-  if (majorNumber <= 0)
+  if (!majorNumber)
     return true;
   if (lstat(path, &entry) < 0)
     return errno == ENOENT;
-  if (!S_ISCHR(entry.st_mode) || entry.st_rdev != makedev(majorNumber, 0))
+  if (!S_ISCHR(entry.st_mode) || entry.st_rdev != makedev(*majorNumber, 0))
     return true;
   return removeDevice(path);
 }

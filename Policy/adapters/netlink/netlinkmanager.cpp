@@ -44,7 +44,7 @@ policy::FilterState filterState(const AdsFirewallState &state) {
 
 std::optional<policy::AppliedPolicy> decodeListedRules(const QList<AdsListedRule> &listed, bool saved) {
   policy::AppliedPolicy result;
-  result.reserve(listed.size());
+  result.reserve(static_cast<std::size_t>(listed.size()));
   for (const auto &entry : listed) {
     const auto decoded = netlink_codec::decodeAppliedRule(entry, saved);
     if (!decoded)
@@ -113,11 +113,14 @@ NetLinkManager::~NetLinkManager() {
 }
 
 bool NetLinkManager::sendAttribute(__u16 family, __u8 command, __u8 version, __u16 attribute,
-                                   const void *payload, size_t size, const QByteArray *rules) {
+                                   std::span<const std::byte> payload, const QByteArray *rules) {
   if (socketFd < 0)
     return false;
+  std::optional<std::span<const char>> ruleBytes;
+  if (rules)
+    ruleBytes.emplace(rules->constData(), static_cast<std::size_t>(rules->size()));
   auto data =
-      netlink_codec::encodeRequest(family, command, version, attribute, payload, size, rules, sequence + 1);
+      netlink_codec::encodeRequest(family, command, version, attribute, payload, ruleBytes, sequence + 1);
   if (data.empty())
     return false;
   ++sequence;
@@ -174,12 +177,17 @@ QByteArray NetLinkManager::receiveAttribute(__u16 family, __u8 command, __u8 ver
     if (message.msg_namelen != sizeof(sender) || sender.nl_family != AF_NETLINK || sender.nl_pid != 0)
       continue;
 
-    const auto *header = reinterpret_cast<const nlmsghdr *>(buffer);
-    if (header->nlmsg_seq != sequence)
-      continue;
-    if (message.msg_flags & MSG_TRUNC || header->nlmsg_len > size_t(length))
+    const auto available = static_cast<std::size_t>(length);
+    if (available > sizeof(buffer))
       return {};
-    auto reply = netlink_codec::decodeReply(buffer, *header, family, command, version, attribute);
+    const auto bytes = std::span(buffer).first(available);
+    nlmsghdr header{};
+    std::memcpy(&header, bytes.data(), sizeof(header));
+    if (header.nlmsg_seq != sequence)
+      continue;
+    if (message.msg_flags & MSG_TRUNC)
+      return {};
+    auto reply = netlink_codec::decodeReply(bytes, header, family, command, version, attribute);
     kernelError = reply.error;
     if (reply.rediscover || (family != GENL_ID_CTRL && staleFamily(kernelError)))
       familyId = 0;
@@ -196,7 +204,8 @@ bool NetLinkManager::findFamily() {
   if (familyId)
     return true;
   const char name[] = ADS_GENL_NAME;
-  if (!sendAttribute(GENL_ID_CTRL, CTRL_CMD_GETFAMILY, 1, CTRL_ATTR_FAMILY_NAME, name, sizeof(name)))
+  if (!sendAttribute(GENL_ID_CTRL, CTRL_CMD_GETFAMILY, 1, CTRL_ATTR_FAMILY_NAME,
+                     std::as_bytes(std::span(name))))
     return false;
   const auto id = receiveAttribute(GENL_ID_CTRL, CTRL_CMD_NEWFAMILY, 0, CTRL_ATTR_FAMILY_ID);
   __u16 resolved = 0;
@@ -211,8 +220,8 @@ bool NetLinkManager::findFamily() {
 bool NetLinkManager::sendRequest(const Command &command, const QByteArray *rules) {
   transportError = 0;
   kernelError = 0;
-  return findFamily() && sendAttribute(familyId, ADS_GENL_REQUEST, ADS_GENL_VERSION,
-                                       ADS_GENL_ATTR_COMMAND, &command, sizeof(command), rules);
+  return findFamily() && sendAttribute(familyId, ADS_GENL_REQUEST, ADS_GENL_VERSION, ADS_GENL_ATTR_COMMAND,
+                                       std::as_bytes(std::span(&command, 1)), rules);
 }
 
 QByteArray NetLinkManager::receiveReply() {

@@ -7,6 +7,8 @@
 #ifndef LEARNING_TCP_DIALOG_H
 #define LEARNING_TCP_DIALOG_H
 
+#include "../../../Detection/domain/training_state.h"
+
 #include <QDialog>
 #include <QMessageBox>
 
@@ -33,7 +35,7 @@ private slots:
 private:
   void setProtocolSelectionEnabled(bool enabled);
   Ui::LearningTcpDialog *ui;
-  int learned_protocol;
+  detection::LearnProtocol learnedProtocol = detection::LearnProtocol::Http;
   TcpTraining &training;
 };
 

@@ -21,13 +21,13 @@ private slots:
       PacketReceiverFixture packets(receiver);
       packets.tcp(80, true, false, true, false, false, 1, "10.0.0.8", "192.168.64.3", 1);
       TcpObservation score{};
-      QVERIFY(receiver.takeTcpObservation(&score));
+      QVERIFY(assignObservation(receiver.takeTcpObservation(), score));
       QCOMPARE(score.states, QByteArray("1"));
 
       packets.publishUpTo(2);
       packets.pollAtIdleDeadline();
       packets.tcp(80, false, true, true, false, false, 2, "10.0.0.8", "192.168.64.3", 2);
-      QVERIFY(receiver.takeTcpObservation(&score));
+      QVERIFY(assignObservation(receiver.takeTcpObservation(), score));
       QCOMPARE(score.states, QByteArray("12"));
   }
 
@@ -37,16 +37,16 @@ private slots:
         QVERIFY(writeReceiverFiles(receiverSettings));
         PacketReceiver receiver;
         PacketReceiverFixture packets(receiver);
-        receiver.setIsLearnTcp(true, LEARN_HTTP);
+        receiver.setIsLearnTcp(true, detection::LearnProtocol::Http);
         packets.tcp(80, true, false, true, false, false, 100);
         packets.tcp(80, false, true, false, true, false, 0,
                     "10.0.0.8", "192.168.64.3", 0, 101);
         packets.tcp(80, true, false, true, false, false, 100);
         packets.advance(std::chrono::minutes(6));
         packets.tcp(80, false, true);
-        receiver.setIsLearnTcp(false, LEARN_HTTP);
+        receiver.setIsLearnTcp(false, detection::LearnProtocol::Http);
         int length = 0;
-        QCOMPARE(receiver.getLearningStrings(LEARN_HTTP, &length),
+        QCOMPARE(receiver.getLearningStrings(detection::LearnProtocol::Http, &length),
                  (QList<QByteArray>{"1:", "1"}));
     }
 
@@ -56,7 +56,7 @@ private slots:
         QVERIFY(writeReceiverFiles(receiverSettings));
         PacketReceiver receiver;
         receiver.setFlowWindowPacketLimit(300);
-        receiver.setIsLearnTcp(true, LEARN_HTTP);
+        receiver.setIsLearnTcp(true, detection::LearnProtocol::Http);
         PacketReceiverFixture packets(receiver);
         constexpr int sessionLimit = 100000;
         for (int i = 0; i <= sessionLimit; ++i) {
@@ -72,9 +72,10 @@ private slots:
         QCOMPARE(flows.first().coefficient(4), 1.);
         packets.advance(std::chrono::minutes(6));
         packets.tcp(80, true, false, true, false, false, 3, "10.10.0.1");
-        receiver.setIsLearnTcp(false, LEARN_HTTP);
+        receiver.setIsLearnTcp(false, detection::LearnProtocol::Http);
         int longest = 0;
-        QCOMPARE(receiver.getLearningStrings(LEARN_HTTP, &longest).size(), sessionLimit + 1);
+        QCOMPARE(receiver.getLearningStrings(detection::LearnProtocol::Http, &longest).size(),
+                 sessionLimit + 1);
         QCOMPARE(longest, 1);
     }
 
@@ -88,7 +89,7 @@ private slots:
         const auto transmit = [&](bool inbound, bool syn, bool ack, bool fin, unsigned seq, unsigned ackSeq) {
             packets.tcp(80, syn, ack, inbound, false, fin, seq,
                         "10.0.0.8", "192.168.64.3", 0, ackSeq);
-            return receiver.takeTcpObservation(&event);
+            return assignObservation(receiver.takeTcpObservation(), event);
         };
         QVERIFY(transmit(true, true, false, false, 100, 0));
         QVERIFY(transmit(false, true, false, false, 200, 0));
@@ -109,13 +110,13 @@ private slots:
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
         PacketReceiver receiver;
-        QVERIFY(receiver.retrainPredictor("1", 1));
+        QVERIFY(!receiver.saveTcpFeedback("1", detection::TcpPredictor::Http));
         const auto oldFeedback = readFile("http.feedback");
         QVERIFY(writeFile("http.samples", "#feedback-epoch 33f52b70-30c1-4b95-8fc6-8b2b478752f2\n121212\n"));
-        QVERIFY(!receiver.retrainPredictor("0", 1));
+        QVERIFY(receiver.saveTcpFeedback("0", detection::TcpPredictor::Http));
         QCOMPARE(readFile("http.feedback"), oldFeedback);
         PacketReceiver restarted;
-        QVERIFY(restarted.retrainPredictor("0", 1));
+        QVERIFY(!restarted.saveTcpFeedback("0", detection::TcpPredictor::Http));
     }
 
     void tcpFeedbackAppendsInPlaceAndDoesNotReplayAnIncompleteLastRecord() {
@@ -128,12 +129,12 @@ private slots:
             PacketReceiverFixture packets(model);
             packets.tcp(80, false, false);
             TcpObservation result{};
-            return model.takeTcpObservation(&result) ? result.anomaly : 0.;
+            return assignObservation(model.takeTcpObservation(), result) ? result.anomaly : 0.;
         };
         QCOMPARE(score(receiver), 100.);
         QFile openBeforeAppend("http.feedback");
         QVERIFY(openBeforeAppend.open(QIODevice::ReadOnly));
-        QVERIFY(receiver.retrainPredictor("1", 1));
+        QVERIFY(!receiver.saveTcpFeedback("1", detection::TcpPredictor::Http));
         const auto stored = readFile("http.feedback");
         QVERIFY(stored.startsWith("2 31\n- "));
         QCOMPARE(openBeforeAppend.readAll(), stored);
@@ -152,7 +153,7 @@ private slots:
         journal.close();
         PacketReceiver receiver;
         QVERIFY(receiver.tcpModelError().contains("http"));
-        QVERIFY(!receiver.retrainPredictor("1", 1));
+        QVERIFY(receiver.saveTcpFeedback("1", detection::TcpPredictor::Http));
         QCOMPARE(journal.size(), limit + 1);
 
         QVERIFY(journal.open(QIODevice::WriteOnly));
@@ -160,15 +161,15 @@ private slots:
         QVERIFY(journal.seek(limit - 1));
         QCOMPARE(journal.write("\n"), qint64(1));
         journal.close();
-        QVERIFY(!receiver.retrainPredictor("1", 1));
+        QVERIFY(receiver.saveTcpFeedback("1", detection::TcpPredictor::Http));
         QCOMPARE(journal.size(), limit);
         QVERIFY(journal.remove());
 
         QLockFile lock("http.feedback.lock");
         QVERIFY(lock.tryLock(0));
-        QVERIFY(!receiver.retrainPredictor("1", 1));
+        QVERIFY(receiver.saveTcpFeedback("1", detection::TcpPredictor::Http));
         lock.unlock();
-        QVERIFY(receiver.retrainPredictor("1", 1, "2"));
+        QVERIFY(!receiver.saveTcpFeedback("1", detection::TcpPredictor::Http, "2"));
         QVERIFY(readFile("http.feedback").endsWith(" 32 31\n"));
     }
 
@@ -178,12 +179,13 @@ private slots:
         QVERIFY(writeReceiverFiles(receiverSettings));
         PacketReceiver receiver;
         PacketReceiverFixture packets(receiver);
-        receiver.setIsLearnTcp(true, LEARN_HTTP);
+        receiver.setIsLearnTcp(true, detection::LearnProtocol::Http);
         packets.tcp(80, true, true);
         packets.tcp(80, false, true);
-        receiver.setIsLearnTcp(false, LEARN_HTTP);
+        receiver.setIsLearnTcp(false, detection::LearnProtocol::Http);
         int longest = 0;
-        QCOMPARE(receiver.getLearningStrings(LEARN_HTTP, &longest), (QList<QByteArray>{"32"}));
+        QCOMPARE(receiver.getLearningStrings(detection::LearnProtocol::Http, &longest),
+                 (QList<QByteArray>{"32"}));
         QCOMPARE(longest, 2);
     }
 
@@ -193,15 +195,16 @@ private slots:
         QVERIFY(writeReceiverFiles(receiverSettings));
         PacketReceiver receiver;
         PacketReceiverFixture packets(receiver);
-        receiver.setIsLearnTcp(true, LEARN_HTTP);
+        receiver.setIsLearnTcp(true, detection::LearnProtocol::Http);
         packets.tcp(80, true, false);
         for (int i = 0; i < PacketReceiver::maximumRecordedTcpStates; ++i)
             packets.tcp(80, false, true);
         packets.tcp(80, true, false, true, false, false, 1, "10.0.0.9");
         packets.tcp(80, true, true, false, false, false, 2, "10.0.0.9");
-        receiver.setIsLearnTcp(false, LEARN_HTTP);
+        receiver.setIsLearnTcp(false, detection::LearnProtocol::Http);
         int longest = 0;
-        QCOMPARE(receiver.getLearningStrings(LEARN_HTTP, &longest), (QList<QByteArray>{"13"}));
+        QCOMPARE(receiver.getLearningStrings(detection::LearnProtocol::Http, &longest),
+                 (QList<QByteArray>{"13"}));
         QCOMPARE(longest, 2);
     }
 
@@ -222,7 +225,7 @@ private slots:
         send(true, false, 102, 201);
         TcpObservation event{};
         for (int packet = 0; packet < 5; ++packet)
-            QVERIFY(receiver.takeTcpObservation(&event));
+            QVERIFY(assignObservation(receiver.takeTcpObservation(), event));
         QCOMPARE(event.states, QByteArray("2"));
     }
 
@@ -237,7 +240,7 @@ private slots:
         packets.tcp(80, false, true);
         TcpObservation event{};
         for (int packet = 0; packet < 3; ++packet)
-            QVERIFY(receiver.takeTcpObservation(&event));
+            QVERIFY(assignObservation(receiver.takeTcpObservation(), event));
         QCOMPARE(event.states, QByteArray("2"));
     }
 
@@ -251,29 +254,49 @@ private slots:
         PacketReceiverFixture packets(receiver);
         packets.tcp(80, false, false);
         TcpObservation event{};
-        QVERIFY(receiver.takeTcpObservation(&event));
+        QVERIFY(assignObservation(receiver.takeTcpObservation(), event));
         QCOMPARE(event.states.size(), 1);
         QVERIFY(event.anomaly > receiver.getTcpAnomalyLimit());
     }
 
+    void endpointPortsPreserveBothEndsOfTheNetworkRange() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeReceiverFiles(receiverSettings));
+        PacketReceiver receiver;
+        PacketReceiverFixture packet(receiver);
+        packet.tcp(0, true, false, true, false, false, 1, "0.0.0.0", "255.255.255.255", 0, 0, 0, 65535);
+        TcpObservation observation;
+        QVERIFY(assignObservation(receiver.takeTcpObservation(), observation));
+        QCOMPARE(observation.source.address, inet_addr("0.0.0.0"));
+        QCOMPARE(observation.destination.address, inet_addr("255.255.255.255"));
+        QCOMPARE(observation.source.port, std::uint16_t{0});
+        QCOMPARE(observation.destination.port, std::uint16_t{65535});
+        const auto reaction = detection::reactionTarget(observation, detection::TcpReactionPorts::Source);
+        QVERIFY(reaction);
+        QCOMPARE(reaction->sourcePort, std::optional<std::uint16_t>{0});
+        observation.direction = detection::ObservedDirection::Unknown;
+        QVERIFY(!detection::reactionTarget(observation, detection::TcpReactionPorts::Any));
+    }
+
     void learningPortSelection_data() {
-        QTest::addColumn<int>("protocol");
-        QTest::addColumn<unsigned>("port");
+        QTest::addColumn<detection::LearnProtocol>("protocol");
+        QTest::addColumn<std::uint16_t>("port");
         QTest::addColumn<bool>("acceptsOther");
-        QTest::newRow("http") << LEARN_HTTP << 80u << false;
-        QTest::newRow("http-alternate") << LEARN_HTTP << 8080u << false;
-        QTest::newRow("https") << LEARN_HTTPS << 443u << false;
-        QTest::newRow("ftp-data") << LEARN_FTP << 20u << false;
-        QTest::newRow("ftp-control") << LEARN_FTP << 21u << false;
-        QTest::newRow("ssh") << LEARN_SSH << 22u << false;
-        QTest::newRow("telnet") << LEARN_TELNET << 23u << false;
-        QTest::newRow("all") << LEARN_ALL << 23u << true;
-        QTest::newRow("other") << LEARN_OTHER << 50001u << true;
+        QTest::newRow("http") << detection::LearnProtocol::Http << std::uint16_t{80} << false;
+        QTest::newRow("http-alternate") << detection::LearnProtocol::Http << std::uint16_t{8080} << false;
+        QTest::newRow("https") << detection::LearnProtocol::Https << std::uint16_t{443} << false;
+        QTest::newRow("ftp-data") << detection::LearnProtocol::Ftp << std::uint16_t{20} << false;
+        QTest::newRow("ftp-control") << detection::LearnProtocol::Ftp << std::uint16_t{21} << false;
+        QTest::newRow("ssh") << detection::LearnProtocol::Ssh << std::uint16_t{22} << false;
+        QTest::newRow("telnet") << detection::LearnProtocol::Telnet << std::uint16_t{23} << false;
+        QTest::newRow("all") << detection::LearnProtocol::All << std::uint16_t{23} << true;
+        QTest::newRow("other") << detection::LearnProtocol::Other << std::uint16_t{50001} << true;
     }
 
     void learningPortSelection() {
-        QFETCH(int, protocol);
-        QFETCH(unsigned, port);
+        QFETCH(detection::LearnProtocol, protocol);
+        QFETCH(std::uint16_t, port);
         QFETCH(bool, acceptsOther);
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
@@ -296,25 +319,25 @@ private slots:
         QVERIFY(writeReceiverFiles(receiverSettings));
         PacketReceiver receiver;
         PacketReceiverFixture packet(receiver);
-        receiver.setIsLearnTcp(true, LEARN_HTTP);
+        receiver.setIsLearnTcp(true, detection::LearnProtocol::Http);
         packet.tcp(80, true, false);
         packet.tcp(80, true, true, false);
         packet.tcp(80, false, true);
         packet.tcp(22, true, false);
 
         int maxLength = 0;
-        QVERIFY(receiver.getLearningStrings(LEARN_HTTP, &maxLength).isEmpty());
-        receiver.setIsLearnTcp(false, LEARN_HTTP);
-        QCOMPARE(receiver.getLearningStrings(LEARN_SSH, &maxLength).size(), 0);
-        QCOMPARE(receiver.getLearningStrings(LEARN_HTTP, &maxLength),
+        QVERIFY(receiver.getLearningStrings(detection::LearnProtocol::Http, &maxLength).isEmpty());
+        receiver.setIsLearnTcp(false, detection::LearnProtocol::Http);
+        QCOMPARE(receiver.getLearningStrings(detection::LearnProtocol::Ssh, &maxLength).size(), 0);
+        QCOMPARE(receiver.getLearningStrings(detection::LearnProtocol::Http, &maxLength),
                  (QList<QByteArray>{"132"}));
         QCOMPARE(maxLength, 3);
         receiver.clearLearningStrings();
-        QVERIFY(receiver.getLearningStrings(LEARN_HTTP, &maxLength).isEmpty());
-        receiver.setIsLearnTcp(true, LEARN_HTTP);
+        QVERIFY(receiver.getLearningStrings(detection::LearnProtocol::Http, &maxLength).isEmpty());
+        receiver.setIsLearnTcp(true, detection::LearnProtocol::Http);
         packet.tcp(80, false, true);
-        receiver.setIsLearnTcp(false, LEARN_HTTP);
-        QVERIFY(receiver.getLearningStrings(LEARN_HTTP, &maxLength).isEmpty());
+        receiver.setIsLearnTcp(false, detection::LearnProtocol::Http);
+        QVERIFY(receiver.getLearningStrings(detection::LearnProtocol::Http, &maxLength).isEmpty());
     }
 
     void tcpTrainingStartsAtNewCapturedSessionsAndKeepsOtherDetectorsActive() {
@@ -324,17 +347,18 @@ private slots:
         PacketReceiver receiver;
         PacketReceiverFixture packet(receiver);
         packet.publishUpTo(9);
-        receiver.setIsLearnTcp(true, LEARN_HTTP);
+        receiver.setIsLearnTcp(true, detection::LearnProtocol::Http);
         packet.tcp(80, true, false, true, false, false, 1, "10.0.0.8", "192.168.64.3", 9);
         packet.tcp(80, false, true, true, false, false, 2, "10.0.0.8", "192.168.64.3", 10);
         packet.tcp(22, true, false);
         packet.tcp(80, true, false, true, false, false, 3, "10.0.0.8", "192.168.64.3", 11);
         TcpObservation other{};
-        QVERIFY(receiver.takeTcpObservation(&other));
-        QCOMPARE(other.predictor, 4);
-        receiver.setIsLearnTcp(false, LEARN_HTTP);
+        QVERIFY(assignObservation(receiver.takeTcpObservation(), other));
+        QCOMPARE(other.predictor, detection::TcpPredictor::Ssh);
+        receiver.setIsLearnTcp(false, detection::LearnProtocol::Http);
         int length = 0;
-        QCOMPARE(receiver.getLearningStrings(LEARN_HTTP, &length), (QList<QByteArray>{"1"}));
+        QCOMPARE(receiver.getLearningStrings(detection::LearnProtocol::Http, &length),
+                 (QList<QByteArray>{"1"}));
         QCOMPARE(length, 1);
     }
 
@@ -349,17 +373,18 @@ private slots:
         };
         open("10.0.0.8", 80);
         TcpObservation result{};
-        QVERIFY(receiver.takeTcpObservation(&result));
-        QCOMPARE(result.predictor, 1);
-        receiver.setIsLearnTcp(true, LEARN_HTTP);
+        QVERIFY(assignObservation(receiver.takeTcpObservation(), result));
+        QCOMPARE(result.predictor, detection::TcpPredictor::Http);
+        receiver.setIsLearnTcp(true, detection::LearnProtocol::Http);
         open("10.0.0.9", 80);
         open("10.0.0.10", 53000);
-        QVERIFY(receiver.takeTcpObservation(&result));
-        QCOMPARE(result.predictor, 3);
-        QVERIFY(!receiver.takeTcpObservation(&result));
-        receiver.setIsLearnTcp(false, LEARN_HTTP);
+        QVERIFY(assignObservation(receiver.takeTcpObservation(), result));
+        QCOMPARE(result.predictor, detection::TcpPredictor::Https);
+        QVERIFY(!assignObservation(receiver.takeTcpObservation(), result));
+        receiver.setIsLearnTcp(false, detection::LearnProtocol::Http);
         int longest = 0;
-        QCOMPARE(receiver.getLearningStrings(LEARN_HTTP, &longest), QList<QByteArray>{"1"});
+        QCOMPARE(receiver.getLearningStrings(detection::LearnProtocol::Http, &longest),
+                 QList<QByteArray>{"1"});
         QCOMPARE(longest, 1);
     }
 
@@ -371,7 +396,7 @@ private slots:
         PacketReceiver receiver;
         PacketReceiverFixture packet(receiver);
         TcpObservation node{};
-        QVERIFY(!receiver.takeTcpObservation(&node));
+        QVERIFY(!assignObservation(receiver.takeTcpObservation(), node));
         const QList<unsigned> ports{80, 21, 443, 22, 23, 12345};
         for (unsigned port : ports) {
             packet.tcp(port, true, false);
@@ -379,20 +404,26 @@ private slots:
         }
         for (unsigned port : ports) {
             for (int i = 0; i < 2; ++i) {
-                QVERIFY(receiver.takeTcpObservation(&node));
-                QCOMPARE(node.src_ip, inet_addr(i == 0 ? "10.0.0.8" : "192.168.64.3"));
-                QCOMPARE(node.dest_ip, inet_addr(i == 0 ? "192.168.64.3" : "10.0.0.8"));
-                QCOMPARE(node.src_port, i == 0 ? int(port) : 51000);
-                QCOMPARE(node.dest_port, i == 0 ? 51000 : int(port));
-                QCOMPARE(node.direction, i == 0 ? 1u : 2u);
+                QVERIFY(assignObservation(receiver.takeTcpObservation(), node));
+                QCOMPARE(node.source.address, inet_addr(i == 0 ? "10.0.0.8" : "192.168.64.3"));
+                QCOMPARE(node.destination.address, inet_addr(i == 0 ? "192.168.64.3" : "10.0.0.8"));
+                QCOMPARE(node.source.port, i == 0 ? int(port) : 51000);
+                QCOMPARE(node.destination.port, i == 0 ? 51000 : int(port));
+                QCOMPARE(node.direction,
+                         i == 0 ? detection::ObservedDirection::Input : detection::ObservedDirection::Output);
                 QVERIFY(node.anomaly >= 0. && node.anomaly <= 100.);
                 QCOMPARE(node.states, i == 0 ? QByteArray("1") : QByteArray("12"));
-                const int predictor = port == 80 ? 1 : port == 21 ? 2 : port == 443 ? 3 :
-                                      port == 22 ? 4 : port == 23 ? 5 : 6;
+                using detection::TcpPredictor;
+                const auto predictor = port == 80    ? TcpPredictor::Http
+                                       : port == 21  ? TcpPredictor::Ftp
+                                       : port == 443 ? TcpPredictor::Https
+                                       : port == 22  ? TcpPredictor::Ssh
+                                       : port == 23  ? TcpPredictor::Telnet
+                                                     : TcpPredictor::Common;
                 QCOMPARE(node.predictor, predictor);
             }
         }
-        QVERIFY(!receiver.takeTcpObservation(&node));
+        QVERIFY(!assignObservation(receiver.takeTcpObservation(), node));
     }
 
     void sameDirectionAndReversePacketsUseBothSidesOfThePortTuple() {
@@ -418,33 +449,33 @@ private slots:
                                       conditional + 2 * repeated};
                 for (int i = 0; i < 4; ++i) {
                     TcpObservation anomaly{};
-                    QVERIFY(receiver.takeTcpObservation(&anomaly));
+                    QVERIFY(assignObservation(receiver.takeTcpObservation(), anomaly));
                     const bool input = i < 2 ? firstInbound : !firstInbound;
-                    QCOMPARE(anomaly.src_port, input ? int(port) : 51000);
-                    QCOMPARE(anomaly.dest_port, input ? 51000 : int(port));
+                    QCOMPARE(anomaly.source.port, input ? int(port) : 51000);
+                    QCOMPARE(anomaly.destination.port, input ? 51000 : int(port));
                     QVERIFY(std::abs(anomaly.anomaly - 100 * scores[i] / (std::min(i + 1, 3) * repeated)) < 1e-10);
                     QCOMPARE(anomaly.context, i == 3 ? QByteArray("1") : QByteArray());
                 }
                 TcpObservation unused{};
-                QVERIFY(!receiver.takeTcpObservation(&unused));
+                QVERIFY(!assignObservation(receiver.takeTcpObservation(), unused));
             }
         }
     }
 
     void retrainingUpdatesOnlyTheSelectedPredictor_data() {
-        QTest::addColumn<int>("predictor");
+        QTest::addColumn<detection::TcpPredictor>("predictor");
         QTest::addColumn<unsigned>("port");
-        QTest::newRow("http") << 1 << 8080u;
-        QTest::newRow("ftp") << 2 << 20u;
-        QTest::newRow("https") << 3 << 443u;
-        QTest::newRow("ssh") << 4 << 22u;
-        QTest::newRow("telnet") << 5 << 23u;
-        QTest::newRow("common") << 6 << 10001u;
-        QTest::newRow("unknown") << 99 << 80u;
+        QTest::newRow("http") << detection::TcpPredictor::Http << 8080u;
+        QTest::newRow("ftp") << detection::TcpPredictor::Ftp << 20u;
+        QTest::newRow("https") << detection::TcpPredictor::Https << 443u;
+        QTest::newRow("ssh") << detection::TcpPredictor::Ssh << 22u;
+        QTest::newRow("telnet") << detection::TcpPredictor::Telnet << 23u;
+        QTest::newRow("common") << detection::TcpPredictor::Common << 10001u;
+        QTest::newRow("unknown") << detection::TcpPredictor::Unknown << 80u;
     }
 
     void retrainingUpdatesOnlyTheSelectedPredictor() {
-        QFETCH(int, predictor);
+        QFETCH(detection::TcpPredictor, predictor);
         QFETCH(unsigned, port);
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
@@ -453,17 +484,18 @@ private slots:
         PacketReceiver receiver;
         PacketReceiverFixture packet(receiver);
         char sequence[] = "1";
-        receiver.retrainPredictor(sequence, predictor);
+        receiver.saveTcpFeedback(sequence, predictor);
         packet.tcp(port, true, false);
         packet.tcp(port == 80 || port == 8080 ? 443u : 80u, true, false);
         TcpObservation trained{}, other{};
-        QVERIFY(receiver.takeTcpObservation(&trained));
-        QVERIFY(receiver.takeTcpObservation(&other));
+        QVERIFY(assignObservation(receiver.takeTcpObservation(), trained));
+        QVERIFY(assignObservation(receiver.takeTcpObservation(), other));
 
         const double scale = 100. / -std::log(.0001);
         QVERIFY(std::abs(other.anomaly + scale * std::log(0.4969)) < 1e-10);
         const double updated = (.4969 + 2. * (1. - 63. * .0001)) / 3.;
-        const double expected = predictor == 99 ? other.anomaly : -scale * std::log(updated);
+        const double expected =
+            predictor == detection::TcpPredictor::Unknown ? other.anomaly : -scale * std::log(updated);
         QVERIFY(std::abs(trained.anomaly - expected) < 1e-10);
     }
 
@@ -478,8 +510,9 @@ private slots:
             PacketReceiverFixture packet(receiver);
             packet.tcp(80, true, false);
             TcpObservation result{};
-            return receiver.takeTcpObservation(&result) ? result.anomaly
-                                                        : std::numeric_limits<double>::quiet_NaN();
+            return assignObservation(receiver.takeTcpObservation(), result)
+                       ? result.anomaly
+                       : std::numeric_limits<double>::quiet_NaN();
         };
         PacketReceiver baseline;
         const double baseScore = score(baseline);
@@ -498,10 +531,10 @@ private slots:
         PacketReceiver restored;
         QCOMPARE(score(restored), expected);
         const auto before = readFile("http.feedback");
-        QVERIFY(!restored.retrainPredictor("", 1));
-        QVERIFY(!restored.retrainPredictor("!", 1));
-        QVERIFY(!restored.retrainPredictor("1", 1, "!"));
-        QVERIFY(!restored.retrainPredictor("1", 0));
+        QVERIFY(restored.saveTcpFeedback("", detection::TcpPredictor::Http));
+        QVERIFY(restored.saveTcpFeedback("!", detection::TcpPredictor::Http));
+        QVERIFY(restored.saveTcpFeedback("1", detection::TcpPredictor::Http, "!"));
+        QVERIFY(restored.saveTcpFeedback("1", detection::TcpPredictor::Unknown));
         QCOMPARE(readFile("http.feedback"), before);
     }
 };

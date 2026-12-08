@@ -15,11 +15,12 @@ namespace detection {
 inline constexpr int minimumTcpThreshold = 6;
 inline constexpr int minimumFlowWindow = 20;
 inline constexpr SettingRange<int> tcpDepthRange{2, 6};
-inline constexpr SettingRange<int> tcpDropPortsRange{1, 3};
 inline constexpr SettingRange<double> tcpFeedbackRange{0., 99.99};
 inline constexpr SettingRange<int> flowThresholdRange{0, 100};
 
 enum class LearnProtocol : int { Http = 1, Https = 2, Ftp = 3, Ssh = 4, Telnet = 5, All = 6, Other = 7 };
+
+TcpPredictor predictorForTraining(LearnProtocol protocol);
 
 class TrainingRecording {
 public:
@@ -37,7 +38,7 @@ std::optional<SampleWrite> tcpSampleWrite(int longestSequence, bool append);
 struct Settings {
   int tcpDepth;
   int tcpThreshold;
-  int tcpDropPorts;
+  TcpReactionPorts tcpDropPorts;
   bool tcpRules;
   int flowWindow;
   int flowThreshold;
@@ -70,6 +71,26 @@ struct ActiveSettings {
   FlowModelVersion modelVersion;
 };
 
+struct FeedbackError {
+  enum class Reason {
+    InvalidRecord,
+    ModelUnavailable,
+    SamplesBusy,
+    SamplesChanged,
+    PreviousFlowModel,
+    Unsupported,
+    WriteFailed,
+    Interrupted
+  };
+
+  Reason reason;
+  QString detail{};
+  QString path{};
+};
+
+// A completed write has no error. The type works across the supported standard libraries.
+using FeedbackFailure = std::optional<FeedbackError>;
+
 struct FlowModelReload {
   FlowModelVersion version;
   QString error;
@@ -89,5 +110,7 @@ private:
 };
 
 } // namespace detection
+
+Q_DECLARE_METATYPE(detection::LearnProtocol)
 
 #endif

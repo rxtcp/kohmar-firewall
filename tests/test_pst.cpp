@@ -28,10 +28,11 @@ extern "C" int __wrap__ZN7PstNode13subTreeHeightEv(PstNode *node) {
     return __real__ZN7PstNode13subTreeHeightEv(node);
 }
 
-extern "C" void __real__ZN7PstNode7predictEPd(PstNode *, double *);
-extern "C" void __wrap__ZN7PstNode7predictEPd(PstNode *node, double *probabilities) {
+extern "C" bool __real__ZN7PstNode7predictESt4spanIdLm18446744073709551615EE(PstNode *, std::span<double>);
+extern "C" bool
+__wrap__ZN7PstNode7predictESt4spanIdLm18446744073709551615EE(PstNode *node, std::span<double> probabilities) {
     copiedDistributions += measureScoreWork;
-    __real__ZN7PstNode7predictEPd(node, probabilities);
+    return __real__ZN7PstNode7predictESt4spanIdLm18446744073709551615EE(node, probabilities);
 }
 #include <array>
 #include <cmath>
@@ -43,15 +44,15 @@ class PstTest : public QObject {
 private slots:
     void contextIteratesMostRecentSymbolsAndWraps() {
         Context context(2);
-        QVERIFY(!context.getIterator()->hasNext());
+        QVERIFY(!context.getIterator().hasNext());
         context.add('1');
         context.add('2');
         context.add('3');
-        QCOMPARE(context.getIterator(), &context);
+        QCOMPARE(&context.getIterator(), &context);
         QCOMPARE(context.nextSymbol(), int('3'));
         QCOMPARE(context.nextSymbol(), int('2'));
         QVERIFY(!context.hasNext());
-        QCOMPARE(context.getIterator()->nextSymbol(), int('3'));
+        QCOMPARE(context.getIterator().nextSymbol(), int('3'));
     }
 
     void samplesReadWhitespaceSeparatedTokensAndAppend() {
@@ -67,26 +68,47 @@ private slots:
         QCOMPARE(samples.loadFromFile(path.toLocal8Bit()), 3);
         QCOMPARE(samples.numOfSamples(), 4);
         QCOMPARE(samples.sizeAll(), 8);
-        QCOMPARE(samples.sizeSample(2), 3);
-        QCOMPARE(QByteArray(samples.getSample(1)), QByteArray("12"));
-        QCOMPARE(samples.getElem(2, 1), '4');
-        QCOMPARE(static_cast<unsigned char>(samples.getElem(2, 3)), 255);
-        QCOMPARE(samples.sizeSample(4), -1);
+        QCOMPARE(samples.getSample(2)->size(), 3u);
+        QVERIFY(samples.getSample(1) == "12");
+        QVERIFY(samples.getElem(2, 1) == '4');
+        QVERIFY(!samples.getElem(2, 3));
+        QVERIFY(!samples.getSample(4));
+        QVERIFY(!samples.getElem(4, 0));
+    }
+
+    void highByteIsDistinctFromMissingSymbol() {
+        Samples samples;
+        const char record[]{'1', static_cast<char>(255), '\0'};
+        samples.add(record);
+        QVERIFY(samples.getElem(0, 0) == '1');
+        QVERIFY(samples.getElem(0, 1) == 255);
+        QVERIFY(!samples.getElem(0, 2));
+    }
+
+    void samplesCopyTheEntireBinaryRecord() {
+        std::string record{'0', '\0', '2'};
+        Samples samples;
+        samples.add(record);
+        record[2] = '3';
+        QCOMPARE(samples.getSample(0)->size(), 3u);
+        QVERIFY(samples.getElem(0, 1) == 0);
+        QVERIFY(samples.getElem(0, 2) == '2');
     }
 
     void accessingEverySymbolOfALongRecordingDoesNotRescanTheRecording() {
         QByteArray recording(80000, '1');
         recording[recording.size() - 1] = '2';
         Samples samples;
-        samples.add(recording.data());
+        samples.add({recording.constData(), static_cast<std::size_t>(recording.size())});
         int ones = 0;
         scannedBytes = 0;
         countSampleScans = true;
-        for (int i = 0; i < samples.sizeSample(0); ++i)
+        const auto length = samples.getSample(0)->size();
+        for (std::size_t i = 0; i < length; ++i)
             ones += samples.getElem(0, i) == '1';
         countSampleScans = false;
         QCOMPARE(ones, recording.size() - 1);
-        QCOMPARE(samples.getElem(0, recording.size() - 1), BYTE('2'));
+        QVERIFY(samples.getElem(0, length - 1) == '2');
         QVERIFY2(scannedBytes <= size_t(recording.size()), "Access to individual symbols rescanned the entire recording");
     }
 
@@ -94,12 +116,12 @@ private slots:
         std::array<double, 4> rootProb{.1, .3, .4, .2};
         std::array<double, 4> childProb{.1, .2, .6, .1};
         std::array<double, 4> grandchildProb{.1, .7, .1, .1};
-        PstNode root("", rootProb.data(), rootProb.size());
+        PstNode root("", rootProb);
         QCOMPARE(root.subTreeHeight(), 0);
-        root.insert(2, childProb.data());
+        root.insert(2, childProb);
         auto *child = root.get(char(2));
         QVERIFY(child);
-        child->insert(1, grandchildProb.data());
+        child->insert(1, grandchildProb);
         auto *grandchild = child->get(char(1));
         QVERIFY(grandchild);
         QCOMPARE(root.getAlphabetSize(), 4);
@@ -110,17 +132,19 @@ private slots:
         QCOMPARE(root.get(std::string({1, 2})), grandchild);
         QCOMPARE(root.get(std::string({3, 1, 2})), grandchild);
 
-        PstArithPredictor predictor(&root);
+        PstArithPredictor predictor(root);
         std::array<double, 4> probabilities{};
         QCOMPARE(predictor.alphabetSize(), 4);
-        QCOMPARE(predictor.predict(probabilities.data()), &root);
+        QVERIFY(!predictor.predict({}));
+        QVERIFY(!predictor.predict(std::span(probabilities).first(3)));
+        QCOMPARE(predictor.predict(probabilities), &root);
         QCOMPARE(probabilities[2], .4);
         predictor.increment(1);
         predictor.increment(2);
-        QCOMPARE(predictor.predict(probabilities.data()), grandchild);
+        QCOMPARE(predictor.predict(probabilities), grandchild);
         QCOMPARE(probabilities[1], .7);
         predictor.increment(3);
-        QCOMPARE(predictor.predict(probabilities.data()), &root);
+        QCOMPARE(predictor.predict(probabilities), &root);
     }
 
     void alternatingSampleHasConditionalProbabilitiesAndNaturalLogScore() {
@@ -217,14 +241,14 @@ private slots:
         Samples samples;
         for (auto *word : {a, b, c, d}) samples.add(word);
         PstBuilder builder(64);
-        std::unique_ptr<PstNode> root(builder.build(&samples, .01, 0., .0001, 1.05, 2));
+        auto root = builder.build(samples, .01, 0., .0001, 1.05, 2);
         QVERIFY(root);
         for (auto *word : {a, b, c, d}) {
             const std::string context(word, 2);
             auto *node = root->get(context);
             QCOMPARE(node->getString(), context);
             std::array<double, 64> probabilities{};
-            node->predict(probabilities.data());
+            node->predict(probabilities);
             QVERIFY(probabilities[static_cast<unsigned char>(word[2])] > .99);
         }
     }
@@ -249,7 +273,7 @@ private slots:
         samples.add("2");
         PstPredictor predictor;
         predictor.init(64, .001, 0., .0001, 1.05, 0, 2.);
-        predictor.learn(&samples);
+        predictor.learn(samples);
         char sequence[] = "12";
         const double before = predictor.logEval(sequence);
         predictor.retrainForSeq(sequence);
@@ -260,7 +284,7 @@ private slots:
         Samples samples;
         samples.add("121212");
         PstBuilder builder(64);
-        std::unique_ptr<PstNode> root(builder.build(&samples, .001, 0., .0001, 1.05, 0));
+        auto root = builder.build(samples, .001, 0., .0001, 1.05, 0);
         QVERIFY(root);
         QCOMPARE(root->subTreeHeight(), 0);
     }
@@ -270,7 +294,7 @@ private slots:
         for (const char *record : {"121", "112", "112", "2221"})
             samples.add(record);
         PstBuilder builder(64);
-        std::unique_ptr<PstNode> root(builder.build(&samples, .18, 0., .0001, 1.5, 2));
+        auto root = builder.build(samples, .18, 0., .0001, 1.5, 2);
         QVERIFY(root);
         // One of the five length-two positions with a successor is "12".
         const std::string context = "12";
@@ -286,7 +310,7 @@ private slots:
         QVERIFY(writeFile(path, QByteArray("22\n1\0" "2\n", 7)));
         QCOMPARE(samples.loadFromFile(path.toLocal8Bit()), -1);
         QCOMPARE(samples.numOfSamples(), 1);
-        QCOMPARE(QByteArray(samples.getSample(0)), QByteArray("12"));
+        QVERIFY(samples.getSample(0) == "12");
     }
 
     void sampleRecordsAtTheLimitLoadAndLongerRecordsPreserveTheCollection() {
@@ -296,7 +320,7 @@ private slots:
         QVERIFY(writeFile(path, record + '\n'));
         Samples samples;
         QCOMPARE(samples.loadFromFile(QFile::encodeName(path)), 1);
-        QCOMPARE(samples.sizeSample(0), record.size());
+        QCOMPARE(samples.getSample(0)->size(), static_cast<std::size_t>(record.size()));
         QVERIFY(writeFile(path, record + "1\n"));
         QCOMPARE(samples.loadFromFile(QFile::encodeName(path)), -1);
         QCOMPARE(samples.numOfSamples(), 1);
@@ -353,7 +377,7 @@ private slots:
         QCOMPARE(samples.loadFromFile(QFile::encodeName(path), nullptr, '0', '3', &error), -1);
         QVERIFY(error.contains("invalid state"));
         QCOMPARE(samples.numOfSamples(), 1);
-        QCOMPARE(QByteArray(samples.getSample(0)), QByteArray("12"));
+        QVERIFY(samples.getSample(0) == "12");
     }
 
     void emptySamplesDoNotProduceAModel() {
@@ -362,7 +386,7 @@ private slots:
         Samples samples;
         PstPredictor predictor;
         predictor.init(64, .01, 0, .0001, 1.05, 1, .2);
-        predictor.learn(&samples);
+        predictor.learn(samples);
         QVERIFY(!writePstDot(predictor.root.get(), "empty.dot"));
         QVERIFY(!predictor.root);
         QVERIFY(!QFile::exists("empty.dot"));
@@ -406,7 +430,7 @@ private slots:
         samples.add(training);
         PstPredictor predictor;
         predictor.init(64, .01, 0, 0, 1.05, 1, .2);
-        predictor.learn(&samples);
+        predictor.learn(samples);
         QVERIFY(writePstDot(predictor.root.get(), "fixture.dot"));
         QCOMPARE(readFile("fixture.dot"), QByteArray(
             "digraph g {\n"
@@ -420,9 +444,9 @@ private slots:
 
     void graphEscapesContextTextAndEachExportStartsWithTheSameNodeIds() {
         std::vector<double> probabilities(256, 1. / 256.);
-        PstNode root("-", probabilities.data(), 256);
-        root.insert('"', probabilities.data());
-        root.insert('\\', probabilities.data());
+        PstNode root("-", probabilities);
+        root.insert('"', probabilities);
+        root.insert('\\', probabilities);
         const auto first = renderPstDot(root);
         QCOMPARE(first, renderPstDot(root));
         QVERIFY(first.contains("[\\\"-]"));
@@ -437,7 +461,7 @@ private slots:
         samples.add("12121212");
         PstPredictor predictor;
         predictor.init(64, .01, 0, .0001, 1.05, 2, .2);
-        predictor.learn(&samples);
+        predictor.learn(samples);
         QVERIFY(!writePstDot(predictor.root.get(), "unwritable.dot"));
         QVERIFY(std::isfinite(predictor.logEval("1212")));
         QVERIFY(QFileInfo("unwritable.dot").isDir());
@@ -448,20 +472,20 @@ private slots:
         Samples samples;
         samples.add("1212");
         PstBuilder builder(64);
-        QVERIFY(!builder.build(nullptr, .01, 0, .001, 1.05, 1));
+        QVERIFY(!builder.build(Samples{}, .01, 0, .001, 1.05, 1));
         for (int alphabet : {0, 257}) {
             PstBuilder invalid(alphabet);
-            QVERIFY(!invalid.build(&samples, .01, 0, .001, 1.05, 1));
+            QVERIFY(!invalid.build(samples, .01, 0, .001, 1.05, 1));
         }
-        QVERIFY(!builder.build(&samples, .01, 0, .001, 1.05, -1));
+        QVERIFY(!builder.build(samples, .01, 0, .001, 1.05, -1));
         for (double support : {-1., 1.01, nan})
-            QVERIFY(!builder.build(&samples, support, 0, .001, 1.05, 1));
+            QVERIFY(!builder.build(samples, support, 0, .001, 1.05, 1));
         for (double alpha : {-.1, nan})
-            QVERIFY(!builder.build(&samples, .01, alpha, .001, 1.05, 1));
+            QVERIFY(!builder.build(samples, .01, alpha, .001, 1.05, 1));
         for (double floor : {-.1, .02, nan})
-            QVERIFY(!builder.build(&samples, .01, 0, floor, 1.05, 1));
+            QVERIFY(!builder.build(samples, .01, 0, floor, 1.05, 1));
         for (double ratio : {.99, nan})
-            QVERIFY(!builder.build(&samples, .01, 0, .001, ratio, 1));
+            QVERIFY(!builder.build(samples, .01, 0, .001, ratio, 1));
     }
 };
 

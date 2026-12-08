@@ -31,7 +31,8 @@ qint64 clockStep = 200;
 class TcpObservations {
   public:
     TcpObservations(QObject *parent, QTableWidget *table, AnomalyProcessing &processing,
-                    AnomalyTcpFrame *graph, AnomalyProcessing::Settings settings, const int &ports)
+                    AnomalyTcpFrame *graph, AnomalyProcessing::Settings settings,
+                    const detection::TcpReactionPorts &ports)
         : view(parent, table, graph), processing(processing), settings(settings), ports(ports) {}
 
     void processPending() {
@@ -44,7 +45,7 @@ class TcpObservations {
     TcpAlertView view;
     AnomalyProcessing &processing;
     AnomalyProcessing::Settings settings;
-    const int &ports;
+    const detection::TcpReactionPorts &ports;
 };
 
 class FlowObservations {
@@ -66,20 +67,22 @@ class FlowObservations {
 };
 }
 
-extern "C" bool __wrap__ZN14PacketReceiver18takeTcpObservationEP14TcpObservation(PacketReceiver *,
-                                                                                 TcpObservation *node) {
+std::optional<TcpObservation>
+takeTestTcp(PacketReceiver *) asm("__wrap__ZN14PacketReceiver18takeTcpObservationEv");
+
+std::optional<TcpObservation> takeTestTcp(PacketReceiver *) {
     if (tcpQueue.isEmpty())
-        return false;
-    *node = tcpQueue.takeFirst();
-    return true;
+        return std::nullopt;
+    return tcpQueue.takeFirst();
 }
 
-extern "C" bool __wrap__ZN14PacketReceiver19takeFlowObservationEP15FlowObservation(PacketReceiver *,
-                                                                                   FlowObservation *node) {
+std::optional<FlowObservation>
+takeTestFlow(PacketReceiver *) asm("__wrap__ZN14PacketReceiver19takeFlowObservationEv");
+
+std::optional<FlowObservation> takeTestFlow(PacketReceiver *) {
     if (flowQueue.isEmpty())
-        return false;
-    *node = flowQueue.takeFirst();
-    return true;
+        return std::nullopt;
+    return flowQueue.takeFirst();
 }
 
 QDateTime currentTestTime() asm("__wrap__ZN9QDateTime15currentDateTimeEv");
@@ -116,21 +119,26 @@ private slots:
     }
 
     void tcpReaderShowsThresholdMatchesAndEmitsOneRulePerTuple_data() {
-        QTest::addColumn<int>("dropPorts");
+        QTest::addColumn<detection::TcpReactionPorts>("dropPorts");
         QTest::addColumn<int>("sourcePort");
         QTest::addColumn<int>("destinationPort");
-        QTest::newRow("all") << int(detection::TcpReactionPorts::Any) << -1 << -1;
-        QTest::newRow("source") << int(detection::TcpReactionPorts::Source) << 12345 << -1;
-        QTest::newRow("destination") << int(detection::TcpReactionPorts::Destination) << -1 << 80;
+        QTest::newRow("all") << detection::TcpReactionPorts::Any << -1 << -1;
+        QTest::newRow("source") << detection::TcpReactionPorts::Source << 12345 << -1;
+        QTest::newRow("destination") << detection::TcpReactionPorts::Destination << -1 << 80;
     }
 
     void tcpReaderShowsThresholdMatchesAndEmitsOneRulePerTuple() {
-        QFETCH(int, dropPorts);
+        QFETCH(detection::TcpReactionPorts, dropPorts);
         QFETCH(int, sourcePort);
         QFETCH(int, destinationPort);
         char states[] = "121";
-        const TcpObservation hit{
-            inet_addr("192.0.2.1"), inet_addr("198.51.100.2"), 12345, 80, _TCP, 40., 1, states, 2, "2"};
+        const TcpObservation hit{{inet_addr("192.0.2.1"), 12345},
+                                 {inet_addr("198.51.100.2"), 80},
+                                 40.,
+                                 detection::TcpPredictor::Http,
+                                 states,
+                                 detection::ObservedDirection::Output,
+                                 "2"};
         auto below = hit;
         below.anomaly = 39.;
         tcpQueue = {below, hit, hit};
@@ -162,7 +170,7 @@ private slots:
         QVERIFY(firstId != alertIdAt(anomalies, 1));
         QCOMPARE(std::get<TcpObservation>(alert->result.detail).states, QByteArray("121"));
         QCOMPARE(std::get<TcpObservation>(alert->result.detail).context, QByteArray("2"));
-        QCOMPARE(std::get<TcpObservation>(alert->result.detail).predictor, 1);
+        QCOMPARE(std::get<TcpObservation>(alert->result.detail).predictor, detection::TcpPredictor::Http);
         QTRY_COMPARE(generated.rowCount(), 1);
         QCOMPARE(generated.item(0, 0)->text(), QString("9"));
         QCOMPARE(controller.installedRules().size(), int(otherRules.size()) + 1);
@@ -177,19 +185,31 @@ private slots:
     void flowReaderHighlightsWinnerAndCopiesTheSampleAtThreshold_data() {
         QTest::addColumn<double>("icmpPercentage");
         QTest::addColumn<int>("tcpConnections");
+        QTest::addColumn<detection::IpProtocol>("observed");
         QTest::addColumn<unsigned>("protocol");
-        QTest::newRow("ICMP") << 71. << 31 << 3u;
-        QTest::newRow("TCP") << 70. << 31 << 1u;
-        QTest::newRow("mixed") << 70. << 30 << 0u;
+        QTest::newRow("ICMP") << 71. << 31 << detection::IpProtocol::Icmp << 3u;
+        QTest::newRow("TCP") << 70. << 31 << detection::IpProtocol::Tcp << 1u;
+        QTest::newRow("mixed") << 70. << 30 << detection::IpProtocol::Other << 0u;
     }
 
     void flowReaderHighlightsWinnerAndCopiesTheSampleAtThreshold() {
         QFETCH(double, icmpPercentage);
         QFETCH(int, tcpConnections);
+        QFETCH(detection::IpProtocol, observed);
         QFETCH(unsigned, protocol);
         clockStep = 600;
-        flowQueue = {{20., tcpConnections, 10., icmpPercentage, 2, 30., 1, 4, 40., 4,
-                      {protocol ? 1u : 0u, inet_addr("10.0.0.1"), inet_addr("10.0.0.2"), protocol}}};
+        flowQueue = {{20.,
+                      tcpConnections,
+                      10.,
+                      icmpPercentage,
+                      2,
+                      30.,
+                      1,
+                      4,
+                      40.,
+                      4,
+                      {protocol ? detection::ObservedDirection::Input : detection::ObservedDirection::Unknown,
+                       inet_addr("10.0.0.1"), inet_addr("10.0.0.2"), observed}}};
         flowQueue.first().modelVersion = static_cast<FlowModelVersion>(27);
         QTableWidget som(2, 3);
         for (int row = 0; row < som.rowCount(); ++row)
@@ -243,8 +263,18 @@ private slots:
     void flowReaderSkipsLowScoresAndRespectsDisabledRuleGeneration() {
         QFETCH(bool, generate);
         clockStep = 10;
-        const FlowObservation high{
-            20., 1, 10., 10., 2, 30., 1, 4, 55., 4, {1, inet_addr("10.0.0.1"), inet_addr("10.0.0.2"), 2}};
+        const FlowObservation high{20.,
+                                   1,
+                                   10.,
+                                   10.,
+                                   2,
+                                   30.,
+                                   1,
+                                   4,
+                                   55.,
+                                   4,
+                                   {detection::ObservedDirection::Input, inet_addr("10.0.0.1"),
+                                    inet_addr("10.0.0.2"), detection::IpProtocol::Udp}};
         auto low = high;
         low.anomaly = 39.;
         flowQueue = {low, high};
@@ -273,8 +303,18 @@ private slots:
     }
 
     void flowRuleCanRetryAfterRefusalAndSharesEndpointsWithOtherProtocols() {
-        FlowObservation event{
-            20., 0, 100., 0., 1, 0., 0, 20, 70., 1, {2, inet_addr("10.0.0.1"), inet_addr("10.0.0.2"), 2}};
+        FlowObservation event{20.,
+                              0,
+                              100.,
+                              0.,
+                              1,
+                              0.,
+                              0,
+                              20,
+                              70.,
+                              1,
+                              {detection::ObservedDirection::Output, inet_addr("10.0.0.1"),
+                               inet_addr("10.0.0.2"), detection::IpProtocol::Udp}};
         QTableWidget som(0, 0), anomalies(0, 2), generated(0, 6);
         AnomalyTcpFrame graph(nullptr, 40);
         NetlinkFixture link;
@@ -291,7 +331,7 @@ private slots:
         reader.processPending();
         QTRY_COMPARE(failure.size(), 1);
         QCOMPARE(failure.first().at(0).value<AutomaticPolicy::Error>(), AutomaticPolicy::Error::NotConfirmed);
-        QCOMPARE(failure.first().at(1).toInt(), -10);
+        QCOMPARE(failure.first().at(1).value<policy::RuleId>(), policy::RuleId{-10});
         QCOMPARE(controller.installedRules().size(), 1);
         link.acknowledgement = true;
         flowQueue = {event, event};
@@ -304,13 +344,18 @@ private slots:
     }
 
     void rejectedAutomaticRuleCanBeRetried() {
-        const TcpObservation event{
-            inet_addr("10.0.0.1"), inet_addr("10.0.0.2"), 443, 50100, _TCP, 75., 3, "12", 1};
+        const TcpObservation event{{inet_addr("10.0.0.1"), 443},
+                                   {inet_addr("10.0.0.2"), 50100},
+                                   75.,
+                                   detection::TcpPredictor::Https,
+                                   "12",
+                                   detection::ObservedDirection::Input};
         tcpQueue = {event};
         QTableWidget anomalies(0, 6), generated(0, 6);
         AnomalyTcpFrame graph(nullptr, 40);
         NetlinkFixture link;
-        int threshold = 40, ports = int(detection::TcpReactionPorts::Any);
+        int threshold = 40;
+        auto ports = detection::TcpReactionPorts::Any;
         bool generate = true;
         AutomaticRules controller(bindPolicyKernel(&link.manager()));
         useAutomaticRules(controller, generated, AutomaticRules::Origin::Tcp);
@@ -331,12 +376,16 @@ private slots:
 
     void tcpReaderShowsAnomalyWhenRuleGenerationIsOff() {
         char states[] = "1";
-        tcpQueue = {{inet_addr("192.0.2.1"), inet_addr("198.51.100.2"),
-                     12345, 80, _TCP, 55., 1, states}};
+        tcpQueue = {{{inet_addr("192.0.2.1"), 12345},
+                     {inet_addr("198.51.100.2"), 80},
+                     55.,
+                     detection::TcpPredictor::Http,
+                     states}};
         QTableWidget anomalies(0, 6), generated(0, 6);
         AnomalyTcpFrame graph(nullptr, 40);
         NetlinkFixture link;
-        int threshold = 40, dropPorts = int(detection::TcpReactionPorts::Any);
+        int threshold = 40;
+        auto dropPorts = detection::TcpReactionPorts::Any;
         bool generate = false;
         AutomaticRules controller(bindPolicyKernel(&link.manager()));
         useAutomaticRules(controller, generated, AutomaticRules::Origin::Tcp);
@@ -348,14 +397,19 @@ private slots:
     }
 
     void queuedAutomaticRuleWithNoReplyDoesNotBlockMoreAlerts() {
-        const TcpObservation event{
-            inet_addr("192.0.2.1"), inet_addr("198.51.100.2"), 443, 50100, _TCP, 75., 3, "12", 1};
+        const TcpObservation event{{inet_addr("192.0.2.1"), 443},
+                                   {inet_addr("198.51.100.2"), 50100},
+                                   75.,
+                                   detection::TcpPredictor::Https,
+                                   "12",
+                                   detection::ObservedDirection::Input};
         tcpQueue = {event};
         QTableWidget anomalies(0, 6), generated(0, 6);
         AnomalyTcpFrame graph(nullptr, 40);
         NetlinkFixture link;
         link.waitForRuleReply = true;
-        int threshold = 40, ports = int(detection::TcpReactionPorts::Any);
+        int threshold = 40;
+        auto ports = detection::TcpReactionPorts::Any;
         bool generate = true;
         AutomaticRules controller(bindPolicyKernel(&link.manager()));
         useAutomaticRules(controller, generated, AutomaticRules::Origin::Tcp);
@@ -373,8 +427,12 @@ private slots:
     }
 
     void automaticRuleWithMissingRepliesStaysVisibleAndIsReconciled() {
-        TcpObservation event{
-            inet_addr("192.0.2.1"), inet_addr("198.51.100.2"), 443, 50100, _TCP, 75., 3, "12", 1};
+        TcpObservation event{{inet_addr("192.0.2.1"), 443},
+                             {inet_addr("198.51.100.2"), 50100},
+                             75.,
+                             detection::TcpPredictor::Https,
+                             "12",
+                             detection::ObservedDirection::Input};
         tcpQueue = {event};
         QTableWidget anomalies(0, 6), generated(0, 6);
         AnomalyTcpFrame graph(nullptr, 40);
@@ -382,7 +440,8 @@ private slots:
         link.trackRules = true;
         link.lostReplies = 2;
         link.lookupUnreachable = true;
-        int threshold = 40, ports = int(detection::TcpReactionPorts::Any);
+        int threshold = 40;
+        auto ports = detection::TcpReactionPorts::Any;
         bool generate = true;
         AutomaticRules controller(bindPolicyKernel(&link.manager()));
         QSignalSpy failure(&controller, &AutomaticRules::error);
@@ -395,7 +454,7 @@ private slots:
         QCOMPARE(link.dynamicRules.size(), 1);
         QCOMPARE(link.dynamicRules.first().id_rule, -1);
         link.lookupUnreachable = false;
-        event.src_ip = inet_addr("192.0.2.2");
+        event.source.address = inet_addr("192.0.2.2");
         tcpQueue = {event};
         reader.processPending();
         QTRY_COMPARE(generated.rowCount(), 2);
@@ -415,14 +474,19 @@ private slots:
         AnomalyTcpFrame graph(nullptr, 40);
         NetlinkFixture link;
         link.trackRules = true;
-        int threshold = 40, ports = int(detection::TcpReactionPorts::Any);
+        int threshold = 40;
+        auto ports = detection::TcpReactionPorts::Any;
         bool generate = true;
         AutomaticRules controller(bindPolicyKernel(&link.manager()));
         useAutomaticRules(controller, generated, AutomaticRules::Origin::Tcp);
         TcpObservations reader(nullptr, &anomalies, *processing, &graph, {threshold, generate}, ports);
         for (int i = 0; i <= AlertHistory::limit; ++i)
-            tcpQueue.append({inet_addr("192.0.2.1"), inet_addr("198.51.100.2"),
-                             12345, 80, _TCP, 55., 1, "12", 1});
+            tcpQueue.append({{inet_addr("192.0.2.1"), 12345},
+                             {inet_addr("198.51.100.2"), 80},
+                             55.,
+                             detection::TcpPredictor::Http,
+                             "12",
+                             detection::ObservedDirection::Input});
         reader.processPending();
         const auto oldest = alertIdAt(anomalies, 0);
         while (!tcpQueue.isEmpty())
@@ -441,13 +505,18 @@ private slots:
     void alertHistoryRetainsOnlyRecentRowsAndTheirOwnFlowSamples() {
         QTableWidget tcp(0, 6), flow(0, 2), som(0, 0);
         AnomalyTcpFrame tcpGraph, flowGraph;
-        int threshold = 40, ports = int(detection::TcpReactionPorts::Any);
+        int threshold = 40;
+        auto ports = detection::TcpReactionPorts::Any;
         bool generate = false;
         TcpObservations tcpReader(nullptr, &tcp, *processing, &tcpGraph, {threshold, generate}, ports);
         FlowObservations flowReader(nullptr, &som, &flow, *processing, &flowGraph, {threshold, generate});
         const int limit = AlertHistory::limit;
         for (int i = 0; i < limit + 12; ++i) {
-            tcpQueue.append({inet_addr("192.0.2.1"), inet_addr("198.51.100.2"), i, 80, _TCP, 55., 1, "12"});
+            tcpQueue.append({{inet_addr("192.0.2.1"), static_cast<std::uint16_t>(i)},
+                             {inet_addr("198.51.100.2"), 80},
+                             55.,
+                             detection::TcpPredictor::Http,
+                             "12"});
             flowQueue.append({double(i), 1, 10., 10., 2, 30., 1, 4, 55., 4});
         }
         tcpReader.processPending();
@@ -494,8 +563,11 @@ private slots:
         checkThread(tcp, tcpInGui);
         checkThread(flow, flowInGui);
 
-        tcpQueue = {{inet_addr("192.0.2.1"), inet_addr("198.51.100.2"),
-                     12345, 80, _TCP, 55., 1, "12"}};
+        tcpQueue = {{{inet_addr("192.0.2.1"), 12345},
+                     {inet_addr("198.51.100.2"), 80},
+                     55.,
+                     detection::TcpPredictor::Http,
+                     "12"}};
         flowQueue = {{20., 1, 10., 10., 2, 30., 1, 4, 55., 4}};
         application.startMonitoring();
         QTRY_COMPARE(tcp.rowCount(), 1);
@@ -503,8 +575,11 @@ private slots:
         QVERIFY(tcpInGui);
         QVERIFY(flowInGui);
         application.stop();
-        tcpQueue = {{inet_addr("192.0.2.1"), inet_addr("198.51.100.2"),
-                     12345, 80, _TCP, 55., 1, "12"}};
+        tcpQueue = {{{inet_addr("192.0.2.1"), 12345},
+                     {inet_addr("198.51.100.2"), 80},
+                     55.,
+                     detection::TcpPredictor::Http,
+                     "12"}};
         flowQueue = {{20., 1, 10., 10., 2, 30., 1, 4, 55., 4}};
         QTest::qWait(120);
         QCOMPARE(tcp.rowCount(), 1);

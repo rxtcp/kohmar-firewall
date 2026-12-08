@@ -109,7 +109,7 @@ private slots:
             TcpObservation node{};
             for (int i = 0; i < 5; ++i) {
                 packets.tcp(80, false, true);
-                QVERIFY(r->takeTcpObservation(&node));
+                QVERIFY(assignObservation(r->takeTcpObservation(), node));
             }
             QCOMPARE(node.states.size(), 5);
         }
@@ -165,8 +165,7 @@ private slots:
     }
 
     void settingsAcceptanceWritesValuesAndCancellationKeepsThem() {
-        detection::Settings settings{3,    42, int(detection::TcpReactionPorts::Source), false, 40, 63,
-                                     true, {}};
+        detection::Settings settings{3, 42, detection::TcpReactionPorts::Source, false, 40, 63, true, {}};
         AdsSettingsDialog dialog(nullptr, settings, SomTrainingSample::maximumWindow);
         QVERIFY(dialog.findChild<QRadioButton *>("radioButtonBlockOut")->isChecked());
         QCOMPARE(dialog.findChild<QSpinBox *>("spinBoxDepth")->value(), 3);
@@ -182,7 +181,7 @@ private slots:
         QCOMPARE(dialog.result(), int(QDialog::Accepted));
         QCOMPARE(settings.tcpDepth, 5);
         QCOMPARE(settings.tcpThreshold, 58);
-        QCOMPARE(settings.tcpDropPorts, int(detection::TcpReactionPorts::Destination));
+        QCOMPARE(settings.tcpDropPorts, detection::TcpReactionPorts::Destination);
         QCOMPARE(settings.flowThreshold, 77);
         QCOMPARE(settings.flowWindow, 65);
         QVERIFY(settings.tcpRules);
@@ -359,9 +358,9 @@ private slots:
         QString epoch;
         QCOMPARE(saved.loadFromFile("http.samples", &epoch), 1);
         QVERIFY(!epoch.isEmpty());
-        QCOMPARE(QByteArray(saved.getSample(0)), QByteArray("122222222222"));
+        QVERIFY(saved.getSample(0) == "122222222222");
         int length = -1;
-        QVERIFY(receiver.getLearningStrings(LEARN_HTTP, &length).isEmpty());
+        QVERIFY(receiver.getLearningStrings(detection::LearnProtocol::Http, &length).isEmpty());
         QCOMPARE(length, 0);
     }
 
@@ -370,7 +369,7 @@ private slots:
         QVERIFY(directory.enter());
         QVERIFY(writeReceiverFiles(receiverSettings));
         PacketReceiver receiver;
-        QVERIFY(receiver.retrainPredictor("0", 1));
+        QVERIFY(!receiver.saveTcpFeedback("0", detection::TcpPredictor::Http));
         const auto oldFeedback = readFile("http.feedback");
         QVERIFY(!oldFeedback.isEmpty());
         PacketReceiverFixture packets(receiver);
@@ -393,7 +392,7 @@ private slots:
             PacketReceiverFixture incoming(model);
             incoming.tcp(80, false, false);
             TcpObservation event{};
-            return model.takeTcpObservation(&event) ? event.anomaly : -1.;
+            return assignObservation(model.takeTcpObservation(), event) ? event.anomaly : -1.;
         };
         const double withOld = score(withOldFeedback);
         QVERIFY(withOld > 40.);

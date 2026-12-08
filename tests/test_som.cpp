@@ -10,6 +10,8 @@
 #include <cstdlib>
 #include <limits>
 
+static_assert(std::is_same_v<decltype(std::declval<const SelfOrganizedMap &>().cell(0, 0)), const SomCell *>);
+
 class SomTest : public QObject {
     Q_OBJECT
 
@@ -33,8 +35,8 @@ private slots:
         unusual.setAnomaly(85.);
         QList<SomTrainingSample> samples{normal, unusual};
         map.learn(samples);
-        QCOMPARE(map.score(&normal), 0.);
-        QCOMPARE(map.score(&unusual), 85.);
+        QCOMPARE(map.score(normal).value().anomaly, 0.);
+        QCOMPARE(map.score(unusual).value().anomaly, 85.);
     }
     void init() { std::srand(1729); }
 
@@ -42,14 +44,15 @@ private slots:
         SelfOrganizedMap map(1, 2, 2, 1, 1, 1, .1, {2000., 100.});
         const double sameSize[]{512., 0.};
         const double sameProtocol[]{912., 100.};
-        QVERIFY(map.cell(0, 0)->setCoefficients(sameSize, 2));
-        QVERIFY(map.cell(0, 1)->setCoefficients(sameProtocol, 2));
+        QVERIFY(map.editCell(0, 0)->setCoefficients(sameSize));
+        QVERIFY(map.editCell(0, 1)->setCoefficients(sameProtocol));
         SomTrainingSample input(2);
         input.setCoefficient(0, 512.);
         input.setCoefficient(1, 100.);
-        double distance = 0.;
-        QCOMPARE(map.recognize(&input, &distance), 1);
-        QVERIFY(std::abs(distance - .2) < 1e-12);
+        const auto winner = map.recognize(input);
+        QVERIFY(winner);
+        QCOMPARE(winner->index, 1);
+        QVERIFY(std::abs(winner->distance - .2) < 1e-12);
     }
 
     void neuronStartsWithSeededCoefficientsAndZeroAnomaly() {
@@ -64,8 +67,9 @@ private slots:
         double values[] = {.2, .4};
         double scalarValue[]{.2};
         QVERIFY(scalar.setCoefficients(scalarValue));
-        QVERIFY(!scalar.setCoefficients(values, 2));
-        QCOMPARE(scalar.coefficientData()[0], .2);
+        QVERIFY(!scalar.setCoefficients(values));
+        QVERIFY(!scalar.setCoefficients({}));
+        QCOMPARE(scalar.coefficient(0), .2);
         QVERIFY(!scalar.setCoefficient(-1, 0.));
         QCOMPARE(scalar.coefficient(-1), 0.);
         scalar.setAnomaly(65.);
@@ -208,7 +212,9 @@ private slots:
         QVERIFY(writeFile(path, "8\n85 28 1 0 0 0 100 20 0\n"));
         SomTrainingSample sample(8);
         const double values[]{40., 1., 0., 0., 0., 0., 20., 0.};
-        QVERIFY(sample.setCoefficients(values, 8));
+        QVERIFY(!sample.setCoefficients({}));
+        QVERIFY(!sample.setCoefficients(std::span(values).first(7)));
+        QVERIFY(sample.setCoefficients(values));
         QString error;
         QVERIFY(saveSomSamples(path, {sample}, 20, true, false, error));
         int window = 0;
@@ -312,9 +318,9 @@ private slots:
     void dimensionAndTrainingParametersAreValidatedAtTheMapBoundary() {
         SelfOrganizedMap map(1, 2, 2);
         SomTrainingSample missing(1), extra(3);
-        QCOMPARE(map.recognize(&missing), -1);
-        QCOMPARE(map.recognize(&extra), -1);
-        QVERIFY(std::isnan(map.score(&missing)));
+        QVERIFY(!map.recognize(missing));
+        QVERIFY(!map.recognize(extra));
+        QVERIFY(!map.score(missing));
         QVERIFY_EXCEPTION_THROWN(SelfOrganizedMap(1, 1, 2, 5, 1., 0., .1), std::invalid_argument);
         QVERIFY_EXCEPTION_THROWN(SelfOrganizedMap(1, 1, 2, 5, 1., 1., 1.1), std::invalid_argument);
         QVERIFY_EXCEPTION_THROWN(SelfOrganizedMap(0, 1, 2), std::invalid_argument);
@@ -342,8 +348,7 @@ private slots:
         map.learn({});
         map.learn(samples);
         QCOMPARE(map.cell(0, 0)->coefficient(0), initial);
-        QCOMPARE(map.recognize(&invalid), -1);
-        QCOMPARE(map.recognize(nullptr), -1);
+        QVERIFY(!map.recognize(invalid));
     }
 
     void creatingAndRecognizingSamplesDoesNotChangeTheNextMap() {
@@ -356,7 +361,7 @@ private slots:
         for (int i = 0; i < 13; ++i) {
             std::rand();
             SomTrainingSample unrelated(2);
-            first.recognize(&unrelated);
+            first.recognize(unrelated);
         }
         SelfOrganizedMap second(2, 2, 2);
         second.learn(samples);
@@ -373,20 +378,20 @@ private slots:
         QCOMPARE(map.getM(), 3);
         SomTrainingSample sample(1);
         sample.setCoefficient(0, 0.);
-        map.cell(0, 0)->setCoefficient(0, .9);
-        map.cell(0, 1)->setCoefficient(0, .4);
-        map.cell(0, 2)->setCoefficient(0, .1);
-        QCOMPARE(map.recognize(&sample), 2);
+        map.editCell(0, 0)->setCoefficient(0, .9);
+        map.editCell(0, 1)->setCoefficient(0, .4);
+        map.editCell(0, 2)->setCoefficient(0, .1);
+        QCOMPARE(map.recognize(sample).value().index, 2);
 
-        map.cell(0, 0)->setCoefficient(0, .1);
-        QCOMPARE(map.recognize(&sample), 0);
+        map.editCell(0, 0)->setCoefficient(0, .1);
+        QCOMPARE(map.recognize(sample).value().index, 0);
     }
 
     void trainingDecaysTheLearningRateAcrossIterations() {
         SelfOrganizedMap map(1, 1, 1, 3, 0., 1., .8);
         SomTrainingSample sample(1);
         sample.setCoefficient(0, 1.);
-        map.cell(0, 0)->setCoefficient(0, 0.);
+        map.editCell(0, 0)->setCoefficient(0, 0.);
         QList<SomTrainingSample> samples{sample};
         map.learn(samples);
         const double expected = 1. - (1. - .8) * (1. - .4) * (1. - .2);
@@ -397,9 +402,9 @@ private slots:
         SelfOrganizedMap map(1, 4, 1, 3, 3., 10., .5);
         SomTrainingSample sample(1);
         sample.setCoefficient(0, 0.);
-        map.cell(0, 0)->setCoefficient(0, 0.);
+        map.editCell(0, 0)->setCoefficient(0, 0.);
         for (int column = 1; column < 4; ++column)
-            map.cell(0, column)->setCoefficient(0, 2.);
+            map.editCell(0, column)->setCoefficient(0, 2.);
         QList<SomTrainingSample> samples{sample};
         map.learn(samples);
         // The last neuron is inside the radius only during the first pass.
@@ -411,8 +416,8 @@ private slots:
         SelfOrganizedMap map(2, 3, 1, 1, 1., 10., .5);
         for (int row = 0; row < map.getN(); ++row)
             for (int column = 0; column < map.getM(); ++column)
-                map.cell(row, column)->setCoefficient(0, 2.);
-        map.cell(0, 2)->setCoefficient(0, 0.);
+                map.editCell(row, column)->setCoefficient(0, 2.);
+        map.editCell(0, 2)->setCoefficient(0, 0.);
         SomTrainingSample sample(1);
         sample.setCoefficient(0, 0.);
         QList<SomTrainingSample> samples{sample};
@@ -427,8 +432,8 @@ private slots:
         sample.setCoefficient(0, 1.);
         sample.setAnomaly(100.);
         QList<SomTrainingSample> samples{sample};
-        auto *winner = map.cell(0, 0);
-        auto *other = map.cell(0, 1);
+        auto *winner = map.editCell(0, 0);
+        auto *other = map.editCell(0, 1);
         winner->setCoefficient(0, 0.);
         other->setCoefficient(0, 3.);
         map.learn(samples);
@@ -444,10 +449,10 @@ private slots:
         sample.setCoefficient(0, 0.);
         sample.setAnomaly(40.);
         QList<SomTrainingSample> samples{sample};
-        map.cell(0, 0)->setCoefficient(0, 0.);
-        auto *other = map.cell(0, 1);
+        map.editCell(0, 0)->setCoefficient(0, 0.);
+        auto *other = map.editCell(0, 1);
         other->setCoefficient(0, 2.);
-        auto *farther = map.cell(0, 2);
+        auto *farther = map.editCell(0, 2);
         farther->setCoefficient(0, 2.);
         map.learn(samples);
         // An absolute tolerance of 1e-12 allows for libm rounding.
@@ -469,10 +474,12 @@ private slots:
         QList<SomTrainingSample> reversed{other, anomalous, normal};
         first.learn(ordered);
         second.learn(reversed);
-        int firstWinner = -1, secondWinner = -1;
-        const auto score = first.score(&heldOut, &firstWinner);
-        QCOMPARE(second.score(&heldOut, &secondWinner), score);
-        QCOMPARE(firstWinner, secondWinner);
+        const auto firstScore = first.score(heldOut);
+        const auto secondScore = second.score(heldOut);
+        QVERIFY(firstScore && secondScore);
+        QCOMPARE(firstScore->anomaly, secondScore->anomaly);
+        QCOMPARE(firstScore->match.index, secondScore->match.index);
+        QCOMPARE(firstScore->match.distance, secondScore->match.distance);
     }
 };
 

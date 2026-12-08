@@ -56,12 +56,12 @@ bool runModuleTool(LaunchMode mode, const char *stage, const char *tool, const s
 }
 
 bool configure(LaunchMode mode, const ModuleSettings &settings, std::vector<const char *> &created) {
-  const int setupMajor = deviceMajor("ads_sniffer");
-  if (setupMajor <= 0) {
+  const auto setupMajor = deviceMajor("ads_sniffer");
+  if (!setupMajor) {
     std::cerr << "ads_sniffer not found in " << ADS_PROC_DEVICES_PATH << '\n';
     return false;
   }
-  if (!createDevice(setupDevice, setupMajor, created))
+  if (!createDevice(setupDevice, *setupMajor, created))
     return false;
   int fd = open(setupDevice, O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
   if (fd < 0) {
@@ -101,10 +101,10 @@ bool configure(LaunchMode mode, const ModuleSettings &settings, std::vector<cons
     if (ok)
       ok = send(settings.capture ? "sniffer" : "filter");
     if (ok && settings.capture) {
-      const int majorNumber = deviceMajor("ads_sniff_mmap");
-      if (majorNumber <= 0)
+      const auto majorNumber = deviceMajor("ads_sniff_mmap");
+      if (!majorNumber)
         std::cerr << "ads_sniff_mmap not found in " << ADS_PROC_DEVICES_PATH << '\n';
-      ok = majorNumber > 0 && createDevice(captureDevice, majorNumber, created);
+      ok = majorNumber && createDevice(captureDevice, *majorNumber, created);
     }
   }
   if (close(fd) < 0) {
@@ -136,8 +136,8 @@ bool start(LaunchMode mode, const ModuleSettings &settings) {
 }
 
 bool stop(LaunchMode mode) {
-  const int setupMajor = deviceMajor("ads_sniffer");
-  const int captureMajor = deviceMajor("ads_sniff_mmap");
+  const auto setupMajor = deviceMajor("ads_sniffer");
+  const auto captureMajor = deviceMajor("ads_sniff_mmap");
   if (!runModuleTool(mode, "Unload firewall module", "rmmod", "ads_netfilter")) {
     std::cout << "Unable to unload module!\n";
     return false;

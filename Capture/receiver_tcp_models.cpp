@@ -114,7 +114,7 @@ void PacketReceiver::Impl::TcpModels::load(const QHash<QString, QString> &files,
 
     auto &predictor = predictors[index];
     predictor.init(64, .0001, 0., scoreFloor, 1.05, order, feedbackCoefficient, '0');
-    predictor.learn(&samples);
+    predictor.learn(samples);
     QFile feedback(files.value(name + ".feedback"));
     if (QFileInfo(feedback.fileName()).isFile() && feedback.open(QIODevice::ReadOnly)) {
       if (feedback.size() > feedbackLimit) {
@@ -146,7 +146,9 @@ void PacketReceiver::Impl::TcpModels::load(const QHash<QString, QString> &files,
           continue;
         predictor.setRetrainCoefficient(coefficient);
         const auto history = prefix + states;
-        predictor.retrainForSeq(std::string_view(history.constData(), history.size()), prefix.size());
+        predictor.retrainForSeq(
+            std::string_view(history.constData(), static_cast<std::size_t>(history.size())),
+            static_cast<std::size_t>(prefix.size()));
       }
       predictor.setRetrainCoefficient(feedbackCoefficient);
     } else if (feedback.exists()) {
@@ -155,26 +157,38 @@ void PacketReceiver::Impl::TcpModels::load(const QHash<QString, QString> &files,
   }
 }
 
-bool PacketReceiver::Impl::retrainPredictor(const QByteArray &sequence, int predictor,
-                                            const QByteArray &context) {
-  if (predictor < 1 || predictor > static_cast<int>(tcpModels.predictors.size()) || sequence.isEmpty() ||
+QString PacketReceiver::Impl::tcpTrainingFile(detection::LearnProtocol protocol) const {
+  auto predictor = detection::predictorForTraining(protocol);
+  if (predictor == detection::TcpPredictor::Unknown)
+    predictor = detection::TcpPredictor::Common;
+  return dataFiles.value(QString::fromLatin1(TcpModels::names[TcpModels::index(predictor)]) + ".samples");
+}
+
+detection::FeedbackFailure PacketReceiver::Impl::saveTcpFeedback(const QByteArray &sequence,
+                                                                 detection::TcpPredictor predictor,
+                                                                 const QByteArray &context) {
+  using Error = detection::FeedbackError;
+  const auto index = TcpModels::index(predictor);
+  if (index >= tcpModels.predictors.size() || sequence.isEmpty() ||
       sequence.size() > maximumRecordedTcpStates || context.size() > maximumRecordedTcpStates ||
       !validTcpStates(sequence) || !validTcpStates(context))
-    return false;
+    return Error{Error::Reason::InvalidRecord};
   QString currentEpoch;
   double coefficient;
   {
     std::lock_guard<std::mutex> lock(processingMutex);
-    if (!tcpModels.predictors[predictor - 1].root)
-      return false;
-    currentEpoch = tcpModels.feedbackEpochs[predictor - 1];
+    if (!tcpModels.predictors[index].root)
+      return Error{Error::Reason::ModelUnavailable};
+    currentEpoch = tcpModels.feedbackEpochs[index];
     coefficient = training.tcpFeedback;
   }
-  const auto name = QString::fromLatin1(TcpModels::names[predictor - 1]);
+  const auto name = QString::fromLatin1(TcpModels::names[index]);
   const auto samples = dataFiles.value(name + ".samples");
   QLockFile sampleLock(samples + ".lock");
-  if (!sampleLock.tryLock(0) || tcpTrainingEpoch(samples) != currentEpoch)
-    return false;
+  if (!sampleLock.tryLock(0))
+    return Error{Error::Reason::SamplesBusy, {}, samples};
+  if (tcpTrainingEpoch(samples) != currentEpoch)
+    return Error{Error::Reason::SamplesChanged, {}, samples};
   const auto path = dataFiles.value(name + ".feedback");
   const auto epoch = currentEpoch.isEmpty() ? QByteArray("-") : currentEpoch.toLatin1();
   const auto prefix = context.isEmpty() ? QByteArray("-") : context.toHex();
@@ -183,13 +197,14 @@ bool PacketReceiver::Impl::retrainPredictor(const QByteArray &sequence, int pred
   QString error;
   if (!appendTcpFeedback(path, record, error)) {
     qWarning() << "Could not save TCP feedback" << path << error;
-    return false;
+    return Error{Error::Reason::WriteFailed, std::move(error), path};
   }
   const auto history = context + sequence;
   std::lock_guard<std::mutex> lock(processingMutex);
-  auto &model = tcpModels.predictors[predictor - 1];
+  auto &model = tcpModels.predictors[index];
   model.setRetrainCoefficient(coefficient);
-  model.retrainForSeq(std::string_view(history.constData(), history.size()), context.size());
+  model.retrainForSeq(std::string_view(history.constData(), static_cast<std::size_t>(history.size())),
+                      static_cast<std::size_t>(context.size()));
   model.setRetrainCoefficient(training.tcpFeedback);
-  return true;
+  return std::nullopt;
 }

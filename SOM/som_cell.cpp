@@ -9,40 +9,36 @@
 #include <algorithm>
 #include <cstdlib>
 
-SomCell::SomCell(int _dimension, bool randomize) {
-  dimension = _dimension;
-  koeffs.reset(new double[dimension]);
-  anomaly = 0;
-
-  for (int i = 0; i < dimension; i++)
-    koeffs[i] = randomize ? double(std::rand()) / RAND_MAX : 0.;
+SomCell::SomCell(int dimension, bool randomize)
+    : coefficients(static_cast<std::size_t>(std::max(0, dimension))) {
+  if (randomize)
+    for (auto &value : coefficients)
+      value = double(std::rand()) / RAND_MAX;
 }
 
 bool SomCell::setCoefficient(int index, double value) {
   bool res = true;
 
-  if (index >= 0 && index < dimension)
-    koeffs[index] = value;
+  if (index >= 0 && index < getDimension())
+    coefficients[static_cast<std::size_t>(index)] = value;
   else
     res = false;
 
   return res;
 }
 
-bool SomCell::setCoefficients(const double *values, size_t count) {
-  if (!values || count != static_cast<size_t>(dimension))
+bool SomCell::setCoefficients(std::span<const double> values) {
+  if (values.empty() || values.size() != coefficients.size())
     return false;
-  std::copy_n(values, count, koeffs.get());
+  std::ranges::copy(values, coefficients.begin());
   return true;
 }
 
-int SomCell::getDimension() const { return dimension; }
-
-double *SomCell::coefficientData() { return koeffs.get(); }
+int SomCell::getDimension() const { return static_cast<int>(coefficients.size()); }
 
 double SomCell::coefficient(int index) const {
-  if (index >= 0 && index < dimension) {
-    return koeffs[index];
+  if (index >= 0 && index < getDimension()) {
+    return coefficients[static_cast<std::size_t>(index)];
   } else
     return 0;
 }

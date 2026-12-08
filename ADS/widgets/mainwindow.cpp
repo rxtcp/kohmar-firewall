@@ -27,6 +27,31 @@
 #include <algorithm>
 
 namespace {
+
+QString feedbackErrorMessage(const detection::FeedbackError &error) {
+  using Reason = detection::FeedbackError::Reason;
+  if (!error.detail.isEmpty())
+    return error.path.isEmpty() ? error.detail : MainWindow::tr("%1 (%2)").arg(error.detail, error.path);
+  switch (error.reason) {
+  case Reason::InvalidRecord:
+    return MainWindow::tr("The detector feedback record is invalid.");
+  case Reason::ModelUnavailable:
+    return MainWindow::tr("The TCP model for this alert is unavailable.");
+  case Reason::SamplesBusy:
+    return MainWindow::tr("The training sample is in use: %1").arg(error.path);
+  case Reason::SamplesChanged:
+    return MainWindow::tr("The training sample has changed: %1").arg(error.path);
+  case Reason::PreviousFlowModel:
+    return MainWindow::tr("The observation belongs to an earlier SOM model.");
+  case Reason::Unsupported:
+    return MainWindow::tr("This detector does not support correction.");
+  case Reason::WriteFailed:
+  case Reason::Interrupted:
+    break;
+  }
+  return {};
+}
+
 QString settingsRejectionMessage(DetectionSettings::Rejection reason) {
   switch (reason) {
   case DetectionSettings::Rejection::Stopping:
@@ -298,10 +323,12 @@ void MainWindow::correctAlert(QTableWidget &table, bool flow) {
           statusBar()->showMessage(
               tr("This alert belongs to a previous flow model. Its automatic rule was withdrawn."));
           break;
-        case Status::SaveFailed:
-          statusBar()->showMessage(
-              result.error.isEmpty() ? tr("Could not save the TCP false alarm correction.") : result.error);
+        case Status::SaveFailed: {
+          const auto summary = tr("Could not save the false alarm correction.");
+          const auto detail = result.error ? feedbackErrorMessage(*result.error) : QString{};
+          statusBar()->showMessage(detail.isEmpty() ? summary : summary + ' ' + detail);
           break;
+        }
         case Status::RuleRemovalPending:
           statusBar()->showMessage(tr("Removal of the automatic rule can be retried."));
           break;

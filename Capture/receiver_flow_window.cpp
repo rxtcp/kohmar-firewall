@@ -56,7 +56,7 @@ FlowObservation PacketReceiver::Impl::PacketProcessor::FlowWindow::summarize(int
   const auto isLow = [this, activityWindow, minimumActivity](int count) {
     return count * activityWindow < minimumActivity * flow_cur_count;
   };
-  int lowActivity = std::count_if(closedTcpActivity.begin(), closedTcpActivity.end(), isLow);
+  auto lowActivity = std::count_if(closedTcpActivity.begin(), closedTcpActivity.end(), isLow);
   const size_t connectionCount = tcpActivity.size() + udpActivity.size() + closedTcpActivity.size();
   for (const auto *activity : {&tcpActivity, &udpActivity}) {
     for (const auto &entry : *activity)
@@ -74,10 +74,12 @@ FlowObservation PacketReceiver::Impl::PacketProcessor::FlowWindow::summarize(int
                               ? flow_cur_count / std::chrono::duration<double>(duration).count()
                               : (flow_cur_count - 1.) / elapsed;
   if (flow_cur_count == windowLimit && attribution.seen && !attribution.mixed &&
-      attribution.target.protocol && (attribution.target.protocol != 1 || flow_new_tcp_conn_count > 0))
+      attribution.target.protocol != detection::IpProtocol::Other &&
+      (attribution.target.protocol != detection::IpProtocol::Tcp || flow_new_tcp_conn_count > 0))
     flow.target = attribution.target;
   flow.flow_icmp_count = 100. * flow_icmp_count / flow_cur_count;
-  flow.flow_low_active_conn_count = connectionCount ? 100. * lowActivity / connectionCount : 0.;
+  flow.flow_low_active_conn_count =
+      connectionCount ? 100. * static_cast<double>(lowActivity) / static_cast<double>(connectionCount) : 0.;
   flow.flow_new_tcp_conn_count = flow_new_tcp_conn_count;
   flow.flow_udp_count = 100. * flow_udp_count / flow_cur_count;
   flow.flow_little_count = flow_little_count;

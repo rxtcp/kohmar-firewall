@@ -26,16 +26,15 @@ void PstPredictor::init(int _abSize, double _pMin, double _alpha, double _gamma,
 
 PstPredictor::~PstPredictor() = default;
 
-void PstPredictor::learn(char *trainingSequence) {
+void PstPredictor::learn(std::string_view trainingSequence) {
   Samples samples;
   samples.add(trainingSequence);
-  PstBuilder builder(abSize, firstSymbol);
-  root.reset(builder.build(&samples, pMin, alpha, gamma, r, vmmOrder));
+  learn(samples);
 }
 
-void PstPredictor::learn(Samples *samples) {
+void PstPredictor::learn(const Samples &samples) {
   PstBuilder builder(abSize, firstSymbol);
-  root.reset(builder.build(samples, pMin, alpha, gamma, r, vmmOrder));
+  root = builder.build(samples, pMin, alpha, gamma, r, vmmOrder);
 }
 
 PstNode *PstPredictor::nodeFor(std::string_view sequence, size_t position) const {
@@ -59,7 +58,7 @@ std::optional<double> PstPredictor::scoreWindow(std::string_view sequence, size_
                                                 double probabilityFloor) const {
   if (!root || first >= sequence.size())
     return std::nullopt;
-  const double maximum = -std::log(probabilityFloor) * (sequence.size() - first);
+  const double maximum = -std::log(probabilityFloor) * static_cast<double>(sequence.size() - first);
   return std::clamp(100. * logEval(sequence, first) / maximum, 0., 100.);
 }
 
@@ -78,7 +77,7 @@ void PstPredictor::retrainForSeq(std::string_view sequence, size_t first) {
     if (symbol >= unsigned(abSize))
       return;
     auto *node = nodeFor(sequence, position);
-    auto counts = observations.try_emplace(node, abSize);
+    auto counts = observations.try_emplace(node, static_cast<std::size_t>(abSize));
     ++counts.first->second[symbol];
   }
   for (const auto &[node, counts] : observations)

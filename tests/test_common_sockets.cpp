@@ -104,7 +104,7 @@ private slots:
         server.bindAndListen(socketPath, 0, LowLevelSocket::AF_UNIX_, 1);
         client.initialize(LowLevelSocket::AF_UNIX_, LowLevelSocket::SOCK_STREAM_, 0);
         client.connect(socketPath, 0, LowLevelSocket::AF_UNIX_);
-        std::unique_ptr<LowLevelSocket> accepted(server.accept());
+        std::unique_ptr<LowLevelSocket> accepted = server.accept();
         QVERIFY(accepted);
         QVERIFY(accepted->getAddress().empty());
         accepted->setSendBufSize(2048);
@@ -141,7 +141,7 @@ private slots:
         client.initialize(LowLevelSocket::AF_INET_, LowLevelSocket::SOCK_STREAM_, 0);
         client.connect("127.0.0.1", boundPort, LowLevelSocket::AF_INET_);
         QCOMPARE(client.getAddress(), std::string("127.0.0.1"));
-        std::unique_ptr<UnixLowLevelSocket> peer(listener.accept());
+        auto peer = listener.accept();
         QCOMPARE(peer->getAddress(), std::string("127.0.0.1"));
         QCOMPARE(client.send("X", 1), 1);
         peer->setUnblocking(false);

@@ -13,6 +13,9 @@
 #include <string.h>
 #include <string>
 #include <string_view>
+#ifndef Q_MOC_RUN
+#include <span>
+#endif
 #include <memory>
 #include <vector>
 
@@ -28,17 +31,17 @@ protected:
 public:
   PstNode();
   PstNode(int abSize);
-  PstNode(std::string idStr, const double *_nextSymProbability, int alphabetSize, unsigned firstSymbol = 0);
+  PstNode(std::string id, std::span<const double> probabilities, unsigned firstSymbol = 0);
   PstNode *get(std::string_view str);
   PstNode *get(char symbol);
-  PstNode *get(Context *context);
+  PstNode *get(Context &context);
   const std::string &getString() const;
-  void insert(char symbol, const double *_nextSymProbability);
-  void predict(double *pArr);
+  void insert(char symbol, std::span<const double> probabilities);
+  bool predict(std::span<double> probabilities);
   int getAlphabetSize();
   int subTreeHeight();
   double probability(unsigned symbol) const;
-  void retrainProbs(double weight, const std::vector<size_t> &observations, double floor);
+  void retrainProbs(double weight, std::span<const std::size_t> observations, double floor);
 
   template <typename Visit> void forEachChild(Visit visit) const {
     for (const auto &child : childrens)

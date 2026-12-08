@@ -7,18 +7,27 @@
 #include "pst_node.h"
 #include <algorithm>
 #include <numeric>
-using namespace std;
+#include <stdexcept>
+namespace {
+std::size_t alphabetLength(std::size_t count) {
+  if (count < 1 || count > 256)
+    throw std::invalid_argument("Invalid PST alphabet size");
+  return count;
+}
+} // namespace
 
 PstNode::PstNode() : PstNode(256) {}
 
 PstNode::PstNode(int alphabetSize)
-    : nextSymProbability(alphabetSize),
-      childrens(alphabetSize), isLeaf(true), absize(alphabetSize) {}
+    : nextSymProbability(alphabetLength(static_cast<std::size_t>(alphabetSize))),
+      childrens(nextSymProbability.size()), isLeaf(true), absize(alphabetSize) {}
 
-PstNode::PstNode(string id, const double *probabilities, int alphabetSize, unsigned firstSymbol)
-    : nextSymProbability(probabilities, probabilities + alphabetSize),
-      childrens(alphabetSize), isLeaf(true), absize(alphabetSize),
-      firstSymbol(firstSymbol), idStr(std::move(id)) {}
+PstNode::PstNode(std::string id, std::span<const double> probabilities, unsigned firstSymbol)
+    : PstNode(static_cast<int>(alphabetLength(probabilities.size()))) {
+  std::ranges::copy(probabilities, nextSymProbability.begin());
+  this->firstSymbol = firstSymbol;
+  idStr = std::move(id);
+}
 
 PstNode *PstNode::get(std::string_view str) {
   auto *node = this;
@@ -36,9 +45,9 @@ PstNode *PstNode::get(char symbol) {
   return index < unsigned(absize) ? childrens[index].get() : nullptr;
 }
 
-PstNode *PstNode::get(Context *context) {
-  if (context->hasNext()) {
-    int symbol = context->nextSymbol();
+PstNode *PstNode::get(Context &context) {
+  if (context.hasNext()) {
+    int symbol = context.nextSymbol();
     auto *child = symbol >= 0 && symbol <= 255 ? get(char(symbol)) : nullptr;
     return child ? child->get(context) : this;
   } else {
@@ -46,15 +55,15 @@ PstNode *PstNode::get(Context *context) {
   }
 }
 
-const string &PstNode::getString() const { return idStr; }
+const std::string &PstNode::getString() const { return idStr; }
 
-void PstNode::insert(char symbol, const double *probabilities) {
+void PstNode::insert(char symbol, std::span<const double> probabilities) {
   const unsigned index = static_cast<unsigned char>(symbol) - firstSymbol;
-  if (index >= unsigned(absize))
+  if (index >= childrens.size() || probabilities.size() != nextSymProbability.size())
     return;
 
   isLeaf = false;
-  childrens[index].reset(new PstNode(symbol + idStr, probabilities, absize, firstSymbol));
+  childrens[index] = std::make_unique<PstNode>(symbol + idStr, probabilities, firstSymbol);
 }
 
 double PstNode::probability(unsigned symbol) const {
@@ -71,23 +80,24 @@ int PstNode::subTreeHeight() {
     return 0;
   } else {
 
-    for (int i = 0, childH; i < absize; ++i) {
-      if (childrens[i] != NULL) {
-        childH = childrens[i]->subTreeHeight();
-        height = (height > childH) ? height : childH;
-      }
-    }
+    for (const auto &child : childrens)
+      if (child)
+        height = std::max(height, child->subTreeHeight());
 
     return height + 1;
   }
 }
 
-void PstNode::predict(double *pArr) {
-  for (int i = 0; i < absize; i++)
-    pArr[i] = nextSymProbability[i];
+bool PstNode::predict(std::span<double> probabilities) {
+  if (probabilities.size() < nextSymProbability.size())
+    return false;
+  std::ranges::copy(nextSymProbability, probabilities.begin());
+  return true;
 }
 
-void PstNode::retrainProbs(double weight, const std::vector<size_t> &observations, double floor) {
+void PstNode::retrainProbs(double weight, std::span<const std::size_t> observations, double floor) {
+  if (observations.size() != nextSymProbability.size())
+    return;
   auto total = std::accumulate(observations.begin(), observations.end(), size_t{0});
   if (!total || weight <= 0.)
     return;
@@ -101,7 +111,8 @@ void PstNode::retrainProbs(double weight, const std::vector<size_t> &observation
   });
   double available = 1.;
   auto current = symbols.begin();
-  while (current != symbols.end() && available * observations[*current] < floor * total) {
+  while (current != symbols.end() &&
+         available * static_cast<double>(observations[*current]) < floor * static_cast<double>(total)) {
     available -= floor;
     total -= observations[*current];
     ++current;
@@ -109,8 +120,8 @@ void PstNode::retrainProbs(double weight, const std::vector<size_t> &observation
 
   std::vector<double> target(observations.size(), floor);
   for (; current != symbols.end(); ++current)
-    target[*current] = available * observations[*current] / total;
+    target[*current] = available * static_cast<double>(observations[*current]) / static_cast<double>(total);
   const double step = weight / (1. + weight);
-  for (int i = 0; i < absize; ++i)
+  for (std::size_t i = 0; i < nextSymProbability.size(); ++i)
     nextSymProbability[i] += step * (target[i] - nextSymProbability[i]);
 }

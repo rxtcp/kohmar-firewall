@@ -3,6 +3,18 @@
 
 #include "temporary_files.h"
 
+#include <optional>
+#include <utility>
+
+// Reuse the same observation variable when a test asserts a sequence of results.
+template <typename Observation>
+bool assignObservation(std::optional<Observation> next, Observation &observation) {
+    if (!next)
+        return false;
+    observation = std::move(*next);
+    return true;
+}
+
 inline bool writeReceiverFiles(const QByteArray &settings) {
     const QStringList predictors = {"http", "ftp", "https", "ssh", "telnet", "common"};
     for (const QString &name : predictors) {

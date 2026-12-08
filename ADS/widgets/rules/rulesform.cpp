@@ -160,7 +160,7 @@ void RulesForm::on_addRuleButton_clicked() {
       return;
     }
     for (const auto &rule : result->rows) {
-      if (rule_table::rowForId(*ui->savedRulesTable, rule.rule.id.value) >= 0)
+      if (rule_table::rowForId(*ui->savedRulesTable, rule.rule.id) >= 0)
         continue;
       const auto saved = rule_table::project(rule);
       userRules.append(saved);
@@ -180,17 +180,17 @@ void RulesForm::on_editRuleButton_clicked() {
   const int selected = ui->savedRulesTable->currentRow();
   if (selected < 0)
     return;
-  const int id = ui->savedRulesTable->item(selected, 0)->data(Qt::UserRole).toInt();
-  if (!id) {
+  const auto id = rule_table::readRow(*ui->savedRulesTable, selected).id;
+  if (!id.value) {
     status->setText(tr("This DNS selector is awaiting addresses."));
     return;
   }
-  const auto found = std::find_if(userRules.cbegin(), userRules.cend(),
-                                  [id](const auto &row) { return row.id.value == id; });
+  const auto found =
+      std::find_if(userRules.cbegin(), userRules.cend(), [id](const auto &row) { return row.id == id; });
   if (found == userRules.cend())
     return;
   QScopedValueRollback<bool> performing(operationActive, true);
-  AddRuleForm editor(this, policy, policy::EditRule{{id}, found->criteria});
+  AddRuleForm editor(this, policy, policy::EditRule{id, found->criteria});
   editor.setFixedSize(editor.size());
   if (editor.exec() != QDialog::Accepted)
     return;
@@ -209,7 +209,7 @@ void RulesForm::on_editRuleButton_clicked() {
           return;
         }
         const auto current = std::find_if(userRules.begin(), userRules.end(),
-                                          [id](const auto &rule) { return rule.id.value == id; });
+                                          [id](const auto &rule) { return rule.id == id; });
         if (current != userRules.end()) {
           *current = rule_table::project(result->rows.first());
           const int row = rule_table::rowForId(*ui->savedRulesTable, id);
@@ -229,22 +229,20 @@ void RulesForm::on_removeRuleButton_clicked() {
   const int selected = ui->savedRulesTable->currentRow();
   if (selected < 0)
     return;
-  const auto *cell = ui->savedRulesTable->item(selected, 0);
-  const int id = cell->data(Qt::UserRole).toInt();
-  const auto shown = cell->data(Qt::UserRole + 1).value<rule_table::Row>();
-  const auto matches = [id, shown](const auto &row) {
-    if (row.id.value != id)
+  const auto shown = rule_table::readRow(*ui->savedRulesTable, selected);
+  const auto matches = [shown](const auto &row) {
+    if (row.id != shown.id)
       return false;
-    if (id)
+    if (shown.id.value)
       return true;
     return row.inactive && shown.inactive &&
-           row.inactive->selector.priority.value == shown.inactive->selector.priority.value &&
+           row.inactive->selector.priority == shown.inactive->selector.priority &&
            policy::sameRuleCriteria(row.criteria, shown.criteria);
   };
   if (std::none_of(userRules.cbegin(), userRules.cend(), matches))
     return;
   const policy::RemoveRule selectedRule =
-      shown.inactive ? policy::RemoveRule{*shown.inactive} : policy::RemoveRule{policy::RuleId{id}};
+      shown.inactive ? policy::RemoveRule{*shown.inactive} : policy::RemoveRule{shown.id};
   QScopedValueRollback<bool> performing(operationActive, true);
   if (QMessageBox::question(this, tr("Rules"), tr("Remove the selected rule?"),
                             QMessageBox::Ok | QMessageBox::Cancel) != QMessageBox::Ok)
@@ -273,10 +271,10 @@ void RulesForm::on_revokeRuleButton_clicked() {
   const int selected = ui->automaticRulesTable->currentRow();
   if (selected < 0)
     return;
-  const int id = ui->automaticRulesTable->item(selected, 0)->data(Qt::UserRole).toInt();
+  const auto id = rule_table::readRow(*ui->automaticRulesTable, selected).id;
   const auto installed = automatic->installedRules();
   const auto found = std::find_if(installed.cbegin(), installed.cend(),
-                                  [&](const policy::AppliedRule &rule) { return rule.id.value == id; });
+                                  [&](const policy::AppliedRule &rule) { return rule.id == id; });
   if (found == installed.cend())
     return;
   const policy::AutomaticRule rule{found->id, found->match};

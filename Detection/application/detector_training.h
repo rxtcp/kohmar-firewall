@@ -19,13 +19,13 @@ public:
   TcpTraining &operator=(const TcpTraining &) = delete;
 
   bool recording() const { return session.recording(); }
-  void start(int protocol);
+  void start(detection::LearnProtocol protocol);
   void cancel();
   SaveResult stopAndSave(bool append);
 
 private:
   TcpTrainingPort &detectors;
-  int protocol = int(detection::LearnProtocol::Http);
+  detection::LearnProtocol protocol = detection::LearnProtocol::Http;
   detection::TrainingRecording session;
 };
 

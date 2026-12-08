@@ -167,7 +167,7 @@ public:
                 return fail("the second TCP observation was not scored");
             receiver.stop();
             FlowObservation flow{};
-            if (!modelReloaded || receiver.takeFlowObservation(&flow))
+            if (!modelReloaded || assignObservation(receiver.takeFlowObservation(), flow))
                 return fail("a SOM score completed after its model was replaced");
             return 0;
         }
@@ -260,10 +260,10 @@ private:
         const std::array<QByteArray, 3> states{"1", "12", "1"};
         TcpObservation tcp{};
         for (size_t i = 0; i < ports.size(); ++i)
-            if (!waitFor([&] { return receiver.takeTcpObservation(&tcp); }) || tcp.src_port != ports[i] ||
-                tcp.states != states[i])
+            if (!waitFor([&] { return assignObservation(receiver.takeTcpObservation(), tcp); }) ||
+                tcp.source.port != ports[i] || tcp.states != states[i])
                 return fail("surviving frames must be delivered in publication order after an overrun");
-        if (receiver.takeTcpObservation(&tcp))
+        if (assignObservation(receiver.takeTcpObservation(), tcp))
             return fail("a surviving frame was delivered twice");
         return 0;
     }
@@ -320,8 +320,8 @@ private:
         if (expected != Mapping::Ready &&
             !waitFor([&] { return receiver.captureError().contains("ads_sniff_mmap"); }))
             return fail("open/mmap failure must identify the capture device");
-        if (mapping.load() != expected || receiver.takeTcpObservation(&tcp) ||
-            receiver.takeFlowObservation(&flow))
+        if (mapping.load() != expected || assignObservation(receiver.takeTcpObservation(), tcp) ||
+            assignObservation(receiver.takeFlowObservation(), flow))
             return fail("an unavailable ring must produce no anomalies");
         return 0;
     }
@@ -333,32 +333,37 @@ private:
         const std::array<QByteArray, 2> sequences{"1", "12"};
         for (size_t i = 0; i < expected.size(); ++i) {
             TcpObservation tcp{};
-            if (!waitFor([&] { return receiver.takeTcpObservation(&tcp); }))
+            if (!waitFor([&] { return assignObservation(receiver.takeTcpObservation(), tcp); }))
                 return fail("missing TCP anomaly from mapped frame");
-            if (tcp.src_ip != inet_addr(i == 0 ? "10.0.0.8" : "192.168.64.3") ||
-                tcp.dest_ip != inet_addr(i == 0 ? "192.168.64.3" : "10.0.0.8")
-                || tcp.src_port != (i == 0 ? 80 : 51000) || tcp.dest_port != (i == 0 ? 51000 : 80)
-                || std::abs(tcp.anomaly - expected[i] * 100. / (-(i + 1.) * std::log(.0001))) > 1e-10 || tcp.states != sequences[i]
-                || tcp.predictor != 1)
+            if (tcp.source.address != inet_addr(i == 0 ? "10.0.0.8" : "192.168.64.3") ||
+                tcp.destination.address != inet_addr(i == 0 ? "192.168.64.3" : "10.0.0.8") ||
+                tcp.source.port != (i == 0 ? 80 : 51000) || tcp.destination.port != (i == 0 ? 51000 : 80) ||
+                std::abs(tcp.anomaly - expected[i] * 100. / (-(i + 1.) * std::log(.0001))) > 1e-10 ||
+                tcp.states != sequences[i] || tcp.predictor != detection::TcpPredictor::Http)
                 return fail("unexpected TCP tuple, state string or score");
         }
 
         FlowObservation flow{};
-        if (!waitFor([&] { return receiver.takeFlowObservation(&flow); }) || !matchesSom(receiver, flow))
+        if (!waitFor([&] { return assignObservation(receiver.takeFlowObservation(), flow); }) ||
+            !matchesSom(receiver, flow))
             return fail("expected a flow anomaly after two captured packets");
 
         QFile file(ringFile);
-        if (!file.open(QIODevice::ReadOnly))
+        if (!file.open(QIODevice::ReadOnly | QIODevice::Unbuffered))
             return fail("could not reread the mapped ring");
         for (int slot : {2, 3}) {
-            NewPacketHeader frame{};
-            if (!file.seek(slot * frameSize)
-                || file.read(reinterpret_cast<char *>(&frame), sizeof(frame)) != sizeof(frame)
-                || frame.flagReady != 0 || frame.size != sizeof(iphdr) + sizeof(tcphdr))
+            // The packet worker can publish its score before the reader releases the slot.
+            if (!waitFor([&] {
+                    NewPacketHeader frame{};
+                    return file.seek(slot * frameSize) &&
+                           file.read(reinterpret_cast<char *>(&frame), sizeof(frame)) == sizeof(frame) &&
+                           frame.flagReady == 0 && frame.size == sizeof(iphdr) + sizeof(tcphdr);
+                }))
                 return fail("receiver did not clear the consumed frame");
         }
         TcpObservation extraTcp{};
-        if (receiver.takeTcpObservation(&extraTcp) || receiver.takeFlowObservation(&flow))
+        if (assignObservation(receiver.takeTcpObservation(), extraTcp) ||
+            assignObservation(receiver.takeFlowObservation(), flow))
             return fail("a consumed frame was delivered twice");
         return checkLatePacket(receiver);
     }
@@ -403,13 +408,13 @@ private:
         producer.unmap(ring);
 
         TcpObservation next{};
-        if (!waitFor([&] { return receiver.takeTcpObservation(&next); }))
+        if (!waitFor([&] { return assignObservation(receiver.takeTcpObservation(), next); }))
             return fail("the consumer did not wake for a packet published after idle");
-        if (next.src_port != 22 || next.dest_port != 51001 || next.predictor != 4 ||
-            next.states != "1")
+        if (next.source.port != 22 || next.destination.port != 51001 ||
+            next.predictor != detection::TcpPredictor::Ssh || next.states != "1")
             return fail("IPv4 options changed the TCP tuple or state");
         FlowObservation idleWindow{};
-        if (!waitFor([&] { return receiver.takeFlowObservation(&idleWindow); }, 5000) ||
+        if (!waitFor([&] { return assignObservation(receiver.takeFlowObservation(), idleWindow); }, 5000) ||
             idleWindow.packetCount != 1 || idleWindow.packetsPerSecond != 0.5)
             return fail("one packet must close its flow window after capture goes idle");
         return 0;
@@ -430,11 +435,11 @@ private:
             if (listener.readDatagram(received.data(), received.size()) != datagram.size()
                 || received != datagram)
                 return fail("unexpected loopback payload");
-            if (waitFor([&] { return receiver.takeFlowObservation(&flow); }, 60)) {
+            if (waitFor([&] { return assignObservation(receiver.takeFlowObservation(), flow); }, 60)) {
                 if (!matchesSom(receiver, flow))
                     return fail("flow anomaly is outside the expected score range");
                 TcpObservation tcp{};
-                if (receiver.takeTcpObservation(&tcp))
+                if (assignObservation(receiver.takeTcpObservation(), tcp))
                     return fail("UDP traffic produced a TCP anomaly");
                 return 0;
             }

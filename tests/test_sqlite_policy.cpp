@@ -7,6 +7,7 @@
 #include <QtTest>
 #include <QtEndian>
 #include <algorithm>
+#include <limits>
 
 using namespace ads_test;
 
@@ -14,6 +15,44 @@ class SqlitePolicyTest : public QObject {
     Q_OBJECT
 
   private slots:
+    void fractionalRuleSequenceRejectsWriteAndKeepsDatabaseIntact() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        const QString path = "db_firewall.sqlite";
+        QVERIFY(DbManager::initializePolicy(path));
+        QVERIFY(executeSql(path, {"UPDATE rule_sequence SET next_id=1.75"}));
+        const auto before = readFile(path);
+        auto rule = exampleRule();
+        const auto failed = DbManager::commitChange(DbManager::Change::Add, {rule}, false);
+        QVERIFY(std::holds_alternative<policy::RuleChangeError>(failed));
+        QCOMPARE(readFile(path), before);
+        QVERIFY(readPolicyRows(nullptr, false).isEmpty());
+
+        QVERIFY(executeSql(path, {"UPDATE rule_sequence SET next_id=1"}));
+        QVERIFY(insertRule(rule));
+        QCOMPARE(rule.id_rule, 1);
+    }
+
+    void ruleSequenceAllocatesLastIdentifierThenRejectsExhaustion() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        const QString path = "db_firewall.sqlite";
+        QVERIFY(DbManager::initializePolicy(path));
+        const auto limit = std::numeric_limits<int>::max();
+        QVERIFY(executeSql(path, {"UPDATE rule_sequence SET next_id=" + QString::number(limit)}));
+        auto last = exampleRule();
+        QVERIFY(insertRule(last));
+        QCOMPARE(last.id_rule, limit);
+        const auto before = readFile(path);
+        auto extra = exampleRule();
+        extra.port_dest = 443;
+        QVERIFY(!insertRule(extra));
+        QCOMPARE(readFile(path), before);
+        const auto rows = readPolicyRows(nullptr, false);
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows.front().id_rule, limit);
+    }
+
     void firstWritableOpenMigratesAnUnversionedDatabaseAndReopensWithoutChanges() {
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter("ADS"));

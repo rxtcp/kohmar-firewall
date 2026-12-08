@@ -38,14 +38,15 @@ QString str2flags(std::string_view str) {
 
 QString escapeContext(std::string_view context) {
   QString result;
-  for (unsigned char ch : context) {
+  for (char symbol : context) {
+    const auto ch = static_cast<unsigned char>(symbol);
     if (ch < 32 || ch > 126) {
       result += QStringLiteral("\\x%1").arg(ch, 2, 16, QLatin1Char('0'));
       continue;
     }
     if (ch == '\\' || ch == '"')
       result += QLatin1Char('\\');
-    result += QLatin1Char(ch);
+    result += QLatin1Char(symbol);
   }
   return result;
 }

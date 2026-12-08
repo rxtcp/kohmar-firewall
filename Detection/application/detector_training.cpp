@@ -2,7 +2,7 @@
 
 #include <utility>
 
-void TcpTraining::start(int protocol) {
+void TcpTraining::start(detection::LearnProtocol protocol) {
   this->protocol = protocol;
   session.start();
   detectors.recordTcp(protocol, true);

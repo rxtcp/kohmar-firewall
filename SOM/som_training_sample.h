@@ -8,6 +8,9 @@
 #define ADS_SOM_TRAINING_SAMPLE_H
 
 #include <cstddef>
+#ifndef Q_MOC_RUN
+#include <span>
+#endif
 #include <vector>
 
 class SomTrainingSample {
@@ -21,7 +24,8 @@ public:
   void setAnomaly(double value) { anomaly = value; }
   double coefficient(int index) const;
   bool setCoefficient(int index, double value);
-  bool setCoefficients(const double *values, std::size_t count);
+  bool setCoefficients(std::span<const double> values);
+  std::span<const double> weights() const { return coefficients; }
   bool isValid() const;
   bool isValidFlow(int referenceWindow = 0) const;
 

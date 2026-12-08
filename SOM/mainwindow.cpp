@@ -94,18 +94,21 @@ void MainWindow::showTrainedModel() {
       const auto *cell = map->cell(row, column);
       ui->trainedWeights->addItem(QString::number(cell->coefficient(0)));
       auto *item = ui->somGrid->item(row, column);
-      item->setBackground(QColor::fromRgbF(1.0, 0, 0, cell->getAnomaly() / 100));
+      const auto opacity = static_cast<decltype(QColor{}.alphaF())>(cell->getAnomaly() / 100.);
+      item->setBackground(QColor::fromRgbF(1.0, 0, 0, opacity));
       item->setText(QString());
     }
   }
 }
 
 void MainWindow::on_somGrid_cellClicked(int row, int column) {
-  if (const auto *map = session.map()) {
-    QMessageBox message;
-    message.setText(QString::number(map->cell(row, column)->getAnomaly()));
-    message.exec();
-  }
+  const auto *map = session.map();
+  const auto *cell = map ? map->cell(row, column) : nullptr;
+  if (!cell)
+    return;
+  QMessageBox message;
+  message.setText(QString::number(cell->getAnomaly()));
+  message.exec();
 }
 
 void MainWindow::on_somGrid_cellActivated(int row, int column) { on_somGrid_cellClicked(row, column); }

@@ -110,9 +110,9 @@ bool SomDemoSession::install(std::unique_ptr<SelfOrganizedMap> map) {
 std::optional<SomDemoSession::Recognition> SomDemoSession::recognize() const {
   if (!recognitionInput || !currentMap)
     return std::nullopt;
-  int winner = -1;
-  const auto score = currentMap->score(&*recognitionInput, &winner);
-  if (winner < 0)
+  const auto score = currentMap->score(*recognitionInput);
+  if (!score)
     return std::nullopt;
-  return Recognition{winner / columns, winner % columns, score};
+  const auto winner = score->match.index;
+  return Recognition{winner / columns, winner % columns, score->anomaly};
 }

@@ -24,6 +24,8 @@
 #include <fcntl.h>
 #include <memory>
 #include <poll.h>
+#include <limits>
+#include <utility>
 
 namespace {
 sockaddr_un unixAddress(const std::string &path) {
@@ -51,7 +53,9 @@ int connectWithin(int fd, const sockaddr *address, socklen_t size, Clock::time_p
         error = ETIMEDOUT;
         break;
       }
-      const int ready = poll(&pending, 1, static_cast<int>(remaining));
+      const int ready =
+          poll(&pending, 1,
+               static_cast<int>(std::min(remaining, decltype(remaining){std::numeric_limits<int>::max()})));
       if (ready < 0 && errno == EINTR)
         continue;
       if (ready != 1) {
@@ -71,6 +75,9 @@ int connectWithin(int fd, const sockaddr *address, socklen_t size, Clock::time_p
 }
 
 UnixLowLevelSocket::UnixLowLevelSocket() = default;
+
+UnixLowLevelSocket::UnixLowLevelSocket(int descriptor, std::string address)
+    : sd(descriptor), addr(std::move(address)) {}
 
 bool UnixLowLevelSocket::peerIsSameUser() const {
   struct ucred credentials{};
@@ -95,28 +102,16 @@ void UnixLowLevelSocket::setRcvBufSize(int buf) {
 }
 
 /* send the data by socket */
-int UnixLowLevelSocket::send(const char *buf, int size) {
-
-  // sem.wait() ;
-  // std::cout<<"send() calling\n" ;
-  int r;
-
-  if (sd >= 0 && size >= 0) {
+ssize_t UnixLowLevelSocket::send(const char *buf, std::size_t size) {
+    if (sd < 0)
+        throw SocketException("send");
+    ssize_t written;
     do {
-      r = ::send(sd, buf, size, MSG_NOSIGNAL);
-    } while (r < 0 && errno == EINTR);
-  }
-  else
-    r = -1;
-
-  // std::cout<<"send() called\n" ;
-  // sem.post() ;
-  if (r <= 0) {
-    //	std::cout<<"send throw\n" ;
-    throw SocketException("send");
-  }
-  // std::cout<<"return r\n" ;
-  return r;
+        written = ::send(sd, buf, size, MSG_NOSIGNAL);
+    } while (written < 0 && errno == EINTR);
+    if (written <= 0)
+        throw SocketException("send");
+    return written;
 }
 
 /* bind and listen in one method */
@@ -136,7 +131,9 @@ void UnixLowLevelSocket::bindAndListen(std::string address, int port,
 
     struct sockaddr_in my_addr;
     my_addr.sin_family = AF_INET;
-    my_addr.sin_port = htons(port);
+    if (!std::in_range<std::uint16_t>(port))
+        throw SocketException("invalid socket port");
+    my_addr.sin_port = htons(static_cast<std::uint16_t>(port));
 
     my_addr.sin_addr.s_addr = inet_addr(address.c_str());
 
@@ -147,7 +144,7 @@ void UnixLowLevelSocket::bindAndListen(std::string address, int port,
   case LowLevelSocket::AF_UNIX_: {
     // unix socket
     auto saun = unixAddress(address);
-    const auto len = offsetof(sockaddr_un, sun_path) + address.size() + 1;
+    const auto len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + address.size() + 1);
     if (bind(sd, (struct sockaddr *)(&saun), len) < 0)
       throw SocketException("bind");
   } break;
@@ -165,25 +162,30 @@ void UnixLowLevelSocket::bindAndListen(std::string address, int port,
 /*
  * accept new socket connection and return client socket
  */
-UnixLowLevelSocket *UnixLowLevelSocket::accept() {
-  sockaddr_storage peer{};
-  socklen_t size = sizeof(peer);
-  int descriptor;
-  do {
-    descriptor = ::accept4(sd, reinterpret_cast<sockaddr *>(&peer), &size, SOCK_CLOEXEC);
-  } while (descriptor < 0 && errno == EINTR);
-  if (descriptor < 0)
-    throw SocketException("accept");
-  char text[INET_ADDRSTRLEN]{};
-  if (peer.ss_family == AF_INET && size >= sizeof(sockaddr_in)) {
-    const auto &address = reinterpret_cast<const sockaddr_in &>(peer);
-    inet_ntop(AF_INET, &address.sin_addr, text, sizeof(text));
-  } else if (peer.ss_family == AF_UNIX && size > offsetof(sockaddr_un, sun_path)) {
-    const auto &address = reinterpret_cast<const sockaddr_un &>(peer);
-    const auto length = std::min<size_t>(size - offsetof(sockaddr_un, sun_path), sizeof(address.sun_path));
-    return new UnixLowLevelSocket(descriptor, std::string(address.sun_path, strnlen(address.sun_path, length)));
-  }
-  return new UnixLowLevelSocket(descriptor, text);
+std::unique_ptr<UnixLowLevelSocket> UnixLowLevelSocket::accept() {
+    auto accepted = std::make_unique<UnixLowLevelSocket>();
+    sockaddr_storage peer{};
+    socklen_t size = sizeof(peer);
+    int descriptor;
+    do {
+        descriptor = ::accept4(sd, reinterpret_cast<sockaddr *>(&peer), &size, SOCK_CLOEXEC);
+    } while (descriptor < 0 && errno == EINTR);
+    if (descriptor < 0)
+        throw SocketException("accept");
+    accepted->sd = descriptor;
+    char text[INET_ADDRSTRLEN]{};
+    if (peer.ss_family == AF_INET && size >= sizeof(sockaddr_in)) {
+        const auto &address = reinterpret_cast<const sockaddr_in &>(peer);
+        inet_ntop(AF_INET, &address.sin_addr, text, sizeof(text));
+    } else if (peer.ss_family == AF_UNIX && size > offsetof(sockaddr_un, sun_path)) {
+        const auto &address = reinterpret_cast<const sockaddr_un &>(peer);
+        const auto length =
+            std::min<size_t>(size - offsetof(sockaddr_un, sun_path), sizeof(address.sun_path));
+        accepted->addr.assign(address.sun_path, strnlen(address.sun_path, length));
+        return accepted;
+    }
+    accepted->addr = text;
+    return accepted;
 }
 
 void UnixLowLevelSocket::connect(std::string address, int port, int protocol) {
@@ -193,7 +195,7 @@ void UnixLowLevelSocket::connect(std::string address, int port, int protocol) {
 
   if (protocol == AF_UNIX_) {
     const auto endpoint = unixAddress(address);
-    const auto length = offsetof(sockaddr_un, sun_path) + address.size() + 1;
+    const auto length = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + address.size() + 1);
     const auto error = connectWithin(sd, reinterpret_cast<const sockaddr *>(&endpoint), length,
                                      Clock::now() + std::chrono::seconds(2));
     if (error)
@@ -238,21 +240,21 @@ void UnixLowLevelSocket::connect(std::string address, int port, int protocol) {
 /*
  * receive the data
  */
-int UnixLowLevelSocket::receive(char *buf, int size) {
-  if (!buf || size <= 0)
-    throw SocketException("invalid receive buffer");
-  if (unblocking)
-    sem.wait();
-  int r;
-  do {
-    r = recv(sd, buf, size, 0);
-  } while (r < 0 && errno == EINTR);
-  if (unblocking) {
-    sem.post();
-  } else if (r <= 0) {
-    throw SocketException("recv");
-  }
-  return r;
+ssize_t UnixLowLevelSocket::receive(char *buf, std::size_t size) {
+    if (!buf || size <= 0)
+        throw SocketException("invalid receive buffer");
+    if (unblocking)
+        sem.wait();
+    ssize_t r;
+    do {
+        r = recv(sd, buf, size, 0);
+    } while (r < 0 && errno == EINTR);
+    if (unblocking) {
+        sem.post();
+    } else if (r <= 0) {
+        throw SocketException("recv");
+    }
+    return r;
 }
 
 /*
@@ -269,43 +271,43 @@ void UnixLowLevelSocket::setUnblocking(bool unblocking) {
  *bind and listen with int address (can listen to all interfaces) - see string
  *version
  */
-void UnixLowLevelSocket::bindAndListen(int address, int port, int protocol,
-                                       int queueSize) {
-  // reuse
-  if (reuse) {
-    const int on = 1;
-    if (setsockopt(sd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) < 0)
-      throw SocketException("setsockopt SO_REUSEADDR", errno);
-  }
-
-  switch (protocol) {
-  case LowLevelSocket::AF_INET_: {
-    struct sockaddr_in my_addr;
-    my_addr.sin_family = AF_INET;
-    my_addr.sin_port = htons(port);
-    switch (address) {
-    case LowLevelSocket::INADDR_ANY_:
-      my_addr.sin_addr.s_addr = INADDR_ANY;
-      break;
-    default:
-      my_addr.sin_addr.s_addr = address;
+void UnixLowLevelSocket::bindAndListen(std::uint32_t address, int port, int protocol, int queueSize) {
+    // reuse
+    if (reuse) {
+        const int on = 1;
+        if (setsockopt(sd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) < 0)
+            throw SocketException("setsockopt SO_REUSEADDR", errno);
     }
-    bzero(&(my_addr.sin_zero), 8);
-    if (bind(sd, (struct sockaddr *)((&my_addr)), sizeof(struct sockaddr)) ==
-        -1)
-      throw SocketException("bind");
-  } break;
-  case LowLevelSocket::AF_UNIX_: {
-    throw SocketException("not implemented");
-  } break;
-    //....
-  default:
-    throw SocketException("bind_unknown_protocol");
-  }
 
-  if (listen(sd, queueSize) == -1) {
-    throw SocketException("listen");
-  }
+    switch (protocol) {
+    case LowLevelSocket::AF_INET_: {
+        struct sockaddr_in my_addr;
+        my_addr.sin_family = AF_INET;
+        if (!std::in_range<std::uint16_t>(port))
+            throw SocketException("invalid socket port");
+        my_addr.sin_port = htons(static_cast<std::uint16_t>(port));
+        switch (address) {
+        case LowLevelSocket::INADDR_ANY_:
+            my_addr.sin_addr.s_addr = INADDR_ANY;
+            break;
+        default:
+            my_addr.sin_addr.s_addr = address;
+        }
+        bzero(&(my_addr.sin_zero), 8);
+        if (bind(sd, (struct sockaddr *)((&my_addr)), sizeof(struct sockaddr)) == -1)
+            throw SocketException("bind");
+    } break;
+    case LowLevelSocket::AF_UNIX_: {
+        throw SocketException("not implemented");
+    } break;
+        //....
+    default:
+        throw SocketException("bind_unknown_protocol");
+    }
+
+    if (listen(sd, queueSize) == -1) {
+        throw SocketException("listen");
+    }
 }
 
 /*

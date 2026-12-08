@@ -23,14 +23,14 @@ struct Distribution {
 
   double probability(unsigned symbol) const {
     const auto found = counts.find(symbol);
-    return found == counts.end() ? 0. : static_cast<double>(found->second) / total;
+    return found == counts.end() ? 0. : static_cast<double>(found->second) / static_cast<double>(total);
   }
 
   std::vector<double> smoothed(int alphabetSize, double floor) const {
-    std::vector<double> result(alphabetSize, floor);
+    std::vector<double> result(static_cast<std::size_t>(alphabetSize), floor);
     const auto remaining = 1. - alphabetSize * floor;
     for (const auto &[symbol, count] : counts)
-      result[symbol] += remaining * (static_cast<double>(count) / total);
+      result[symbol] += remaining * (static_cast<double>(count) / static_cast<double>(total));
     return result;
   }
 };
@@ -38,11 +38,11 @@ struct Distribution {
 bool improvesPrediction(const Distribution &current, const Distribution &suffix,
                         double minimum, double ratioThreshold) {
   for (const auto &[symbol, count] : current.counts) {
-    const auto probability = static_cast<double>(count) / current.total;
+    const auto probability = static_cast<double>(count) / static_cast<double>(current.total);
     if (probability < minimum)
       continue;
     const auto previous = suffix.probability(symbol);
-    if (!previous || probability >= previous * ratioThreshold ||
+    if (previous == 0. || probability >= previous * ratioThreshold ||
         probability * ratioThreshold <= previous)
       return true;
   }
@@ -53,29 +53,27 @@ bool improvesPrediction(const Distribution &current, const Distribution &suffix,
 PstBuilder::PstBuilder(int alphabetSize, unsigned firstSymbol)
     : alphabetSize(alphabetSize), firstSymbol(firstSymbol) {}
 
-PstNode *PstBuilder::build(const Samples *samples, double pMin, double alpha,
-                           double probabilityFloor, double ratioThreshold,
-                           int maximumDepth) const {
-  if (!samples || alphabetSize < 1 || alphabetSize > 256 ||
-      firstSymbol > 256u - unsigned(alphabetSize) || maximumDepth < 0 ||
-      !std::isfinite(pMin) || pMin < 0. || pMin > 1. ||
-      !std::isfinite(alpha) || alpha < 0. || !std::isfinite(ratioThreshold) ||
-      ratioThreshold < 1. || !std::isfinite(probabilityFloor) ||
-      probabilityFloor < 0. || alphabetSize * probabilityFloor > 1.)
+std::unique_ptr<PstNode> PstBuilder::build(const Samples &samples, double pMin, double alpha,
+                                           double probabilityFloor, double ratioThreshold,
+                                           int maximumDepth) const {
+  if (alphabetSize < 1 || alphabetSize > 256 || firstSymbol > 256u - unsigned(alphabetSize) ||
+      maximumDepth < 0 || !std::isfinite(pMin) || pMin < 0. || pMin > 1. || !std::isfinite(alpha) ||
+      alpha < 0. || !std::isfinite(ratioThreshold) || ratioThreshold < 1. ||
+      !std::isfinite(probabilityFloor) || probabilityFloor < 0. || alphabetSize * probabilityFloor > 1.)
     return nullptr;
 
-  int longest = 0;
-  for (int i = 0; i < samples->numOfSamples(); ++i)
-    longest = std::max(longest, samples->sizeSample(i));
+  std::size_t longest = 0;
+  for (std::size_t i = 0; i < samples.numOfSamples(); ++i)
+    longest = std::max(longest, samples.getSample(i)->size());
   if (!longest)
     return nullptr;
 
-  const auto depth = static_cast<size_t>(std::min(maximumDepth, longest - 1));
+  const auto depth = std::min(static_cast<std::size_t>(maximumDepth), longest - 1);
   using Contexts = std::unordered_map<std::string_view, Distribution>;
   std::vector<Contexts> contexts(depth + 1);
   std::vector<size_t> opportunities(depth + 1, 0);
-  for (int i = 0; i < samples->numOfSamples(); ++i) {
-    const std::string_view record(samples->getSample(i), samples->sizeSample(i));
+  for (std::size_t i = 0; i < samples.numOfSamples(); ++i) {
+    const auto record = *samples.getSample(i);
     size_t preceding = 0;
     for (size_t position = 0; position < record.size(); ++position) {
       const unsigned symbol = static_cast<unsigned char>(record[position]) - firstSymbol;
@@ -95,12 +93,12 @@ PstNode *PstBuilder::build(const Samples *samples, double pMin, double alpha,
   if (unconditional == contexts.front().end())
     return nullptr;
   const auto base = unconditional->second.smoothed(alphabetSize, probabilityFloor);
-  auto root = std::make_unique<PstNode>("", base.data(), alphabetSize, firstSymbol);
+  auto root = std::make_unique<PstNode>("", base, firstSymbol);
 
   for (size_t length = 1; length <= depth; ++length) {
     for (const auto &[context, distribution] : contexts[length]) {
       // Both counts refer to contexts with a recorded successor.
-      if (static_cast<double>(distribution.total) / opportunities[length] < pMin)
+      if (static_cast<double>(distribution.total) / static_cast<double>(opportunities[length]) < pMin)
         continue;
       const auto &suffix = contexts[length - 1].at(context.substr(1));
       if (!improvesPrediction(distribution, suffix, (1. + alpha) * probabilityFloor, ratioThreshold))
@@ -110,10 +108,10 @@ PstNode *PstBuilder::build(const Samples *samples, double pMin, double alpha,
       for (size_t size = parent->getString().size() + 1; size <= length; ++size) {
         const auto label = context.substr(length - size);
         const auto probabilities = contexts[size].at(label).smoothed(alphabetSize, probabilityFloor);
-        parent->insert(label.front(), probabilities.data());
+        parent->insert(label.front(), probabilities);
         parent = parent->get(label.front());
       }
     }
   }
-  return root.release();
+  return root;
 }

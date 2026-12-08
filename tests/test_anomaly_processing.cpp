@@ -295,9 +295,9 @@ class AnomalyProcessingTest : public QObject {
         FlowObservation result{};
         for (int i = 0; i < 39; ++i)
             packets.udp();
-        QVERIFY(!receiver.takeFlowObservation(&result));
+        QVERIFY(!assignObservation(receiver.takeFlowObservation(), result));
         packets.udp();
-        QVERIFY(receiver.takeFlowObservation(&result));
+        QVERIFY(assignObservation(receiver.takeFlowObservation(), result));
         QCOMPARE(result.packetCount, 40);
         QCOMPARE(result.anomaly, 42.);
 
@@ -346,7 +346,7 @@ class AnomalyProcessingTest : public QObject {
         FlowObservation observation{};
         for (int i = 0; i < before.settings.flowWindow; ++i)
             packets.udp();
-        QVERIFY(receiver.takeFlowObservation(&observation));
+        QVERIFY(assignObservation(receiver.takeFlowObservation(), observation));
         auto requested = before.settings;
         ++requested.training.somIterations;
         QSemaphore prepared, commit;
@@ -372,7 +372,9 @@ class AnomalyProcessingTest : public QObject {
         QVERIFY(after.version != before.version);
         QCOMPARE(after.settings.training.somIterations, requested.training.somIterations);
         const auto failure = correction.get();
-        QVERIFY(failure && failure->contains("earlier SOM model"));
+        QVERIFY(failure);
+        QCOMPARE(failure->reason, detection::FeedbackError::Reason::PreviousFlowModel);
+        QVERIFY(failure->path.endsWith("flow.samples"));
         QCOMPARE(readFile("flow.samples"), QByteArray("8\n25 0 0 0 0 0 0 0 0\n"));
     }
 
@@ -403,9 +405,9 @@ class AnomalyProcessingTest : public QObject {
         FlowObservation result{};
         for (int i = 0; i < 19; ++i)
             packets.udp();
-        QVERIFY(!receiver.takeFlowObservation(&result));
+        QVERIFY(!assignObservation(receiver.takeFlowObservation(), result));
         packets.udp();
-        QVERIFY(receiver.takeFlowObservation(&result));
+        QVERIFY(assignObservation(receiver.takeFlowObservation(), result));
         QCOMPARE(result.packetCount, 20);
         QCOMPARE(result.anomaly, 42.);
         QCOMPARE(result.modelVersion, receiver.currentFlowModelVersion());
@@ -418,7 +420,7 @@ class AnomalyProcessingTest : public QObject {
         QVERIFY(writeReceiverFiles(receiverSettings));
         QList<QByteArray> contexts;
         QList<QByteArray> sequences;
-        QList<int> predictors;
+        QList<detection::TcpPredictor> predictors;
         QList<FlowFeatures> windows;
         PacketReceiver receiver(
             DetectorScorers{[&](const TcpSequence &input) {
@@ -443,19 +445,20 @@ class AnomalyProcessingTest : public QObject {
             packets.udp();
         QCOMPARE(sequences, (QList<QByteArray>{"1", "12", "122", "222"}));
         QCOMPARE(contexts.last(), QByteArray("1"));
-        QCOMPARE(predictors, (QList<int>{1, 1, 1, 1}));
+        const auto http = detection::TcpPredictor::Http;
+        QCOMPARE(predictors, (QList<detection::TcpPredictor>{http, http, http, http}));
         QVERIFY(windows.isEmpty());
         packets.udp();
         QCOMPARE(windows.size(), 1);
-        QCOMPARE(windows.first().dimension, 8);
-        QCOMPARE(windows.first().values[4], 1.);
-        QCOMPARE(windows.first().values[5], 80.);
+        QCOMPARE(windows.first().coefficients().size(), 8);
+        QCOMPARE(windows.first().coefficients()[4], 1.);
+        QCOMPARE(windows.first().coefficients()[5], 80.);
 
         const int threshold = 40;
         const bool generate = false;
         int tcpAlerts = 0;
         processing.processTcp(
-            {threshold, generate}, int(detection::TcpReactionPorts::Any), {}, [&](const auto &update) {
+            {threshold, generate}, detection::TcpReactionPorts::Any, {}, [&](const auto &update) {
                 ++tcpAlerts;
                 QCOMPARE(update.alert.score, 71.);
                 QCOMPARE(processing.history().find(update.alert.history.id)->result.output.score, 71.);
@@ -501,7 +504,7 @@ class AnomalyProcessingTest : public QObject {
         QList<double> pst;
         const int threshold = 40;
         const bool generate = false;
-        processing.processTcp({threshold, generate}, int(detection::TcpReactionPorts::Any),
+        processing.processTcp({threshold, generate}, detection::TcpReactionPorts::Any,
                               [&](double score) { pst.append(score); });
         QCOMPARE(pst.size(), 2);
         QVERIFY(std::abs(pst.first() - 7.5932750813616812) < 1e-10);
@@ -573,7 +576,7 @@ class AnomalyProcessingTest : public QObject {
         const int threshold = 40;
         const bool disabled = false, enabled = true;
         int tcpAlerts = 0, flowAlerts = 0;
-        processing.processTcp({threshold, disabled}, int(detection::TcpReactionPorts::Any), {},
+        processing.processTcp({threshold, disabled}, detection::TcpReactionPorts::Any, {},
                               [&](const auto &) { ++tcpAlerts; });
         processing.processFlow({threshold, enabled}, {}, [&](const auto &update) {
             ++flowAlerts;
@@ -609,7 +612,7 @@ class AnomalyProcessingTest : public QObject {
         QList<double> scores;
         QList<AnomalyProcessing::TcpAlertUpdate> updates;
         processing.processTcp(
-            {threshold, generate}, int(detection::TcpReactionPorts::Source),
+            {threshold, generate}, detection::TcpReactionPorts::Source,
             [&](double score) { scores.append(score); }, [&](const auto &update) { updates.append(update); });
 
         QCOMPARE(scores.size(), 2);
@@ -619,7 +622,7 @@ class AnomalyProcessingTest : public QObject {
         const auto &update = updates.first().alert;
         const auto *alert = processing.history().find(update.history.id);
         QVERIFY(alert);
-        QCOMPARE(std::get<TcpObservation>(alert->result.detail).predictor, 4);
+        QCOMPARE(std::get<TcpObservation>(alert->result.detail).predictor, detection::TcpPredictor::Ssh);
         QCOMPARE(alert->result.output.score, scores.last());
         QTRY_COMPARE(automaticRules.installedRules().size(), 1);
         QCOMPARE(link.dynamicRules.size(), 1);
@@ -650,7 +653,7 @@ class AnomalyProcessingTest : public QObject {
         const bool generate = true;
         const int threshold = receiver.getTcpAnomalyLimit();
         AlertId id = AlertId::Invalid;
-        processing.processTcp({threshold, generate}, int(detection::TcpReactionPorts::Any), {},
+        processing.processTcp({threshold, generate}, detection::TcpReactionPorts::Any, {},
                               [&](const auto &update) { id = update.alert.history.id; });
         QVERIFY(id != AlertId::Invalid);
         QTRY_COMPARE(automaticRules.installedRules().size(), 1);
@@ -658,12 +661,19 @@ class AnomalyProcessingTest : public QObject {
         link.clearSentCommands();
 
         std::optional<CorrectionStatus> status;
-        const auto finished = [&](const auto &result) { status = result.status; };
+        detection::FeedbackFailure failure;
+        const auto finished = [&](const auto &result) {
+            status = result.status;
+            failure = result.error;
+        };
         const auto initialSamples = readFile("ssh.samples");
         QVERIFY(writeFile("ssh.samples",
                           "#feedback-epoch 33f52b70-30c1-4b95-8fc6-8b2b478752f2\n" + initialSamples));
         reactions.correct(processing, id, finished);
         QTRY_COMPARE(status, std::optional{CorrectionStatus::SaveFailed});
+        QVERIFY(failure);
+        QCOMPARE(failure->reason, detection::FeedbackError::Reason::SamplesChanged);
+        QVERIFY(failure->path.endsWith("ssh.samples"));
         QVERIFY(link.sentCommands().isEmpty());
         QVERIFY(!QFileInfo::exists("ssh.feedback"));
         QVERIFY(writeFile("ssh.samples", initialSamples));
@@ -672,6 +682,10 @@ class AnomalyProcessingTest : public QObject {
         QVERIFY(QDir().mkdir("ssh.feedback"));
         reactions.correct(processing, id, finished);
         QTRY_COMPARE(status, std::optional{CorrectionStatus::SaveFailed});
+        QVERIFY(failure);
+        QCOMPARE(failure->reason, detection::FeedbackError::Reason::WriteFailed);
+        QVERIFY(failure->path.endsWith("ssh.feedback"));
+        QVERIFY(!failure->detail.isEmpty());
         QCOMPARE(processing.history().find(id)->correction, AlertHistory::CorrectionPhase::Open);
         QVERIFY(link.sentCommands().isEmpty());
         QCOMPARE(link.dynamicRules.size(), 1);

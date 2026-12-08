@@ -16,7 +16,7 @@ int main() {
   PstPredictor predictor;
   constexpr int modelOrder = 6;
   predictor.init(256, .0001, 2., .000001, 2., modelOrder, 1.);
-  predictor.learn(&samples);
+  predictor.learn(samples);
   if (!predictor.root) {
     std::cerr << "The training records did not produce a PST model\n";
     return EXIT_FAILURE;

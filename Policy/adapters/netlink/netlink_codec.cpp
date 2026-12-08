@@ -6,36 +6,52 @@
 
 #include "netlink_codec.h"
 
+#include <cerrno>
 #include <cstring>
 #include <linux/genetlink.h>
+#include <limits>
+#include <utility>
 
 namespace netlink_codec {
+namespace {
+constexpr std::size_t attributeHeaderSize = sizeof(nlattr);
+static_assert(attributeHeaderSize % NLA_ALIGNTO == 0);
+
+constexpr std::size_t alignedAttributeSize(std::size_t length) {
+  constexpr std::size_t paddingMask = NLA_ALIGNTO - 1;
+  return (length + paddingMask) & ~paddingMask;
+}
+} // namespace
 
 void encodeMatch(const policy::RuleMatch &match, Command &command) {
-  command.in_out = static_cast<unsigned>(match.direction);
+  command.in_out = std::to_underlying(match.direction);
   command.src_ip = match.source.value_or(0);
   command.dest_ip = match.destination.value_or(0);
   command.address_flags =
       (match.source ? 0u : ADS_RULE_ANY_SOURCE) | (match.destination ? 0u : ADS_RULE_ANY_DESTINATION);
   command.port_src = match.sourcePort ? *match.sourcePort : -1;
   command.port_dest = match.destinationPort ? *match.destinationPort : -1;
-  command.proto = static_cast<unsigned>(match.protocol);
-  command.verdict = static_cast<unsigned>(match.verdict);
+  command.proto = std::to_underlying(match.protocol);
+  command.verdict = std::to_underlying(match.verdict);
 }
 
 std::vector<char> encodeRequest(__u16 family, __u8 command, __u8 version, __u16 attribute,
-                                const void *payload, size_t size, const QByteArray *rules,
-                                unsigned sequence) {
-  const auto attrSize = NLA_HDRLEN + size;
-  const auto rulesSize = rules ? NLA_HDRLEN + size_t(rules->size()) : 0;
-  const auto length = NLMSG_HDRLEN + GENL_HDRLEN + NLA_ALIGN(attrSize) + NLA_ALIGN(rulesSize);
-  if (attrSize > UINT16_MAX || rulesSize > UINT16_MAX)
+                                std::span<const std::byte> payload,
+                                std::optional<std::span<const char>> rules, unsigned sequence) {
+  constexpr auto maximumPayload = std::numeric_limits<__u16>::max() - attributeHeaderSize;
+  if (payload.size() > maximumPayload || (rules && rules->size() > maximumPayload))
+    return {};
+  const auto attrSize = attributeHeaderSize + payload.size();
+  const auto rulesSize = rules ? attributeHeaderSize + rules->size() : 0;
+  const auto length =
+      NLMSG_HDRLEN + GENL_HDRLEN + alignedAttributeSize(attrSize) + alignedAttributeSize(rulesSize);
+  if (!std::in_range<__u32>(length))
     return {};
   std::vector<char> data(length);
   auto *buffer = data.data();
 
   auto *header = reinterpret_cast<nlmsghdr *>(buffer);
-  header->nlmsg_len = length;
+  header->nlmsg_len = static_cast<__u32>(length);
   header->nlmsg_type = family;
   header->nlmsg_flags = NLM_F_REQUEST;
   header->nlmsg_seq = sequence;
@@ -44,41 +60,52 @@ std::vector<char> encodeRequest(__u16 family, __u8 command, __u8 version, __u16 
   generic->version = version;
   auto *attr = reinterpret_cast<nlattr *>(buffer + NLMSG_HDRLEN + GENL_HDRLEN);
   attr->nla_type = attribute;
-  attr->nla_len = attrSize;
-  std::memcpy(reinterpret_cast<char *>(attr) + NLA_HDRLEN, payload, size);
+  attr->nla_len = static_cast<__u16>(attrSize);
+  if (!payload.empty())
+    std::memcpy(reinterpret_cast<char *>(attr) + attributeHeaderSize, payload.data(), payload.size());
   if (rules) {
-    auto *ruleAttr = reinterpret_cast<nlattr *>(reinterpret_cast<char *>(attr) + NLA_ALIGN(attrSize));
+    auto *ruleAttr =
+        reinterpret_cast<nlattr *>(reinterpret_cast<char *>(attr) + alignedAttributeSize(attrSize));
     ruleAttr->nla_type = ADS_GENL_ATTR_RULES;
-    ruleAttr->nla_len = rulesSize;
-    if (!rules->isEmpty())
-      std::memcpy(reinterpret_cast<char *>(ruleAttr) + NLA_HDRLEN, rules->constData(), rules->size());
+    ruleAttr->nla_len = static_cast<__u16>(rulesSize);
+    if (!rules->empty())
+      std::memcpy(reinterpret_cast<char *>(ruleAttr) + attributeHeaderSize, rules->data(), rules->size());
   }
 
   return data;
 }
 
-AttributeReply decodeReply(const char *buffer, const nlmsghdr &header, __u16 family, __u8 command,
+AttributeReply decodeReply(std::span<const char> bytes, const nlmsghdr &header, __u16 family, __u8 command,
                            __u8 version, __u16 attribute) {
+  if (header.nlmsg_len > bytes.size())
+    return {};
+  const auto message = bytes.first(header.nlmsg_len);
   if (header.nlmsg_type == NLMSG_ERROR) {
     if (header.nlmsg_len < NLMSG_LENGTH(sizeof(nlmsgerr)))
       return {};
-    const auto *error = reinterpret_cast<const nlmsgerr *>(buffer + NLMSG_HDRLEN);
-    return {.payload = {}, .error = -error->error};
+    nlmsgerr error{};
+    std::memcpy(&error, message.data() + NLMSG_HDRLEN, sizeof(error));
+    return {.payload = {},
+            .error =
+                error.error <= 0 && error.error != std::numeric_limits<int>::min() ? -error.error : EPROTO};
   }
   if (header.nlmsg_type != family || header.nlmsg_len < NLMSG_HDRLEN + GENL_HDRLEN)
     return {.payload = {}, .rediscover = true};
-  const auto *generic = reinterpret_cast<const genlmsghdr *>(buffer + NLMSG_HDRLEN);
-  if (generic->cmd != command || (version && generic->version != version))
+  genlmsghdr generic{};
+  std::memcpy(&generic, message.data() + NLMSG_HDRLEN, sizeof(generic));
+  if (generic.cmd != command || (version && generic.version != version))
     return {.payload = {}, .rediscover = true};
 
   size_t offset = NLMSG_HDRLEN + GENL_HDRLEN;
-  while (offset + NLA_HDRLEN <= header.nlmsg_len) {
-    const auto *attr = reinterpret_cast<const nlattr *>(buffer + offset);
-    if (attr->nla_len < NLA_HDRLEN || attr->nla_len > header.nlmsg_len - offset)
+  while (offset + attributeHeaderSize <= message.size()) {
+    nlattr attr{};
+    std::memcpy(&attr, message.data() + offset, sizeof(attr));
+    if (attr.nla_len < attributeHeaderSize || attr.nla_len > message.size() - offset)
       return {};
-    if ((attr->nla_type & NLA_TYPE_MASK) == attribute)
-      return {QByteArray(buffer + offset + NLA_HDRLEN, attr->nla_len - NLA_HDRLEN)};
-    offset += NLA_ALIGN(attr->nla_len);
+    if ((attr.nla_type & NLA_TYPE_MASK) == attribute)
+      return {QByteArray(message.data() + offset + attributeHeaderSize,
+                         static_cast<int>(attr.nla_len - attributeHeaderSize))};
+    offset += alignedAttributeSize(attr.nla_len);
   }
   return {};
 }
@@ -103,7 +130,10 @@ std::optional<AdsRulePage> decodeRulePage(const QByteArray &bytes, const Command
 
 QByteArray encodeSavedRules(const std::vector<policy::SavedRule> &rules) {
   QByteArray payload;
-  payload.reserve(rules.size() * sizeof(DynamicRuleFromKernel));
+  if (rules.size() > policy::SavedPolicy::ruleLimit)
+    return {};
+  const auto bytes = static_cast<int>(rules.size() * sizeof(DynamicRuleFromKernel));
+  payload.reserve(bytes);
   for (const auto &rule : rules) {
     Command encoded{};
     encodeMatch(rule.match, encoded);

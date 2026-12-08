@@ -12,6 +12,7 @@
 #include <QHash>
 #include <QVector>
 #include <memory>
+#include <optional>
 #include <vector>
 
 class SelfOrganizedMap {
@@ -20,9 +21,19 @@ public:
                             double radius = 2., double lambda = 2., double learningRate = .1,
                             const QVector<double> &scales = {});
   bool learn(const QList<SomTrainingSample> &samples, const std::atomic_bool *stopping = nullptr);
-  int recognize(const SomTrainingSample *sample, double *distanceToWinner = nullptr) const;
-  double score(const SomTrainingSample *sample, int *winner = nullptr) const;
-  SomCell *cell(int row, int column) const;
+  struct Match {
+    int index;
+    double distance;
+  };
+  struct Assessment {
+    Match match;
+    double anomaly;
+  };
+
+  std::optional<Match> recognize(const SomTrainingSample &sample) const;
+  std::optional<Assessment> score(const SomTrainingSample &sample) const;
+  const SomCell *cell(int row, int column) const;
+  SomCell *editCell(int row, int column);
   int getN() const { return rows; }
   int getM() const { return columns; }
 

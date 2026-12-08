@@ -40,9 +40,9 @@ bool writeSettingsFile(const QString &path, const QList<QPair<QByteArray, QByteA
   }
 
   QSet<QByteArray> found;
-  int firstSection = lines.size();
+  auto firstSection = lines.size();
   bool global = true;
-  for (int i = 0; i < lines.size(); ++i) {
+  for (decltype(lines.size()) i = 0; i < lines.size(); ++i) {
     auto &line = lines[i];
     const auto trimmed = line.trimmed();
     if (trimmed.startsWith('[')) {
@@ -92,36 +92,37 @@ bool writeSettingsFile(const QString &path, const QList<QPair<QByteArray, QByteA
 
 std::optional<DetectorScore> CaptureDetection::takeTcpScore(DetectorPolicy settings,
                                                             detection::TcpReactionPorts ports) {
-  TcpObservation result;
-  if (!capture.takeTcpObservation(&result))
+  auto result = capture.takeTcpObservation();
+  if (!result)
     return std::nullopt;
   return DetectorScore{DetectorId::Pst,
                        detection::ReactionSource::Tcp,
-                       {result.anomaly, {}, detection::reactionTarget(result, ports)},
+                       {result->anomaly, {}, detection::reactionTarget(*result, ports)},
                        settings,
-                       result};
+                       std::move(*result)};
 }
 std::optional<DetectorScore> CaptureDetection::takeFlowScore(DetectorPolicy settings) {
-  FlowObservation result;
-  if (!capture.takeFlowObservation(&result))
+  auto result = capture.takeFlowObservation();
+  if (!result)
     return std::nullopt;
-  const auto winner = result.winner >= 0 ? std::optional{result.winner} : std::nullopt;
+  const auto winner = result->winner >= 0 ? std::optional{result->winner} : std::nullopt;
   return DetectorScore{DetectorId::Som,
                        detection::ReactionSource::Flow,
-                       {result.anomaly, winner, detection::reactionTarget(result)},
+                       {result->anomaly, winner, detection::reactionTarget(*result)},
                        settings,
-                       result};
+                       std::move(*result)};
 }
 std::optional<DetectorScore> CaptureDetection::takeDetectorScore() { return capture.takeDetectorScore(); }
 FlowModelVersion CaptureDetection::flowVersion() { return capture.currentFlowModelVersion(); }
-bool CaptureDetection::saveTcpCorrection(const TcpCorrection &result) {
-  return capture.retrainPredictor(result.states, result.predictor, result.context);
+detection::FeedbackFailure CaptureDetection::saveTcpCorrection(const TcpCorrection &result) {
+  return capture.saveTcpFeedback(result.states, result.predictor, result.context);
 }
-std::optional<QString> CaptureDetection::saveFlowCorrection(const FlowObservation &result) {
+detection::FeedbackFailure CaptureDetection::saveFlowCorrection(const FlowObservation &result) {
   const auto sample = makeFlowSample(result);
   return capture.saveFlowSamples({sample}, true, result.modelVersion);
 }
-std::optional<QString> CaptureDetection::saveDetectorFeedback(DetectorId detector, const QByteArray &data) {
+detection::FeedbackFailure CaptureDetection::saveDetectorFeedback(DetectorId detector,
+                                                                  const QByteArray &data) {
   return capture.saveDetectorFeedback(detector, data);
 }
 detection::FlowModelReload CaptureDetection::reloadFlowModel() { return capture.reloadFlowModel(); }
@@ -135,7 +136,7 @@ detection::SomMap CaptureDetection::somMap() const {
     return snapshot;
   snapshot.rows = model.map->getN();
   snapshot.columns = model.map->getM();
-  snapshot.cells.reserve(snapshot.rows * snapshot.columns);
+  snapshot.cells.reserve(static_cast<std::size_t>(snapshot.rows * snapshot.columns));
   for (int row = 0; row < snapshot.rows; ++row)
     for (int column = 0; column < snapshot.columns; ++column)
       snapshot.cells.push_back(model.map->cell(row, column)->getAnomaly());
@@ -148,31 +149,26 @@ std::optional<detection::SomCellDetails> CaptureDetection::somCell(int row, int 
   if (!cell)
     return std::nullopt;
   detection::SomCellDetails details{model.version, cell->getAnomaly(), {}};
-  details.weights.reserve(cell->getDimension());
+  details.weights.reserve(static_cast<std::size_t>(cell->getDimension()));
   for (int i = 0; i < cell->getDimension(); ++i)
     details.weights.push_back(cell->coefficient(i));
   return details;
 }
 
-void CaptureDetection::recordTcp(int protocol, bool enabled) { capture.setIsLearnTcp(enabled, protocol); }
-detection::TcpTrainingBatch CaptureDetection::tcpTraining(int protocol) {
+void CaptureDetection::recordTcp(detection::LearnProtocol protocol, bool enabled) {
+  capture.setIsLearnTcp(enabled, protocol);
+}
+detection::TcpTrainingBatch CaptureDetection::tcpTraining(detection::LearnProtocol protocol) {
   detection::TcpTrainingBatch result;
   result.sequences = capture.getLearningStrings(protocol, &result.longest);
   return result;
 }
 void CaptureDetection::clearTcpTraining() { capture.clearLearningStrings(); }
-std::optional<QString> CaptureDetection::saveTcpTraining(int protocol, const QList<QByteArray> &sequences,
-                                                         bool append) {
-  using detection::LearnProtocol;
-  const auto name = protocol == int(LearnProtocol::Http)     ? "http.samples"
-                    : protocol == int(LearnProtocol::Ftp)    ? "ftp.samples"
-                    : protocol == int(LearnProtocol::Ssh)    ? "ssh.samples"
-                    : protocol == int(LearnProtocol::Https)  ? "https.samples"
-                    : protocol == int(LearnProtocol::Telnet) ? "telnet.samples"
-                                                             : "common.samples";
+std::optional<QString> CaptureDetection::saveTcpTraining(detection::LearnProtocol protocol,
+                                                         const QList<QByteArray> &sequences, bool append) {
   const auto epoch = append ? QString() : QUuid::createUuid().toString(QUuid::WithoutBraces);
   QString error;
-  if (Samples::save(capture.dataFile(QString::fromLatin1(name)), sequences, append, error, epoch))
+  if (Samples::save(capture.tcpTrainingFile(protocol), sequences, append, error, epoch))
     return std::nullopt;
   return error;
 }
@@ -191,30 +187,36 @@ detection::FlowTrainingBatch CaptureDetection::takeFlowTraining() {
   auto recorded = capture.getFlowLearningSamplesFromQueue();
   detection::FlowTrainingBatch batch;
   batch.dropped = capture.droppedFlowLearningSamples() != 0;
-  batch.records.reserve(recorded.size());
+  batch.records.reserve(static_cast<std::size_t>(recorded.size()));
   for (const auto &sample : recorded) {
-    FlowFeatures features{{}, sample.getDimension()};
-    for (int i = 0; i < std::min(features.dimension, int(features.values.size())); ++i)
-      features.values[i] = sample.coefficient(i);
-    batch.records.push_back({features, sample.getAnomaly()});
+    std::array<double, 9> coefficients{};
+    const auto weights = sample.weights();
+    if (weights.size() != 8 && weights.size() != coefficients.size())
+      continue;
+    std::ranges::copy(weights, coefficients.begin());
+    const auto layout =
+        weights.size() == 9 ? FlowFeatures::Layout::WithPacketRate : FlowFeatures::Layout::Legacy;
+    batch.records.push_back({FlowFeatures(coefficients, layout), sample.getAnomaly()});
   }
   return batch;
 }
 void CaptureDetection::clearFlowTraining() { capture.clearFlowLearningSamples(); }
 std::optional<QString>
 CaptureDetection::saveFlowTraining(const std::vector<detection::FlowTrainingRecord> &samples, bool append) {
+  if (samples.size() > SomTrainingSample::maximumTrainingRecords)
+    return QObject::tr("Training sample exceeds the record limit");
   QList<SomTrainingSample> records;
-  records.reserve(samples.size());
+  records.reserve(static_cast<decltype(records.size())>(samples.size()));
   for (const auto &record : samples) {
-    const auto &features = record.features;
-    if (features.dimension != 8 && features.dimension != 9)
-      return QObject::tr("Invalid training vector");
-    SomTrainingSample sample(features.dimension);
-    sample.setCoefficients(features.values.data(), features.dimension);
+    const auto coefficients = record.features.coefficients();
+    SomTrainingSample sample(static_cast<int>(coefficients.size()));
+    sample.setCoefficients(coefficients);
     sample.setAnomaly(record.label);
     records.append(std::move(sample));
   }
-  return capture.saveFlowSamples(records, append);
+  if (auto failure = capture.saveFlowSamples(records, append))
+    return std::move(failure->detail);
+  return std::nullopt;
 }
 
 int CaptureDetection::maximumFlowWindow() const { return SomTrainingSample::maximumWindow; }
@@ -228,7 +230,7 @@ CaptureDetection::saveSettings(const detection::Settings &settings) {
       {"tcp_anomaly_depth", QByteArray::number(settings.tcpDepth)},
       {"tcp_anomaly_limit", QByteArray::number(settings.tcpThreshold)},
       {"tcp_generate_rules", settings.tcpRules ? "true" : "false"},
-      {"tcp_drop_ports", QByteArray::number(settings.tcpDropPorts)},
+      {"tcp_drop_ports", QByteArray::number(std::to_underlying(settings.tcpDropPorts))},
       {"flow_packs_max_count", QByteArray::number(settings.flowWindow)},
       {"flow_min_count_packs_in_conn", QByteArray::number(capture.getFlowMinCountPacksInConn())},
       {"flow_anomaly_limit", QByteArray::number(settings.flowThreshold)},

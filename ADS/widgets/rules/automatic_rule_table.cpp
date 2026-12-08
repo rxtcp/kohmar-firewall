@@ -26,13 +26,13 @@ void bindAutomaticRuleTable(AutomaticPolicy &rules, QTableWidget &table, Automat
           if (pending)
             item->setToolTip(QObject::tr("Waiting for confirmation from the kernel"));
           if (column == 0)
-            item->setData(Qt::UserRole, installed.id.value);
+            item->setData(Qt::UserRole, QVariant::fromValue(installed.id));
           table.setItem(row, column, item);
         }
       });
-  QObject::connect(&rules, &AutomaticPolicy::ruleStatusCleared, &table, [&table](int id) {
+  QObject::connect(&rules, &AutomaticPolicy::ruleStatusCleared, &table, [&table](policy::RuleId id) {
     for (int row = 0; row < table.rowCount(); ++row) {
-      if (table.item(row, 0)->data(Qt::UserRole).toInt() == id) {
+      if (table.item(row, 0)->data(Qt::UserRole).value<policy::RuleId>() == id) {
         table.removeRow(row);
         return;
       }

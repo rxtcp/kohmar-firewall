@@ -7,29 +7,21 @@
 #ifndef CONTEXT_H_
 #define CONTEXT_H_
 
-#include <stdio.h>
+#include <cstddef>
+#include <vector>
 
 class Context {
 private:
-  const static int ILL_INDEX = -1;
+  std::vector<int> context;
+  std::size_t nextAddIndex = 0;
+  std::size_t population = 0;
+  std::size_t iterInd = 0;
+  std::size_t iterCount = 0;
 
-  // Context collection, a symbol is access by its int id.
-  int *context;
-  int nextAddIndex;
-  int length;
-
-  /* Indicates the size of the population in context[] */
-  int population;
-
-  /* Iteration index */
-  int iterInd;
-  int iterCount;
-
-  int indexBefore(int index);
-  bool isFull();
+  std::size_t indexBefore(std::size_t index) const;
 
 public:
-  Context(int maxlength);
+  explicit Context(int maximumLength);
   virtual ~Context();
   Context(const Context &) = delete;
   Context &operator=(const Context &) = delete;
@@ -37,7 +29,7 @@ public:
   void add(int symbol);
   bool hasNext();
   int nextSymbol();
-  Context *getIterator();
+  Context &getIterator();
 };
 
 #endif /* CONTEXT_H_ */

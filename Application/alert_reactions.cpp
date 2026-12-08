@@ -21,16 +21,31 @@ AlertCorrectionStatus correctionStatus(AnomalyProcessing::CorrectionStatus statu
   }
   return AlertCorrectionStatus::Unavailable;
 }
+policy::Protocol ruleProtocol(detection::ReactionProtocol protocol) {
+  switch (protocol) {
+  case detection::ReactionProtocol::Tcp:
+    return policy::Protocol::Tcp;
+  case detection::ReactionProtocol::Udp:
+    return policy::Protocol::Udp;
+  case detection::ReactionProtocol::Icmp:
+    return policy::Protocol::Icmp;
+  case detection::ReactionProtocol::Any:
+    break;
+  }
+  return policy::Protocol::Any;
+}
 } // namespace
 
 void AlertReactions::request(AlertId alert, const detection::ReactionTarget &target,
                              detection::ReactionSource source) {
-  const policy::RuleMatch match{static_cast<policy::Direction>(target.direction),
+  const policy::RuleMatch match{target.direction == detection::ReactionDirection::Input
+                                    ? policy::Direction::Input
+                                    : policy::Direction::Output,
                                 qFromBigEndian(target.source),
                                 qFromBigEndian(target.destination),
                                 target.sourcePort,
                                 target.destinationPort,
-                                static_cast<policy::Protocol>(target.protocol),
+                                ruleProtocol(target.protocol),
                                 policy::Verdict::Drop};
   const auto origin =
       source == detection::ReactionSource::Tcp ? AutomaticRules::Origin::Tcp : AutomaticRules::Origin::Flow;

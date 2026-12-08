@@ -34,7 +34,14 @@ void PacketReceiver::Impl::loadSettings() {
     invalid("tcp_feedback");
   readInt("tcp_anomaly_depth", states_count, tcpDepthRange);
   readInt("tcp_anomaly_limit", tcp_anomaly_limit, {minimumTcpThreshold, 100});
-  readInt("tcp_drop_ports", tcp_drop_ports, tcpDropPortsRange);
+  bool portsParsed = false;
+  const int ports = settings.value("tcp_drop_ports").toInt(&portsParsed);
+  if (portsParsed && SettingRange<int>{std::to_underlying(TcpReactionPorts::Any),
+                                       std::to_underlying(TcpReactionPorts::Destination)}
+                         .contains(ports))
+    tcp_drop_ports = static_cast<TcpReactionPorts>(ports);
+  else
+    invalid("tcp_drop_ports");
   readBool("tcp_generate_rules", tcp_generate_rules);
   readInt("flow_packs_max_count", flow_packs_max_count,
           {minimumFlowWindow, SomTrainingSample::maximumWindow});

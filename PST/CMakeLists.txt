@@ -1,7 +1,6 @@
 add_library(pst_model STATIC
     pst_arithpredictor.cpp pst_arithpredictor.h
     pst_builder.cpp pst_builder.h
-    pst_common.h
     pst_context.cpp pst_context.h
     pst_node.cpp pst_node.h
     pst_predictor.cpp pst_predictor.h

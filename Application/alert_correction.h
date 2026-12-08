@@ -14,7 +14,7 @@ enum class AlertCorrectionStatus {
 
 struct AlertCorrectionResult {
   AlertCorrectionStatus status;
-  QString error;
+  detection::FeedbackFailure error;
   bool feedbackSaved = false;
   std::optional<detection::FlowModelReload> flowModel = std::nullopt;
 };

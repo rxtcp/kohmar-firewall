@@ -18,18 +18,18 @@ public:
   std::optional<DetectorScore> takeFlowScore(DetectorPolicy settings) override;
   std::optional<DetectorScore> takeDetectorScore() override;
   FlowModelVersion flowVersion() override;
-  bool saveTcpCorrection(const TcpCorrection &result) override;
-  std::optional<QString> saveFlowCorrection(const FlowObservation &result) override;
-  std::optional<QString> saveDetectorFeedback(DetectorId detector, const QByteArray &data) override;
+  detection::FeedbackFailure saveTcpCorrection(const TcpCorrection &result) override;
+  detection::FeedbackFailure saveFlowCorrection(const FlowObservation &result) override;
+  detection::FeedbackFailure saveDetectorFeedback(DetectorId detector, const QByteArray &data) override;
   detection::FlowModelReload reloadFlowModel() override;
   detection::SomMap somMap() const;
   std::optional<detection::SomCellDetails> somCell(int row, int column) const;
 
-  void recordTcp(int protocol, bool enabled) override;
-  detection::TcpTrainingBatch tcpTraining(int protocol) override;
+  void recordTcp(detection::LearnProtocol protocol, bool enabled) override;
+  detection::TcpTrainingBatch tcpTraining(detection::LearnProtocol protocol) override;
   void clearTcpTraining() override;
-  std::optional<QString> saveTcpTraining(int protocol, const QList<QByteArray> &sequences,
-                                         bool append) override;
+  std::optional<QString> saveTcpTraining(detection::LearnProtocol protocol,
+                                         const QList<QByteArray> &sequences, bool append) override;
 
   void recordFlow(std::optional<int> label) override;
   std::size_t maximumFlowTrainingRecords() const override;

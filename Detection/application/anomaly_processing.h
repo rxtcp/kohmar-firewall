@@ -27,10 +27,8 @@ public:
 
   struct TcpAlertUpdate {
     AlertUpdate alert;
-    quint32 source;
-    int sourcePort;
-    quint32 destination;
-    int destinationPort;
+    detection::Ipv4Endpoint source;
+    detection::Ipv4Endpoint destination;
   };
 
   struct DetectorAlert {
@@ -47,7 +45,7 @@ public:
 
   struct CorrectionResult {
     CorrectionStatus status;
-    QString error;
+    detection::FeedbackFailure error;
     bool feedbackSaved = false;
     std::optional<detection::FlowModelReload> flowModel = std::nullopt;
   };
@@ -55,7 +53,8 @@ public:
   explicit AnomalyProcessing(AlertProcessingPort &detectors, AlertReaction *reaction = nullptr,
                              Observers observers = {});
 
-  void processTcp(Settings settings, int dropPorts, const std::function<void(double)> &score = {},
+  void processTcp(Settings settings, detection::TcpReactionPorts ports,
+                  const std::function<void(double)> &score = {},
                   const std::function<void(const TcpAlertUpdate &)> &alert = {});
   void processFlow(Settings settings, const std::function<void(double, int)> &score = {},
                    const std::function<void(const AlertUpdate &)> &alert = {});

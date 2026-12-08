@@ -6,23 +6,18 @@
 
 #include "pst_context.h"
 
-Context::Context(int maxlength) {
-  context = new int[maxlength];
-  nextAddIndex = 0;
-  population = 0;
-  iterInd = 0;
-  iterCount = 0;
-  length = maxlength;
-}
+#include <algorithm>
 
-Context::~Context() { delete[] context; }
+Context::Context(int maximumLength) : context(static_cast<std::size_t>(std::max(0, maximumLength))) {}
+
+Context::~Context() = default;
 
 void Context::add(int symbol) {
-  if (length == 0)
+  if (context.empty())
     return;
   context[nextAddIndex] = symbol;
-  nextAddIndex = (nextAddIndex + 1) % length;
-  population = isFull() ? population : population + 1;
+  nextAddIndex = (nextAddIndex + 1) % context.size();
+  population = std::min(population + 1, context.size());
 }
 
 bool Context::hasNext() { return iterCount != population; }
@@ -34,14 +29,12 @@ int Context::nextSymbol() {
   return sym;
 }
 
-int Context::indexBefore(int index) {
-  return (index == 0) ? length - 1 : (index - 1);
+std::size_t Context::indexBefore(std::size_t index) const {
+  return index == 0 ? context.size() - 1 : index - 1;
 }
 
-bool Context::isFull() { return (population == length); }
-
-Context *Context::getIterator() {
-  iterInd = indexBefore(nextAddIndex);
+Context &Context::getIterator() {
+  iterInd = context.empty() ? 0 : indexBefore(nextAddIndex);
   iterCount = 0;
-  return this;
+  return *this;
 }

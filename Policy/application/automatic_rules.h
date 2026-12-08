@@ -6,11 +6,11 @@
 #include "policy_ports.h"
 
 #include <QObject>
-#include <QSet>
 #include <QThread>
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 
 class AutomaticRules final : public AutomaticPolicy {
 public:
@@ -28,8 +28,8 @@ public:
 private:
   policy::AutomaticRuleSet rules;
   std::shared_ptr<const PolicyKernel> kernel;
-  std::map<int, Origin> origins;
-  QSet<int> reportedRules;
+  std::map<policy::RuleId, Origin> origins;
+  std::set<policy::RuleId> reportedRules;
   std::unique_ptr<QThread> worker;
   policy::PublicationResult activeResult = policy::PublicationResult::Rejected;
   BackgroundTask refreshTask;
@@ -41,7 +41,7 @@ private:
 
   void startNext();
   void finishActive();
-  void clearRuleStatus(int id);
+  void clearRuleStatus(policy::RuleId id);
 };
 
 #endif

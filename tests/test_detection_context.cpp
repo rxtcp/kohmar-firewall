@@ -26,12 +26,12 @@ class TestAlertPort final : public AlertProcessingPort {
     }
     std::optional<DetectorScore> takeDetectorScore() override { return {}; }
     FlowModelVersion flowVersion() override { return FlowModelVersion::Unknown; }
-    bool saveTcpCorrection(const TcpCorrection &correction) override {
+    detection::FeedbackFailure saveTcpCorrection(const TcpCorrection &correction) override {
         corrections.append(correction.states);
-        return true;
+        return std::nullopt;
     }
-    std::optional<QString> saveFlowCorrection(const FlowObservation &) override { return {}; }
-    std::optional<QString> saveDetectorFeedback(DetectorId, const QByteArray &) override { return {}; }
+    detection::FeedbackFailure saveFlowCorrection(const FlowObservation &) override { return {}; }
+    detection::FeedbackFailure saveDetectorFeedback(DetectorId, const QByteArray &) override { return {}; }
     detection::FlowModelReload reloadFlowModel() override { return {FlowModelVersion::Unknown, {}}; }
 
     std::optional<TcpObservation> tcp;
@@ -44,7 +44,7 @@ class TestFlowTrainingPort final : public FlowTrainingPort {
     void recordFlow(std::optional<int> label) override { flowLabel = label; }
     std::size_t maximumFlowTrainingRecords() const override { return 2; }
     detection::FlowTrainingBatch takeFlowTraining() override {
-        return {{{{{17, 2, 0, 0, 100, 0, 3, 0, 12}, 9}, 42}}, false};
+        return {{{{{17, 2, 0, 0, 100, 0, 3, 0, 12}, FlowFeatures::Layout::WithPacketRate}, 42}}, false};
     }
     void clearFlowTraining() override {}
     std::optional<QString> saveFlowTraining(const std::vector<detection::FlowTrainingRecord> &records,
@@ -67,9 +67,11 @@ class DetectionContextTest : public QObject {
   private slots:
     void settingsRejectEachInvalidRangeAndAcceptTheBoundaries() {
         using detection::Settings;
-        const Settings original{2, 6, 1, false, 20, 0, false, {{20, 1, .01}, 0.}};
+        const Settings original{
+            2, 6, detection::TcpReactionPorts::Any, false, 20, 0, false, {{20, 1, .01}, 0.}};
         QVERIFY(original.valid(6, 20, 300));
-        const Settings maximum{6, 100, 3, true, 300, 100, true, {{1000, 99, 1.}, 99.99}};
+        const Settings maximum{
+            6, 100, detection::TcpReactionPorts::Destination, true, 300, 100, true, {{1000, 99, 1.}, 99.99}};
         QVERIFY(maximum.valid(6, 20, 300));
         const struct {
             const char *name;
@@ -77,7 +79,8 @@ class DetectionContextTest : public QObject {
         } settings[]{
             {"TCP depth", [](Settings &s) { s.tcpDepth = 1; }},
             {"TCP threshold", [](Settings &s) { s.tcpThreshold = 101; }},
-            {"reaction ports", [](Settings &s) { s.tcpDropPorts = 0; }},
+            {"reaction ports",
+             [](Settings &s) { s.tcpDropPorts = static_cast<detection::TcpReactionPorts>(0); }},
             {"flow window", [](Settings &s) { s.flowWindow = 301; }},
             {"flow threshold", [](Settings &s) { s.flowThreshold = -1; }},
             {"feedback", [](Settings &s) { s.training.tcpFeedback = 100.; }},
@@ -128,7 +131,7 @@ class DetectionContextTest : public QObject {
         TcpObservation tcp;
         tcp.anomaly = 39.;
         port.tcp = tcp;
-        processing.processTcp({40., false}, 1);
+        processing.processTcp({40., false}, detection::TcpReactionPorts::Any);
         FlowObservation som;
         som.anomaly = 40.;
         som.winner = 8;
@@ -157,12 +160,12 @@ class DetectionContextTest : public QObject {
         std::optional<AlertId> alert;
         const auto observeScore = [&](double value) { observed.append(value); };
         const auto observeAlert = [&](const auto &value) { alert = value.alert.history.id; };
-        processing.processTcp({40, true}, 1, observeScore, observeAlert);
+        processing.processTcp({40, true}, detection::TcpReactionPorts::Any, observeScore, observeAlert);
         QVERIFY(!alert);
 
         score.anomaly = 40;
         port.tcp = score;
-        processing.processTcp({40, true}, 1, observeScore, observeAlert);
+        processing.processTcp({40, true}, detection::TcpReactionPorts::Any, observeScore, observeAlert);
         QCOMPARE(observed, (QList<double>{39, 40}));
         QVERIFY(alert);
         using Status = AnomalyProcessing::CorrectionStatus;
@@ -189,7 +192,7 @@ class DetectionContextTest : public QObject {
         port.saveError = "save failed";
         QCOMPARE(training.save(false), port.saveError);
         QCOMPARE(port.savedFlow.size(), std::size_t(1));
-        QCOMPARE(port.savedFlow.front().features.values.at(8), 12.);
+        QCOMPARE(port.savedFlow.front().features.coefficients()[8], 12.);
         QCOMPARE(port.savedFlow.front().label, 42.);
         port.saveError.reset();
         QVERIFY(!training.save(true));

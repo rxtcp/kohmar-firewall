@@ -66,13 +66,6 @@
 
 using namespace std;
 
-inline constexpr int LEARN_HTTP = int(detection::LearnProtocol::Http);
-inline constexpr int LEARN_HTTPS = int(detection::LearnProtocol::Https);
-inline constexpr int LEARN_FTP = int(detection::LearnProtocol::Ftp);
-inline constexpr int LEARN_SSH = int(detection::LearnProtocol::Ssh);
-inline constexpr int LEARN_TELNET = int(detection::LearnProtocol::Telnet);
-inline constexpr int LEARN_ALL = int(detection::LearnProtocol::All);
-inline constexpr int LEARN_OTHER = int(detection::LearnProtocol::Other);
 
 class PacketReceiver::Impl {
 public:
@@ -84,24 +77,25 @@ public:
   void run();
   void stop();
 
-  void setIsLearnTcp(bool enabled, int protocol);
+  void setIsLearnTcp(bool enabled, detection::LearnProtocol protocol);
   bool getIsLearnTcp();
   void setIsLearnFlow(bool enabled);
   bool getIsLearnFlow();
 
-  bool takeTcpObservation(TcpObservation *result);
-  bool takeFlowObservation(FlowObservation *result);
+  std::optional<TcpObservation> takeTcpObservation();
+  std::optional<FlowObservation> takeFlowObservation();
   std::optional<DetectorScore> takeDetectorScore();
-  std::optional<QString> saveDetectorFeedback(DetectorId detector, const QByteArray &data);
-  bool packCanLearned(unsigned int portDest, unsigned int portSrc);
+  detection::FeedbackFailure saveDetectorFeedback(DetectorId detector, const QByteArray &data);
+  bool packCanLearned(std::uint16_t destinationPort, std::uint16_t sourcePort);
   QList<SomTrainingSample> getFlowLearningSamplesFromQueue();
-  QList<QByteArray> getLearningStrings(int protocol, int *maxLength);
+  QList<QByteArray> getLearningStrings(detection::LearnProtocol protocol, int *maxLength);
   void clearFlowLearningSamples();
   void clearLearningStrings();
+  QString tcpTrainingFile(detection::LearnProtocol protocol) const;
 
   int getTcpDepth();
   int getTcpAnomalyLimit();
-  int getTcpDropPorts();
+  detection::TcpReactionPorts getTcpDropPorts();
   bool getTcpGenerateRules();
 
   int flowWindowPacketLimit();
@@ -118,14 +112,15 @@ public:
   detection::SettingsUpdate
   applySettings(const detection::Settings &settings,
                 const std::function<std::optional<detection::SettingsWriteError>()> &save);
-  std::optional<QString> saveFlowSamples(const QList<SomTrainingSample> &samples, bool append,
-                                         std::optional<FlowModelVersion> correctionVersion);
+  detection::FeedbackFailure saveFlowSamples(const QList<SomTrainingSample> &samples, bool append,
+                                             std::optional<FlowModelVersion> correctionVersion);
   detection::FlowModelReload reloadFlowModel();
   FlowModelVersion currentFlowModelVersion();
   int sampleReferenceWindow() const;
   QString captureError();
   QString flowModelError() const;
-  bool retrainPredictor(const QByteArray &sequence, int predictor, const QByteArray &context = {});
+  detection::FeedbackFailure saveTcpFeedback(const QByteArray &sequence, detection::TcpPredictor predictor,
+                                             const QByteArray &context = {});
   QString tcpModelError() const { return tcpModels.errors.join(", "); }
   std::shared_ptr<const SelfOrganizedMap> flowModel() const;
   FlowModelSnapshot flowModelSnapshot() const;
@@ -140,7 +135,7 @@ private:
   const QHash<QString, QString> dataFiles;
 
   using Clock = std::chrono::steady_clock;
-  using Endpoint = std::pair<unsigned int, unsigned int>;
+  using Endpoint = detection::Ipv4Endpoint;
   using ConnectionKey = std::pair<Endpoint, Endpoint>;
   // Session and recording state is accessed under processingMutex.
   class TcpSessions {
@@ -148,10 +143,10 @@ private:
     enum class Activity { Observed, Opened, UntrackedOpening };
 
     template <typename CaptureSequence>
-    void setLearning(bool enabled, int protocol, CaptureSequence captureSequence);
+    void setLearning(bool enabled, detection::LearnProtocol protocol, CaptureSequence captureSequence);
     bool learning() const { return isLearnTcp; }
-    bool canLearn(unsigned first, unsigned second) const;
-    QList<QByteArray> learningStrings(int protocol, int *maxLength) const;
+    bool canLearn(std::uint16_t first, std::uint16_t second) const;
+    QList<QByteArray> learningStrings(detection::LearnProtocol protocol, int *maxLength) const;
     void clearLearningStrings();
     void captureGap() { ++captureGeneration; }
     quint64 untrackedOpenings() const { return missedOpenings; }
@@ -190,7 +185,7 @@ private:
     QList<QByteArray> completedSequences;
     quint64 captureGeneration = 1;
     bool isLearnTcp = false;
-    int learnedProtocol = LEARN_HTTP;
+    detection::LearnProtocol learnedProtocol = detection::LearnProtocol::Http;
     __u64 tcpAfterSequence = 0;
     size_t tcpLearningBytes = 0;
     quint64 missedOpenings = 0;
@@ -251,7 +246,7 @@ private:
     struct TcpAssessment {
       TcpObservation observation;
       QByteArray history;
-      int preceding;
+      decltype(QByteArray{}.size()) preceding;
       std::optional<double> builtInScore;
     };
     struct FlowAssessment {
@@ -261,10 +256,10 @@ private:
 
     std::optional<TcpAssessment> observeTcp(const tcphdr &tcp, const ConnectionKey &key,
                                             const Endpoint &source, const Endpoint &destination,
-                                            unsigned direction, Clock::time_point now, bool observeFlow,
-                                            __u64 capturedSequence, unsigned payloadBytes);
+                                            detection::ObservedDirection direction, Clock::time_point now,
+                                            bool observeFlow, __u64 capturedSequence, unsigned payloadBytes);
 
-    void processPacket(const char *data, int len, AdsCaptureInfo info = {},
+    void processPacket(std::span<const char> bytes, AdsCaptureInfo info = {},
                        Clock::time_point now = Clock::now(), __u64 capturedSequence = 0);
     void processIdle(const std::optional<PacketRingReader::Publication> &published);
     std::optional<FlowAssessment> finishFlowWindow(bool timedOut = false);
@@ -279,8 +274,12 @@ private:
     static constexpr int order = 6;
     static constexpr std::array<const char *, 6> names{"http", "ftp", "https", "ssh", "telnet", "common"};
 
-    std::array<PstPredictor, 6> predictors;
-    std::array<QString, 6> feedbackEpochs;
+    static constexpr std::size_t index(detection::TcpPredictor predictor) {
+      return static_cast<std::size_t>(std::to_underlying(predictor)) - 1;
+    }
+
+    std::array<PstPredictor, names.size()> predictors;
+    std::array<QString, names.size()> feedbackEpochs;
     QStringList errors;
     void load(const QHash<QString, QString> &files, double feedback);
   };
@@ -312,7 +311,7 @@ private:
     const QString &failure() const { return error; }
     void recordFailure(QString failure) { error = std::move(failure); }
     bool trained() const { return lifecycle.hasTrainedModel(); }
-    FlowScore score(const SomTrainingSample &sample) const;
+    std::optional<FlowScore> score(const SomTrainingSample &sample) const;
 
   private:
     std::shared_ptr<const SelfOrganizedMap> map;
@@ -339,7 +338,7 @@ private:
   void resetFlowBoundary();
   int states_count = 4;
   int tcp_anomaly_limit = 40;
-  int tcp_drop_ports = int(detection::TcpReactionPorts::Any);
+  detection::TcpReactionPorts tcp_drop_ports = detection::TcpReactionPorts::Any;
   bool tcp_generate_rules = false;
   TrainingParameters training;
   int flow_packs_max_count = 30;
@@ -364,14 +363,9 @@ private:
       publish(additional, [&] { return std::move(score); });
     }
 
-    bool takeTcp(TcpObservation *score) { return take(tcp, score); }
-    bool takeFlow(FlowObservation *score) { return take(flow, score); }
-    std::optional<DetectorScore> takeAdditional() {
-      DetectorScore score{};
-      if (!take(additional, &score))
-        return std::nullopt;
-      return score;
-    }
+    std::optional<TcpObservation> takeTcp() { return take(tcp); }
+    std::optional<FlowObservation> takeFlow() { return take(flow); }
+    std::optional<DetectorScore> takeAdditional() { return take(additional); }
     void clearFlow() {
       std::lock_guard<std::mutex> lock(mutex);
       flow = {};
@@ -396,13 +390,13 @@ private:
       }
       queue.push(score());
     }
-    template <typename Result> bool take(std::queue<Result> &queue, Result *score) {
+    template <typename Result> std::optional<Result> take(std::queue<Result> &queue) {
       std::lock_guard<std::mutex> lock(mutex);
       if (queue.empty())
-        return false;
-      *score = std::move(queue.front());
+        return std::nullopt;
+      auto score = std::move(queue.front());
       queue.pop();
-      return true;
+      return score;
     }
 
     std::mutex mutex;

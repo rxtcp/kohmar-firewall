@@ -27,16 +27,16 @@ std::optional<policy::AutomaticRule> AutomaticRules::enqueue(const policy::RuleM
   if (!kernel || stopped)
     return std::nullopt;
   if (!match.valid()) {
-    emit error(Error::InvalidRule, 0);
+    emit error(Error::InvalidRule, {});
     return std::nullopt;
   }
   const auto request = rules.request(match);
   if (!request) {
-    emit error(Error::QueueOrIdLimit, 0);
+    emit error(Error::QueueOrIdLimit, {});
     return std::nullopt;
   }
   if (request->queued) {
-    origins.emplace(request->rule.id.value, origin);
+    origins.emplace(request->rule.id, origin);
     startNext();
   }
   return request->rule;
@@ -52,8 +52,8 @@ void AutomaticRules::startNext() {
   worker.reset(QThread::create([this, rule = *next] { activeResult = kernel->addAutomaticRule(rule); }));
   connect(
       worker.get(), &QThread::finished, this,
-      [this, id = next->id.value] {
-        if (!revoking && rules.active() && rules.active()->id.value == id) {
+      [this, id = next->id] {
+        if (!revoking && rules.active() && rules.active()->id == id) {
           finishActive();
           startNext();
         }
@@ -68,7 +68,7 @@ void AutomaticRules::finishActive() {
   const auto result = activeResult;
   const auto rule = rules.complete(result);
   Q_ASSERT(rule);
-  const auto id = rule->id.value;
+  const auto id = rule->id;
   if (result != Result::Applied)
     emit error(Error::NotConfirmed, id);
   if (result != Result::Rejected) {
@@ -81,8 +81,8 @@ void AutomaticRules::finishActive() {
     emit changed();
 }
 
-void AutomaticRules::clearRuleStatus(int id) {
-  if (reportedRules.remove(id))
+void AutomaticRules::clearRuleStatus(policy::RuleId id) {
+  if (reportedRules.erase(id))
     emit ruleStatusCleared(id);
 }
 
@@ -97,11 +97,11 @@ void AutomaticRules::refresh() {
         if (result && *result && version == rulesVersion) {
           auto reconciliation = rules.reconcile(std::move(**result));
           for (const auto id : reconciliation.expired) {
-            clearRuleStatus(id.value);
-            origins.erase(id.value);
+            clearRuleStatus(id);
+            origins.erase(id);
           }
           for (const auto &rule : reconciliation.resolved) {
-            const auto id = rule.id.value;
+            const auto id = rule.id;
             clearRuleStatus(id);
             reportedRules.insert(id);
             emit ruleStatusChanged(rule, origins.at(id), false);
@@ -119,7 +119,7 @@ void AutomaticRules::revoke(policy::AutomaticRule rule, std::function<void(bool)
     return;
   }
   if (rules.cancel(rule.id)) {
-    origins.erase(rule.id.value);
+    origins.erase(rule.id);
     finished(true);
     return;
   }
@@ -141,8 +141,8 @@ void AutomaticRules::revoke(policy::AutomaticRule rule, std::function<void(bool)
         if (removed.value_or(false)) {
           if (rules.withdrawn(rule))
             emit changed();
-          origins.erase(rule.id.value);
-          clearRuleStatus(rule.id.value);
+          origins.erase(rule.id);
+          clearRuleStatus(rule.id);
         }
         finished(removed.value_or(false));
         startNext();

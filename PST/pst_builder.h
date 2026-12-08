@@ -13,8 +13,8 @@
 class PstBuilder {
 public:
   explicit PstBuilder(int alphabetSize = 256, unsigned firstSymbol = 0);
-  PstNode *build(const Samples *samples, double pMin, double alpha,
-                 double probabilityFloor, double ratioThreshold, int maximumDepth) const;
+  std::unique_ptr<PstNode> build(const Samples &samples, double pMin, double alpha, double probabilityFloor,
+                                 double ratioThreshold, int maximumDepth) const;
 
 private:
   int alphabetSize;

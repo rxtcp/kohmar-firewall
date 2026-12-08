@@ -23,6 +23,22 @@ class CppAnalysisGateTest(unittest.TestCase):
         self.assertEqual(first["arguments"], ["clang++", "-std=gnu++2b", include, "-c", source])
         self.assertEqual(second["arguments"], commands[1]["arguments"])
 
+    def test_explicit_cxx_headers_apply_only_to_the_clazy_database(self):
+        source = str(check_cpp.ROOT / "tests/support/sockets/UnixLowLevelSocket.cpp")
+        command = {
+            "directory": str(check_cpp.ROOT), "file": source,
+            "arguments": ["clang++-18", "-std=c++23", "-c", source],
+        }
+        headers = [Path("/test/toolchain/include/c++/13"), Path("/test/arch include/c++/13")]
+
+        [selected] = check_cpp.clazy_commands([command], headers)
+
+        self.assertEqual(selected["arguments"], [
+            "clang++-18", "-std=c++2b", "-c", source,
+            "-nostdinc++", *[f"-isystem{include}" for include in headers],
+        ])
+        self.assertEqual(command["arguments"], ["clang++-18", "-std=c++23", "-c", source])
+
     def test_existing_warning_can_move_and_duplicate_reports_count_once(self):
         status, output = self.check_warnings(rows=[80, 80])
         self.assertEqual(status, 0)

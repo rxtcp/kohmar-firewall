@@ -217,18 +217,19 @@ jobs:
           printf '%s\n' /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
       - name: Install static analyzers
         if: matrix.preset == 'quality'
-        run: sudo apt-get install -y --no-install-recommends clang-tidy-18 clang-tools-18 clazy
+        run: sudo apt-get install -y --no-install-recommends clang-tidy-18 clang-tools-18 clazy libstdc++-13-dev
       - name: Install coverage tools
         if: matrix.preset == 'coverage'
         run: sudo apt-get install -y --no-install-recommends llvm-18
-      - name: Use an address layout supported by LLVM 18 ThreadSanitizer
+      - name: Prepare the runner for LLVM 18 ThreadSanitizer
         if: matrix.preset == 'tsan'
         run: |
           sudo apt-get install -y --no-install-recommends gdb
           # This runs only on the disposable GitHub-hosted VM.
-          aslr_bits=$(sysctl -n vm.mmap_rnd_bits)
-          if (( aslr_bits > 28 )); then
-            sudo sysctl -w vm.mmap_rnd_bits=28
+          if ! aslr_bits=$(sudo -n sysctl -n vm.mmap_rnd_bits); then
+            echo "::warning::Could not read vm.mmap_rnd_bits. TSan will run with the runner's address layout."
+          elif (( aslr_bits > 28 )) && ! sudo -n sysctl -w vm.mmap_rnd_bits=28; then
+            echo "::warning::Could not set vm.mmap_rnd_bits=28. TSan will run with the runner's address layout."
           fi
       - name: Configure and build
         run: |
@@ -270,8 +271,12 @@ jobs:
       - name: Run clang-tidy and Clazy
         if: matrix.preset == 'quality'
         run: |
+          # Ubuntu 24.04's Clazy uses Clang 15 and needs compatible libstdc++ headers.
           python3 tools/check_cpp.py build/quality --tidy-runner /usr/lib/llvm-18/bin/run-clang-tidy \
-            | tee build/quality/cpp-analysis.txt
+            --clazy-cxx-include-dir /usr/include/c++/13 \
+            --clazy-cxx-include-dir "/usr/include/$(gcc -print-multiarch)/c++/13" \
+            --clazy-cxx-include-dir /usr/include/c++/13/backward \
+            2>&1 | tee build/quality/cpp-analysis.txt
       - name: Enforce 80% branch coverage
         if: matrix.preset == 'coverage'
         run: |

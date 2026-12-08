@@ -48,8 +48,9 @@ def run_analyzer(command):
     return result.stdout
 
 
-def clazy_commands(commands):
+def clazy_commands(commands, cxx_includes=()):
     # Ubuntu 24.04's Clazy uses Clang 15, which recognizes the draft C++23 spellings.
+    include_flags = ["-nostdinc++", *(f"-isystem{path}" for path in cxx_includes)] if cxx_includes else []
     selected = []
     for entry in commands:
         path = project_file(Path(entry["directory"]) / entry["file"])
@@ -59,7 +60,7 @@ def clazy_commands(commands):
         selected.append({
             "directory": entry["directory"],
             "file": str(ROOT / path),
-            "arguments": [CLAZY_STANDARD_ALIASES.get(argument, argument) for argument in arguments],
+            "arguments": [CLAZY_STANDARD_ALIASES.get(argument, argument) for argument in arguments] + include_flags,
         })
     return selected
 
@@ -104,6 +105,8 @@ def main():
     parser.add_argument("build", type=Path, help="built CMake directory with compile_commands.json")
     parser.add_argument("--tidy-runner", default="run-clang-tidy")
     parser.add_argument("--clazy", default="clazy-standalone")
+    parser.add_argument("--clazy-cxx-include-dir", type=Path, action="append", default=[],
+                        help="replace Clazy's default C++ library include paths (repeat in search order)")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--update-baseline", action="store_true", help="record the current project warnings")
     args = parser.parse_args()
@@ -112,7 +115,11 @@ def main():
     database = build / "compile_commands.json"
     if not database.is_file():
         parser.error(f"compilation database missing: {database}. Build the quality preset first.")
-    commands = clazy_commands(json.loads(database.read_text(encoding="utf-8")))
+    cxx_includes = [path.resolve() for path in args.clazy_cxx_include_dir]
+    for path in cxx_includes:
+        if not path.is_dir():
+            parser.error(f"Clazy C++ include directory missing: {path}")
+    commands = clazy_commands(json.loads(database.read_text(encoding="utf-8")), cxx_includes)
     if not commands:
         parser.error("the compilation database has no sources selected for Clazy")
 

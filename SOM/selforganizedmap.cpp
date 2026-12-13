@@ -118,16 +118,14 @@ std::optional<SelfOrganizedMap::Match> SelfOrganizedMap::recognize(const SomTrai
 }
 
 std::optional<SelfOrganizedMap::Assessment> SelfOrganizedMap::score(const SomTrainingSample &sample) const {
-  const auto winner = recognize(sample);
-  if (!winner)
-    return std::nullopt;
-
-  const auto found = knownLabels.constFind(sampleKey(sample));
-  if (found != knownLabels.cend())
-    return Assessment{*winner, *found};
-  const auto scaled = winner->distance / 1.25;
-  const auto label = network[static_cast<std::size_t>(winner->index)]->getAnomaly();
-  return Assessment{*winner, 100. - (100. - label) * std::exp(-scaled * scaled)};
+  return recognize(sample).transform([this, &sample](const Match &winner) {
+    const auto found = knownLabels.constFind(sampleKey(sample));
+    if (found != knownLabels.cend())
+      return Assessment{winner, *found};
+    const auto scaled = winner.distance / 1.25;
+    const auto label = network[static_cast<std::size_t>(winner.index)]->getAnomaly();
+    return Assessment{winner, 100. - (100. - label) * std::exp(-scaled * scaled)};
+  });
 }
 
 double SelfOrganizedMap::distance(const SomTrainingSample &sample, const SomCell &neuron) const {

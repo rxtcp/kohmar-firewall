@@ -92,25 +92,23 @@ bool writeSettingsFile(const QString &path, const QList<QPair<QByteArray, QByteA
 
 std::optional<DetectorScore> CaptureDetection::takeTcpScore(DetectorPolicy settings,
                                                             detection::TcpReactionPorts ports) {
-  auto result = capture.takeTcpObservation();
-  if (!result)
-    return std::nullopt;
-  return DetectorScore{DetectorId::Pst,
-                       detection::ReactionSource::Tcp,
-                       {result->anomaly, {}, detection::reactionTarget(*result, ports)},
-                       settings,
-                       std::move(*result)};
+  return capture.takeTcpObservation().transform([settings, ports](TcpObservation &&result) {
+    return DetectorScore{DetectorId::Pst,
+                         detection::ReactionSource::Tcp,
+                         {result.anomaly, {}, detection::reactionTarget(result, ports)},
+                         settings,
+                         std::move(result)};
+  });
 }
 std::optional<DetectorScore> CaptureDetection::takeFlowScore(DetectorPolicy settings) {
-  auto result = capture.takeFlowObservation();
-  if (!result)
-    return std::nullopt;
-  const auto winner = result->winner >= 0 ? std::optional{result->winner} : std::nullopt;
-  return DetectorScore{DetectorId::Som,
-                       detection::ReactionSource::Flow,
-                       {result->anomaly, winner, detection::reactionTarget(*result)},
-                       settings,
-                       std::move(*result)};
+  return capture.takeFlowObservation().transform([settings](FlowObservation &&result) {
+    const auto winner = result.winner >= 0 ? std::optional{result.winner} : std::nullopt;
+    return DetectorScore{DetectorId::Som,
+                         detection::ReactionSource::Flow,
+                         {result.anomaly, winner, detection::reactionTarget(result)},
+                         settings,
+                         std::move(result)};
+  });
 }
 std::optional<DetectorScore> CaptureDetection::takeDetectorScore() { return capture.takeDetectorScore(); }
 FlowModelVersion CaptureDetection::flowVersion() { return capture.currentFlowModelVersion(); }

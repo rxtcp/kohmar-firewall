@@ -88,7 +88,10 @@ defaults for gaps in a local override.
 | --- | --- |
 | `ads.settings` | `tcp_anomaly_depth` 2–6 states (default 4), `tcp_anomaly_limit` 6–100 (40), `tcp_drop_ports` 1–3 (all, source, destination), `tcp_generate_rules` false. `flow_packs_max_count` 20–300 packets (30), `flow_min_count_packs_in_conn` 0–20 (2), `flow_anomaly_limit` 0–100 (30), `flow_generate_rules` false. `tcp_feedback` 0–99.99 (2), `som_iterations` 20–1000 (150), `som_radius` 1–99 (4), `som_rate` 0.01–1 (0.1). |
 | `readerd.conf` | `max_buffer_memory` in bytes (40 MiB default, from one capture record to 64 MiB), `buffer_delay` in milliseconds (100 default, 1–60000) and `logging` as on or off (on by default). Kernel ring geometry comes from the device. ADS accepts the legacy `sniffer_memory_map_size` key and uses the advertised ring size. |
-| `module.conf` | `path_to_ads_drv`, `iface`, `target` (legacy `targert`), `priority`, `policy_loader`, `policy_database`, `sniffer_memory_map_size` in bytes (4096–67108864), `min_packet_size` in bytes (at least 0) and `sniffer`, `drop_packets`, `logging` as on or off. See the [example](../drvctl/module.conf). |
+| `module.conf` | `path_to_ads_drv`, `iface`, `target` (default `local_both`), `priority`, `policy_loader`, `policy_database`, `sniffer_memory_map_size` in bytes (4096–67108864), `min_packet_size` in bytes (at least 0) and `sniffer`, `drop_packets`, `logging` as on or off. See the [example](../drvctl/module.conf). |
+
+Replace `targert` with `target` in existing `module.conf` files. If both keys
+are present, keep the intended value under `target` and remove `targert`.
 
 Missing ADS keys use their defaults. Invalid values use the same defaults and report the settings
 file and key. The GUI, configuration loader and apply scenario share validation ranges for detection and training.

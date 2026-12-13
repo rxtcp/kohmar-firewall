@@ -21,12 +21,19 @@ std::optional<ModuleSettings> loadSettings(const std::string &path) {
 
   std::map<std::string, std::string> properties;
   config.getAllGlobalProperties(properties);
-  constexpr std::array<std::string_view, 12> keys{
-      "path_to_ads_drv", "target",        "targert",         "priority",
-      "iface",           "policy_loader", "policy_database", "sniffer_memory_map_size",
-      "min_packet_size", "sniffer",       "drop_packets",    "logging"};
+  constexpr std::array<std::string_view, 11> keys{"path_to_ads_drv",
+                                                  "target",
+                                                  "priority",
+                                                  "iface",
+                                                  "policy_loader",
+                                                  "policy_database",
+                                                  "sniffer_memory_map_size",
+                                                  "min_packet_size",
+                                                  "sniffer",
+                                                  "drop_packets",
+                                                  "logging"};
   for (const auto &[key, value] : properties) {
-    if (std::find(keys.begin(), keys.end(), key) == keys.end()) {
+    if (!std::ranges::contains(keys, key)) {
       std::cerr << "Invalid configuration in " << path << ": unknown key " << key << '\n';
       return std::nullopt;
     }
@@ -38,18 +45,17 @@ std::optional<ModuleSettings> loadSettings(const std::string &path) {
   const auto drop = config.getGlobalProperty("drop_packets", "off");
   const auto logging = config.getGlobalProperty("logging", "on");
   const auto isBoolean = [](const std::string &value) { return value == "on" || value == "off"; };
-  ModuleSettings settings{
-      config.getGlobalProperty("path_to_ads_drv", "."),
-      config.getGlobalProperty("target", config.getGlobalProperty("targert", "local_both")),
-      config.getGlobalProperty("priority", "first"),
-      config.getGlobalProperty("iface", "eth0"),
-      config.getGlobalProperty("policy_loader", "ADS"),
-      config.getGlobalProperty("policy_database", ""),
-      number("sniffer_memory_map_size", 41943040),
-      number("min_packet_size", 0),
-      capture == "on",
-      drop == "on",
-      logging == "on"};
+  ModuleSettings settings{config.getGlobalProperty("path_to_ads_drv", "."),
+                          config.getGlobalProperty("target", "local_both"),
+                          config.getGlobalProperty("priority", "first"),
+                          config.getGlobalProperty("iface", "eth0"),
+                          config.getGlobalProperty("policy_loader", "ADS"),
+                          config.getGlobalProperty("policy_database", ""),
+                          number("sniffer_memory_map_size", 41943040),
+                          number("min_packet_size", 0),
+                          capture == "on",
+                          drop == "on",
+                          logging == "on"};
   constexpr std::array<std::string_view, 6> targets{"local_both", "pre_routing", "local_in",
                                                     "forward",    "local_out",   "post_routing"};
   constexpr std::array<std::string_view, 13> priorities{
@@ -57,9 +63,9 @@ std::optional<ModuleSettings> loadSettings(const std::string &path) {
       "filter", "security",         "nat_src", "selinux_last",  "conntrack_confirm", "last"};
   if (!isBoolean(capture) || !isBoolean(drop) || !isBoolean(logging) || settings.ringSize < 4096 ||
       settings.ringSize > 64 * 1024 * 1024 || settings.minimumSize < 0 ||
-      std::find(targets.begin(), targets.end(), settings.target) == targets.end() ||
-      std::find(priorities.begin(), priorities.end(), settings.priority) == priorities.end() ||
-      settings.directory.empty() || settings.interfaceName.empty()) {
+      !std::ranges::contains(targets, settings.target) ||
+      !std::ranges::contains(priorities, settings.priority) || settings.directory.empty() ||
+      settings.interfaceName.empty()) {
     std::cerr << "Invalid configuration in " << path << '\n';
     return std::nullopt;
   }

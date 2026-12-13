@@ -12,7 +12,7 @@ CONFIG = (
     "path_to_ads_drv=/test/module\n"
     "iface=lo\n"
     "priority=last\n"
-    "targert=local_out\n"
+    "target=local_out\n"
     "drop_packets=off\n"
     "sniffer_memory_map_size=8192\n"
     "min_packet_size=64\n"
@@ -132,6 +132,32 @@ class DriverControlTest(unittest.TestCase):
             "mknod /dev/ads_sniff_mmap 20600 241:0",
             "chmod /dev/ads_sniff_mmap 600",
         ] + START_WITHOUT_SNIFFER[6:])
+
+    def test_start_uses_defaults_when_optional_settings_are_omitted(self):
+        config = "path_to_ads_drv=/test/module\niface=lo\n"
+        result, operations = self.invoke("start", config=config)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(operations, START_WITHOUT_SNIFFER[:5] + [
+            "write 431 logging",
+            "write 431 pr first",
+            "write 431 tt local_both",
+            "write 431 if lo",
+            "write 431 bf 41943040",
+            "write 431 ms 0",
+            "write 431 pass_packets",
+            "write 431 sniffer",
+            "mknod /dev/ads_sniff_mmap 20600 241:0",
+            "chmod /dev/ads_sniff_mmap 600",
+        ] + START_WITHOUT_SNIFFER[6:])
+
+    def test_start_and_restart_reject_misspelled_target_without_device_operations(self):
+        for action in ("start", "restart"):
+            for config in (CONFIG.replace("target=", "targert="), CONFIG + "targert=pre_routing\n"):
+                with self.subTest(action=action, config=config):
+                    result, operations = self.invoke(action, config=config)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("unknown key targert", result.stderr)
+                    self.assertEqual(operations, [])
 
     def test_missing_config_does_not_load_module_with_unrequested_defaults(self):
         result, operations = self.invoke("start", config=None)

@@ -105,7 +105,7 @@ void PstNode::retrainProbs(double weight, std::span<const std::size_t> observati
   // Fit all observations at this node together. Symbols below the probability
   // floor are fixed first, then the remaining probability follows their counts.
   std::vector<unsigned> symbols(observations.size());
-  std::iota(symbols.begin(), symbols.end(), 0);
+  std::ranges::iota(symbols, 0u);
   std::sort(symbols.begin(), symbols.end(), [&](unsigned a, unsigned b) {
     return observations[a] < observations[b];
   });

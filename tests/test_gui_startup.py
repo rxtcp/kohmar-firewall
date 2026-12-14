@@ -18,6 +18,8 @@ with tempfile.TemporaryDirectory() as directory:
     binary = probe
     if fixture_type == "ads":
         shutil.copytree(sys.argv[3], runtime / "ads-data", ignore=shutil.ignore_patterns("icon.png"))
+        tools = pathlib.Path(sys.argv[3]).parent / "ads-tools"
+        shutil.copytree(tools, runtime / "ads-tools")
         common = path / "Common"
         common.mkdir()
         shutil.copyfile(pathlib.Path(__file__).resolve().parents[1] / "ADS" / "assets" / "db_firewall.sqlite",
@@ -48,6 +50,12 @@ with tempfile.TemporaryDirectory() as directory:
         sys.exit(f"{binary.name} exited with {result.returncode}\n{result.stdout}\n{result.stderr}")
 
     if fixture_type == "ads":
+        blocked = root / "blocked"
+        blocked.touch()
+        offline = subprocess.run([binary, "--experiments"], cwd=path, text=True, capture_output=True,
+                                 timeout=8, env=env | {"XDG_DATA_HOME": str(blocked)})
+        if offline.returncode != 0:
+            sys.exit(f"experiments exited with {offline.returncode}\n{offline.stdout}\n{offline.stderr}")
         expected = (
             "tcp_anomaly_depth=5\n"
             "tcp_anomaly_limit=56\n"

@@ -6,6 +6,7 @@
 #include <QString>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -68,5 +69,16 @@ struct DetectorScore {
   std::variant<std::monostate, TcpObservation, FlowObservation> detail{};
 };
 Q_DECLARE_METATYPE(DetectorScore)
+
+namespace detection {
+inline bool scoreHasThreshold(const DetectorScore &score) {
+  return score.policy.threshold && std::isfinite(*score.policy.threshold) &&
+         std::isfinite(score.output.score);
+}
+
+inline bool scoreTriggersAlert(const DetectorScore &score) {
+  return scoreHasThreshold(score) && score.output.score >= *score.policy.threshold;
+}
+} // namespace detection
 
 #endif

@@ -17,6 +17,7 @@
 
 class SelfOrganizedMap {
 public:
+  static constexpr int initializationSeed = 1729;
   explicit SelfOrganizedMap(int rows, int columns, int dimension, int iterations = 100,
                             double radius = 2., double lambda = 2., double learningRate = .1,
                             const QVector<double> &scales = {});

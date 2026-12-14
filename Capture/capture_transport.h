@@ -75,6 +75,7 @@ private:
   bool pollRequested = false;
   size_t head = 0;
   size_t queued = 0;
+  std::uint64_t capturedPackets = 0;
   QString failure;
 
   int pollDelay = 0;

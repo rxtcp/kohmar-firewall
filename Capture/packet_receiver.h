@@ -19,6 +19,9 @@
 
 class SelfOrganizedMap;
 class AdsPaths;
+namespace capture {
+class PacketReplay;
+}
 
 class PacketReceiver : public StdThread {
   Q_OBJECT
@@ -98,6 +101,8 @@ signals:
 
 private:
   friend class PacketReceiverFixture;
+  friend class capture::PacketReplay;
+  PacketReceiver(DetectorScorers scorers, const AdsPaths &paths, bool loadFeedback);
   class Impl;
   std::unique_ptr<Impl> impl;
 };

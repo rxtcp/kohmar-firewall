@@ -48,4 +48,6 @@ void PacketReceiver::Impl::loadSettings() {
   readInt("flow_min_count_packs_in_conn", flow_min_count_packs_in_conn, {0, 20});
   readInt("flow_anomaly_limit", flow_anomaly_limit, flowThresholdRange);
   readBool("flow_generate_rules", flow_generate_rules);
+  if (settings.status() != QSettings::NoError)
+    settingsReadError = QStringLiteral("Cannot parse %1").arg(settings.fileName());
 }

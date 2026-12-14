@@ -164,6 +164,35 @@ QMAKE_CXXFLAGS = -g
 QMAKE_CXXFLAGS += -std=c++23
 QMAKE_CFLAGS = -g
 
+SOURCES += widgets/experiments/dataset_jobs.cpp \
+    widgets/experiments/dataset_report.cpp \
+    widgets/experiments/dataset_view.cpp \
+    widgets/experiments/performance_report.cpp \
+    widgets/experiments/performance_view.cpp \
+    widgets/experiments/quality_view.cpp
+HEADERS += widgets/experiments/dataset_report.h \
+    widgets/experiments/dataset_view.h \
+    widgets/experiments/performance_report.h \
+    widgets/experiments/performance_view.h \
+    widgets/experiments/quality_view.h
+
+SOURCES += widgets/experiments/experiment_process.cpp \
+    widgets/experiments/experiments_window.cpp \
+    widgets/experiments/observation_model.cpp \
+    widgets/experiments/path_dialog.cpp \
+    widgets/experiments/report_io.cpp \
+    widgets/experiments/score_report.cpp \
+    widgets/experiments/score_view.cpp \
+    widgets/experiments/timeline.cpp
+HEADERS += widgets/experiments/experiment_process.h \
+    widgets/experiments/experiments_window.h \
+    widgets/experiments/observation_model.h \
+    widgets/experiments/path_dialog.h \
+    widgets/experiments/report_io.h \
+    widgets/experiments/score_report.h \
+    widgets/experiments/score_view.h \
+    widgets/experiments/timeline.h
+
 RESOURCES += widgets/resources/ads.qrc
 
 ads_data.files = $$PWD/assets/ads.settings $$PWD/assets/readerd.conf $$files($$PWD/assets/*.samples) $$PWD/assets/db_firewall.sqlite
@@ -183,3 +212,7 @@ OTHER_FILES += \
     assets/common.samples \
     assets/flow.samples \
     assets/ads.settings
+
+ads_tools.files = $$PWD/../tools/dataset_evaluation.py $$PWD/../tools/benchmark_pcap.py
+ads_tools.path = $$OUT_PWD/ads-tools
+COPIES += ads_tools

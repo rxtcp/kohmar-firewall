@@ -9,6 +9,10 @@
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QUdpSocket>
 
 #include <array>
@@ -16,6 +20,8 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstring>
+#include <iostream>
+#include <poll.h>
 #include <stdexcept>
 
 namespace {
@@ -34,6 +40,7 @@ enum class Device {
     Recovery,
     ReadOnly,
     Kernel,
+    KernelProbe,
     Idle,
     Application,
     ApplicationIdle,
@@ -74,6 +81,12 @@ public:
         if (device == Device::Incompatible && !writeEmptyRing(0))
             return fail("could not create a legacy ring");
 
+        if (device == Device::KernelProbe) {
+            if (!writeFile("readerd.conf", "max_buffer_memory=131072\nbuffer_delay=20\nlogging=off\n"))
+                return fail("could not configure the application capture probe");
+            PacketReceiver receiver;
+            return probeApplication(receiver);
+        }
         if (device == Device::Kernel) {
             if (!checkLiveRules())
                 return fail("ADS could not reconcile a rule with the running module");
@@ -186,6 +199,60 @@ public:
     }
 
 private:
+  static int probeApplication(PacketReceiver &receiver) {
+      auto application = bindAdsApplication(receiver, nullptr);
+      quint64 scores = 0;
+      QJsonArray observations;
+      QObject::connect(
+          application.get(), &AdsApplication::detectorScore, application.get(),
+          [&](const DetectorScore &score) {
+              ++scores;
+              if (const auto *flow = std::get_if<FlowObservation>(&score.detail)) {
+                  const auto now = std::chrono::steady_clock::now().time_since_epoch();
+                  observations.append(QJsonObject{
+                      {"at_ns",
+                       QString::number(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count())},
+                      {"packets", flow->packetCount},
+                      {"source", QHostAddress(ntohl(flow->target.source)).toString()},
+                      {"destination", QHostAddress(ntohl(flow->target.destination)).toString()},
+                      {"protocol", std::to_underlying(flow->target.protocol)},
+                  });
+              }
+          });
+      application->startCapture();
+      application->startMonitoring();
+      for (;;) {
+          QCoreApplication::processEvents();
+          pollfd input{STDIN_FILENO, POLLIN, 0};
+          if (poll(&input, 1, 2) <= 0)
+              continue;
+          std::string command;
+          if (!std::getline(std::cin, command) || command == "stop") {
+              application->stop();
+              return 0;
+          }
+          if (command != "snapshot")
+              return fail("unknown capture probe command");
+          const auto stats = application->captureStatistics();
+          const QJsonObject snapshot{
+              {"active", stats.captureActive},
+              {"captured", qint64(stats.capturedPackets)},
+              {"processed", qint64(stats.processedPackets)},
+              {"kernel_losses", qint64(stats.kernelCaptureLosses)},
+              {"ring_skips", qint64(stats.ringSlotsSkipped)},
+              {"capture_queue_losses", qint64(stats.captureQueueLosses)},
+              {"score_queue_losses", qint64(stats.scoreQueueLosses)},
+              {"tcp_untracked_openings", qint64(stats.tcpOpeningsWithoutTracking)},
+              {"capture_queue_depth", qint64(stats.captureQueueDepth)},
+              {"score_queue_depth", qint64(stats.scoreQueueDepth)},
+              {"scores", qint64(scores)},
+              {"window_packets", receiver.flowWindowPacketLimit()},
+              {"observations", std::exchange(observations, {})},
+          };
+          std::cout << QJsonDocument(snapshot).toJson(QJsonDocument::Compact).constData() << std::endl;
+      }
+  }
+
   static int checkApplication(PacketReceiver &receiver) {
       QList<double> first, second, extra;
       const auto runtime = bindAdsApplication(receiver, nullptr);
@@ -479,7 +546,7 @@ int __wrap_open(const char *path, int flags, ...) {
             errno = ENOENT;
             return -1;
         }
-        if (device != Device::Kernel)
+        if (device != Device::Kernel && device != Device::KernelProbe)
             path = ringFile;
         ringDescriptor = __real_open(path, device == Device::ReadOnly ? O_RDONLY : flags);
         if (ringDescriptor < 0)
@@ -512,6 +579,8 @@ int main(int argc, char **argv) {
     const QByteArray mode(argv[1]);
     if (mode == "live")
         device = Device::Kernel;
+    else if (mode == "probe")
+        device = Device::KernelProbe;
     else if (mode == "missing")
         device = Device::Missing;
     else if (mode == "recovery")

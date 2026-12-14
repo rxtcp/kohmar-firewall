@@ -10,6 +10,7 @@
 #ifdef KOHMAR_ADS_STARTUP
 #include "KernelAbi/ads_abi.h"
 #include "ADS/widgets/settings/ads_settings_dialog.h"
+#include "ADS/widgets/experiments/experiments_window.h"
 #include "ADS/widgets/training/learning_flow_dialog.h"
 #include "ADS/widgets/training/learning_tcp_dialog.h"
 #include "ADS/widgets/rules/rulesform.h"
@@ -21,6 +22,8 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QIcon>
+#include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPixmap>
 #include <QPushButton>
@@ -28,10 +31,12 @@
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QTemporaryDir>
 #include <csignal>
 #include <cstdarg>
 #include <cstring>
 #include <fcntl.h>
+#include <functional>
 #endif
 
 #include <cerrno>
@@ -58,14 +63,72 @@ bool visitModal(Trigger trigger, Visit visit) {
     return visited;
 }
 
+bool waitFor(const std::function<bool()> &condition) {
+    QElapsedTimer timer;
+    timer.start();
+    do {
+        QApplication::processEvents();
+        if (condition())
+            return true;
+        QThread::msleep(5);
+    } while (timer.elapsed() < 2000);
+    return false;
+}
+
+bool cancelFromExperiments(experiments::ExperimentsWindow &window, bool checkPackagedResources) {
+    QTemporaryDir directory;
+    if (!directory.isValid())
+        return false;
+    const auto evaluator = directory.filePath("evaluator");
+    QFile script(evaluator);
+    if (!script.open(QIODevice::WriteOnly))
+        return false;
+    script.write(
+        "#!/bin/sh\ntrap 'echo got-SIGTERM; exit 1' TERM\necho ready\nwhile :; do sleep .05; done\n");
+    script.close();
+    if (!script.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner))
+        return false;
+    auto *profile = window.findChild<QLineEdit *>("experimentProfile");
+    const auto scripts = window.findChild<QLineEdit *>("experimentScripts")->text();
+    const auto tool = window.findChild<QLineEdit *>("experimentEvaluator")->text();
+    if (checkPackagedResources &&
+        (!QDir(profile->text()).exists("flow.samples") || !QDir(scripts).exists("dataset_evaluation.py") ||
+         (QFileInfo::exists(QDir(QCoreApplication::applicationDirPath()).filePath("ads_eval")) &&
+          !QFileInfo(tool).isExecutable())))
+        return false;
+    profile->setText(directory.path());
+    window.findChild<QLineEdit *>("experimentEvaluator")->setText(evaluator);
+    window.findChild<QLineEdit *>("experimentPcap")->setText(evaluator);
+    window.findChild<QLineEdit *>("experimentWorkspace")->setText(directory.path());
+    window.findChild<QPushButton *>("runPcap")->click();
+    const auto diagnostic = [&directory] {
+        const QDir runs(directory.path());
+        const auto files = runs.entryList({"*.log"}, QDir::Files);
+        return files.isEmpty() ? QByteArray{} : readFile(runs.filePath(files.front()));
+    };
+    if (!waitFor([&] { return diagnostic().contains("ready"); }))
+        return false;
+    window.findChild<QPushButton *>("cancelExperiment")->click();
+    return waitFor([&] {
+        return diagnostic().contains("got-SIGTERM") &&
+               window.findChild<QLabel *>("experimentStatus")->text().startsWith("Interrupted");
+    });
+}
+
 bool exerciseAdsWindow(QMainWindow &window, QTableWidget &som) {
     auto *settings = window.findChild<QAction *>("actionSettings");
     auto *about = window.findChild<QAction *>("about");
     auto *rules = window.findChild<QAction *>("rules");
     auto *tcp = window.findChild<QAction *>("actionTCP");
     auto *flow = window.findChild<QAction *>("actionFlow");
-    if (!settings || !about || !rules || !tcp || !flow)
+    auto *experimentAction = window.findChild<QAction *>("actionExperiments");
+    if (!settings || !about || !rules || !tcp || !flow || !experimentAction)
         return false;
+    experimentAction->trigger();
+    auto *screen = window.findChild<experiments::ExperimentsWindow *>();
+    if (!screen || !screen->isVisible() || !cancelFromExperiments(*screen, false))
+        return false;
+    screen->close();
 
     const auto settingsFile = QFileInfo::exists("ads.settings")
                                   ? QStringLiteral("ads.settings")
@@ -150,6 +213,15 @@ extern "C" int __real__ZN12QApplication4execEv();
 #endif
 
 extern "C" int __wrap__ZN12QApplication4execEv() {
+#ifdef KOHMAR_ADS_STARTUP
+    if (QCoreApplication::arguments().contains("--experiments")) {
+        for (auto *widget : QApplication::topLevelWidgets()) {
+            if (auto *screen = qobject_cast<experiments::ExperimentsWindow *>(widget))
+                return screen->isVisible() && cancelFromExperiments(*screen, true) ? 0 : 1;
+        }
+        return 1;
+    }
+#endif
     QElapsedTimer startup;
     startup.start();
     do {

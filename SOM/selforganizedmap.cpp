@@ -34,7 +34,7 @@ SelfOrganizedMap::SelfOrganizedMap(int rows, int columns, int dimension, int ite
 
   network.reserve(static_cast<std::size_t>(rows) * static_cast<std::size_t>(columns));
   // Map initialization must not depend on recognition or file reads elsewhere.
-  std::mt19937 generator(1729);
+  std::mt19937 generator(initializationSeed);
   for (int i = 0; i < rows * columns; ++i) {
     auto neuron = std::make_unique<SomCell>(dimension, false);
     for (int feature = 0; feature < dimension; ++feature)

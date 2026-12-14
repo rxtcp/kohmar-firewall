@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <expected>
 
 namespace {
 using detection::IpProtocol;
@@ -39,32 +40,36 @@ struct CapturedIpv4Packet {
   unsigned tcpPayloadBytes = 0;
 };
 
-std::optional<CapturedIpv4Packet> readCapturedIpv4(std::span<const char> bytes, unsigned reportedLength) {
+std::expected<CapturedIpv4Packet, capture::PacketSkip> readCapturedIpv4(std::span<const char> bytes,
+                                                                        unsigned reportedLength) {
   CapturedIpv4Packet packet;
   auto &ip = packet.ip;
   auto &tcp = packet.tcp;
   if (bytes.size() < sizeof(ip))
-    return std::nullopt;
+    return std::unexpected(capture::PacketSkip::Truncated);
   std::memcpy(&ip, bytes.data(), sizeof(ip));
   const unsigned ipLength = ip.ihl * 4u;
   auto &wireLength = packet.wireLength;
   wireLength = ntohs(ip.tot_len);
   if (wireLength == 0 && ip.protocol == IPPROTO_TCP && reportedLength > 65535)
     wireLength = reportedLength;
-  if (ip.version != 4 || ipLength < sizeof(ip) || ipLength > bytes.size() || wireLength < ipLength ||
+  if (ip.version != 4 || ipLength < sizeof(ip) || wireLength < ipLength)
+    return std::unexpected(capture::PacketSkip::Malformed);
+  if (ipLength > bytes.size() ||
       (wireLength > bytes.size() && (bytes.size() != maxPacketSize || reportedLength != wireLength)))
-    return std::nullopt;
+    return std::unexpected(capture::PacketSkip::Truncated);
 
   const auto transport = bytes.subspan(ipLength, std::min<std::size_t>(wireLength, bytes.size()) - ipLength);
   if (ntohs(ip.frag_off) & 0x3fff)
-    return std::nullopt; // Capture points normally see reassembled datagrams.
+    return std::unexpected(
+        capture::PacketSkip::Fragment); // Capture points normally see reassembled datagrams.
   if (ip.protocol == IPPROTO_TCP) {
     if (transport.size() < sizeof(tcp))
-      return std::nullopt;
+      return std::unexpected(capture::PacketSkip::Malformed);
     std::memcpy(&tcp, transport.data(), sizeof(tcp));
     const unsigned tcpLength = tcp.doff * 4u;
     if (tcpLength < sizeof(tcp) || tcpLength > transport.size())
-      return std::nullopt;
+      return std::unexpected(capture::PacketSkip::Malformed);
     packet.sourcePort = ntohs(tcp.source);
     packet.destinationPort = ntohs(tcp.dest);
     packet.protocol = IpProtocol::Tcp;
@@ -72,17 +77,17 @@ std::optional<CapturedIpv4Packet> readCapturedIpv4(std::span<const char> bytes, 
   } else if (ip.protocol == IPPROTO_UDP) {
     udphdr udp{};
     if (transport.size() < sizeof(udp))
-      return std::nullopt;
+      return std::unexpected(capture::PacketSkip::Malformed);
     std::memcpy(&udp, transport.data(), sizeof(udp));
     const auto udpLength = ntohs(udp.len);
     if (udpLength < sizeof(udp) || unsigned(udpLength) > wireLength - ipLength)
-      return std::nullopt;
+      return std::unexpected(capture::PacketSkip::Malformed);
     packet.sourcePort = ntohs(udp.source);
     packet.destinationPort = ntohs(udp.dest);
     packet.protocol = IpProtocol::Udp;
   } else if (ip.protocol == IPPROTO_ICMP) {
     if (transport.size() < 8)
-      return std::nullopt;
+      return std::unexpected(capture::PacketSkip::Malformed);
     packet.protocol = IpProtocol::Icmp;
   }
   return packet;
@@ -120,14 +125,15 @@ QHash<QString, QString> PacketReceiver::Impl::resolveDataFiles(const AdsPaths &p
   return files;
 }
 
-PacketReceiver::Impl::Impl(PacketReceiver &owner, DetectorScorers detectors, const AdsPaths &paths)
+PacketReceiver::Impl::Impl(PacketReceiver &owner, DetectorScorers detectors, const AdsPaths &paths,
+                           bool loadFeedback)
     : owner(owner), dataFiles(resolveDataFiles(paths)), scorers(std::move(detectors)) {
   QObject::connect(&capture, &CaptureTransport::failed, &owner, &PacketReceiver::captureFailed,
                    Qt::DirectConnection);
   QObject::connect(&capture, &CaptureTransport::recovered, &owner, &PacketReceiver::captureRecovered,
                    Qt::DirectConnection);
   loadSettings();
-  tcpModels.load(dataFiles, training.tcpFeedback);
+  tcpModels.load(dataFiles, training.tcpFeedback, loadFeedback);
   installFlowModel(FlowModelState::prepare(dataFiles.value("flow.samples"), flow_packs_max_count, training));
 }
 
@@ -166,9 +172,17 @@ void PacketReceiver::Impl::PacketProcessor::resetAfterCaptureGap(__u64 sequence,
 void PacketReceiver::Impl::PacketProcessor::processPacket(std::span<const char> bytes, AdsCaptureInfo info,
                                                           Clock::time_point now, __u64 capturedSequence) {
   const auto packet = readCapturedIpv4(bytes, info.wire_length);
-  if (!packet)
+  if (!packet) {
+    if (replayObserver) {
+      processIdle(std::nullopt, now);
+      replayObserver->skipped(replayPosition, packet.error());
+    }
     return;
+  }
   const auto &[ip, tcp, wireLength, srcPort, destPort, proto, tcpPayloadBytes] = *packet;
+  if (replayObserver)
+    replayObserver->packet(
+        {replayPosition, {ip.saddr, srcPort}, {ip.daddr, destPort}, ip.protocol, wireLength});
 
   std::optional<FlowAssessment> expiredFlow;
   std::optional<TcpAssessment> tcpAssessment;
@@ -191,7 +205,13 @@ void PacketReceiver::Impl::PacketProcessor::processPacket(std::span<const char> 
       flowGeneration = currentGeneration;
     }
     if (window.expired(now))
-      expiredFlow = finishFlowWindow(true);
+      expiredFlow = finishFlowWindow(capture::WindowClose::Timeout);
+    if (replayObserver) {
+      if (!window.count())
+        replayWindow.first = replayPosition;
+      replayWindow.last = replayPosition;
+      replayWindow.packetIndices.push_back(replayPosition.index);
+    }
     window.observe({direction, ip.saddr, ip.daddr, proto}, wireLength, now);
   }
 
@@ -208,6 +228,7 @@ void PacketReceiver::Impl::PacketProcessor::processPacket(std::span<const char> 
   }
   if (observeFlow && window.count() >= receiver->flow_packs_max_count)
     fullFlow = finishFlowWindow();
+  ++receiver->processedPackets;
   lock.unlock();
 
   if (expiredFlow)
@@ -223,12 +244,21 @@ SomTrainingSample makeFlowSample(const FlowObservation &flow) {
 }
 
 std::optional<PacketReceiver::Impl::PacketProcessor::FlowAssessment>
-PacketReceiver::Impl::PacketProcessor::finishFlowWindow(bool timedOut) {
+PacketReceiver::Impl::PacketProcessor::finishFlowWindow(capture::WindowClose reason) {
   const auto model = receiver->flowState.metadata();
-  auto flow = window.summarize(model.referenceWindow, receiver->flow_packs_max_count,
-                               receiver->flow_min_count_packs_in_conn, timedOut);
+  auto flow =
+      window.summarize(model.referenceWindow, receiver->flow_packs_max_count,
+                       receiver->flow_min_count_packs_in_conn, reason != capture::WindowClose::PacketLimit);
   flow.dimension = model.dimension;
   flow.modelVersion = model.version;
+  std::optional<capture::ReplayWindow> recorded;
+  if (replayObserver) {
+    replayWindow.reason = reason;
+    replayWindow.closedAt = reason == capture::WindowClose::Timeout ? window.deadline().time_since_epoch()
+                                                                    : replayPosition.elapsed;
+    recorded.emplace(std::move(replayWindow));
+    replayWindow = {};
+  }
   window.clear();
 
   if (receiver->logger) {
@@ -254,17 +284,22 @@ PacketReceiver::Impl::PacketProcessor::finishFlowWindow(bool timedOut) {
   std::optional<FlowScore> builtInScore;
   if (!receiver->scorers.flow && receiver->flowState.trained())
     builtInScore = receiver->flowState.score(makeFlowSample(flowFeatures(flow), 0.));
-  return FlowAssessment{std::move(flow), builtInScore};
+  return FlowAssessment{std::move(flow), builtInScore, std::move(recorded)};
 }
 
 void PacketReceiver::Impl::PacketProcessor::publishFlowAssessment(FlowAssessment assessment) {
   auto &flow = assessment.observation;
   const auto input = flowFeatures(flow);
-  std::lock_guard callbacks(receiver->detectorCallbacks);
+  std::unique_lock callbacks(receiver->detectorCallbacks);
   const auto score = receiver->scorers.flow ? receiver->scorers.flow(input) : assessment.builtInScore;
   if (score && score->winner >= 0) {
     flow.anomaly = score->anomaly;
     flow.winner = score->winner;
+    if (replayObserver) {
+      callbacks.unlock();
+      replayObserver->flow(*assessment.replay, flow);
+      return;
+    }
     // Installing a model clears queued SOM scores. Keep an in-flight score out of the new queue.
     std::lock_guard processing(receiver->processingMutex);
     if (flow.modelVersion == receiver->flowState.metadata().version)
@@ -302,6 +337,7 @@ detection::CaptureStatistics PacketReceiver::Impl::captureStatistics() {
   {
     std::lock_guard lock(processingMutex);
     statistics.tcpOpeningsWithoutTracking = tcpSessions.untrackedOpenings();
+    statistics.processedPackets = processedPackets;
   }
   results.readStatistics(statistics);
   return statistics;
@@ -363,7 +399,10 @@ void PacketReceiver::Impl::setFlowWindowPacketLimit(int max) {
 PacketReceiver::PacketReceiver(DetectorScorers scorers) : PacketReceiver(std::move(scorers), AdsPaths{}) {}
 
 PacketReceiver::PacketReceiver(DetectorScorers scorers, const AdsPaths &paths)
-    : impl(std::make_unique<Impl>(*this, std::move(scorers), paths)) {}
+    : PacketReceiver(std::move(scorers), paths, true) {}
+
+PacketReceiver::PacketReceiver(DetectorScorers scorers, const AdsPaths &paths, bool loadFeedback)
+    : impl(std::make_unique<Impl>(*this, std::move(scorers), paths, loadFeedback)) {}
 
 PacketReceiver::~PacketReceiver() = default;
 void PacketReceiver::start() { impl->start(); }

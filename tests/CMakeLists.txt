@@ -114,7 +114,8 @@ file(WRITE "${architecture_graph}" "")
 foreach(target IN ITEMS policy_domain detection_domain policy_application detection_application
                         alert_reactions pst_model pst_dot pst_demo som_model ads_platform ads_data_paths dns_resolution
                         sqlite_policy netlink_transport packet_capture
-                        ads_runtime ads_policy_messages ads_components ads_cli ADS)
+                        ads_runtime ads_policy_messages ads_components ads_cli ADS
+                        packet_replay ads_evaluation ads_eval)
     if(TARGET ${target})
         get_target_property(links ${target} LINK_LIBRARIES)
         get_target_property(interface ${target} INTERFACE_LINK_LIBRARIES)
@@ -198,6 +199,19 @@ if(KOHMAR_BUILD_WIDGETS)
     target_compile_definitions(test_som_startup PRIVATE KOHMAR_STARTUP_GRID="somGrid")
 
     add_gui_startup_test(ads "${ads_source_dir}/${ads_entry}" "$<TARGET_FILE_DIR:ADS>/ads-data")
+    add_test(NAME test_experiments_startup
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_experiments_startup.py" $<TARGET_FILE:ADS>)
+    set_tests_properties(test_experiments_startup PROPERTIES TIMEOUT 10)
+    if(TARGET ads_eval)
+        add_executable(test_experiments test_experiments.cpp)
+        target_include_directories(test_experiments PRIVATE "${REPOSITORY}")
+        target_link_libraries(test_experiments PRIVATE ads_components Qt${QT_VERSION_MAJOR}::Test)
+        add_test(NAME test_experiments
+            COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_experiment_fixtures.py"
+                    $<TARGET_FILE:test_experiments> $<TARGET_FILE:ads_eval>)
+        set_tests_properties(test_experiments PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+            LABELS integration TIMEOUT 60)
+    endif()
     target_link_libraries(test_ads_startup PRIVATE ads_components ads_data_paths ads_cli)
     target_include_directories(test_ads_startup PRIVATE "${REPOSITORY}")
     target_compile_definitions(test_ads_startup PRIVATE
@@ -282,6 +296,11 @@ if(KOHMAR_NETFILTER_STAND)
     add_test(NAME test_netfilter_stand
         COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_netfilter_stand.py")
     add_test(NAME test_receiver_ring_stand COMMAND receiver_ring_test live)
+    add_test(NAME test_capture_application_stand
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/netfilter_capture_benchmark.py"
+                --application $<TARGET_FILE:receiver_ring_test> --repeat 2)
+    set_tests_properties(test_capture_application_stand PROPERTIES
+        LABELS kernel RUN_SERIAL TRUE TIMEOUT 150)
     set_tests_properties(test_netfilter_stand PROPERTIES LABELS kernel RUN_SERIAL TRUE TIMEOUT 120)
     set_tests_properties(test_receiver_ring_stand PROPERTIES
         ENVIRONMENT "${qpa_environment}"
@@ -328,4 +347,16 @@ if(KOHMAR_BUILD_WIDGETS AND TARGET ads_drvctl)
                 "${ads_install_data}" "$<CONFIG>")
     set_tests_properties(test_installed_products PROPERTIES
         ENVIRONMENT "${qpa_environment}" LABELS "integration;packaging" TIMEOUT 45)
+endif()
+
+if(TARGET ads_eval)
+    add_test(NAME test_ads_eval
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_ads_eval.py" $<TARGET_FILE:ads_eval>)
+    add_test(NAME test_dataset_evaluation
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_dataset_evaluation.py" $<TARGET_FILE:ads_eval>)
+    add_executable(eval_parity_test test_eval_parity.cpp)
+    target_include_directories(eval_parity_test PRIVATE "${REPOSITORY}")
+    target_link_libraries(eval_parity_test PRIVATE ads_evaluation test_logging)
+    add_test(NAME test_eval_parity COMMAND eval_parity_test)
+    set_tests_properties(test_ads_eval test_eval_parity test_dataset_evaluation PROPERTIES LABELS integration TIMEOUT 90)
 endif()

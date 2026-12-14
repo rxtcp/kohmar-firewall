@@ -17,6 +17,9 @@ class AnomalyTcpFrame;
 class QLabel;
 class QTableWidget;
 class FirewallRulesView;
+namespace experiments {
+class ExperimentsWindow;
+}
 
 namespace Ui {
 class MainWindow;
@@ -31,6 +34,9 @@ public:
 
 signals:
   void settingsApplied();
+
+protected:
+  void closeEvent(QCloseEvent *event) override;
 
 private slots:
   void showRulesForm();
@@ -47,6 +53,8 @@ private:
   Ui::MainWindow *ui;
   AdsApplication &application;
   std::unique_ptr<FirewallRulesView> firewallRules;
+  experiments::ExperimentsWindow *experimentsWindow = nullptr;
+  bool closeAfterExperiments = false;
   void refreshSomColors();
   void showRegisteredAlert(const AnomalyProcessing::DetectorAlert &update);
   void correctAlert(QTableWidget &table, bool flow);

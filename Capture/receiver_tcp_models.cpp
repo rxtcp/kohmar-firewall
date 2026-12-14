@@ -99,7 +99,8 @@ bool appendTcpFeedback(const QString &path, const QByteArray &record, QString &e
 }
 } // namespace
 
-void PacketReceiver::Impl::TcpModels::load(const QHash<QString, QString> &files, double feedbackCoefficient) {
+void PacketReceiver::Impl::TcpModels::load(const QHash<QString, QString> &files, double feedbackCoefficient,
+                                           bool loadFeedback) {
   for (size_t index = 0; index < names.size(); ++index) {
     const QString name = QString::fromLatin1(names[index]);
     Samples samples;
@@ -115,6 +116,8 @@ void PacketReceiver::Impl::TcpModels::load(const QHash<QString, QString> &files,
     auto &predictor = predictors[index];
     predictor.init(64, .0001, 0., scoreFloor, 1.05, order, feedbackCoefficient, '0');
     predictor.learn(samples);
+    if (!loadFeedback)
+      continue;
     QFile feedback(files.value(name + ".feedback"));
     if (QFileInfo(feedback.fileName()).isFile() && feedback.open(QIODevice::ReadOnly)) {
       if (feedback.size() > feedbackLimit) {

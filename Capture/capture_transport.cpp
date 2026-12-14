@@ -215,6 +215,7 @@ void CaptureTransport::readRing() {
         *observed, stopping, [this](std::span<const char> payload, AdsCaptureInfo info, __u64 sequence) {
           {
             std::lock_guard<std::mutex> lock(mutex);
+            ++capturedPackets;
             auto &queue = packets;
             if (queued == queue.size()) {
               ++queueLosses;
@@ -269,6 +270,8 @@ QString CaptureTransport::error() const {
 void CaptureTransport::readStatistics(detection::CaptureStatistics &statistics) const {
   std::lock_guard lock(mutex);
   statistics.captureQueueDepth = queued;
+  statistics.capturedPackets = capturedPackets;
+  statistics.captureActive = ring != nullptr;
   statistics.kernelCaptureLosses = kernelLosses.load();
   statistics.ringSlotsSkipped = ringLosses.load();
   statistics.captureQueueLosses = queueLosses.load();

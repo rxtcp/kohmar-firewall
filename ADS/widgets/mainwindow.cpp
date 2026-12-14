@@ -5,6 +5,7 @@
  */
 
 #include "mainwindow.h"
+#include "experiments/experiments_window.h"
 #include "rules/firewall_rules_view.h"
 #include "settings/ads_settings_dialog.h"
 #include "alerts/alert_table.h"
@@ -15,6 +16,7 @@
 #include "ui_mainwindow.h"
 
 #include <QApplication>
+#include <QCloseEvent>
 #include <QDebug>
 #include <QDockWidget>
 #include <QScrollArea>
@@ -85,6 +87,18 @@ MainWindow::MainWindow(QWidget *parent, AdsApplication &application)
   qDebug() << "setup ui";
   // UI
   ui->setupUi(this);
+  connect(ui->actionExperiments, &QAction::triggered, this, [this] {
+    if (!experimentsWindow) {
+      experimentsWindow = new experiments::ExperimentsWindow(this);
+      connect(experimentsWindow, &experiments::ExperimentsWindow::closedAfterTask, this, [this] {
+        if (std::exchange(closeAfterExperiments, false))
+          QTimer::singleShot(0, this, &QWidget::close);
+      });
+    }
+    experimentsWindow->show();
+    experimentsWindow->raise();
+    experimentsWindow->activateWindow();
+  });
   auto *contents = takeCentralWidget();
   const auto contentRect = ui->tabWidgetTCP->geometry();
   contents->setMinimumSize(contentRect.right() + 10, contentRect.bottom() + 10);
@@ -353,4 +367,13 @@ void MainWindow::on_tableWidgetSOM_cellClicked(int row, int column) {
   QMessageBox dialog;
   dialog.setText(somCellText(*cell));
   dialog.exec();
+}
+
+void MainWindow::closeEvent(QCloseEvent *event) {
+  if (experimentsWindow && experimentsWindow->isVisible() && !experimentsWindow->close()) {
+    closeAfterExperiments = experimentsWindow->closingAfterTask();
+    event->ignore();
+    return;
+  }
+  QMainWindow::closeEvent(event);
 }

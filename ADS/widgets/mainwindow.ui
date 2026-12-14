@@ -388,6 +388,7 @@
      <addaction name="actionFlow"/>
     </widget>
     <addaction name="actionSettings"/>
+    <addaction name="actionExperiments"/>
     <addaction name="separator"/>
     <addaction name="menu_4"/>
    </widget>
@@ -424,6 +425,14 @@
   <action name="actionSettings">
    <property name="text">
     <string>General</string>
+   </property>
+  </action>
+  <action name="actionExperiments">
+   <property name="text">
+    <string>&amp;Experiments…</string>
+   </property>
+   <property name="shortcut">
+    <string>Ctrl+E</string>
    </property>
   </action>
   <action name="actionTCP">

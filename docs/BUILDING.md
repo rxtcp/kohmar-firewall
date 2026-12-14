@@ -308,3 +308,10 @@ For pull requests CI compares the merge base with the tested checkout. For pushe
 The Qt and Kbuild tests compile the same wire-layout assertions. [Kernel ABI and verified profiles](KERNEL-ABI.md)
 
 Run tests that load the module on the [disposable netfilter VM](../tests/README.md#запуск-на-стенде-netfilter).
+
+## Offline PCAP evaluator
+
+Enable `-DKOHMAR_BUILD_EVAL=ON` to build `ads_eval`. The target also works with
+`-DKOHMAR_BUILD_WIDGETS=OFF` and requires no additional PCAP library. See the
+[offline evaluation guide](DATASET-EVALUATION.md) for the PCAP commands, dataset
+manifest, score and benchmark outputs, and end-to-end loopback test.

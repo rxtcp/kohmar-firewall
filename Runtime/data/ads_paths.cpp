@@ -19,6 +19,8 @@ AdsPaths::AdsPaths()
     : workingDirectory(QDir::currentPath()),
       workingOverride(workingDirectory.exists("ads.settings") || workingDirectory.exists("readerd.conf")) {}
 
+AdsPaths::AdsPaths(const QDir &profile) : workingOverride(false), dataDirectory(profile.absolutePath()) {}
+
 bool AdsPaths::initialize(QString &error) {
   const QDir binary(QCoreApplication::applicationDirPath());
   QDir defaults(binary.filePath("ads-data"));

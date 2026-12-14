@@ -6,6 +6,7 @@
 class AdsPaths {
 public:
   AdsPaths();
+  explicit AdsPaths(const QDir &profile);
   bool initialize(QString &error);
   QString file(const QString &name) const;
   QString database() const;

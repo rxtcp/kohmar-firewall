@@ -31,6 +31,8 @@ with tempfile.TemporaryDirectory() as directory:
     assert (binaries / "ADS").is_file()
     defaults = installed(data_dir)
     assert {file.name for file in defaults.iterdir() if file.is_file()} == expected_files
+    assert (defaults / "tools" / "dataset_evaluation.py").is_file()
+    assert (defaults / "tools" / "benchmark_pcap.py").is_file()
     before = {name: (defaults / name).read_bytes() for name in expected_files}
     # Run the production entry point with only the capture and Netlink sockets stubbed.
     installed_probe = binaries / "test_ads_startup"
@@ -39,6 +41,11 @@ with tempfile.TemporaryDirectory() as directory:
     user_data = data_home / "ADS"
     env = os.environ | {"XDG_DATA_HOME": str(data_home)}
     env.setdefault("QT_QPA_PLATFORM", "offscreen")
+    blocked = work / "blocked"
+    blocked.touch()
+    result = subprocess.run([installed_probe, "--experiments"], cwd=work, text=True, capture_output=True,
+                            timeout=8, env=env | {"XDG_DATA_HOME": str(blocked)})
+    assert result.returncode == 0, (result.stdout, result.stderr)
     for launch in range(3):
         if launch == 2:
             shutil.copyfile(defaults / "readerd.conf", work / "readerd.conf")

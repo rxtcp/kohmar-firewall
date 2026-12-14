@@ -1,14 +1,18 @@
 """Measure synthetic loopback traffic in the configured netfilter VM."""
 
 import argparse
+import contextlib
 import json
 import mmap
 import platform
 import resource
+import selectors
+import statistics
 import socket
 import struct
 import subprocess
 import time
+from pathlib import Path
 
 from test_netfilter_stand import (
     ANY_DESTINATION,
@@ -30,6 +34,8 @@ def latency_summary(latencies):
     latencies.sort()
     size = len(latencies)
     return {
+        "events": size,
+        "median_ns": statistics.median(latencies) if size else None,
         "p95_ns": latencies[(size * 95 - 1) // 100] if size else None,
         "p99_ns": latencies[(size * 99 - 1) // 100] if size else None,
     }
@@ -108,12 +114,167 @@ def burst(fixture, ring, receiver, sender, trial):
     }), flush=True)
 
 
+
+@contextlib.contextmanager
+def loopback_pair(source="127.0.0.1"):
+    with (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver,
+          socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender):
+        receiver.bind(("127.0.0.1", 0))
+        receiver.settimeout(2)
+        sender.bind((source, 0))
+        sender.connect(receiver.getsockname())
+        yield receiver, sender
+
+
+class ApplicationProbe:
+    def __init__(self, process):
+        self.process = process
+        self.selector = selectors.DefaultSelector()
+        self.selector.register(process.stdout, selectors.EVENT_READ)
+
+    def snapshot(self):
+        self.process.stdin.write(b"snapshot\n")
+        deadline = time.monotonic() + 10
+        while self.selector.select(max(0, deadline - time.monotonic())):
+            line = self.process.stdout.readline()
+            if not line:
+                break
+            if line.startswith(b"{"):
+                return json.loads(line)
+            if time.monotonic() >= deadline:
+                break
+        raise RuntimeError(f"capture probe did not return captureStatistics() (exit {self.process.poll()})")
+
+    def wait(self, predicate, timeout=8):
+        observations = []
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            snapshot = self.snapshot()
+            observations.extend(snapshot["observations"])
+            if predicate(snapshot, observations):
+                return snapshot, observations
+            time.sleep(0.01)
+        raise RuntimeError(f"capture probe did not reach expected state: {snapshot}")
+
+
+@contextlib.contextmanager
+def application_probe(executable):
+    with subprocess.Popen([executable, "probe"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          bufsize=0) as process:
+        probe = ApplicationProbe(process)
+        try:
+            probe.wait(lambda stats, _: stats["active"])
+            yield probe
+        finally:
+            probe.selector.close()
+            if process.poll() is None:
+                try:
+                    process.stdin.write(b"stop\n")
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                    raise RuntimeError("application did not stop after the capture probe exited") from None
+            if process.returncode:
+                raise RuntimeError(f"capture probe exited with status {process.returncode}")
+
+
+COUNTERS = ("captured", "processed", "kernel_losses", "ring_skips", "capture_queue_losses",
+            "score_queue_losses", "tcp_untracked_openings", "scores")
+
+
+def application_phase(fixture, name, trial, baseline, end, sent, delays, overload=False):
+    delta = {key: end[key] - baseline[key] for key in COUNTERS}
+    fixture.assertTrue(all(value >= 0 for value in delta.values()), delta)
+    fixture.assertEqual(sent, delta["captured"] + delta["ring_skips"] + delta["kernel_losses"], delta)
+    fixture.assertEqual(delta["captured"], delta["processed"] + delta["capture_queue_losses"], delta)
+    fixture.assertEqual(delta["tcp_untracked_openings"], 0)
+    fixture.assertEqual((end["capture_queue_depth"], end["score_queue_depth"]), (0, 0))
+    losses = sum(delta[key] for key in ("kernel_losses", "ring_skips", "capture_queue_losses",
+                                       "score_queue_losses"))
+    if overload:
+        fixture.assertGreater(losses, 0, delta)
+    else:
+        fixture.assertEqual(losses, 0, delta)
+        fixture.assertEqual(sent, delta["processed"], delta)
+        fixture.assertEqual(delta["scores"], len(delays))
+    print(json.dumps({"profile": name, "trial": trial, "sent": sent, **delta,
+                      "latency_boundary": "monotonic time before last UDP send to ADS SOM score observer",
+                      "delivery_latency": latency_summary(delays),
+                      "statistics_before": {key: baseline[key] for key in COUNTERS},
+                      "statistics_after": {key: end[key] for key in COUNTERS}}), flush=True)
+
+
+def paced_application(fixture, probe, trial, name, source, windows, pause):
+    baseline = probe.snapshot()
+    limit = baseline["window_packets"]
+    delays = []
+    with loopback_pair(source) as (receiver, sender):
+        for window in range(windows):
+            for index in range(limit):
+                sent_at = time.monotonic_ns()
+                sender.send(PAYLOAD)
+                fixture.assertEqual(receiver.recv(len(PAYLOAD) + 1), PAYLOAD)
+                if index + 1 < limit:
+                    time.sleep(pause)
+            expected = baseline["processed"] + (window + 1) * limit
+            end, observed = probe.wait(lambda stats, events, expected=expected:
+                                       stats["processed"] >= expected and bool(events))
+            fixture.assertEqual(len(observed), 1, observed)
+            event = observed[0]
+            fixture.assertEqual((event["packets"], event["source"], event["destination"], event["protocol"]),
+                                (limit, source, "127.0.0.1", socket.IPPROTO_UDP), event)
+            delay = int(event["at_ns"]) - sent_at
+            fixture.assertGreaterEqual(delay, 0, event)
+            delays.append(delay)
+    application_phase(fixture, name, trial, baseline, end, windows * limit, delays)
+
+
+def overload_application(fixture, probe, trial, count):
+    baseline = probe.snapshot()
+    with loopback_pair("127.0.0.4") as (_, sender):
+        for _ in range(count):
+            sender.send(PAYLOAD)
+    probe.wait(lambda stats, _: (stats["captured"] + stats["ring_skips"] + stats["kernel_losses"]
+                                 == baseline["captured"] + baseline["ring_skips"] + baseline["kernel_losses"]
+                                 + count and not stats["capture_queue_depth"]))
+    # Flush any partial SOM window and let the application drain its score queue.
+    time.sleep(2.2)
+    end, _ = probe.wait(lambda stats, _: not stats["score_queue_depth"])
+    application_phase(fixture, "overload", trial, baseline, end, count, [], overload=True)
+
+
+def measure_application(args):
+    fixture = NetfilterStandTest()
+    print(json.dumps({"kernel": platform.release(), "architecture": platform.machine(),
+                      "interface": "lo", "target": "local_out", "filtering": False,
+                      "automatic_reaction": False, "ring_bytes": RING_SIZE, "ring_poll_ms": 20,
+                      "paced_windows": args.windows, "paced_packet_interval_ms": args.pace_ms,
+                      "overload_packets": args.burst_packets}), flush=True)
+    for trial in range(1, args.repeat + 1):
+        with fixture.configure_module(iface="lo", target="local_out", sniffer="on", drop_packets="off",
+                                      sniffer_memory_map_size=RING_SIZE, min_packet_size=0,
+                                      priority="first", logging="off") as (controller, work):
+            subprocess.run([controller, "start", "--lab"], cwd=work, check=True)
+            with application_probe(args.application.resolve()) as probe:
+                paced_application(fixture, probe, trial, "normal", "127.0.0.2", args.windows, args.pace_ms / 1000)
+                overload_application(fixture, probe, trial, args.burst_packets)
+                paced_application(fixture, probe, trial, "recovery", "127.0.0.3", args.windows, args.pace_ms / 1000)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--application", type=Path, help="Measure the full ADS path using receiver_ring_test.")
+    parser.add_argument("--windows", type=int, default=5, help="Number of SOM windows per paced phase.")
+    parser.add_argument("--pace-ms", type=float, default=40, help="Packet interval during paced phases.")
+    parser.add_argument("--burst-packets", type=int, default=BURST_PACKETS)
     args = parser.parse_args()
-    if args.repeat < 1:
-        parser.error("--repeat must be positive")
+    if min(args.repeat, args.windows, args.burst_packets, args.pace_ms) <= 0:
+        parser.error("repeat, windows, burst packet count and pacing must be positive")
+    if args.application:
+        measure_application(args)
+        return
     fixture = NetfilterStandTest()
     print(json.dumps({"kernel": platform.release(), "architecture": platform.machine(),
                       "page_bytes": mmap.PAGESIZE, "interface": "lo", "target": "local_both",
@@ -125,12 +286,8 @@ def main():
         with (fixture.policy_client() as link, open(SETUP_DEVICE, "wb", buffering=0) as setup,
               open(RING_DEVICE, "r+b", buffering=0) as device,
               mmap.mmap(device.fileno(), RING_SIZE, access=mmap.ACCESS_WRITE) as ring,
-              socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver,
-              socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender):
-            receiver.bind(("127.0.0.1", 20001))
-            receiver.settimeout(2)
-            sender.bind(("127.0.0.1", 20000))
-            sender.connect(receiver.getsockname())
+              loopback_pair() as (receiver, sender)):
+
             criteria = [(idx, 1, 0, -1, 0, 10000 + idx, 2, 1, ANY_SOURCE | ANY_DESTINATION)
                         for idx in range(1, 129)]
             for trial in range(1, args.repeat + 1):

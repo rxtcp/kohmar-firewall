@@ -39,6 +39,9 @@ PUBLIC_LINKS = {
     "netlink_transport": {"policy_domain", "policy_application"},
     "packet_capture": {"ads_platform", "detection_domain", "pst_model", "som_model"},
     "ads_runtime": CONTEXT_OPERATIONS,
+    "packet_replay": {"packet_capture"},
+    "ads_evaluation": {"packet_replay"},
+    "ads_eval": set(),
     "ads_policy_messages": CORE,
     "ads_cli": set(),
     "ads_components": {"ads_runtime", "Qt::Widgets"},
@@ -51,6 +54,8 @@ PRIVATE_LINKS = {
     "sqlite_policy": {"ads_data_paths", "Qt::Sql"} | NETWORK,
     "netlink_transport": THREADS,
     "packet_capture": {"ads_data_paths"},
+    "packet_replay": {"ads_data_paths"},
+    "ads_eval": {"ads_evaluation"},
     "ads_runtime": ADAPTERS | {"alert_reactions", "dns_resolution"},
     "ads_policy_messages": {"policy_domain"},
     "ads_cli": {"ads_runtime", "ads_data_paths", "ads_policy_messages"},
@@ -125,6 +130,16 @@ def source_errors(layers, root=ROOT):
                      ("Capture",), external_io=True)
     yield from check(root, files("ads_runtime"), runtime | files("pst_model", "som_model"), ("Runtime",),
                      external_io=True)
+    yield from check(root, files("packet_replay"),
+                     files("packet_replay", "packet_capture", "ads_data_paths") | operations,
+                     ("Capture",), external_io=True)
+    yield from check(root, files("ads_evaluation"),
+                     files("ads_evaluation", "packet_replay", "packet_capture") | operations
+                     | headers("Runtime/adapters/capture_scores.h"),
+                     ("Runtime",), external_io=True)
+    yield from check(root, files("ads_eval"),
+                     files("ads_eval", "ads_evaluation", "som_model"),
+                     ("ADS/cli",), external_io=True)
     yield from check(root, client_api, client_api | operations | correction, ("Runtime",))
     yield from check(root, messages, messages | files("policy_domain"), ("ADS/messages",))
     yield from check(root, files("ads_components"), widgets, ("ADS/widgets",), external_io=True, gui=True)
@@ -175,6 +190,10 @@ def link_errors(graph, exposed=None):
     if "ads_components" not in graph:
         expected.pop("ads_components")
         expected["ADS"] = {"ads_cli"}
+    evaluation_targets = {"packet_replay", "ads_evaluation", "ads_eval"}
+    if not evaluation_targets.intersection(graph):
+        for target in evaluation_targets:
+            expected.pop(target)
     for target, direct in expected.items():
         if target not in graph:
             yield f"{target} is missing from the link graph"

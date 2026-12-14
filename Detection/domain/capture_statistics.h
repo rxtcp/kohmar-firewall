@@ -15,6 +15,9 @@ struct CaptureStatistics {
   std::uint64_t tcpOpeningsWithoutTracking = 0;
   std::size_t captureQueueDepth = 0;
   std::size_t scoreQueueDepth = 0;
+  std::uint64_t capturedPackets = 0;  // Ring records read, including capture queue drops.
+  std::uint64_t processedPackets = 0; // Valid IPv4 records observed by the packet processor.
+  bool captureActive = false;
 };
 } // namespace detection
 

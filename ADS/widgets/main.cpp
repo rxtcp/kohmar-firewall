@@ -7,6 +7,7 @@
 #include "../../Runtime/data/ads_paths.h"
 #include "../../Runtime/compose.h"
 #include "mainwindow.h"
+#include "experiments/experiments_window.h"
 #include "../cli/policy_cli.h"
 #include <QApplication>
 #include <QDebug>
@@ -27,6 +28,7 @@ int main(int argc, char **argv) {
     return *status;
 
   const bool explicitDatabase = argc > 1 && std::strcmp(argv[1], "--database") == 0;
+  const bool experimentsOnly = argc > 1 && std::strcmp(argv[1], "--experiments") == 0;
   if (explicitDatabase && argc != 3) {
     qCritical("Usage: ADS --database database");
     return EXIT_FAILURE;
@@ -61,6 +63,13 @@ int main(int argc, char **argv) {
   });
 
   QCoreApplication::setApplicationName("ADS");
+  if (experimentsOnly) {
+    Q_INIT_RESOURCE(ads);
+    app.setWindowIcon(QIcon(QStringLiteral(":/ads/icon.png")));
+    experiments::ExperimentsWindow experiments;
+    experiments.show();
+    return app.exec();
+  }
   if (explicitDatabase && !validatePolicyFile(database, false))
     return EXIT_FAILURE;
   AdsPaths paths;

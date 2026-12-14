@@ -9,6 +9,7 @@
 
 #include "../Detection/domain/reaction_target.h"
 #include "packet_receiver.h"
+#include "packet_replay.h"
 #include <QHash>
 
 #include <QDebug>
@@ -69,7 +70,7 @@ using namespace std;
 
 class PacketReceiver::Impl {
 public:
-  Impl(PacketReceiver &owner, DetectorScorers scorers, const AdsPaths &paths);
+  Impl(PacketReceiver &owner, DetectorScorers scorers, const AdsPaths &paths, bool loadFeedback);
   ~Impl();
   using FlowModelSnapshot = PacketReceiver::FlowModelSnapshot;
 
@@ -131,6 +132,7 @@ public:
 
 private:
   friend class PacketReceiverFixture;
+  friend class capture::PacketReplay;
   PacketReceiver &owner;
   const QHash<QString, QString> dataFiles;
 
@@ -160,6 +162,7 @@ private:
   private:
     struct Connection {
       QByteArray states;
+      std::uint64_t id = 0;
       QByteArray learningString;
       Clock::time_point lastSeen{};
       bool recordCurrentSession = false;
@@ -189,6 +192,7 @@ private:
     __u64 tcpAfterSequence = 0;
     size_t tcpLearningBytes = 0;
     quint64 missedOpenings = 0;
+    std::uint64_t nextId = 0;
   };
 
   class PacketProcessor {
@@ -198,6 +202,7 @@ private:
 
   private:
     friend class PacketReceiverFixture;
+    friend class capture::PacketReplay;
 
     class FlowWindow {
     public:
@@ -242,16 +247,21 @@ private:
     __u64 lastCaptureSequence = 0;
     __u64 lastProducerLosses = 0;
     quint64 flowGeneration = 0;
+    capture::PacketReplay::Observer *replayObserver = nullptr;
+    capture::ReplayPosition replayPosition{};
+    capture::ReplayWindow replayWindow{};
 
     struct TcpAssessment {
       TcpObservation observation;
       QByteArray history;
       decltype(QByteArray{}.size()) preceding;
       std::optional<double> builtInScore;
+      std::uint64_t session;
     };
     struct FlowAssessment {
       FlowObservation observation;
       std::optional<FlowScore> builtInScore;
+      std::optional<capture::ReplayWindow> replay;
     };
 
     std::optional<TcpAssessment> observeTcp(const tcphdr &tcp, const ConnectionKey &key,
@@ -261,8 +271,10 @@ private:
 
     void processPacket(std::span<const char> bytes, AdsCaptureInfo info = {},
                        Clock::time_point now = Clock::now(), __u64 capturedSequence = 0);
-    void processIdle(const std::optional<PacketRingReader::Publication> &published);
-    std::optional<FlowAssessment> finishFlowWindow(bool timedOut = false);
+    void processIdle(const std::optional<PacketRingReader::Publication> &published,
+                     std::optional<Clock::time_point> replayNow = std::nullopt);
+    std::optional<FlowAssessment>
+    finishFlowWindow(capture::WindowClose reason = capture::WindowClose::PacketLimit);
     void publishTcpAssessment(TcpAssessment assessment);
     void publishFlowAssessment(FlowAssessment assessment);
     void expireConnections(Clock::time_point now, bool observeFlow);
@@ -281,7 +293,7 @@ private:
     std::array<PstPredictor, names.size()> predictors;
     std::array<QString, names.size()> feedbackEpochs;
     QStringList errors;
-    void load(const QHash<QString, QString> &files, double feedback);
+    void load(const QHash<QString, QString> &files, double feedback, bool loadFeedback);
   };
 
   struct PreparedFlowModel {
@@ -332,6 +344,7 @@ private:
   std::mutex flowModelUpdates;
   mutable std::mutex processingMutex;
   TcpSessions tcpSessions;
+  std::uint64_t processedPackets = 0;
   bool isLearnFlow = false;
   quint64 flowGeneration = 1;
   __u64 flowAfterSequence = 0;
@@ -409,6 +422,7 @@ private:
 
   const char *protocol_from_number(int n);
   void loadSettings();
+  QString settingsReadError;
   static QHash<QString, QString> resolveDataFiles(const AdsPaths &paths);
   bool installFlowModel(PreparedFlowModel model);
   detection::Settings settingsLocked() const;

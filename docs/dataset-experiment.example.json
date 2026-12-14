@@ -1,0 +1,55 @@
+{
+  "format_version": 1,
+  "captures": [
+    {
+      "id": "cic-benign-01",
+      "dataset": "ciciot2023",
+      "version": "2023",
+      "group": "benign-origin",
+      "split": "test",
+      "pcap": "local/cic/benign.pcap",
+      "run": "results/cic-benign-01",
+      "label_source": "CICIoT2023 published capture classification",
+      "label_version": "2023",
+      "label": "benign"
+    },
+    {
+      "id": "cic-attack-01",
+      "dataset": "ciciot2023",
+      "version": "2023",
+      "group": "attack-origin",
+      "split": "test",
+      "pcap": "local/cic/attack.pcap",
+      "run": "results/cic-attack-01",
+      "label_source": "CICIoT2023 published capture classification",
+      "label_version": "2023",
+      "label": "malicious"
+    },
+    {
+      "id": "iot23-benign-4-1",
+      "dataset": "iot23",
+      "version": "2",
+      "group": "CTU-Honeypot-Capture-4-1",
+      "split": "test",
+      "pcap": "local/iot23/benign-4-1.pcap",
+      "run": "results/iot23-benign-4-1",
+      "label_source": "IoT-23 v2 published Zeek conn.log.labeled",
+      "label_version": "2",
+      "zeek": "local/iot23/benign-4-1.conn.log.labeled",
+      "benign_capture": true
+    },
+    {
+      "id": "iot23-malware-8-1",
+      "dataset": "iot23",
+      "version": "2",
+      "group": "CTU-IoT-Malware-Capture-8-1",
+      "split": "test",
+      "pcap": "local/iot23/malware-8-1.pcap",
+      "run": "results/iot23-malware-8-1",
+      "label_source": "IoT-23 v2 published Zeek conn.log.labeled",
+      "label_version": "2",
+      "zeek": "local/iot23/malware-8-1.conn.log.labeled",
+      "benign_capture": false
+    }
+  ]
+}

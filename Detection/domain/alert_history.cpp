@@ -1,7 +1,6 @@
 #include "alert_history.h"
 
 #include <algorithm>
-#include <cmath>
 #include <utility>
 
 bool AlertHistory::Alert::canCorrect() const {
@@ -9,8 +8,7 @@ bool AlertHistory::Alert::canCorrect() const {
 }
 
 std::optional<AlertHistory::AddedAlert> AlertHistory::observe(const DetectorScore &result, QTime observedAt) {
-  if (!result.policy.threshold || !std::isfinite(*result.policy.threshold) ||
-      !std::isfinite(result.output.score) || result.output.score < *result.policy.threshold)
+  if (!detection::scoreTriggersAlert(result))
     return std::nullopt;
   AddedAlert added{static_cast<AlertId>(nextId++), std::nullopt};
   auto &detector = byDetector[result.detector];

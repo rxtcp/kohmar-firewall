@@ -53,15 +53,16 @@ void PacketReceiver::Impl::PacketProcessor::run(CaptureTransport &transport) {
 }
 
 void PacketReceiver::Impl::PacketProcessor::processIdle(
-    const std::optional<PacketRingReader::Publication> &published) {
+    const std::optional<PacketRingReader::Publication> &published,
+    std::optional<Clock::time_point> replayNow) {
   std::optional<FlowAssessment> flow;
   std::unique_lock processing(receiver->processingMutex);
-  const auto now = Clock::now();
+  const auto now = replayNow ? *replayNow : Clock::now();
   if (published && (published->sequence > lastCaptureSequence || published->dropped != lastProducerLosses))
     resetAfterCaptureGap(published->sequence, published->dropped);
   if (window.expired(now)) {
     if (flowGeneration == receiver->flowGeneration)
-      flow = finishFlowWindow(true);
+      flow = finishFlowWindow(capture::WindowClose::Timeout);
     else
       window.clear();
   }

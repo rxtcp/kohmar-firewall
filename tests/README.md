@@ -206,3 +206,30 @@ logging=off
 Соберите тестовую конфигурацию с `-DKOHMAR_NETFILTER_STAND=ON` и запустите `ctest --test-dir build/tests -L kernel --output-on-failure` в ВМ. Переменная `KOHMAR_DRVCTL_DIR` указывает каталог с `ads_drvctl` и его `module.conf`. Укажите путь к собранному `ADS` в `KOHMAR_POLICY_LOADER` для проверки запуска со временной SQLite. Вручную можно выполнить `python3 tests/test_netfilter_stand.py -v` и `QT_QPA_PLATFORM=offscreen build/tests/tests/receiver_ring_test live` из корня проекта. Первый тест перезапускает модуль и временно меняет MTU loopback. Второй сверяет правило с реальным ядром после потери подтверждений и очищает флаги готовности перед проверкой кольца. После проверок выгрузите модуль через `./ads_drvctl stop --lab`.
 
 Используйте ADS и модуль из одной ревизии. Для операций управления правилами требуется `CAP_NET_ADMIN`. При `drop_packets=off` модуль продолжает захват, а применение правил включается через `drop_packets=on`.
+
+## Оценка датасетов и полный тракт
+
+В сборке с `KOHMAR_BUILD_WIDGETS=ON` и `KOHMAR_BUILD_EVAL=ON` тест
+`test_experiments` запускает Qt Test через `QT_QPA_PLATFORM=offscreen`. Он использует
+локальные PCAP и Zeek из `pcap_fixture.py`, проверяет запуск и отмену дочерних процессов,
+полноту шкалы и таблицы оценок, матрицу с переходом к результатам, файловый бенчмарк и
+импорт частичного JSONL стенда. `test_experiments_startup` запускает настоящий
+`ADS --experiments` при недоступном каталоге состояния. `test_ads_startup` и
+`test_ads_install` проверяют вход из основного окна, доставку SIGTERM и пути ресурсов
+в сборке и при установке.
+
+```sh
+ctest --test-dir build/experiments -N -R '^test_(experiments(_startup)?|ads_startup|ads_install)$'
+ctest --test-dir build/experiments -R '^test_(experiments(_startup)?|ads_startup|ads_install)$' --output-on-failure
+```
+
+С `-DKOHMAR_BUILD_EVAL=ON` доступны `test_ads_eval`, `test_eval_parity` и
+`test_dataset_evaluation`. Они проверяют файловый прогон и экспорт, совпадение
+штатных оценок и адаптеры разметки на локальных синтетических данных. Команды
+запуска, форматы отчётов и пример описания PCAP приведены в
+[инструкции файловой оценки](../docs/DATASET-EVALUATION.md).
+
+На [стенде netfilter](#запуск-на-стенде-netfilter) тест `test_capture_application_stand`
+добавляет к проверкам кольца доставку UDP-пакетов до оценки SOM штатного
+приложения. Вручную запустите из корня проекта в одноразовой ВМ
+`python3 tests/netfilter_capture_benchmark.py --application build/tests/tests/receiver_ring_test --repeat 2`.

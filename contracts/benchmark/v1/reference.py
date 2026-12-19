@@ -1,0 +1,173 @@
+"""Rebuild v1 examples independently of both implementations."""
+from hashlib import sha256
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).parent
+MASK = (1 << 64) - 1
+VERSION = {"schema_version": 1}
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+
+
+def digest(value):
+    return sha256(encode(value)).hexdigest()
+
+
+def write(name, value):
+    (ROOT / name).write_bytes(json.dumps(value, ensure_ascii=False, indent=2).encode() + b"\n")
+
+
+def word(seed, repeat, index):
+    z = (seed + (1 + index + (repeat << 48)) * 0x9E3779B97F4A7C15) & MASK
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & MASK
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & MASK
+    return z ^ (z >> 31)
+
+
+def message(seed, repeat, index, corpus, size):
+    number = word(seed, repeat, index)
+    key = f"1-{index + 1}"
+    body = {
+        "empty": {},
+        "bytes": {"hex": bytes((number + i) % 256 for i in range(size)).hex()},
+        "snapshot": {"packets": str(number), "capture_active": True, "cpu_milli_pct": 0},
+        "alert": {"alert_id": str(number), "detector": "pst", "score_milli": number % 100001,
+                  "label": "Тревога", "rule_id": -1},
+        "command": {"command_id": key, "type": "policy_sync"},
+        "command_result": {"command_id": key, "status": "applied"},
+        "policy": {"version": str(number), "rule_id": 1, "priority": 0, "enabled": False},
+        "som": {"row": 0, "column": 1, "weights_milli": [((number >> (8 * i)) & 255) - 128 for i in range(8)]},
+    }[corpus]
+    if corpus not in ("empty", "bytes"):
+        body["pad"] = ""
+        assert size >= len(encode(body))
+        body["pad"] = "x" * (size - len(encode(body)))
+    data = VERSION | dict(corpus=corpus, source_id="1", stream_id="main", sequence=str(index + 1),
+                          correlation_id=key, payload_bytes=size, actual_bytes=size, body=body)
+    return data | {"content_sha256": digest(data)}
+
+
+def vector(seed, repeat, corpus, count):
+    size = {"empty": 0, "bytes": 64}.get(corpus, 256)
+    messages = [message(seed, repeat, i, corpus, size) for i in range(count)]
+    schedule = [str(i * 10**9 // 10) for i in range(count)]
+    return dict(seed=str(seed), repeat_index=repeat, corpus=corpus, payload_bytes=size, count=count,
+                rate=10, words=[str(word(seed, repeat, i)) for i in range(3)], first=messages[0],
+                inputs_sha256=sha256(b"".join(encode(m) + b"\n" for m in messages)).hexdigest(),
+                schedule_sha256=digest(schedule))
+
+
+def generate():
+    request = json.loads((ROOT / "request.json").read_bytes())
+    profile = json.loads((ROOT / "profile.json").read_bytes())
+    plan = VERSION | dict(parameters=request, settings=profile)
+    write("resolved.json", plan)
+    vectors = [vector(seed, repeat, "alert", 100) for seed in (42, MASK) for repeat in range(2)]
+    vectors += [vector(42, 0, c, 4) for c in ("empty", "bytes", "snapshot", "command", "command_result", "policy", "som")]
+    write("vectors.json", vectors)
+    cases = []
+
+    def case(kind, value, error=None):
+        data = {"file": value} if isinstance(value, str) else {"value": value}
+        cases.append({"kind": kind} | data | ({"error": error} if error else {}))
+
+    case("request", "request.json")
+    case("profile", "profile.json")
+    case("plan", "resolved.json")
+    case("request", {k: v for k, v in request.items() if k not in ("fault_profile", "resource_profile")})
+    case("request", request | {"extra": "no"}, "unknown /extra")
+    case("request", request | {"timing": request["timing"] | {"drain_s": -1}}, "range /timing/drain_s")
+    case("request", request | {"variants": [{"adapter": "T01", "codec": "protobuf", "profile": "poll-v1"}]},
+         "choice /variants/0/codec")
+    for field, value, reason in [
+        ("seed", str(MASK + 1), "u64"), ("seed", "01", "u64"), ("seed", 42, "u64"),
+        ("devices", [], "length"), ("direction", "java_to_cpp", "choice"),
+        ("rate_per_second", [0], "range"), ("payload_bytes", [65537], "range"),
+        ("corpus", "empty", "combination"),
+    ]:
+        suffix = "/0" if reason == "range" else ""
+        case("request", request | {"workload": request["workload"] | {field: value}},
+             f"{reason} /workload/{field}{suffix}")
+    for size in (65535, 65536):
+        case("request", request | {"workload": request["workload"] | {"payload_bytes": [size]}})
+    case("request", request | {"repetitions": 10000,
+         "workload": request["workload"] | {"devices": [1, 2, 3]}}, "capacity /repetitions")
+    case("request", "duplicate.invalid", "duplicate /workload/seed")
+    case("message", "truncated.invalid", "syntax /")
+    case("batch", VERSION | {"messages": []})
+    for v in vectors:
+        case("message", v["first"])
+    first = vectors[0]["first"]
+    case("message", first | {"schema_version": 2}, "range /schema_version")
+    case("message", first | {"sequence": "9"}, "checksum /content_sha256")
+    case("message", first | {"actual_bytes": 1}, "size /actual_bytes")
+    case("message", first | {"body": {}}, "required /body/alert_id")
+    case("message", first | {"body": first["body"] | {"score_milli": "NaN"}}, "range /body/score_milli")
+    key = "0194b678-82c4-7a13-8d75-123456789abc"
+    variant = json.loads(encode(plan))
+    del variant["parameters"]["repetitions"]
+    runs = [dict(variant_id=digest(variant), run_id=f"{key[:-1]}{i}", attempt_id=f"{key[:-1]}{i+2}",
+                 repeat_index=i, count="100", inputs_sha256=v["inputs_sha256"], schedule_sha256=v["schedule_sha256"])
+            for i, v in enumerate(vectors[:2])]
+    manifest = VERSION | dict(study_id=key, relation="root", request=request, plan=plan, plan_sha256=digest(plan),
+                              inputs_sha256=digest([r["inputs_sha256"] for r in runs]),
+                              schedule_sha256=digest([r["schedule_sha256"] for r in runs]), runs=runs)
+    write("manifest.json", manifest)
+    case("manifest", "manifest.json")
+    case("manifest", manifest | {"relation": "derive"}, "required /parent_study_id")
+    case("manifest", manifest | {"plan_sha256": "0"*64}, "checksum /plan_sha256")
+    case("manifest", manifest | {"runs": [runs[0], runs[0]]}, "duplicate /runs/1/run_id")
+    for field in ("inputs_sha256", "schedule_sha256"):
+        case("manifest", manifest | {field: "0" * 64}, "checksum /" + field)
+    for field, value, reason in (("variant_id", "0" * 64, "checksum"), ("count", "120", "mismatch"),
+                                 ("repeat_index", 0, "mismatch"), ("attempt_id", runs[0]["attempt_id"], "duplicate")):
+        case("manifest", manifest | {"runs": [runs[0], runs[1] | {field: value}]}, f"{reason} /runs/1/{field}")
+    case("manifest", manifest | {"runs": runs[:1]}, "length /runs")
+    case("manifest", manifest | {"relation": "derive", "parent_study_id": key}, "combination /parent_study_id")
+    case("manifest", manifest | {"relation": "reproduce", "parent_study_id": key[:-1] + "a"})
+    case("manifest", manifest | {"request": request | {"repetitions": 3}}, "mismatch /request")
+    case("plan", plan | {"settings": profile | {"quotas": profile["quotas"] | {"deadline_s": 18}}},
+         "capacity /parameters/timing")
+    case("plan", plan | {"parameters": request | {"workload": request["workload"] | {"devices": [2]}}},
+         "combination /parameters/workload")
+    case("request", request | {"workload": request["workload"] | {"payload_bytes": [256, 256]}},
+         "duplicate /workload/payload_bytes/1")
+    case("plan", plan | {"parameters": {k: v for k, v in request.items() if k != "fault_profile"}},
+         "required /parameters/fault_profile")
+    case("plan", plan | {"settings": profile | {"quotas": profile["quotas"] | {"max_messages": 199}}},
+         "capacity /parameters/repetitions")
+    case("observation", "nonfinite.invalid", "syntax /")
+    (ROOT / "nonfinite.invalid").write_text('{"scheduled_ns":NaN}')
+    builds = [dict(role="cpp", version="example", sha256="0" * 64)]
+    env = VERSION | dict(node_id="test", os="Linux", kernel="test", architecture="x86_64", cpu="example",
+                         cores=4, ram_bytes="8589934592", builds=builds, builds_sha256=digest(builds))
+    case("environment", env | dict(environment_sha256=digest(env)))
+    case("environment", env | dict(environment_sha256="0" * 64), "checksum /environment_sha256")
+    observation = VERSION | dict(study_id=key, variant_id=digest(plan), run_id=key, attempt_id=key, role="sender",
+                                 phase="measure", node_id="test", source_id="1", stream_id="main", sequence=str(MASK),
+                                 correlation_id="x", send_index=0, operation="alert", direction="cpp_to_java",
+                                 clock_id="steady", scheduled_ns="0", submitted_ns="1", ack_received_ns="22",
+                                 payload_bytes=256, outcome="ok", ack_level="handler", duplicate=False,
+                                 out_of_order=False, content_verified=True)
+    case("observation", observation)
+    case("observation", observation | {"scheduled_ns": "-1"}, "u64 /scheduled_ns")
+    status = VERSION | dict(attempt_id=key, phase="measuring", validity="incomplete")
+    case("status", status)
+    case("status", status | {"phase": "unknown"}, "choice /phase")
+    index = VERSION | dict(files=[dict(id="sample", size_bytes="0", sha256=sha256(b"").hexdigest())])
+    case("index", index)
+    case("index", VERSION | dict(files=[index["files"][0] | {"id": "../etc"}]), "id /files/0/id")
+    summary = VERSION | dict(attempt_id=key, planned="100", submitted="98", delivered="95", acknowledged="93",
+                             duplicates="2", errors="0", p50_ns="123")
+    case("summary", summary)
+    case("summary", summary | {"p50_ns": None}, "u64 /p50_ns")
+    (ROOT / "duplicate.invalid").write_bytes(encode(request).replace(b'"seed":"42"', b'"seed":"42","se\\u0065d":"43"'))
+    (ROOT / "truncated.invalid").write_bytes(encode(first)[:-1])
+    write("cases.json", cases)
+
+
+if __name__ == "__main__":
+    generate()

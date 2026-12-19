@@ -38,6 +38,7 @@ dependencies {
 
 tasks.named('test') {
     useJUnitPlatform()
+    inputs.files(fileTree('../../contracts/benchmark/v1'))
 }
 
 checkstyle {

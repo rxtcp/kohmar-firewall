@@ -1,0 +1,356 @@
+#include "contract.h"
+#include <QCryptographicHash>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QRegularExpression>
+#include <QSet>
+#include <cmath>
+
+namespace benchmark {
+QByteArray canonical(const QJsonValue &value) {
+  if (value.isObject()) {
+    const auto object = value.toObject();
+    QByteArrayList parts;
+    for (auto it = object.begin(); it != object.end(); ++it)
+      parts.append(canonical(it.key()) + ':' + canonical(it.value()));
+    return '{' + parts.join(',') + '}';
+  }
+  if (value.isArray()) {
+    QByteArrayList parts;
+    const auto array = value.toArray();
+    for (const auto &item : array)
+      parts.append(canonical(item));
+    return '[' + parts.join(',') + ']';
+  }
+  auto wrapped = QJsonDocument(QJsonArray{value}).toJson(QJsonDocument::Compact);
+  return wrapped.mid(1, wrapped.size() - 2);
+}
+
+QString digest(const QJsonValue &value) {
+  return QString::fromLatin1(QCryptographicHash::hash(canonical(value), QCryptographicHash::Sha256).toHex());
+}
+
+namespace {
+QString pointer(QString key) { return key.replace("~", "~0").replace("/", "~1"); }
+
+// Qt collapses duplicate keys. Walk the original, syntactically checked tokens before using the DOM.
+class Keys {
+public:
+  explicit Keys(QByteArrayView input) : bytes(input) {}
+  QString scan(const QString &path = {}, int depth = 0) {
+    if (depth > 32)
+      return "syntax /";
+    whitespace();
+    const auto c = peek();
+    if (c == '"') {
+      string();
+      return {};
+    }
+    if (c != '[' && c != '{') {
+      const auto begin = pos;
+      while (pos < bytes.size() && !QByteArrayView(" \t\r\n,]}").contains(peek()))
+        ++pos;
+      const auto token = bytes.sliced(begin, pos - begin);
+      if ((c == '-' || (c >= '0' && c <= '9')) &&
+          (token.contains('.') || token.contains('e') || token.contains('E')))
+        return "range " + path;
+      return {};
+    }
+    ++pos;
+    QSet<QString> seen;
+    whitespace();
+    int index = 0;
+    while (pos < bytes.size() && peek() != ']' && peek() != '}') {
+      QString child = path + '/';
+      if (c == '{') {
+        const auto start = pos;
+        string();
+        auto key = QJsonDocument::fromJson('[' + bytes.sliced(start, pos - start).toByteArray() + ']')
+                       .array()
+                       .first()
+                       .toString();
+        child += pointer(key);
+        if (seen.contains(key))
+          return "duplicate " + child;
+        seen.insert(key);
+        whitespace();
+        ++pos;
+      } else {
+        child += QString::number(index++);
+      }
+      if (auto failure = scan(child, depth + 1); !failure.isEmpty())
+        return failure;
+      whitespace();
+      if (peek() == ',') {
+        ++pos;
+        whitespace();
+      }
+    }
+    ++pos;
+    return {};
+  }
+
+private:
+  char peek() const { return pos < bytes.size() ? bytes[pos] : '\0'; }
+  void whitespace() {
+    while (pos < bytes.size() && QByteArrayView(" \t\r\n").contains(peek()))
+      ++pos;
+  }
+  void string() {
+    ++pos;
+    while (pos < bytes.size()) {
+      char c = bytes[pos++];
+      if (c == '"')
+        break;
+      if (c == '\\' && pos < bytes.size())
+        ++pos;
+    }
+  }
+  QByteArrayView bytes;
+  qsizetype pos = 0;
+};
+
+QString scalar(const QString &type, const QJsonValue &value, const QString &path) {
+  const auto text = value.toString();
+  static const QMap<QString, QRegularExpression> patterns{
+      {"hash", QRegularExpression("\\A[0-9a-f]{64}\\z")},
+      {"id", QRegularExpression("\\A[a-zA-Z0-9_-]{1,128}\\z")},
+      {"uuid7",
+       QRegularExpression("\\A[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\z")},
+      {"u64", QRegularExpression("\\A(?:0|[1-9][0-9]{0,19})\\z")},
+      {"hex", QRegularExpression("\\A[0-9a-f]*\\z")},
+      {"pad", QRegularExpression("\\Ax*\\z")},
+      {"text", QRegularExpression("\\A[^\\x00-\\x1f]{1,256}\\z")}};
+  bool valid = false;
+  if (type == "bool")
+    valid = value.isBool();
+  else if (patterns.contains(type)) {
+    valid = value.isString() && text.isValidUtf16() && patterns.value(type).match(text).hasMatch();
+    if (valid && type == "u64")
+      text.toULongLong(&valid);
+    if (type == "hex")
+      valid = valid && text.size() <= 131072 && text.size() % 2 == 0;
+    if (type == "pad")
+      valid = valid && text.size() <= 65536;
+  } else {
+    return value.isString() && type.split('|').contains(text) ? QString{} : "choice " + path;
+  }
+  return valid ? QString{} : type + " " + path;
+}
+
+QString validatePlan(const QJsonObject &plan, const QString &path) {
+  const auto params = plan["parameters"].toObject();
+  const auto prefix = path + "/parameters/";
+  for (auto key : {"fault_profile", "resource_profile"})
+    if (!params.contains(key))
+      return "required " + prefix + key;
+  const auto load = params["workload"].toObject();
+  const auto limits = plan["settings"].toObject()["quotas"].toObject();
+  const auto timing = params["timing"].toObject();
+  if (params["variants"].toArray().size() != 1 || load["devices"].toArray() != QJsonArray{1} ||
+      load["rate_per_second"].toArray().size() != 1 || load["payload_bytes"].toArray().size() != 1)
+    return "combination " + prefix + "workload";
+  const auto rate = load["rate_per_second"].toArray().first().toInteger();
+  const auto size = load["payload_bytes"].toArray().first().toInteger();
+  const auto repeats = params["repetitions"].toInteger();
+  const auto total = rate * timing["measure_s"].toInteger() * repeats;
+  const auto duration = timing["warmup_s"].toInt() + timing["measure_s"].toInt() + timing["drain_s"].toInt() +
+                        timing["cooldown_s"].toInt();
+  if (duration > limits["deadline_s"].toInt())
+    return "capacity " + prefix + "timing";
+  if (repeats > limits["max_runs"].toInt() || total > limits["max_messages"].toInt() ||
+      total * (size * 2 + 512) > (limits["disk_mib"].toInteger() << 20))
+    return "capacity " + prefix + "repetitions";
+  return {};
+}
+
+QString validateManifest(const QJsonObject &doc, const QString &path) {
+  const auto plan = doc["plan"].toObject();
+  const auto params = plan["parameters"].toObject();
+  auto request = doc["request"].toObject();
+  request.insert("fault_profile", "none");
+  request.insert("resource_profile", "smoke");
+  if (request != params)
+    return "mismatch " + path + "/request";
+  if (doc["relation"] != "root" && !doc.contains("parent_study_id"))
+    return "required " + path + "/parent_study_id";
+  if ((doc["relation"] == "root" && doc.contains("parent_study_id")) ||
+      doc["parent_study_id"] == doc["study_id"])
+    return "combination " + path + "/parent_study_id";
+  if (digest(plan) != doc["plan_sha256"].toString())
+    return "checksum " + path + "/plan_sha256";
+  const auto runs = doc["runs"].toArray();
+  if (runs.size() != params["repetitions"].toInt())
+    return "length " + path + "/runs";
+  auto variant = plan;
+  auto factors = params;
+  factors.remove("repetitions");
+  variant.insert("parameters", factors);
+  const auto id = digest(variant);
+  const auto count = params["timing"].toObject()["measure_s"].toInteger() *
+                     params["workload"].toObject()["rate_per_second"].toArray().first().toInteger();
+  QSet<QString> seen;
+  QJsonArray inputs, schedules;
+  for (int i = 0; i < runs.size(); ++i) {
+    const auto run = runs.at(i).toObject();
+    const auto prefix = path + "/runs/" + QString::number(i) + "/";
+    for (auto key : {"run_id", "attempt_id"}) {
+      const auto uid = run[key].toString();
+      if (seen.contains(uid))
+        return "duplicate " + prefix + key;
+      seen.insert(uid);
+    }
+    if (run["repeat_index"].toInt() != i)
+      return "mismatch " + prefix + "repeat_index";
+    if (run["variant_id"].toString() != id)
+      return "checksum " + prefix + "variant_id";
+    if (run["count"].toString() != QString::number(count))
+      return "mismatch " + prefix + "count";
+    inputs.append(run["inputs_sha256"]);
+    schedules.append(run["schedule_sha256"]);
+  }
+  if (digest(inputs) != doc["inputs_sha256"].toString())
+    return "checksum " + path + "/inputs_sha256";
+  if (digest(schedules) != doc["schedule_sha256"].toString())
+    return "checksum " + path + "/schedule_sha256";
+  return {};
+}
+
+QString semantic(const QJsonObject &object, const QString &path) {
+  if (object.contains("runs"))
+    return validateManifest(object, path);
+  if (object.contains("parameters"))
+    return validatePlan(object, path);
+  if (object.contains("variants")) {
+    const auto workload = object["workload"].toObject();
+    auto count = object["variants"].toArray().size();
+    for (auto factor : {"payload_bytes", "rate_per_second", "devices"}) {
+      auto length = workload[factor].toArray().size();
+      if (!length || count > 2000 / length)
+        return "capacity " + path + "/workload/" + factor;
+      auto list = workload[factor].toArray();
+      QSet<int> seen;
+      for (int i = 0; i < length; ++i) {
+        auto n = list.at(i).toInt();
+        if (seen.contains(n))
+          return "duplicate " + path + "/workload/" + factor + "/" + QString::number(i);
+        seen.insert(n);
+      }
+      count *= length;
+    }
+    if (count > 2000 / object["repetitions"].toInt())
+      return "capacity " + path + "/repetitions";
+    const auto corpus = workload["corpus"].toString();
+    const auto sizes = workload["payload_bytes"].toArray();
+    for (const auto &size : sizes)
+      if ((corpus == "empty" && size.toInt() != 0) ||
+          (corpus != "empty" && corpus != "bytes" && size.toInt() < 128))
+        return "combination " + path + "/workload/corpus";
+  }
+  if (object.contains("content_sha256")) {
+    const auto corpus = object["corpus"].toString();
+    const auto body = object["body"].toObject();
+    auto actual = corpus == "empty"   ? 0
+                  : corpus == "bytes" ? body["hex"].toString().size() / 2
+                                      : canonical(body).size();
+    if (object["actual_bytes"].toInt() != actual || object["payload_bytes"].toInt() != actual)
+      return "size " + path + "/actual_bytes";
+  }
+  for (auto name : {"content_sha256", "environment_sha256"}) {
+    if (object.contains(name)) {
+      auto copy = object;
+      const auto expected = copy.take(name).toString();
+      if (expected != digest(copy))
+        return "checksum " + path + "/" + name;
+    }
+  }
+  if (object.contains("builds") && digest(object["builds"]) != object["builds_sha256"].toString())
+    return "checksum " + path + "/builds_sha256";
+  return {};
+}
+} // namespace
+
+Contract::Contract(const QByteArray &data) : definitions(QJsonDocument::fromJson(data).object()) {}
+
+QString Contract::check(QJsonValue rule, const QJsonValue &value, const QString &path) const {
+  if (rule.isString() && definitions.contains(rule.toString()))
+    rule = definitions.value(rule.toString());
+  if (rule.isString())
+    return scalar(rule.toString(), value, path);
+  if (rule.isArray()) {
+    const auto limits = rule.toArray();
+    const auto lower = limits.at(0).toInt();
+    const auto upper = limits.at(1).toInt();
+    if (limits.size() == 2) {
+      auto n = value.toDouble();
+      if (!value.isDouble() || !std::isfinite(n) || std::trunc(n) != n || n < lower || n > upper)
+        return "range " + path;
+      return {};
+    }
+    const auto list = value.toArray();
+    if (!value.isArray() || list.size() < lower || list.size() > upper)
+      return "length " + path;
+    for (qsizetype i = 0; i < list.size(); ++i)
+      if (auto error = check(limits.at(2), list.at(i), path + "/" + QString::number(i)); !error.isEmpty())
+        return error;
+    return {};
+  }
+  if (!rule.isObject() || !value.isObject())
+    return "object " + (path.isEmpty() ? QString("/") : path);
+  const auto fields = rule.toObject();
+  const auto obj = value.toObject();
+  for (const auto &key : obj.keys())
+    if (key.endsWith('?') || (!fields.contains(key) && !fields.contains(key + "?")))
+      return "unknown " + path + "/" + pointer(key);
+  for (auto it = fields.begin(); it != fields.end(); ++it) {
+    auto key = it.key();
+    const bool optional = key.endsWith('?');
+    if (optional)
+      key.chop(1);
+    auto fieldPath = path + "/" + key;
+    if (!obj.contains(key)) {
+      if (!optional)
+        return "required " + fieldPath;
+      continue;
+    }
+    QJsonValue type = it.value();
+    if (type == "by_corpus") {
+      const auto corpus = obj.value("corpus").toString();
+      if (!definitions["corpus"].toString().split('|').contains(corpus))
+        return "choice " + path + "/corpus";
+      type = corpus;
+    }
+    if (auto error = check(type, obj.value(key), fieldPath); !error.isEmpty())
+      return error;
+  }
+  return semantic(obj, path);
+}
+
+std::expected<QJsonObject, QString> Contract::read(const QString &kind, const QByteArray &data) const {
+  if (data.size() > 4194304 || data.startsWith("\xef\xbb\xbf") || !data.isValidUtf8())
+    return std::unexpected(QString("syntax /"));
+  const auto doc = QJsonDocument::fromJson(data);
+  if (!doc.isObject() || !definitions.contains(kind))
+    return std::unexpected(QString("syntax /"));
+  if (auto error = Keys(data).scan(); !error.isEmpty())
+    return std::unexpected(error);
+  if (auto error = check(kind, doc.object(), {}); !error.isEmpty())
+    return std::unexpected(error);
+  return doc.object();
+}
+
+std::expected<QJsonObject, QString> Contract::resolve(const QJsonObject &request,
+                                                      const QJsonObject &profile) const {
+  if (auto error = check(QString("request"), request, {}); !error.isEmpty())
+    return std::unexpected(error);
+  if (auto error = check(QString("profile"), profile, {}); !error.isEmpty())
+    return std::unexpected(error);
+  auto parameters = request;
+  parameters.insert("fault_profile", "none");
+  parameters.insert("resource_profile", "smoke");
+  QJsonObject plan{{"schema_version", 1}, {"parameters", parameters}, {"settings", profile}};
+  if (auto error = validatePlan(plan, {}); !error.isEmpty())
+    return std::unexpected(error);
+  return plan;
+}
+} // namespace benchmark

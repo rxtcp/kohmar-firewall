@@ -321,6 +321,34 @@ CI передаёт оба артефакта отдельной задачей.
 Тест теряет ответ на уже принятый сервером POST и проверяет восстановление по тому же
 идентификатору без второй отправки. Проверка не требует загруженного модуля.
 
+### Контракт исследования v1
+
+[Правила формата и генератора](../contracts/benchmark/v1/README.md).
+Из корня проекта после настройки CMake с BUILD_TESTING=ON проверьте оба чтения
+и заново создайте эталоны во временной копии. Тесты не запускают службу устройства.
+
+```sh
+cmake --build build/tests --target test_benchmark_contract
+ctest --test-dir build/tests -R '^test_benchmark_contract$' --no-tests=error --output-on-failure
+(cd web/server && ./gradlew --no-daemon test --tests '*ContractTest')
+python3 - <<'PY'
+import filecmp, pathlib, shutil, subprocess, sys, tempfile
+source = pathlib.Path('contracts/benchmark/v1')
+with tempfile.TemporaryDirectory() as work:
+    target = pathlib.Path(work)
+    for name in ('reference.py', 'profile.json', 'request.json'):
+        shutil.copy(source / name, target / name)
+    subprocess.run([sys.executable, target / 'reference.py'], check=True)
+    for file in source.iterdir():
+        if file.suffix in {'.json', '.invalid'} and file.name != 'schema.json':
+            assert filecmp.cmp(file, target / file.name, shallow=False), file
+PY
+```
+
+Для проверки обратной совместимости выполните также [браузерный набор](#браузер-и-сервер)
+с обоими нативными файлами. Тесты experiments.spec.ts охватывают как сформированные
+вычислителем отчёты, так и загружаемые JSON и JSONL.
+
 ## Веб в Docker
 
 Проверка собирает образ, создаёт временные сертификаты, запускает отдельный проект

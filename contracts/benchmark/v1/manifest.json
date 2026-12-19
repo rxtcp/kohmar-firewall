@@ -1,0 +1,153 @@
+{
+  "schema_version": 1,
+  "study_id": "0194b678-82c4-7a13-8d75-123456789abc",
+  "relation": "root",
+  "request": {
+    "schema_version": 1,
+    "level": "transport",
+    "placement": "same_host",
+    "stand_profile": "local-test",
+    "variants": [
+      {
+        "adapter": "T01",
+        "codec": "json",
+        "profile": "poll-v1"
+      }
+    ],
+    "workload": {
+      "corpus": "alert",
+      "generator_version": 1,
+      "seed": "42",
+      "direction": "cpp_to_java",
+      "arrival": "open_loop",
+      "payload_bytes": [
+        256
+      ],
+      "rate_per_second": [
+        10
+      ],
+      "devices": [
+        1
+      ]
+    },
+    "timing": {
+      "warmup_s": 2,
+      "measure_s": 10,
+      "drain_s": 6,
+      "cooldown_s": 1
+    },
+    "repetitions": 2,
+    "order_seed": "1701",
+    "fault_profile": "none",
+    "resource_profile": "smoke"
+  },
+  "plan": {
+    "schema_version": 1,
+    "parameters": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke"
+    },
+    "settings": {
+      "schema_version": 1,
+      "id": "local-test",
+      "resource_profile": "smoke",
+      "transport": {
+        "protocol": "https",
+        "security": "mtls",
+        "method": "POST",
+        "client": "cpp",
+        "compression": "off",
+        "poll_ms": 2000,
+        "transfer_timeout_ms": 5000,
+        "queue_capacity": 512,
+        "batch_limit": 64,
+        "in_flight": 1,
+        "body_limit": 1048576,
+        "connection": "reuse",
+        "initial_poll": "immediate",
+        "missed_tick": "skip",
+        "retry": "same_id",
+        "ack": "handler",
+        "certificate_profile": "fixture"
+      },
+      "build": {
+        "java": 25,
+        "cxx": 23,
+        "qt": 6,
+        "mode": "Release",
+        "sanitizer": "off"
+      },
+      "quotas": {
+        "cpu_cores": 2,
+        "memory_mib": 512,
+        "disk_mib": 512,
+        "processes": 8,
+        "open_files": 128,
+        "startup_s": 30,
+        "idle_s": 15,
+        "stop_s": 5,
+        "deadline_s": 120,
+        "max_runs": 2000,
+        "max_messages": 100000
+      }
+    }
+  },
+  "plan_sha256": "65df5e10f6b30e41dc66421b28f4e1903a06fe40b34e40328486b2c7ed95902f",
+  "inputs_sha256": "e1bba60b30fc567cd309ffd011f9a297391a4c6ff4bf9eb63970f97e4a5e7d8f",
+  "schedule_sha256": "3c423b28b9080b1e605c1ebf56f7bb6fe81f957aadc6d52b4feda2c4fad8eb56",
+  "runs": [
+    {
+      "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+      "run_id": "0194b678-82c4-7a13-8d75-123456789ab0",
+      "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab2",
+      "repeat_index": 0,
+      "count": "100",
+      "inputs_sha256": "575e8fab5143186238b81246a1ac5d162de8b549a0201409e791bd289f049682",
+      "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+    },
+    {
+      "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+      "run_id": "0194b678-82c4-7a13-8d75-123456789ab1",
+      "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab3",
+      "repeat_index": 1,
+      "count": "100",
+      "inputs_sha256": "2cf086725322dac4603193a28c6422657d7ac70966b4ffe3b6bb9f24f5d07956",
+      "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+    }
+  ]
+}

@@ -1,0 +1,85 @@
+{
+  "request": {
+    "schema_version": [1,1], "level": "transport", "placement": "same_host", "stand_profile": "local-test",
+    "variants": [1,64,"variant"], "workload": "workload", "timing": "timing",
+    "repetitions": [1,10000], "order_seed": "u64", "fault_profile?": "none", "resource_profile?": "smoke"
+  },
+  "variant": {"adapter": "T01", "codec": "json", "profile": "poll-v1|controlled"},
+  "workload": {
+    "corpus": "corpus", "generator_version": [1,1], "seed": "u64", "direction": "cpp_to_java",
+    "arrival": "open_loop", "payload_bytes": [1,1024,"size"], "rate_per_second": [1,1024,"rate"],
+    "devices": [1,1024,"devices"]
+  },
+  "corpus": "empty|bytes|snapshot|alert|command|command_result|policy|som",
+  "size": [0,65536], "rate": [1,10000], "devices": [1,1000],
+  "timing": {"warmup_s": [0,3600], "measure_s": [1,259200], "drain_s": [0,3600], "cooldown_s": [0,3600]},
+  "profile": {
+    "schema_version": [1,1], "id": "local-test", "resource_profile": "smoke",
+    "transport": "https_settings", "build": "toolchain", "quotas": "quotas"
+  },
+  "https_settings": {
+    "protocol": "https", "security": "mtls", "method": "POST", "client": "cpp", "compression": "off",
+    "poll_ms": [2000,2000], "transfer_timeout_ms": [5000,5000], "queue_capacity": [512,512],
+    "batch_limit": [64,64], "in_flight": [1,1], "body_limit": [1048576,1048576],
+    "connection": "reuse", "initial_poll": "immediate", "missed_tick": "skip", "retry": "same_id",
+    "ack": "handler", "certificate_profile": "fixture"
+  },
+  "toolchain": {"java": [25,25], "cxx": [23,23], "qt": [6,6], "mode": "Release", "sanitizer": "off"},
+  "quotas": {
+    "cpu_cores": [1,4], "memory_mib": [64,1024], "disk_mib": [64,1024], "processes": [2,64],
+    "open_files": [16,1024], "startup_s": [1,120], "idle_s": [1,120], "stop_s": [1,60],
+    "deadline_s": [1,600], "max_runs": [1,2000], "max_messages": [1,1000000]
+  },
+  "plan": {"schema_version": [1,1], "parameters": "request", "settings": "profile"},
+  "manifest": {
+    "schema_version": [1,1], "study_id": "uuid7", "parent_study_id?": "uuid7", "relation": "root|reproduce|derive",
+    "request": "request", "plan": "plan", "plan_sha256": "hash", "schedule_sha256": "hash",
+    "inputs_sha256": "hash", "runs": [1,2000,"run"]
+  },
+  "run": {
+    "variant_id": "hash", "run_id": "uuid7", "attempt_id": "uuid7", "repeat_index": [0,9999],
+    "count": "u64", "inputs_sha256": "hash", "schedule_sha256": "hash"
+  },
+  "message": {
+    "schema_version": [1,1], "corpus": "corpus", "source_id": "id", "stream_id": "id",
+    "sequence": "u64", "correlation_id": "id", "payload_bytes": "size", "actual_bytes": "size",
+    "body": "by_corpus", "content_sha256": "hash"
+  },
+  "batch": {"schema_version": [1,1], "messages": [0,64,"message"]},
+  "empty": {},
+  "bytes": {"hex": "hex"},
+  "snapshot": {"packets": "u64", "capture_active": "bool", "cpu_milli_pct?": [0,100000], "pad": "pad"},
+  "alert": {"alert_id": "u64", "detector": "pst|som", "score_milli": [0,100000], "rule_id?": [-2147483648,2147483647], "label": "text", "pad": "pad"},
+  "command": {"command_id": "id", "type": "policy_sync", "pad": "pad"},
+  "command_result": {"command_id": "id", "status": "applied|pending|rejected", "pad": "pad"},
+  "policy": {"version": "u64", "rule_id": [1,2147483647], "priority": [0,2147483647], "enabled": "bool", "pad": "pad"},
+  "som": {"row": [0,65535], "column": [0,65535], "weights_milli": [8,8,"weight"], "pad": "pad"},
+  "weight": [-1000000,1000000],
+  "environment": {
+    "schema_version": [1,1], "node_id": "id", "os": "text", "kernel": "text", "architecture": "id",
+    "cpu": "text", "cores": [1,65536], "ram_bytes": "u64", "builds": [1,128,"build"],
+    "builds_sha256": "hash", "environment_sha256": "hash"
+  },
+  "build": {"role": "id", "version": "text", "sha256": "hash"},
+  "observation": {
+    "schema_version": [1,1], "study_id": "uuid7", "variant_id": "hash", "run_id": "uuid7",
+    "attempt_id": "uuid7", "node_id": "id", "role": "sender|receiver",
+    "phase": "warmup|measure|drain|cooldown", "source_id": "id", "stream_id": "id", "sequence": "u64",
+    "correlation_id": "id", "send_index": [0,65535], "operation": "corpus", "direction": "cpp_to_java|java_to_cpp",
+    "clock_id": "id", "scheduled_ns?": "u64", "submitted_ns?": "u64", "received_ns?": "u64", "handled_ns?": "u64",
+    "ack_received_ns?": "u64", "deadline_ns?": "u64", "payload_bytes": "size", "encoded_bytes?": "u64",
+    "framed_bytes?": "u64", "batch_id?": "id", "batch_count?": [0,65536],
+    "outcome": "ok|late|timeout|rejected|missing|failed", "reason_code?": "id",
+    "ack_level": "none|local|broker|handler|commit|effect", "duplicate": "bool", "out_of_order": "bool", "content_verified": "bool"
+  },
+  "status": {
+    "schema_version": [1,1], "attempt_id": "uuid7", "phase": "queued|preparing|warming_up|measuring|draining|validating|complete|failed|cancelled|interrupted",
+    "validity": "valid|invalid|incomplete", "reason_code?": "id"
+  },
+  "index": {"schema_version": [1,1], "files": [0,10000,"file"]},
+  "file": {"id": "id", "size_bytes": "u64", "sha256": "hash"},
+  "summary": {
+    "schema_version": [1,1], "attempt_id": "uuid7", "planned": "u64", "submitted": "u64", "delivered": "u64",
+    "acknowledged": "u64", "duplicates": "u64", "errors": "u64", "p50_ns?": "u64"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "schema_version": 1, "id": "local-test", "resource_profile": "smoke",
+  "transport": {
+    "protocol": "https", "security": "mtls", "method": "POST", "client": "cpp", "compression": "off",
+    "poll_ms": 2000, "transfer_timeout_ms": 5000, "queue_capacity": 512, "batch_limit": 64,
+    "in_flight": 1, "body_limit": 1048576, "connection": "reuse", "initial_poll": "immediate",
+    "missed_tick": "skip", "retry": "same_id", "ack": "handler", "certificate_profile": "fixture"
+  },
+  "build": {"java": 25, "cxx": 23, "qt": 6, "mode": "Release", "sanitizer": "off"},
+  "quotas": {
+    "cpu_cores": 2, "memory_mib": 512, "disk_mib": 512, "processes": 8, "open_files": 128,
+    "startup_s": 30, "idle_s": 15, "stop_s": 5, "deadline_s": 120, "max_runs": 2000, "max_messages": 100000
+  }
+}

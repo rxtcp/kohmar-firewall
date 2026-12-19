@@ -1,0 +1,3634 @@
+[
+  {
+    "kind": "request",
+    "file": "request.json"
+  },
+  {
+    "kind": "profile",
+    "file": "profile.json"
+  },
+  {
+    "kind": "plan",
+    "file": "resolved.json"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701"
+    }
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke",
+      "extra": "no"
+    },
+    "error": "unknown /extra"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": -1,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke"
+    },
+    "error": "range /timing/drain_s"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "protobuf",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke"
+    },
+    "error": "choice /variants/0/codec"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "18446744073709551616",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke"
+    },
+    "error": "u64 /workload/seed"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "01",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke"
+    },
+    "error": "u64 /workload/seed"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": 42,
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke"
+    },
+    "error": "u64 /workload/seed"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": []
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke"
+    },
+    "error": "length /workload/devices"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "java_to_cpp",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke"
+    },
+    "error": "choice /workload/direction"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          0
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke"
+    },
+    "error": "range /workload/rate_per_second/0"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          65537
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke"
+    },
+    "error": "range /workload/payload_bytes/0"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "empty",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke"
+    },
+    "error": "combination /workload/corpus"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          65535
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke"
+    }
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          65536
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke"
+    }
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1,
+          2,
+          3
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 10000,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke"
+    },
+    "error": "capacity /repetitions"
+  },
+  {
+    "kind": "request",
+    "file": "duplicate.invalid",
+    "error": "duplicate /workload/seed"
+  },
+  {
+    "kind": "message",
+    "file": "truncated.invalid",
+    "error": "syntax /"
+  },
+  {
+    "kind": "batch",
+    "value": {
+      "schema_version": 1,
+      "messages": []
+    }
+  },
+  {
+    "kind": "message",
+    "value": {
+      "schema_version": 1,
+      "corpus": "alert",
+      "source_id": "1",
+      "stream_id": "main",
+      "sequence": "1",
+      "correlation_id": "1-1",
+      "payload_bytes": 256,
+      "actual_bytes": 256,
+      "body": {
+        "alert_id": "13679457532755275413",
+        "detector": "pst",
+        "score_milli": 79935,
+        "label": "Тревога",
+        "rule_id": -1,
+        "pad": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "content_sha256": "e3fd96192506c808d2cac72eacb120b1c43d970872c7eac694fb7322f6243629"
+    }
+  },
+  {
+    "kind": "message",
+    "value": {
+      "schema_version": 1,
+      "corpus": "alert",
+      "source_id": "1",
+      "stream_id": "main",
+      "sequence": "1",
+      "correlation_id": "1-1",
+      "payload_bytes": 256,
+      "actual_bytes": 256,
+      "body": {
+        "alert_id": "12887510192600720400",
+        "detector": "pst",
+        "score_milli": 32525,
+        "label": "Тревога",
+        "rule_id": -1,
+        "pad": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "content_sha256": "117e304718a026252ba2eb89fd895593ef45669a3ea036738e598529c09fc9c2"
+    }
+  },
+  {
+    "kind": "message",
+    "value": {
+      "schema_version": 1,
+      "corpus": "alert",
+      "source_id": "1",
+      "stream_id": "main",
+      "sequence": "1",
+      "correlation_id": "1-1",
+      "payload_bytes": 256,
+      "actual_bytes": 256,
+      "body": {
+        "alert_id": "16490336266968443936",
+        "detector": "pst",
+        "score_milli": 91389,
+        "label": "Тревога",
+        "rule_id": -1,
+        "pad": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "content_sha256": "2a5b31a0a3d20841bfa66d0c87f6c430e3bb7c2cabf341690805f684cf823abd"
+    }
+  },
+  {
+    "kind": "message",
+    "value": {
+      "schema_version": 1,
+      "corpus": "alert",
+      "source_id": "1",
+      "stream_id": "main",
+      "sequence": "1",
+      "correlation_id": "1-1",
+      "payload_bytes": 256,
+      "actual_bytes": 256,
+      "body": {
+        "alert_id": "5468779862307583067",
+        "detector": "pst",
+        "score_milli": 32509,
+        "label": "Тревога",
+        "rule_id": -1,
+        "pad": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "content_sha256": "0bddcc1214a83c1bbbc38de29a10ac2743f0dc07fc231f8a2590ac5f0a96800a"
+    }
+  },
+  {
+    "kind": "message",
+    "value": {
+      "schema_version": 1,
+      "corpus": "empty",
+      "source_id": "1",
+      "stream_id": "main",
+      "sequence": "1",
+      "correlation_id": "1-1",
+      "payload_bytes": 0,
+      "actual_bytes": 0,
+      "body": {},
+      "content_sha256": "66dce7f92c8220f1beff7de6a7d46854d8cdf85db42b97556b2d581e1b126731"
+    }
+  },
+  {
+    "kind": "message",
+    "value": {
+      "schema_version": 1,
+      "corpus": "bytes",
+      "source_id": "1",
+      "stream_id": "main",
+      "sequence": "1",
+      "correlation_id": "1-1",
+      "payload_bytes": 64,
+      "actual_bytes": 64,
+      "body": {
+        "hex": "95969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4"
+      },
+      "content_sha256": "a213e9cdc5668e6488436ff84e35f1a731ada1f914d5a7853309fc3ad64f7774"
+    }
+  },
+  {
+    "kind": "message",
+    "value": {
+      "schema_version": 1,
+      "corpus": "snapshot",
+      "source_id": "1",
+      "stream_id": "main",
+      "sequence": "1",
+      "correlation_id": "1-1",
+      "payload_bytes": 256,
+      "actual_bytes": 256,
+      "body": {
+        "packets": "13679457532755275413",
+        "capture_active": true,
+        "cpu_milli_pct": 0,
+        "pad": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "content_sha256": "7c4bf8527722067c9e8cf39e0d18420cddc01ab8a9ca54fa1c2a67ba87494e64"
+    }
+  },
+  {
+    "kind": "message",
+    "value": {
+      "schema_version": 1,
+      "corpus": "command",
+      "source_id": "1",
+      "stream_id": "main",
+      "sequence": "1",
+      "correlation_id": "1-1",
+      "payload_bytes": 256,
+      "actual_bytes": 256,
+      "body": {
+        "command_id": "1-1",
+        "type": "policy_sync",
+        "pad": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "content_sha256": "e5ab9c0c661952128cc16d752bfdd69b0e5209b8e22923627b998edd7237c9e1"
+    }
+  },
+  {
+    "kind": "message",
+    "value": {
+      "schema_version": 1,
+      "corpus": "command_result",
+      "source_id": "1",
+      "stream_id": "main",
+      "sequence": "1",
+      "correlation_id": "1-1",
+      "payload_bytes": 256,
+      "actual_bytes": 256,
+      "body": {
+        "command_id": "1-1",
+        "status": "applied",
+        "pad": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "content_sha256": "c6189bba24405189b30b99cdc5f50cfea858a5b78a2f312ba2d13aceb80e995f"
+    }
+  },
+  {
+    "kind": "message",
+    "value": {
+      "schema_version": 1,
+      "corpus": "policy",
+      "source_id": "1",
+      "stream_id": "main",
+      "sequence": "1",
+      "correlation_id": "1-1",
+      "payload_bytes": 256,
+      "actual_bytes": 256,
+      "body": {
+        "version": "13679457532755275413",
+        "rule_id": 1,
+        "priority": 0,
+        "enabled": false,
+        "pad": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "content_sha256": "b0f8f05ae375d29a44e10b34f16590ab960c76cd7466101e8680f8d73a73b6ed"
+    }
+  },
+  {
+    "kind": "message",
+    "value": {
+      "schema_version": 1,
+      "corpus": "som",
+      "source_id": "1",
+      "stream_id": "main",
+      "sequence": "1",
+      "correlation_id": "1-1",
+      "payload_bytes": 256,
+      "actual_bytes": 256,
+      "body": {
+        "row": 0,
+        "column": 1,
+        "weights_milli": [
+          21,
+          -18,
+          107,
+          -81,
+          -90,
+          -78,
+          87,
+          61
+        ],
+        "pad": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "content_sha256": "3160f55f966e7444d559da3063bab83811000de32bcef13f85ecf0e841a7101a"
+    }
+  },
+  {
+    "kind": "message",
+    "value": {
+      "schema_version": 2,
+      "corpus": "alert",
+      "source_id": "1",
+      "stream_id": "main",
+      "sequence": "1",
+      "correlation_id": "1-1",
+      "payload_bytes": 256,
+      "actual_bytes": 256,
+      "body": {
+        "alert_id": "13679457532755275413",
+        "detector": "pst",
+        "score_milli": 79935,
+        "label": "Тревога",
+        "rule_id": -1,
+        "pad": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "content_sha256": "e3fd96192506c808d2cac72eacb120b1c43d970872c7eac694fb7322f6243629"
+    },
+    "error": "range /schema_version"
+  },
+  {
+    "kind": "message",
+    "value": {
+      "schema_version": 1,
+      "corpus": "alert",
+      "source_id": "1",
+      "stream_id": "main",
+      "sequence": "9",
+      "correlation_id": "1-1",
+      "payload_bytes": 256,
+      "actual_bytes": 256,
+      "body": {
+        "alert_id": "13679457532755275413",
+        "detector": "pst",
+        "score_milli": 79935,
+        "label": "Тревога",
+        "rule_id": -1,
+        "pad": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "content_sha256": "e3fd96192506c808d2cac72eacb120b1c43d970872c7eac694fb7322f6243629"
+    },
+    "error": "checksum /content_sha256"
+  },
+  {
+    "kind": "message",
+    "value": {
+      "schema_version": 1,
+      "corpus": "alert",
+      "source_id": "1",
+      "stream_id": "main",
+      "sequence": "1",
+      "correlation_id": "1-1",
+      "payload_bytes": 256,
+      "actual_bytes": 1,
+      "body": {
+        "alert_id": "13679457532755275413",
+        "detector": "pst",
+        "score_milli": 79935,
+        "label": "Тревога",
+        "rule_id": -1,
+        "pad": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "content_sha256": "e3fd96192506c808d2cac72eacb120b1c43d970872c7eac694fb7322f6243629"
+    },
+    "error": "size /actual_bytes"
+  },
+  {
+    "kind": "message",
+    "value": {
+      "schema_version": 1,
+      "corpus": "alert",
+      "source_id": "1",
+      "stream_id": "main",
+      "sequence": "1",
+      "correlation_id": "1-1",
+      "payload_bytes": 256,
+      "actual_bytes": 256,
+      "body": {},
+      "content_sha256": "e3fd96192506c808d2cac72eacb120b1c43d970872c7eac694fb7322f6243629"
+    },
+    "error": "required /body/alert_id"
+  },
+  {
+    "kind": "message",
+    "value": {
+      "schema_version": 1,
+      "corpus": "alert",
+      "source_id": "1",
+      "stream_id": "main",
+      "sequence": "1",
+      "correlation_id": "1-1",
+      "payload_bytes": 256,
+      "actual_bytes": 256,
+      "body": {
+        "alert_id": "13679457532755275413",
+        "detector": "pst",
+        "score_milli": "NaN",
+        "label": "Тревога",
+        "rule_id": -1,
+        "pad": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "content_sha256": "e3fd96192506c808d2cac72eacb120b1c43d970872c7eac694fb7322f6243629"
+    },
+    "error": "range /body/score_milli"
+  },
+  {
+    "kind": "manifest",
+    "file": "manifest.json"
+  },
+  {
+    "kind": "manifest",
+    "value": {
+      "schema_version": 1,
+      "study_id": "0194b678-82c4-7a13-8d75-123456789abc",
+      "relation": "derive",
+      "request": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T01",
+            "codec": "json",
+            "profile": "poll-v1"
+          }
+        ],
+        "workload": {
+          "corpus": "alert",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "fault_profile": "none",
+        "resource_profile": "smoke"
+      },
+      "plan": {
+        "schema_version": 1,
+        "parameters": {
+          "schema_version": 1,
+          "level": "transport",
+          "placement": "same_host",
+          "stand_profile": "local-test",
+          "variants": [
+            {
+              "adapter": "T01",
+              "codec": "json",
+              "profile": "poll-v1"
+            }
+          ],
+          "workload": {
+            "corpus": "alert",
+            "generator_version": 1,
+            "seed": "42",
+            "direction": "cpp_to_java",
+            "arrival": "open_loop",
+            "payload_bytes": [
+              256
+            ],
+            "rate_per_second": [
+              10
+            ],
+            "devices": [
+              1
+            ]
+          },
+          "timing": {
+            "warmup_s": 2,
+            "measure_s": 10,
+            "drain_s": 6,
+            "cooldown_s": 1
+          },
+          "repetitions": 2,
+          "order_seed": "1701",
+          "fault_profile": "none",
+          "resource_profile": "smoke"
+        },
+        "settings": {
+          "schema_version": 1,
+          "id": "local-test",
+          "resource_profile": "smoke",
+          "transport": {
+            "protocol": "https",
+            "security": "mtls",
+            "method": "POST",
+            "client": "cpp",
+            "compression": "off",
+            "poll_ms": 2000,
+            "transfer_timeout_ms": 5000,
+            "queue_capacity": 512,
+            "batch_limit": 64,
+            "in_flight": 1,
+            "body_limit": 1048576,
+            "connection": "reuse",
+            "initial_poll": "immediate",
+            "missed_tick": "skip",
+            "retry": "same_id",
+            "ack": "handler",
+            "certificate_profile": "fixture"
+          },
+          "build": {
+            "java": 25,
+            "cxx": 23,
+            "qt": 6,
+            "mode": "Release",
+            "sanitizer": "off"
+          },
+          "quotas": {
+            "cpu_cores": 2,
+            "memory_mib": 512,
+            "disk_mib": 512,
+            "processes": 8,
+            "open_files": 128,
+            "startup_s": 30,
+            "idle_s": 15,
+            "stop_s": 5,
+            "deadline_s": 120,
+            "max_runs": 2000,
+            "max_messages": 100000
+          }
+        }
+      },
+      "plan_sha256": "65df5e10f6b30e41dc66421b28f4e1903a06fe40b34e40328486b2c7ed95902f",
+      "inputs_sha256": "e1bba60b30fc567cd309ffd011f9a297391a4c6ff4bf9eb63970f97e4a5e7d8f",
+      "schedule_sha256": "3c423b28b9080b1e605c1ebf56f7bb6fe81f957aadc6d52b4feda2c4fad8eb56",
+      "runs": [
+        {
+          "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab0",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab2",
+          "repeat_index": 0,
+          "count": "100",
+          "inputs_sha256": "575e8fab5143186238b81246a1ac5d162de8b549a0201409e791bd289f049682",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        },
+        {
+          "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab1",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab3",
+          "repeat_index": 1,
+          "count": "100",
+          "inputs_sha256": "2cf086725322dac4603193a28c6422657d7ac70966b4ffe3b6bb9f24f5d07956",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        }
+      ]
+    },
+    "error": "required /parent_study_id"
+  },
+  {
+    "kind": "manifest",
+    "value": {
+      "schema_version": 1,
+      "study_id": "0194b678-82c4-7a13-8d75-123456789abc",
+      "relation": "root",
+      "request": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T01",
+            "codec": "json",
+            "profile": "poll-v1"
+          }
+        ],
+        "workload": {
+          "corpus": "alert",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "fault_profile": "none",
+        "resource_profile": "smoke"
+      },
+      "plan": {
+        "schema_version": 1,
+        "parameters": {
+          "schema_version": 1,
+          "level": "transport",
+          "placement": "same_host",
+          "stand_profile": "local-test",
+          "variants": [
+            {
+              "adapter": "T01",
+              "codec": "json",
+              "profile": "poll-v1"
+            }
+          ],
+          "workload": {
+            "corpus": "alert",
+            "generator_version": 1,
+            "seed": "42",
+            "direction": "cpp_to_java",
+            "arrival": "open_loop",
+            "payload_bytes": [
+              256
+            ],
+            "rate_per_second": [
+              10
+            ],
+            "devices": [
+              1
+            ]
+          },
+          "timing": {
+            "warmup_s": 2,
+            "measure_s": 10,
+            "drain_s": 6,
+            "cooldown_s": 1
+          },
+          "repetitions": 2,
+          "order_seed": "1701",
+          "fault_profile": "none",
+          "resource_profile": "smoke"
+        },
+        "settings": {
+          "schema_version": 1,
+          "id": "local-test",
+          "resource_profile": "smoke",
+          "transport": {
+            "protocol": "https",
+            "security": "mtls",
+            "method": "POST",
+            "client": "cpp",
+            "compression": "off",
+            "poll_ms": 2000,
+            "transfer_timeout_ms": 5000,
+            "queue_capacity": 512,
+            "batch_limit": 64,
+            "in_flight": 1,
+            "body_limit": 1048576,
+            "connection": "reuse",
+            "initial_poll": "immediate",
+            "missed_tick": "skip",
+            "retry": "same_id",
+            "ack": "handler",
+            "certificate_profile": "fixture"
+          },
+          "build": {
+            "java": 25,
+            "cxx": 23,
+            "qt": 6,
+            "mode": "Release",
+            "sanitizer": "off"
+          },
+          "quotas": {
+            "cpu_cores": 2,
+            "memory_mib": 512,
+            "disk_mib": 512,
+            "processes": 8,
+            "open_files": 128,
+            "startup_s": 30,
+            "idle_s": 15,
+            "stop_s": 5,
+            "deadline_s": 120,
+            "max_runs": 2000,
+            "max_messages": 100000
+          }
+        }
+      },
+      "plan_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "inputs_sha256": "e1bba60b30fc567cd309ffd011f9a297391a4c6ff4bf9eb63970f97e4a5e7d8f",
+      "schedule_sha256": "3c423b28b9080b1e605c1ebf56f7bb6fe81f957aadc6d52b4feda2c4fad8eb56",
+      "runs": [
+        {
+          "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab0",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab2",
+          "repeat_index": 0,
+          "count": "100",
+          "inputs_sha256": "575e8fab5143186238b81246a1ac5d162de8b549a0201409e791bd289f049682",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        },
+        {
+          "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab1",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab3",
+          "repeat_index": 1,
+          "count": "100",
+          "inputs_sha256": "2cf086725322dac4603193a28c6422657d7ac70966b4ffe3b6bb9f24f5d07956",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        }
+      ]
+    },
+    "error": "checksum /plan_sha256"
+  },
+  {
+    "kind": "manifest",
+    "value": {
+      "schema_version": 1,
+      "study_id": "0194b678-82c4-7a13-8d75-123456789abc",
+      "relation": "root",
+      "request": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T01",
+            "codec": "json",
+            "profile": "poll-v1"
+          }
+        ],
+        "workload": {
+          "corpus": "alert",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "fault_profile": "none",
+        "resource_profile": "smoke"
+      },
+      "plan": {
+        "schema_version": 1,
+        "parameters": {
+          "schema_version": 1,
+          "level": "transport",
+          "placement": "same_host",
+          "stand_profile": "local-test",
+          "variants": [
+            {
+              "adapter": "T01",
+              "codec": "json",
+              "profile": "poll-v1"
+            }
+          ],
+          "workload": {
+            "corpus": "alert",
+            "generator_version": 1,
+            "seed": "42",
+            "direction": "cpp_to_java",
+            "arrival": "open_loop",
+            "payload_bytes": [
+              256
+            ],
+            "rate_per_second": [
+              10
+            ],
+            "devices": [
+              1
+            ]
+          },
+          "timing": {
+            "warmup_s": 2,
+            "measure_s": 10,
+            "drain_s": 6,
+            "cooldown_s": 1
+          },
+          "repetitions": 2,
+          "order_seed": "1701",
+          "fault_profile": "none",
+          "resource_profile": "smoke"
+        },
+        "settings": {
+          "schema_version": 1,
+          "id": "local-test",
+          "resource_profile": "smoke",
+          "transport": {
+            "protocol": "https",
+            "security": "mtls",
+            "method": "POST",
+            "client": "cpp",
+            "compression": "off",
+            "poll_ms": 2000,
+            "transfer_timeout_ms": 5000,
+            "queue_capacity": 512,
+            "batch_limit": 64,
+            "in_flight": 1,
+            "body_limit": 1048576,
+            "connection": "reuse",
+            "initial_poll": "immediate",
+            "missed_tick": "skip",
+            "retry": "same_id",
+            "ack": "handler",
+            "certificate_profile": "fixture"
+          },
+          "build": {
+            "java": 25,
+            "cxx": 23,
+            "qt": 6,
+            "mode": "Release",
+            "sanitizer": "off"
+          },
+          "quotas": {
+            "cpu_cores": 2,
+            "memory_mib": 512,
+            "disk_mib": 512,
+            "processes": 8,
+            "open_files": 128,
+            "startup_s": 30,
+            "idle_s": 15,
+            "stop_s": 5,
+            "deadline_s": 120,
+            "max_runs": 2000,
+            "max_messages": 100000
+          }
+        }
+      },
+      "plan_sha256": "65df5e10f6b30e41dc66421b28f4e1903a06fe40b34e40328486b2c7ed95902f",
+      "inputs_sha256": "e1bba60b30fc567cd309ffd011f9a297391a4c6ff4bf9eb63970f97e4a5e7d8f",
+      "schedule_sha256": "3c423b28b9080b1e605c1ebf56f7bb6fe81f957aadc6d52b4feda2c4fad8eb56",
+      "runs": [
+        {
+          "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab0",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab2",
+          "repeat_index": 0,
+          "count": "100",
+          "inputs_sha256": "575e8fab5143186238b81246a1ac5d162de8b549a0201409e791bd289f049682",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        },
+        {
+          "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab0",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab2",
+          "repeat_index": 0,
+          "count": "100",
+          "inputs_sha256": "575e8fab5143186238b81246a1ac5d162de8b549a0201409e791bd289f049682",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        }
+      ]
+    },
+    "error": "duplicate /runs/1/run_id"
+  },
+  {
+    "kind": "manifest",
+    "value": {
+      "schema_version": 1,
+      "study_id": "0194b678-82c4-7a13-8d75-123456789abc",
+      "relation": "root",
+      "request": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T01",
+            "codec": "json",
+            "profile": "poll-v1"
+          }
+        ],
+        "workload": {
+          "corpus": "alert",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "fault_profile": "none",
+        "resource_profile": "smoke"
+      },
+      "plan": {
+        "schema_version": 1,
+        "parameters": {
+          "schema_version": 1,
+          "level": "transport",
+          "placement": "same_host",
+          "stand_profile": "local-test",
+          "variants": [
+            {
+              "adapter": "T01",
+              "codec": "json",
+              "profile": "poll-v1"
+            }
+          ],
+          "workload": {
+            "corpus": "alert",
+            "generator_version": 1,
+            "seed": "42",
+            "direction": "cpp_to_java",
+            "arrival": "open_loop",
+            "payload_bytes": [
+              256
+            ],
+            "rate_per_second": [
+              10
+            ],
+            "devices": [
+              1
+            ]
+          },
+          "timing": {
+            "warmup_s": 2,
+            "measure_s": 10,
+            "drain_s": 6,
+            "cooldown_s": 1
+          },
+          "repetitions": 2,
+          "order_seed": "1701",
+          "fault_profile": "none",
+          "resource_profile": "smoke"
+        },
+        "settings": {
+          "schema_version": 1,
+          "id": "local-test",
+          "resource_profile": "smoke",
+          "transport": {
+            "protocol": "https",
+            "security": "mtls",
+            "method": "POST",
+            "client": "cpp",
+            "compression": "off",
+            "poll_ms": 2000,
+            "transfer_timeout_ms": 5000,
+            "queue_capacity": 512,
+            "batch_limit": 64,
+            "in_flight": 1,
+            "body_limit": 1048576,
+            "connection": "reuse",
+            "initial_poll": "immediate",
+            "missed_tick": "skip",
+            "retry": "same_id",
+            "ack": "handler",
+            "certificate_profile": "fixture"
+          },
+          "build": {
+            "java": 25,
+            "cxx": 23,
+            "qt": 6,
+            "mode": "Release",
+            "sanitizer": "off"
+          },
+          "quotas": {
+            "cpu_cores": 2,
+            "memory_mib": 512,
+            "disk_mib": 512,
+            "processes": 8,
+            "open_files": 128,
+            "startup_s": 30,
+            "idle_s": 15,
+            "stop_s": 5,
+            "deadline_s": 120,
+            "max_runs": 2000,
+            "max_messages": 100000
+          }
+        }
+      },
+      "plan_sha256": "65df5e10f6b30e41dc66421b28f4e1903a06fe40b34e40328486b2c7ed95902f",
+      "inputs_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "schedule_sha256": "3c423b28b9080b1e605c1ebf56f7bb6fe81f957aadc6d52b4feda2c4fad8eb56",
+      "runs": [
+        {
+          "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab0",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab2",
+          "repeat_index": 0,
+          "count": "100",
+          "inputs_sha256": "575e8fab5143186238b81246a1ac5d162de8b549a0201409e791bd289f049682",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        },
+        {
+          "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab1",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab3",
+          "repeat_index": 1,
+          "count": "100",
+          "inputs_sha256": "2cf086725322dac4603193a28c6422657d7ac70966b4ffe3b6bb9f24f5d07956",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        }
+      ]
+    },
+    "error": "checksum /inputs_sha256"
+  },
+  {
+    "kind": "manifest",
+    "value": {
+      "schema_version": 1,
+      "study_id": "0194b678-82c4-7a13-8d75-123456789abc",
+      "relation": "root",
+      "request": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T01",
+            "codec": "json",
+            "profile": "poll-v1"
+          }
+        ],
+        "workload": {
+          "corpus": "alert",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "fault_profile": "none",
+        "resource_profile": "smoke"
+      },
+      "plan": {
+        "schema_version": 1,
+        "parameters": {
+          "schema_version": 1,
+          "level": "transport",
+          "placement": "same_host",
+          "stand_profile": "local-test",
+          "variants": [
+            {
+              "adapter": "T01",
+              "codec": "json",
+              "profile": "poll-v1"
+            }
+          ],
+          "workload": {
+            "corpus": "alert",
+            "generator_version": 1,
+            "seed": "42",
+            "direction": "cpp_to_java",
+            "arrival": "open_loop",
+            "payload_bytes": [
+              256
+            ],
+            "rate_per_second": [
+              10
+            ],
+            "devices": [
+              1
+            ]
+          },
+          "timing": {
+            "warmup_s": 2,
+            "measure_s": 10,
+            "drain_s": 6,
+            "cooldown_s": 1
+          },
+          "repetitions": 2,
+          "order_seed": "1701",
+          "fault_profile": "none",
+          "resource_profile": "smoke"
+        },
+        "settings": {
+          "schema_version": 1,
+          "id": "local-test",
+          "resource_profile": "smoke",
+          "transport": {
+            "protocol": "https",
+            "security": "mtls",
+            "method": "POST",
+            "client": "cpp",
+            "compression": "off",
+            "poll_ms": 2000,
+            "transfer_timeout_ms": 5000,
+            "queue_capacity": 512,
+            "batch_limit": 64,
+            "in_flight": 1,
+            "body_limit": 1048576,
+            "connection": "reuse",
+            "initial_poll": "immediate",
+            "missed_tick": "skip",
+            "retry": "same_id",
+            "ack": "handler",
+            "certificate_profile": "fixture"
+          },
+          "build": {
+            "java": 25,
+            "cxx": 23,
+            "qt": 6,
+            "mode": "Release",
+            "sanitizer": "off"
+          },
+          "quotas": {
+            "cpu_cores": 2,
+            "memory_mib": 512,
+            "disk_mib": 512,
+            "processes": 8,
+            "open_files": 128,
+            "startup_s": 30,
+            "idle_s": 15,
+            "stop_s": 5,
+            "deadline_s": 120,
+            "max_runs": 2000,
+            "max_messages": 100000
+          }
+        }
+      },
+      "plan_sha256": "65df5e10f6b30e41dc66421b28f4e1903a06fe40b34e40328486b2c7ed95902f",
+      "inputs_sha256": "e1bba60b30fc567cd309ffd011f9a297391a4c6ff4bf9eb63970f97e4a5e7d8f",
+      "schedule_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "runs": [
+        {
+          "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab0",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab2",
+          "repeat_index": 0,
+          "count": "100",
+          "inputs_sha256": "575e8fab5143186238b81246a1ac5d162de8b549a0201409e791bd289f049682",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        },
+        {
+          "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab1",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab3",
+          "repeat_index": 1,
+          "count": "100",
+          "inputs_sha256": "2cf086725322dac4603193a28c6422657d7ac70966b4ffe3b6bb9f24f5d07956",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        }
+      ]
+    },
+    "error": "checksum /schedule_sha256"
+  },
+  {
+    "kind": "manifest",
+    "value": {
+      "schema_version": 1,
+      "study_id": "0194b678-82c4-7a13-8d75-123456789abc",
+      "relation": "root",
+      "request": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T01",
+            "codec": "json",
+            "profile": "poll-v1"
+          }
+        ],
+        "workload": {
+          "corpus": "alert",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "fault_profile": "none",
+        "resource_profile": "smoke"
+      },
+      "plan": {
+        "schema_version": 1,
+        "parameters": {
+          "schema_version": 1,
+          "level": "transport",
+          "placement": "same_host",
+          "stand_profile": "local-test",
+          "variants": [
+            {
+              "adapter": "T01",
+              "codec": "json",
+              "profile": "poll-v1"
+            }
+          ],
+          "workload": {
+            "corpus": "alert",
+            "generator_version": 1,
+            "seed": "42",
+            "direction": "cpp_to_java",
+            "arrival": "open_loop",
+            "payload_bytes": [
+              256
+            ],
+            "rate_per_second": [
+              10
+            ],
+            "devices": [
+              1
+            ]
+          },
+          "timing": {
+            "warmup_s": 2,
+            "measure_s": 10,
+            "drain_s": 6,
+            "cooldown_s": 1
+          },
+          "repetitions": 2,
+          "order_seed": "1701",
+          "fault_profile": "none",
+          "resource_profile": "smoke"
+        },
+        "settings": {
+          "schema_version": 1,
+          "id": "local-test",
+          "resource_profile": "smoke",
+          "transport": {
+            "protocol": "https",
+            "security": "mtls",
+            "method": "POST",
+            "client": "cpp",
+            "compression": "off",
+            "poll_ms": 2000,
+            "transfer_timeout_ms": 5000,
+            "queue_capacity": 512,
+            "batch_limit": 64,
+            "in_flight": 1,
+            "body_limit": 1048576,
+            "connection": "reuse",
+            "initial_poll": "immediate",
+            "missed_tick": "skip",
+            "retry": "same_id",
+            "ack": "handler",
+            "certificate_profile": "fixture"
+          },
+          "build": {
+            "java": 25,
+            "cxx": 23,
+            "qt": 6,
+            "mode": "Release",
+            "sanitizer": "off"
+          },
+          "quotas": {
+            "cpu_cores": 2,
+            "memory_mib": 512,
+            "disk_mib": 512,
+            "processes": 8,
+            "open_files": 128,
+            "startup_s": 30,
+            "idle_s": 15,
+            "stop_s": 5,
+            "deadline_s": 120,
+            "max_runs": 2000,
+            "max_messages": 100000
+          }
+        }
+      },
+      "plan_sha256": "65df5e10f6b30e41dc66421b28f4e1903a06fe40b34e40328486b2c7ed95902f",
+      "inputs_sha256": "e1bba60b30fc567cd309ffd011f9a297391a4c6ff4bf9eb63970f97e4a5e7d8f",
+      "schedule_sha256": "3c423b28b9080b1e605c1ebf56f7bb6fe81f957aadc6d52b4feda2c4fad8eb56",
+      "runs": [
+        {
+          "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab0",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab2",
+          "repeat_index": 0,
+          "count": "100",
+          "inputs_sha256": "575e8fab5143186238b81246a1ac5d162de8b549a0201409e791bd289f049682",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        },
+        {
+          "variant_id": "0000000000000000000000000000000000000000000000000000000000000000",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab1",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab3",
+          "repeat_index": 1,
+          "count": "100",
+          "inputs_sha256": "2cf086725322dac4603193a28c6422657d7ac70966b4ffe3b6bb9f24f5d07956",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        }
+      ]
+    },
+    "error": "checksum /runs/1/variant_id"
+  },
+  {
+    "kind": "manifest",
+    "value": {
+      "schema_version": 1,
+      "study_id": "0194b678-82c4-7a13-8d75-123456789abc",
+      "relation": "root",
+      "request": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T01",
+            "codec": "json",
+            "profile": "poll-v1"
+          }
+        ],
+        "workload": {
+          "corpus": "alert",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "fault_profile": "none",
+        "resource_profile": "smoke"
+      },
+      "plan": {
+        "schema_version": 1,
+        "parameters": {
+          "schema_version": 1,
+          "level": "transport",
+          "placement": "same_host",
+          "stand_profile": "local-test",
+          "variants": [
+            {
+              "adapter": "T01",
+              "codec": "json",
+              "profile": "poll-v1"
+            }
+          ],
+          "workload": {
+            "corpus": "alert",
+            "generator_version": 1,
+            "seed": "42",
+            "direction": "cpp_to_java",
+            "arrival": "open_loop",
+            "payload_bytes": [
+              256
+            ],
+            "rate_per_second": [
+              10
+            ],
+            "devices": [
+              1
+            ]
+          },
+          "timing": {
+            "warmup_s": 2,
+            "measure_s": 10,
+            "drain_s": 6,
+            "cooldown_s": 1
+          },
+          "repetitions": 2,
+          "order_seed": "1701",
+          "fault_profile": "none",
+          "resource_profile": "smoke"
+        },
+        "settings": {
+          "schema_version": 1,
+          "id": "local-test",
+          "resource_profile": "smoke",
+          "transport": {
+            "protocol": "https",
+            "security": "mtls",
+            "method": "POST",
+            "client": "cpp",
+            "compression": "off",
+            "poll_ms": 2000,
+            "transfer_timeout_ms": 5000,
+            "queue_capacity": 512,
+            "batch_limit": 64,
+            "in_flight": 1,
+            "body_limit": 1048576,
+            "connection": "reuse",
+            "initial_poll": "immediate",
+            "missed_tick": "skip",
+            "retry": "same_id",
+            "ack": "handler",
+            "certificate_profile": "fixture"
+          },
+          "build": {
+            "java": 25,
+            "cxx": 23,
+            "qt": 6,
+            "mode": "Release",
+            "sanitizer": "off"
+          },
+          "quotas": {
+            "cpu_cores": 2,
+            "memory_mib": 512,
+            "disk_mib": 512,
+            "processes": 8,
+            "open_files": 128,
+            "startup_s": 30,
+            "idle_s": 15,
+            "stop_s": 5,
+            "deadline_s": 120,
+            "max_runs": 2000,
+            "max_messages": 100000
+          }
+        }
+      },
+      "plan_sha256": "65df5e10f6b30e41dc66421b28f4e1903a06fe40b34e40328486b2c7ed95902f",
+      "inputs_sha256": "e1bba60b30fc567cd309ffd011f9a297391a4c6ff4bf9eb63970f97e4a5e7d8f",
+      "schedule_sha256": "3c423b28b9080b1e605c1ebf56f7bb6fe81f957aadc6d52b4feda2c4fad8eb56",
+      "runs": [
+        {
+          "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab0",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab2",
+          "repeat_index": 0,
+          "count": "100",
+          "inputs_sha256": "575e8fab5143186238b81246a1ac5d162de8b549a0201409e791bd289f049682",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        },
+        {
+          "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab1",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab3",
+          "repeat_index": 1,
+          "count": "120",
+          "inputs_sha256": "2cf086725322dac4603193a28c6422657d7ac70966b4ffe3b6bb9f24f5d07956",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        }
+      ]
+    },
+    "error": "mismatch /runs/1/count"
+  },
+  {
+    "kind": "manifest",
+    "value": {
+      "schema_version": 1,
+      "study_id": "0194b678-82c4-7a13-8d75-123456789abc",
+      "relation": "root",
+      "request": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T01",
+            "codec": "json",
+            "profile": "poll-v1"
+          }
+        ],
+        "workload": {
+          "corpus": "alert",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "fault_profile": "none",
+        "resource_profile": "smoke"
+      },
+      "plan": {
+        "schema_version": 1,
+        "parameters": {
+          "schema_version": 1,
+          "level": "transport",
+          "placement": "same_host",
+          "stand_profile": "local-test",
+          "variants": [
+            {
+              "adapter": "T01",
+              "codec": "json",
+              "profile": "poll-v1"
+            }
+          ],
+          "workload": {
+            "corpus": "alert",
+            "generator_version": 1,
+            "seed": "42",
+            "direction": "cpp_to_java",
+            "arrival": "open_loop",
+            "payload_bytes": [
+              256
+            ],
+            "rate_per_second": [
+              10
+            ],
+            "devices": [
+              1
+            ]
+          },
+          "timing": {
+            "warmup_s": 2,
+            "measure_s": 10,
+            "drain_s": 6,
+            "cooldown_s": 1
+          },
+          "repetitions": 2,
+          "order_seed": "1701",
+          "fault_profile": "none",
+          "resource_profile": "smoke"
+        },
+        "settings": {
+          "schema_version": 1,
+          "id": "local-test",
+          "resource_profile": "smoke",
+          "transport": {
+            "protocol": "https",
+            "security": "mtls",
+            "method": "POST",
+            "client": "cpp",
+            "compression": "off",
+            "poll_ms": 2000,
+            "transfer_timeout_ms": 5000,
+            "queue_capacity": 512,
+            "batch_limit": 64,
+            "in_flight": 1,
+            "body_limit": 1048576,
+            "connection": "reuse",
+            "initial_poll": "immediate",
+            "missed_tick": "skip",
+            "retry": "same_id",
+            "ack": "handler",
+            "certificate_profile": "fixture"
+          },
+          "build": {
+            "java": 25,
+            "cxx": 23,
+            "qt": 6,
+            "mode": "Release",
+            "sanitizer": "off"
+          },
+          "quotas": {
+            "cpu_cores": 2,
+            "memory_mib": 512,
+            "disk_mib": 512,
+            "processes": 8,
+            "open_files": 128,
+            "startup_s": 30,
+            "idle_s": 15,
+            "stop_s": 5,
+            "deadline_s": 120,
+            "max_runs": 2000,
+            "max_messages": 100000
+          }
+        }
+      },
+      "plan_sha256": "65df5e10f6b30e41dc66421b28f4e1903a06fe40b34e40328486b2c7ed95902f",
+      "inputs_sha256": "e1bba60b30fc567cd309ffd011f9a297391a4c6ff4bf9eb63970f97e4a5e7d8f",
+      "schedule_sha256": "3c423b28b9080b1e605c1ebf56f7bb6fe81f957aadc6d52b4feda2c4fad8eb56",
+      "runs": [
+        {
+          "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab0",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab2",
+          "repeat_index": 0,
+          "count": "100",
+          "inputs_sha256": "575e8fab5143186238b81246a1ac5d162de8b549a0201409e791bd289f049682",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        },
+        {
+          "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab1",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab3",
+          "repeat_index": 0,
+          "count": "100",
+          "inputs_sha256": "2cf086725322dac4603193a28c6422657d7ac70966b4ffe3b6bb9f24f5d07956",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        }
+      ]
+    },
+    "error": "mismatch /runs/1/repeat_index"
+  },
+  {
+    "kind": "manifest",
+    "value": {
+      "schema_version": 1,
+      "study_id": "0194b678-82c4-7a13-8d75-123456789abc",
+      "relation": "root",
+      "request": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T01",
+            "codec": "json",
+            "profile": "poll-v1"
+          }
+        ],
+        "workload": {
+          "corpus": "alert",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "fault_profile": "none",
+        "resource_profile": "smoke"
+      },
+      "plan": {
+        "schema_version": 1,
+        "parameters": {
+          "schema_version": 1,
+          "level": "transport",
+          "placement": "same_host",
+          "stand_profile": "local-test",
+          "variants": [
+            {
+              "adapter": "T01",
+              "codec": "json",
+              "profile": "poll-v1"
+            }
+          ],
+          "workload": {
+            "corpus": "alert",
+            "generator_version": 1,
+            "seed": "42",
+            "direction": "cpp_to_java",
+            "arrival": "open_loop",
+            "payload_bytes": [
+              256
+            ],
+            "rate_per_second": [
+              10
+            ],
+            "devices": [
+              1
+            ]
+          },
+          "timing": {
+            "warmup_s": 2,
+            "measure_s": 10,
+            "drain_s": 6,
+            "cooldown_s": 1
+          },
+          "repetitions": 2,
+          "order_seed": "1701",
+          "fault_profile": "none",
+          "resource_profile": "smoke"
+        },
+        "settings": {
+          "schema_version": 1,
+          "id": "local-test",
+          "resource_profile": "smoke",
+          "transport": {
+            "protocol": "https",
+            "security": "mtls",
+            "method": "POST",
+            "client": "cpp",
+            "compression": "off",
+            "poll_ms": 2000,
+            "transfer_timeout_ms": 5000,
+            "queue_capacity": 512,
+            "batch_limit": 64,
+            "in_flight": 1,
+            "body_limit": 1048576,
+            "connection": "reuse",
+            "initial_poll": "immediate",
+            "missed_tick": "skip",
+            "retry": "same_id",
+            "ack": "handler",
+            "certificate_profile": "fixture"
+          },
+          "build": {
+            "java": 25,
+            "cxx": 23,
+            "qt": 6,
+            "mode": "Release",
+            "sanitizer": "off"
+          },
+          "quotas": {
+            "cpu_cores": 2,
+            "memory_mib": 512,
+            "disk_mib": 512,
+            "processes": 8,
+            "open_files": 128,
+            "startup_s": 30,
+            "idle_s": 15,
+            "stop_s": 5,
+            "deadline_s": 120,
+            "max_runs": 2000,
+            "max_messages": 100000
+          }
+        }
+      },
+      "plan_sha256": "65df5e10f6b30e41dc66421b28f4e1903a06fe40b34e40328486b2c7ed95902f",
+      "inputs_sha256": "e1bba60b30fc567cd309ffd011f9a297391a4c6ff4bf9eb63970f97e4a5e7d8f",
+      "schedule_sha256": "3c423b28b9080b1e605c1ebf56f7bb6fe81f957aadc6d52b4feda2c4fad8eb56",
+      "runs": [
+        {
+          "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab0",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab2",
+          "repeat_index": 0,
+          "count": "100",
+          "inputs_sha256": "575e8fab5143186238b81246a1ac5d162de8b549a0201409e791bd289f049682",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        },
+        {
+          "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab1",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab2",
+          "repeat_index": 1,
+          "count": "100",
+          "inputs_sha256": "2cf086725322dac4603193a28c6422657d7ac70966b4ffe3b6bb9f24f5d07956",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        }
+      ]
+    },
+    "error": "duplicate /runs/1/attempt_id"
+  },
+  {
+    "kind": "manifest",
+    "value": {
+      "schema_version": 1,
+      "study_id": "0194b678-82c4-7a13-8d75-123456789abc",
+      "relation": "root",
+      "request": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T01",
+            "codec": "json",
+            "profile": "poll-v1"
+          }
+        ],
+        "workload": {
+          "corpus": "alert",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "fault_profile": "none",
+        "resource_profile": "smoke"
+      },
+      "plan": {
+        "schema_version": 1,
+        "parameters": {
+          "schema_version": 1,
+          "level": "transport",
+          "placement": "same_host",
+          "stand_profile": "local-test",
+          "variants": [
+            {
+              "adapter": "T01",
+              "codec": "json",
+              "profile": "poll-v1"
+            }
+          ],
+          "workload": {
+            "corpus": "alert",
+            "generator_version": 1,
+            "seed": "42",
+            "direction": "cpp_to_java",
+            "arrival": "open_loop",
+            "payload_bytes": [
+              256
+            ],
+            "rate_per_second": [
+              10
+            ],
+            "devices": [
+              1
+            ]
+          },
+          "timing": {
+            "warmup_s": 2,
+            "measure_s": 10,
+            "drain_s": 6,
+            "cooldown_s": 1
+          },
+          "repetitions": 2,
+          "order_seed": "1701",
+          "fault_profile": "none",
+          "resource_profile": "smoke"
+        },
+        "settings": {
+          "schema_version": 1,
+          "id": "local-test",
+          "resource_profile": "smoke",
+          "transport": {
+            "protocol": "https",
+            "security": "mtls",
+            "method": "POST",
+            "client": "cpp",
+            "compression": "off",
+            "poll_ms": 2000,
+            "transfer_timeout_ms": 5000,
+            "queue_capacity": 512,
+            "batch_limit": 64,
+            "in_flight": 1,
+            "body_limit": 1048576,
+            "connection": "reuse",
+            "initial_poll": "immediate",
+            "missed_tick": "skip",
+            "retry": "same_id",
+            "ack": "handler",
+            "certificate_profile": "fixture"
+          },
+          "build": {
+            "java": 25,
+            "cxx": 23,
+            "qt": 6,
+            "mode": "Release",
+            "sanitizer": "off"
+          },
+          "quotas": {
+            "cpu_cores": 2,
+            "memory_mib": 512,
+            "disk_mib": 512,
+            "processes": 8,
+            "open_files": 128,
+            "startup_s": 30,
+            "idle_s": 15,
+            "stop_s": 5,
+            "deadline_s": 120,
+            "max_runs": 2000,
+            "max_messages": 100000
+          }
+        }
+      },
+      "plan_sha256": "65df5e10f6b30e41dc66421b28f4e1903a06fe40b34e40328486b2c7ed95902f",
+      "inputs_sha256": "e1bba60b30fc567cd309ffd011f9a297391a4c6ff4bf9eb63970f97e4a5e7d8f",
+      "schedule_sha256": "3c423b28b9080b1e605c1ebf56f7bb6fe81f957aadc6d52b4feda2c4fad8eb56",
+      "runs": [
+        {
+          "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab0",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab2",
+          "repeat_index": 0,
+          "count": "100",
+          "inputs_sha256": "575e8fab5143186238b81246a1ac5d162de8b549a0201409e791bd289f049682",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        }
+      ]
+    },
+    "error": "length /runs"
+  },
+  {
+    "kind": "manifest",
+    "value": {
+      "schema_version": 1,
+      "study_id": "0194b678-82c4-7a13-8d75-123456789abc",
+      "relation": "derive",
+      "request": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T01",
+            "codec": "json",
+            "profile": "poll-v1"
+          }
+        ],
+        "workload": {
+          "corpus": "alert",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "fault_profile": "none",
+        "resource_profile": "smoke"
+      },
+      "plan": {
+        "schema_version": 1,
+        "parameters": {
+          "schema_version": 1,
+          "level": "transport",
+          "placement": "same_host",
+          "stand_profile": "local-test",
+          "variants": [
+            {
+              "adapter": "T01",
+              "codec": "json",
+              "profile": "poll-v1"
+            }
+          ],
+          "workload": {
+            "corpus": "alert",
+            "generator_version": 1,
+            "seed": "42",
+            "direction": "cpp_to_java",
+            "arrival": "open_loop",
+            "payload_bytes": [
+              256
+            ],
+            "rate_per_second": [
+              10
+            ],
+            "devices": [
+              1
+            ]
+          },
+          "timing": {
+            "warmup_s": 2,
+            "measure_s": 10,
+            "drain_s": 6,
+            "cooldown_s": 1
+          },
+          "repetitions": 2,
+          "order_seed": "1701",
+          "fault_profile": "none",
+          "resource_profile": "smoke"
+        },
+        "settings": {
+          "schema_version": 1,
+          "id": "local-test",
+          "resource_profile": "smoke",
+          "transport": {
+            "protocol": "https",
+            "security": "mtls",
+            "method": "POST",
+            "client": "cpp",
+            "compression": "off",
+            "poll_ms": 2000,
+            "transfer_timeout_ms": 5000,
+            "queue_capacity": 512,
+            "batch_limit": 64,
+            "in_flight": 1,
+            "body_limit": 1048576,
+            "connection": "reuse",
+            "initial_poll": "immediate",
+            "missed_tick": "skip",
+            "retry": "same_id",
+            "ack": "handler",
+            "certificate_profile": "fixture"
+          },
+          "build": {
+            "java": 25,
+            "cxx": 23,
+            "qt": 6,
+            "mode": "Release",
+            "sanitizer": "off"
+          },
+          "quotas": {
+            "cpu_cores": 2,
+            "memory_mib": 512,
+            "disk_mib": 512,
+            "processes": 8,
+            "open_files": 128,
+            "startup_s": 30,
+            "idle_s": 15,
+            "stop_s": 5,
+            "deadline_s": 120,
+            "max_runs": 2000,
+            "max_messages": 100000
+          }
+        }
+      },
+      "plan_sha256": "65df5e10f6b30e41dc66421b28f4e1903a06fe40b34e40328486b2c7ed95902f",
+      "inputs_sha256": "e1bba60b30fc567cd309ffd011f9a297391a4c6ff4bf9eb63970f97e4a5e7d8f",
+      "schedule_sha256": "3c423b28b9080b1e605c1ebf56f7bb6fe81f957aadc6d52b4feda2c4fad8eb56",
+      "runs": [
+        {
+          "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab0",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab2",
+          "repeat_index": 0,
+          "count": "100",
+          "inputs_sha256": "575e8fab5143186238b81246a1ac5d162de8b549a0201409e791bd289f049682",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        },
+        {
+          "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab1",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab3",
+          "repeat_index": 1,
+          "count": "100",
+          "inputs_sha256": "2cf086725322dac4603193a28c6422657d7ac70966b4ffe3b6bb9f24f5d07956",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        }
+      ],
+      "parent_study_id": "0194b678-82c4-7a13-8d75-123456789abc"
+    },
+    "error": "combination /parent_study_id"
+  },
+  {
+    "kind": "manifest",
+    "value": {
+      "schema_version": 1,
+      "study_id": "0194b678-82c4-7a13-8d75-123456789abc",
+      "relation": "reproduce",
+      "request": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T01",
+            "codec": "json",
+            "profile": "poll-v1"
+          }
+        ],
+        "workload": {
+          "corpus": "alert",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "fault_profile": "none",
+        "resource_profile": "smoke"
+      },
+      "plan": {
+        "schema_version": 1,
+        "parameters": {
+          "schema_version": 1,
+          "level": "transport",
+          "placement": "same_host",
+          "stand_profile": "local-test",
+          "variants": [
+            {
+              "adapter": "T01",
+              "codec": "json",
+              "profile": "poll-v1"
+            }
+          ],
+          "workload": {
+            "corpus": "alert",
+            "generator_version": 1,
+            "seed": "42",
+            "direction": "cpp_to_java",
+            "arrival": "open_loop",
+            "payload_bytes": [
+              256
+            ],
+            "rate_per_second": [
+              10
+            ],
+            "devices": [
+              1
+            ]
+          },
+          "timing": {
+            "warmup_s": 2,
+            "measure_s": 10,
+            "drain_s": 6,
+            "cooldown_s": 1
+          },
+          "repetitions": 2,
+          "order_seed": "1701",
+          "fault_profile": "none",
+          "resource_profile": "smoke"
+        },
+        "settings": {
+          "schema_version": 1,
+          "id": "local-test",
+          "resource_profile": "smoke",
+          "transport": {
+            "protocol": "https",
+            "security": "mtls",
+            "method": "POST",
+            "client": "cpp",
+            "compression": "off",
+            "poll_ms": 2000,
+            "transfer_timeout_ms": 5000,
+            "queue_capacity": 512,
+            "batch_limit": 64,
+            "in_flight": 1,
+            "body_limit": 1048576,
+            "connection": "reuse",
+            "initial_poll": "immediate",
+            "missed_tick": "skip",
+            "retry": "same_id",
+            "ack": "handler",
+            "certificate_profile": "fixture"
+          },
+          "build": {
+            "java": 25,
+            "cxx": 23,
+            "qt": 6,
+            "mode": "Release",
+            "sanitizer": "off"
+          },
+          "quotas": {
+            "cpu_cores": 2,
+            "memory_mib": 512,
+            "disk_mib": 512,
+            "processes": 8,
+            "open_files": 128,
+            "startup_s": 30,
+            "idle_s": 15,
+            "stop_s": 5,
+            "deadline_s": 120,
+            "max_runs": 2000,
+            "max_messages": 100000
+          }
+        }
+      },
+      "plan_sha256": "65df5e10f6b30e41dc66421b28f4e1903a06fe40b34e40328486b2c7ed95902f",
+      "inputs_sha256": "e1bba60b30fc567cd309ffd011f9a297391a4c6ff4bf9eb63970f97e4a5e7d8f",
+      "schedule_sha256": "3c423b28b9080b1e605c1ebf56f7bb6fe81f957aadc6d52b4feda2c4fad8eb56",
+      "runs": [
+        {
+          "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab0",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab2",
+          "repeat_index": 0,
+          "count": "100",
+          "inputs_sha256": "575e8fab5143186238b81246a1ac5d162de8b549a0201409e791bd289f049682",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        },
+        {
+          "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab1",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab3",
+          "repeat_index": 1,
+          "count": "100",
+          "inputs_sha256": "2cf086725322dac4603193a28c6422657d7ac70966b4ffe3b6bb9f24f5d07956",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        }
+      ],
+      "parent_study_id": "0194b678-82c4-7a13-8d75-123456789aba"
+    }
+  },
+  {
+    "kind": "manifest",
+    "value": {
+      "schema_version": 1,
+      "study_id": "0194b678-82c4-7a13-8d75-123456789abc",
+      "relation": "root",
+      "request": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T01",
+            "codec": "json",
+            "profile": "poll-v1"
+          }
+        ],
+        "workload": {
+          "corpus": "alert",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 3,
+        "order_seed": "1701",
+        "fault_profile": "none",
+        "resource_profile": "smoke"
+      },
+      "plan": {
+        "schema_version": 1,
+        "parameters": {
+          "schema_version": 1,
+          "level": "transport",
+          "placement": "same_host",
+          "stand_profile": "local-test",
+          "variants": [
+            {
+              "adapter": "T01",
+              "codec": "json",
+              "profile": "poll-v1"
+            }
+          ],
+          "workload": {
+            "corpus": "alert",
+            "generator_version": 1,
+            "seed": "42",
+            "direction": "cpp_to_java",
+            "arrival": "open_loop",
+            "payload_bytes": [
+              256
+            ],
+            "rate_per_second": [
+              10
+            ],
+            "devices": [
+              1
+            ]
+          },
+          "timing": {
+            "warmup_s": 2,
+            "measure_s": 10,
+            "drain_s": 6,
+            "cooldown_s": 1
+          },
+          "repetitions": 2,
+          "order_seed": "1701",
+          "fault_profile": "none",
+          "resource_profile": "smoke"
+        },
+        "settings": {
+          "schema_version": 1,
+          "id": "local-test",
+          "resource_profile": "smoke",
+          "transport": {
+            "protocol": "https",
+            "security": "mtls",
+            "method": "POST",
+            "client": "cpp",
+            "compression": "off",
+            "poll_ms": 2000,
+            "transfer_timeout_ms": 5000,
+            "queue_capacity": 512,
+            "batch_limit": 64,
+            "in_flight": 1,
+            "body_limit": 1048576,
+            "connection": "reuse",
+            "initial_poll": "immediate",
+            "missed_tick": "skip",
+            "retry": "same_id",
+            "ack": "handler",
+            "certificate_profile": "fixture"
+          },
+          "build": {
+            "java": 25,
+            "cxx": 23,
+            "qt": 6,
+            "mode": "Release",
+            "sanitizer": "off"
+          },
+          "quotas": {
+            "cpu_cores": 2,
+            "memory_mib": 512,
+            "disk_mib": 512,
+            "processes": 8,
+            "open_files": 128,
+            "startup_s": 30,
+            "idle_s": 15,
+            "stop_s": 5,
+            "deadline_s": 120,
+            "max_runs": 2000,
+            "max_messages": 100000
+          }
+        }
+      },
+      "plan_sha256": "65df5e10f6b30e41dc66421b28f4e1903a06fe40b34e40328486b2c7ed95902f",
+      "inputs_sha256": "e1bba60b30fc567cd309ffd011f9a297391a4c6ff4bf9eb63970f97e4a5e7d8f",
+      "schedule_sha256": "3c423b28b9080b1e605c1ebf56f7bb6fe81f957aadc6d52b4feda2c4fad8eb56",
+      "runs": [
+        {
+          "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab0",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab2",
+          "repeat_index": 0,
+          "count": "100",
+          "inputs_sha256": "575e8fab5143186238b81246a1ac5d162de8b549a0201409e791bd289f049682",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        },
+        {
+          "variant_id": "dbf8a7c80275ca73433b6eac60bc19d69ff88699e63ab724b73f864754eb636d",
+          "run_id": "0194b678-82c4-7a13-8d75-123456789ab1",
+          "attempt_id": "0194b678-82c4-7a13-8d75-123456789ab3",
+          "repeat_index": 1,
+          "count": "100",
+          "inputs_sha256": "2cf086725322dac4603193a28c6422657d7ac70966b4ffe3b6bb9f24f5d07956",
+          "schedule_sha256": "8e010c68eb27c5b72692128107a3060984df1c292264a5125e067dba0b4bd8c4"
+        }
+      ]
+    },
+    "error": "mismatch /request"
+  },
+  {
+    "kind": "plan",
+    "value": {
+      "schema_version": 1,
+      "parameters": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T01",
+            "codec": "json",
+            "profile": "poll-v1"
+          }
+        ],
+        "workload": {
+          "corpus": "alert",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "fault_profile": "none",
+        "resource_profile": "smoke"
+      },
+      "settings": {
+        "schema_version": 1,
+        "id": "local-test",
+        "resource_profile": "smoke",
+        "transport": {
+          "protocol": "https",
+          "security": "mtls",
+          "method": "POST",
+          "client": "cpp",
+          "compression": "off",
+          "poll_ms": 2000,
+          "transfer_timeout_ms": 5000,
+          "queue_capacity": 512,
+          "batch_limit": 64,
+          "in_flight": 1,
+          "body_limit": 1048576,
+          "connection": "reuse",
+          "initial_poll": "immediate",
+          "missed_tick": "skip",
+          "retry": "same_id",
+          "ack": "handler",
+          "certificate_profile": "fixture"
+        },
+        "build": {
+          "java": 25,
+          "cxx": 23,
+          "qt": 6,
+          "mode": "Release",
+          "sanitizer": "off"
+        },
+        "quotas": {
+          "cpu_cores": 2,
+          "memory_mib": 512,
+          "disk_mib": 512,
+          "processes": 8,
+          "open_files": 128,
+          "startup_s": 30,
+          "idle_s": 15,
+          "stop_s": 5,
+          "deadline_s": 18,
+          "max_runs": 2000,
+          "max_messages": 100000
+        }
+      }
+    },
+    "error": "capacity /parameters/timing"
+  },
+  {
+    "kind": "plan",
+    "value": {
+      "schema_version": 1,
+      "parameters": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T01",
+            "codec": "json",
+            "profile": "poll-v1"
+          }
+        ],
+        "workload": {
+          "corpus": "alert",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            2
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "fault_profile": "none",
+        "resource_profile": "smoke"
+      },
+      "settings": {
+        "schema_version": 1,
+        "id": "local-test",
+        "resource_profile": "smoke",
+        "transport": {
+          "protocol": "https",
+          "security": "mtls",
+          "method": "POST",
+          "client": "cpp",
+          "compression": "off",
+          "poll_ms": 2000,
+          "transfer_timeout_ms": 5000,
+          "queue_capacity": 512,
+          "batch_limit": 64,
+          "in_flight": 1,
+          "body_limit": 1048576,
+          "connection": "reuse",
+          "initial_poll": "immediate",
+          "missed_tick": "skip",
+          "retry": "same_id",
+          "ack": "handler",
+          "certificate_profile": "fixture"
+        },
+        "build": {
+          "java": 25,
+          "cxx": 23,
+          "qt": 6,
+          "mode": "Release",
+          "sanitizer": "off"
+        },
+        "quotas": {
+          "cpu_cores": 2,
+          "memory_mib": 512,
+          "disk_mib": 512,
+          "processes": 8,
+          "open_files": 128,
+          "startup_s": 30,
+          "idle_s": 15,
+          "stop_s": 5,
+          "deadline_s": 120,
+          "max_runs": 2000,
+          "max_messages": 100000
+        }
+      }
+    },
+    "error": "combination /parameters/workload"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256,
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke"
+    },
+    "error": "duplicate /workload/payload_bytes/1"
+  },
+  {
+    "kind": "plan",
+    "value": {
+      "schema_version": 1,
+      "parameters": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T01",
+            "codec": "json",
+            "profile": "poll-v1"
+          }
+        ],
+        "workload": {
+          "corpus": "alert",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "resource_profile": "smoke"
+      },
+      "settings": {
+        "schema_version": 1,
+        "id": "local-test",
+        "resource_profile": "smoke",
+        "transport": {
+          "protocol": "https",
+          "security": "mtls",
+          "method": "POST",
+          "client": "cpp",
+          "compression": "off",
+          "poll_ms": 2000,
+          "transfer_timeout_ms": 5000,
+          "queue_capacity": 512,
+          "batch_limit": 64,
+          "in_flight": 1,
+          "body_limit": 1048576,
+          "connection": "reuse",
+          "initial_poll": "immediate",
+          "missed_tick": "skip",
+          "retry": "same_id",
+          "ack": "handler",
+          "certificate_profile": "fixture"
+        },
+        "build": {
+          "java": 25,
+          "cxx": 23,
+          "qt": 6,
+          "mode": "Release",
+          "sanitizer": "off"
+        },
+        "quotas": {
+          "cpu_cores": 2,
+          "memory_mib": 512,
+          "disk_mib": 512,
+          "processes": 8,
+          "open_files": 128,
+          "startup_s": 30,
+          "idle_s": 15,
+          "stop_s": 5,
+          "deadline_s": 120,
+          "max_runs": 2000,
+          "max_messages": 100000
+        }
+      }
+    },
+    "error": "required /parameters/fault_profile"
+  },
+  {
+    "kind": "plan",
+    "value": {
+      "schema_version": 1,
+      "parameters": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T01",
+            "codec": "json",
+            "profile": "poll-v1"
+          }
+        ],
+        "workload": {
+          "corpus": "alert",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "fault_profile": "none",
+        "resource_profile": "smoke"
+      },
+      "settings": {
+        "schema_version": 1,
+        "id": "local-test",
+        "resource_profile": "smoke",
+        "transport": {
+          "protocol": "https",
+          "security": "mtls",
+          "method": "POST",
+          "client": "cpp",
+          "compression": "off",
+          "poll_ms": 2000,
+          "transfer_timeout_ms": 5000,
+          "queue_capacity": 512,
+          "batch_limit": 64,
+          "in_flight": 1,
+          "body_limit": 1048576,
+          "connection": "reuse",
+          "initial_poll": "immediate",
+          "missed_tick": "skip",
+          "retry": "same_id",
+          "ack": "handler",
+          "certificate_profile": "fixture"
+        },
+        "build": {
+          "java": 25,
+          "cxx": 23,
+          "qt": 6,
+          "mode": "Release",
+          "sanitizer": "off"
+        },
+        "quotas": {
+          "cpu_cores": 2,
+          "memory_mib": 512,
+          "disk_mib": 512,
+          "processes": 8,
+          "open_files": 128,
+          "startup_s": 30,
+          "idle_s": 15,
+          "stop_s": 5,
+          "deadline_s": 120,
+          "max_runs": 2000,
+          "max_messages": 199
+        }
+      }
+    },
+    "error": "capacity /parameters/repetitions"
+  },
+  {
+    "kind": "observation",
+    "file": "nonfinite.invalid",
+    "error": "syntax /"
+  },
+  {
+    "kind": "environment",
+    "value": {
+      "schema_version": 1,
+      "node_id": "test",
+      "os": "Linux",
+      "kernel": "test",
+      "architecture": "x86_64",
+      "cpu": "example",
+      "cores": 4,
+      "ram_bytes": "8589934592",
+      "builds": [
+        {
+          "role": "cpp",
+          "version": "example",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "builds_sha256": "b9275523b3db61ab738c0063f3006ed337bb5f2f23cc53d01cc783debba349aa",
+      "environment_sha256": "25d10378bd5a866c915b9d2764c8fbd39f144db63c71652fdfa549fa1cd8bb82"
+    }
+  },
+  {
+    "kind": "environment",
+    "value": {
+      "schema_version": 1,
+      "node_id": "test",
+      "os": "Linux",
+      "kernel": "test",
+      "architecture": "x86_64",
+      "cpu": "example",
+      "cores": 4,
+      "ram_bytes": "8589934592",
+      "builds": [
+        {
+          "role": "cpp",
+          "version": "example",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "builds_sha256": "b9275523b3db61ab738c0063f3006ed337bb5f2f23cc53d01cc783debba349aa",
+      "environment_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "error": "checksum /environment_sha256"
+  },
+  {
+    "kind": "observation",
+    "value": {
+      "schema_version": 1,
+      "study_id": "0194b678-82c4-7a13-8d75-123456789abc",
+      "variant_id": "65df5e10f6b30e41dc66421b28f4e1903a06fe40b34e40328486b2c7ed95902f",
+      "run_id": "0194b678-82c4-7a13-8d75-123456789abc",
+      "attempt_id": "0194b678-82c4-7a13-8d75-123456789abc",
+      "role": "sender",
+      "phase": "measure",
+      "node_id": "test",
+      "source_id": "1",
+      "stream_id": "main",
+      "sequence": "18446744073709551615",
+      "correlation_id": "x",
+      "send_index": 0,
+      "operation": "alert",
+      "direction": "cpp_to_java",
+      "clock_id": "steady",
+      "scheduled_ns": "0",
+      "submitted_ns": "1",
+      "ack_received_ns": "22",
+      "payload_bytes": 256,
+      "outcome": "ok",
+      "ack_level": "handler",
+      "duplicate": false,
+      "out_of_order": false,
+      "content_verified": true
+    }
+  },
+  {
+    "kind": "observation",
+    "value": {
+      "schema_version": 1,
+      "study_id": "0194b678-82c4-7a13-8d75-123456789abc",
+      "variant_id": "65df5e10f6b30e41dc66421b28f4e1903a06fe40b34e40328486b2c7ed95902f",
+      "run_id": "0194b678-82c4-7a13-8d75-123456789abc",
+      "attempt_id": "0194b678-82c4-7a13-8d75-123456789abc",
+      "role": "sender",
+      "phase": "measure",
+      "node_id": "test",
+      "source_id": "1",
+      "stream_id": "main",
+      "sequence": "18446744073709551615",
+      "correlation_id": "x",
+      "send_index": 0,
+      "operation": "alert",
+      "direction": "cpp_to_java",
+      "clock_id": "steady",
+      "scheduled_ns": "-1",
+      "submitted_ns": "1",
+      "ack_received_ns": "22",
+      "payload_bytes": 256,
+      "outcome": "ok",
+      "ack_level": "handler",
+      "duplicate": false,
+      "out_of_order": false,
+      "content_verified": true
+    },
+    "error": "u64 /scheduled_ns"
+  },
+  {
+    "kind": "status",
+    "value": {
+      "schema_version": 1,
+      "attempt_id": "0194b678-82c4-7a13-8d75-123456789abc",
+      "phase": "measuring",
+      "validity": "incomplete"
+    }
+  },
+  {
+    "kind": "status",
+    "value": {
+      "schema_version": 1,
+      "attempt_id": "0194b678-82c4-7a13-8d75-123456789abc",
+      "phase": "unknown",
+      "validity": "incomplete"
+    },
+    "error": "choice /phase"
+  },
+  {
+    "kind": "index",
+    "value": {
+      "schema_version": 1,
+      "files": [
+        {
+          "id": "sample",
+          "size_bytes": "0",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ]
+    }
+  },
+  {
+    "kind": "index",
+    "value": {
+      "schema_version": 1,
+      "files": [
+        {
+          "id": "../etc",
+          "size_bytes": "0",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ]
+    },
+    "error": "id /files/0/id"
+  },
+  {
+    "kind": "summary",
+    "value": {
+      "schema_version": 1,
+      "attempt_id": "0194b678-82c4-7a13-8d75-123456789abc",
+      "planned": "100",
+      "submitted": "98",
+      "delivered": "95",
+      "acknowledged": "93",
+      "duplicates": "2",
+      "errors": "0",
+      "p50_ns": "123"
+    }
+  },
+  {
+    "kind": "summary",
+    "value": {
+      "schema_version": 1,
+      "attempt_id": "0194b678-82c4-7a13-8d75-123456789abc",
+      "planned": "100",
+      "submitted": "98",
+      "delivered": "95",
+      "acknowledged": "93",
+      "duplicates": "2",
+      "errors": "0",
+      "p50_ns": null
+    },
+    "error": "u64 /p50_ns"
+  }
+]

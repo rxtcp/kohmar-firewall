@@ -1,0 +1,118 @@
+package org.kohmar.web.experiment.infrastructure.benchmark;
+
+import java.time.Instant;
+import java.util.HashSet;
+import org.kohmar.web.experiment.domain.ExperimentId;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
+
+final class Manifest {
+    private static final JsonNodeFactory JSON = JsonNodeFactory.instance;
+
+    private Manifest() {}
+
+    static void validatePlan(ObjectNode plan, String path) {
+        String prefix = path + "/parameters/";
+        var request = plan.path("parameters");
+        for (String key : new String[]{"fault_profile", "resource_profile"})
+            if (!request.has(key)) throw new IllegalArgumentException("required " + prefix + key);
+        var load = request.path("workload");
+        var limits = plan.path("settings").path("quotas");
+        var timing = request.path("timing");
+        int repeats = request.path("repetitions").asInt();
+        if (request.path("variants").size() != 1 || load.path("devices").size() != 1 ||
+                load.path("devices").path(0).asInt() != 1 || load.path("payload_bytes").size() != 1 ||
+                load.path("rate_per_second").size() != 1)
+            throw new IllegalArgumentException("combination " + prefix + "workload");
+        int rate = load.path("rate_per_second").path(0).asInt();
+        int size = load.path("payload_bytes").path(0).asInt();
+        long count = (long) rate * timing.path("measure_s").asInt();
+        long seconds = timing.path("warmup_s").asInt() + timing.path("measure_s").asInt()
+                + timing.path("drain_s").asInt() + timing.path("cooldown_s").asInt();
+        if (seconds > limits.path("deadline_s").asInt()) throw new IllegalArgumentException("capacity " + prefix + "timing");
+        if (repeats > limits.path("max_runs").asInt() || count * repeats > limits.path("max_messages").asInt()
+                || count * repeats * (size * 2L + 512) > (limits.path("disk_mib").asLong() << 20))
+            throw new IllegalArgumentException("capacity " + prefix + "repetitions");
+    }
+
+    private static String variantId(ObjectNode plan) {
+        var variant = plan.deepCopy();
+        ((ObjectNode) variant.path("parameters")).remove("repetitions");
+        return Contract.digest(variant);
+    }
+
+    static void validate(ObjectNode document, String path) {
+        var plan = (ObjectNode) document.path("plan");
+        var params = plan.path("parameters");
+        if (!params.equals(defaults((ObjectNode) document.path("request"))))
+            throw new IllegalArgumentException("mismatch " + path + "/request");
+        boolean root = document.path("relation").asText().equals("root");
+        if (!root && !document.has("parent_study_id"))
+            throw new IllegalArgumentException("required " + path + "/parent_study_id");
+        if (root && document.has("parent_study_id") || document.path("study_id").equals(document.path("parent_study_id")))
+            throw new IllegalArgumentException("combination " + path + "/parent_study_id");
+        if (!Contract.digest(plan).equals(document.path("plan_sha256").asText()))
+            throw new IllegalArgumentException("checksum " + path + "/plan_sha256");
+        var runs = document.path("runs");
+        if (runs.size() != params.path("repetitions").asInt())
+            throw new IllegalArgumentException("length " + path + "/runs");
+        String id = variantId(plan);
+        long count = params.path("timing").path("measure_s").asLong()
+                * params.path("workload").path("rate_per_second").path(0).asInt();
+        var seen = new HashSet<String>();
+        var samples = JSON.arrayNode();
+        var schedules = JSON.arrayNode();
+        for (int i = 0; i < runs.size(); i++) {
+            var run = runs.path(i);
+            String prefix = path + "/runs/" + i + "/";
+            for (String key : new String[]{"run_id", "attempt_id"})
+                if (!seen.add(run.path(key).asText())) throw new IllegalArgumentException("duplicate " + prefix + key);
+            if (run.path("repeat_index").asInt() != i)
+                throw new IllegalArgumentException("mismatch " + prefix + "repeat_index");
+            if (!run.path("variant_id").asText().equals(id))
+                throw new IllegalArgumentException("checksum " + prefix + "variant_id");
+            if (!run.path("count").asText().equals(Long.toString(count)))
+                throw new IllegalArgumentException("mismatch " + prefix + "count");
+            samples.add(run.path("inputs_sha256"));
+            schedules.add(run.path("schedule_sha256"));
+        }
+        if (!Contract.digest(samples).equals(document.path("inputs_sha256").asText()))
+            throw new IllegalArgumentException("checksum " + path + "/inputs_sha256");
+        if (!Contract.digest(schedules).equals(document.path("schedule_sha256").asText()))
+            throw new IllegalArgumentException("checksum " + path + "/schedule_sha256");
+    }
+
+    static ObjectNode defaults(ObjectNode request) {
+        return request.deepCopy().put("fault_profile", "none").put("resource_profile", "smoke");
+    }
+
+    private static String nextId() {
+        return ExperimentId.generate(Instant.now()).toString();
+    }
+
+    static ObjectNode manifest(ObjectNode request, ObjectNode plan) {
+        var load = request.path("workload");
+        int repeats = request.path("repetitions").asInt();
+        int rate = load.path("rate_per_second").path(0).asInt();
+        int size = load.path("payload_bytes").path(0).asInt();
+        long count = (long) rate * request.path("timing").path("measure_s").asInt();
+        var study = JSON.objectNode().put("schema_version", 1).put("study_id", nextId())
+                .put("relation", "root").put("plan_sha256", Contract.digest(plan));
+        study.set("request", request.deepCopy());
+        study.set("plan", plan);
+        var runs = study.putArray("runs");
+        var schedules = JSON.arrayNode();
+        var samples = JSON.arrayNode();
+        String variantId = variantId(plan);
+        for (int i = 0; i < repeats; i++) {
+            var sample = new Inputs.Sample(Long.parseUnsignedLong(load.path("seed").asText()), i, load.path("corpus").asText(),
+                    size, Math.toIntExact(count), rate);
+            var run = runs.addObject().put("variant_id", variantId).put("run_id", nextId())
+                    .put("attempt_id", nextId()).put("repeat_index", i).put("count", Long.toString(count))
+                    .put("inputs_sha256", sample.inputsHash()).put("schedule_sha256", sample.scheduleHash());
+            schedules.add(run.path("schedule_sha256"));
+            samples.add(run.path("inputs_sha256"));
+        }
+        return study.put("schedule_sha256", Contract.digest(schedules)).put("inputs_sha256", Contract.digest(samples));
+    }
+}

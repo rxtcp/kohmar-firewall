@@ -6,7 +6,11 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
+import uuid
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import firewall_standby as standby
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN_LIFECYCLE = """
@@ -15,6 +19,7 @@ from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import project_lifecycle
 root = Path(sys.argv[2])
+project_lifecycle.ROOT = root
 project_lifecycle.RUNTIME_DIRECTORY = root / 'run'
 project_lifecycle.KERNEL_MODULE = root / 'module'
 raise SystemExit(project_lifecycle.run(project_lifecycle.parse_args(sys.argv[3:])))
@@ -30,7 +35,7 @@ if [ "$1" = policy-database ]; then
 fi
 echo "driver $*" >> "$EVENTS"
 case "$1" in
-    start)
+    start|start-monitor)
         test ! -f "$FIXTURE/fail-start"
         touch "$FIXTURE/module"
         ;;
@@ -71,7 +76,16 @@ class ProjectLifecycleTest(unittest.TestCase):
         self.addCleanup(work.cleanup)
         self.root = Path(work.name)
         self.events = self.root / "events"
-        self.environment = os.environ | {"EVENTS": str(self.events), "FIXTURE": str(self.root)}
+        self.environment = os.environ | {"EVENTS": str(self.events), "FIXTURE": str(self.root),
+                                         "PATH": f"{self.root}:{os.environ['PATH']}"}
+        (self.root / "drvctl").mkdir()
+        (self.root / "netfilter").mkdir()
+        self.module = self.root / "netfilter/ads_netfilter.ko"
+        self.module.write_text(os.uname().release)
+        self.install("modinfo", '#!/bin/sh\ncat "$3"\n')
+        self.install("make", '#!/bin/sh\necho build >> "$EVENTS"\n'
+                     'if test -f "$FIXTURE/stop-build"; then kill -TERM "$PPID"; fi\n'
+                     'uname -r > "$2/ads_netfilter.ko"\n')
         self.install("ads_drvctl", CONTROLLER)
         self.install("adsd", ADS)
         self.install("ADS", '#!/bin/sh\nprintf "ADS %s\\n" "$*" >> "$EVENTS"\n')
@@ -112,6 +126,63 @@ class ProjectLifecycleTest(unittest.TestCase):
             time.sleep(0.02)
         self.fail(f"ADS did not start ({process.poll()}): {self.recorded_events()}")
 
+    def test_standby_retries_a_lost_receipt_then_rejects_stale_or_extra_parameters(self):
+        messages = []
+
+        class Peer(standby.Standby):
+            def __init__(self):
+                self.device = "lab"
+
+            def exchange(self, frame):
+                messages.append(frame)
+                if len(messages) == 1:
+                    raise OSError()
+                params = {"mode": "stopped", "boot_id": frame["boot_id"]}
+                if len(messages) == 2:
+                    params["boot_id"] = "old"
+                if len(messages) == 3:
+                    params["extra"] = 1
+                command = {"type": "firewall_mode", "command_id": str(uuid.UUID(int=len(messages))),
+                           "device_id": "lab", "expires_at": "2099-01-01T00:00:00.123456789Z", "parameters": params}
+                return {"result_ack": frame["results"], "commands": [command]}
+
+        with patch.object(standby.time, "sleep"):
+            result = Peer().wait("stop", "unload_failed", lambda: True, lambda: len(messages) >= 5)
+        self.assertEqual(result, ("stopped", str(uuid.UUID(int=4))))
+        self.assertEqual(messages[0]["results"], messages[1]["results"])
+        self.assertEqual(messages[0]["results"][0]["reason"], "unload_failed")
+        for frame in messages:
+            self.assertTrue(frame["snapshot"]["module_loaded"])
+            self.assertFalse(frame["snapshot"]["daemon_running"])
+            self.assertEqual(frame["results"][0]["status"], "rejected")
+
+    def test_web_stop_unloads_and_monitoring_restarts_in_same_session(self):
+        # The real standby transport is exercised by the browser suite.
+        command = self.command(*self.start_args, "--device-config", str(self.root / "device.json"))
+        command[3] = command[3].replace("raise SystemExit", """
+class Standby:
+    def __init__(self, path): pass
+    def wait(self, command_id, error, loaded, stopping):
+        assert not loaded() and not error and command_id == "57cd73cd-f24c-4c62-9aa4-d41bd1bc70fa"
+        return ("monitoring", "2dee03bb-45d3-4449-acb7-21b8cbacb454")
+project_lifecycle.Standby = Standby
+raise SystemExit""")
+        self.install("adsd", """#!/usr/bin/env python3
+from pathlib import Path
+import sys
+if "--resume-id" in sys.argv:
+    assert sys.argv[sys.argv.index("--resume-id")+1] == "2dee03bb-45d3-4449-acb7-21b8cbacb454"
+    sys.exit(0)
+marker = Path(sys.argv[sys.argv.index("--stop-request")+1])
+marker.write_text("57cd73cd-f24c-4c62-9aa4-d41bd1bc70fa")
+sys.exit(42)
+""")
+        result = subprocess.run(command, cwd=self.root, env=self.environment, capture_output=True,
+                                text=True, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.recorded_events(), ["driver start --lab", "driver stop --lab",
+                                                   "driver start-monitor --lab", "driver stop --lab"])
+
     def test_stop_waits_for_ads_before_unloading_and_can_be_repeated(self):
         process = self.launch_ads()
         duplicate = self.run_script(*self.start_args)
@@ -146,11 +217,26 @@ class ProjectLifecycleTest(unittest.TestCase):
         self.assertEqual(self.recorded_events(), [])
 
     def test_selected_lab_config_is_used_for_start_and_unload(self):
+        self.module.write_text("other-kernel")
         self.install("ads_drvctl", CONTROLLER.replace("set -eu\n", 'set -eu\ntest "$PWD" = "$FIXTURE"\n'))
         (self.root / "close-app").touch()
         result = self.run_script(*self.start_args, "--lab-config-dir", str(self.root))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.recorded_events(), ["driver start --lab", "adsd ", "driver stop --lab"])
+
+    def test_standalone_device_rebuilds_bundled_module_before_driver_start(self):
+        self.module.write_text("other-kernel")
+        (self.root / "close-app").touch()
+        result = self.run_script(*self.start_args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.recorded_events(), ["build", "driver start --lab", "adsd ", "driver stop --lab"])
+
+    def test_stop_during_module_build_does_not_load_driver(self):
+        self.module.unlink()
+        (self.root / "stop-build").touch()
+        result = self.run_script(*self.start_args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.recorded_events(), ["build"])
 
     def test_failed_driver_start_does_not_launch_ads(self):
         (self.root / "fail-start").touch()

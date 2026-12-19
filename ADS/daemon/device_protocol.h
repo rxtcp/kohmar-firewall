@@ -7,7 +7,11 @@
 
 #include <deque>
 
+namespace policy {
+struct RuleMatch;
+}
 namespace device {
+QJsonObject matchView(const policy::RuleMatch &match);
 inline constexpr int protocolVersion = 1;
 inline constexpr int maxBodyBytes = 1024 * 1024;
 inline constexpr int maxEvents = 512;

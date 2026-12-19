@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as directory:
                                  text=True, capture_output=True, timeout=5)
     assert initialized.returncode == 0, initialized.stderr
     with contextlib.closing(sqlite3.connect(generated)) as connection, connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (1,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (2,)
         assert connection.execute("SELECT COUNT(*) FROM rule").fetchone() == (0,)
         connection.execute("PRAGMA user_version=65535")
     future = generated.read_bytes()

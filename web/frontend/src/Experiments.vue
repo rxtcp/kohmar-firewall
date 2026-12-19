@@ -1,11 +1,20 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api, errorMessage } from './api'
+import Icon from './Icon.vue'
+import { localTime } from './format'
 import ExperimentReports from './ExperimentReports.vue'
 
 type Job = { id: string; status: string; detail?: string; created_at: string; started_at?: string; updated_at?: string
   batch?: { capture: string; status: string; detail?: string }[]
   options: { mode: string; capture?: string }; artifacts?: { path: string; size: number }[] }
+const scenarios: Record<string, { name: string; hint: string }> = {
+  score: { name: 'Один PCAP', hint: 'Загрузите файл PCAP, чтобы увидеть оценки детекторов и найти пакеты, вызвавшие тревогу.' },
+  dataset: { name: 'Датасет и разметка', hint: 'Загрузите манифест, захваты и разметку. Выберите манифест в качестве входного файла.' },
+  benchmark: { name: 'Производительность', hint: 'Выберите файл PCAP и число повторов. В отчёте можно сравнить скорость обработки и результаты запусков.' },
+  import: { name: 'Импорт готовых отчётов', hint: 'Загрузите JSON или JSONL. Для перехода между связанными отчётами выберите весь каталог.' },
+}
+const resultHeading = ref<HTMLHeadingElement>()
 const lists = ref<Job[]>([])
 const current = ref<Job>()
 const mode = ref('score')
@@ -86,7 +95,10 @@ async function open(id: string) {
   error.value = ''
   try {
     const job = await api<Job>(endpoint(id))
-    if (requested === selection) current.value = job
+    if (requested !== selection) return
+    current.value = job
+    await nextTick()
+    resultHeading.value?.focus()
   } catch (reason) { error.value = errorMessage(reason) }
 }
 
@@ -111,62 +123,84 @@ async function action(method: string, suffix: string) {
 </script>
 
 <template>
-  <section class="panel">
-    <h2>Эксперименты</h2>
-    <p v-if="error" role="alert" class="error">{{ error }}</p>
-    <form @submit.prevent="submit">
-      <div class="fields">
-        <label>Сценарий
-          <select v-model="mode">
-            <option value="score">Один PCAP</option><option value="dataset">Датасет и разметка</option>
-            <option value="benchmark">Производительность</option><option value="import">Импорт готовых отчётов</option>
-          </select>
-        </label>
-        <label>Файлы <input type="file" multiple @change="files = Array.from(($event.target as HTMLInputElement).files ?? [])"></label>
-        <label>Каталог с относительными путями <input type="file" webkitdirectory multiple
-          @change="directory = Array.from(($event.target as HTMLInputElement).files ?? [])"></label>
-        <label v-if="mode !== 'import'">Входной файл
-          <select v-model="input"><option value="">Первый файл</option>
-            <option v-for="file in uploads" :key="path(file)" :value="path(file)">{{ path(file) }}</option>
-          </select>
-        </label>
-        <label v-if="mode !== 'import'">Каталог загруженного профиля <input v-model="profile" placeholder="Профиль сервера"></label>
-        <label v-if="mode === 'score' || mode === 'benchmark'">Идентификатор захвата <input v-model="capture" required maxlength="64"></label>
-        <template v-if="mode === 'dataset'">
-          <label>Датасет <input v-model="dataset" required></label>
-          <label>Выборка <select v-model="split"><option>test</option><option>validation</option><option>train</option></select></label>
-          <label class="inline"><input v-model="partial" type="checkbox"> Явно принять частичный результат</label>
-        </template>
-        <template v-if="mode === 'benchmark'">
-          <label>Повторы <input v-model.number="repeat" type="number" min="2" max="15" required></label>
-          <label>Условия <input v-model="conditions" maxlength="256"></label>
-        </template>
+  <div class="experiment-layout">
+    <section class="panel">
+      <h2>Новый эксперимент</h2>
+      <p v-if="error" role="alert" class="error">{{ error }}</p>
+      <form @submit.prevent="submit">
+        <div class="scenario">
+          <label>Сценарий
+            <select v-model="mode">
+              <option v-for="(scenario, id) in scenarios" :key="id" :value="id">{{ scenario.name }}</option>
+            </select>
+          </label>
+          <p>{{ scenarios[mode].hint }}</p>
+        </div>
+        <div class="fields">
+          <label>Файлы <input type="file" multiple @change="files = Array.from(($event.target as HTMLInputElement).files ?? [])"></label>
+          <label>Каталог с относительными путями <input type="file" webkitdirectory multiple
+            @change="directory = Array.from(($event.target as HTMLInputElement).files ?? [])"></label>
+        </div>
+        <div v-if="mode !== 'import'" class="fields">
+          <label>Входной файл
+            <select v-model="input"><option value="">Первый файл</option>
+              <option v-for="file in uploads" :key="path(file)" :value="path(file)">{{ path(file) }}</option>
+            </select>
+          </label>
+          <label>Каталог загруженного профиля <input v-model="profile" placeholder="Профиль сервера"></label>
+          <label v-if="mode === 'score' || mode === 'benchmark'">Идентификатор захвата <input v-model="capture" required maxlength="64"></label>
+          <template v-if="mode === 'dataset'">
+            <label>Датасет <input v-model="dataset" required></label>
+            <label>Выборка <select v-model="split"><option>test</option><option>validation</option><option>train</option></select></label>
+            <label class="inline"><input v-model="partial" type="checkbox"> Явно принять частичный результат</label>
+          </template>
+          <template v-if="mode === 'benchmark'">
+            <label>Повторы <input v-model.number="repeat" type="number" min="2" max="15" required></label>
+            <label>Условия <input v-model="conditions" maxlength="256"></label>
+          </template>
+        </div>
+        <div class="actions">
+          <button class="primary" :disabled="busy || !uploads.length">
+            <Icon name="play" :size="16" />{{ busy ? 'Загрузка…' : mode === 'import' ? 'Открыть отчёты' : 'Запустить эксперимент' }}
+          </button>
+          <span class="muted">{{ uploads.length ? 'Выбрано файлов · ' + uploads.length : 'Выберите файлы или каталог' }}</span>
+        </div>
+      </form>
+    </section>
+    <section class="panel">
+      <div class="panel-title"><h2>История запусков</h2><span class="tag">{{ lists.length }}</span></div>
+      <div v-if="!lists.length" class="empty">
+        <Icon name="experiments" :size="32" />
+        <b>Запусков пока нет.</b>
+        <span>Здесь появятся результаты экспериментов и загруженные отчёты.</span>
       </div>
-      <button :disabled="busy || !uploads.length">{{ mode === 'import' ? 'Открыть отчёты' : 'Запустить эксперимент' }}</button>
-    </form>
-  </section>
-  <section class="panel">
-    <h2>История запусков</h2>
-    <p v-if="!lists.length">Запусков пока нет.</p>
-    <ul v-else><li v-for="job in lists" :key="job.id">
-      <button @click="open(job.id)">{{ job.options.mode }} · {{ statuses[job.status] }} · {{ job.created_at }}</button>
-    </li></ul>
-  </section>
-  <section v-if="current" class="panel">
-    <h2>Результат {{ statuses[current.status] }}</h2>
-    <p role="status">{{ current.detail }}</p>
-    <p>{{ current.id }} · {{ current.created_at }}<span v-if="elapsed !== undefined"> · {{ elapsed }} с</span></p>
+      <ul v-else class="history"><li v-for="job in lists" :key="job.id">
+        <button :aria-pressed="current?.id === job.id" @click="open(job.id)">
+          <span>{{ scenarios[job.options.mode]?.name ?? job.options.mode }}
+            <small>{{ job.options.mode }} · {{ localTime(job.created_at) }}</small>
+          </span>
+          <span class="tag" :class="job.status">{{ statuses[job.status] }}</span>
+        </button>
+      </li></ul>
+    </section>
+  </div>
+  <section v-if="current" class="panel report">
+    <h2 ref="resultHeading" tabindex="-1">Результат <span class="tag" :class="current.status">{{ statuses[current.status] }}</span></h2>
+    <p v-if="current.detail" role="status" :class="{ error: current.status === 'failed' }">{{ current.detail }}</p>
+    <p>{{ localTime(current.created_at) }}<span v-if="elapsed !== undefined"> · {{ elapsed }} с</span> · <code>{{ current.id }}</code></p>
     <ul v-if="current.batch?.length">
       <li v-for="capture in current.batch" :key="capture.capture">
         {{ capture.capture }} · {{ statuses[capture.status] }} {{ capture.detail }}
       </li>
     </ul>
-    <button v-if="active" :disabled="current.status === 'cancelling'" @click="action('POST', '/cancel')">Отменить задание</button>
-    <template v-else>
-      <button v-if="current.options.mode !== 'import' && current.status !== 'complete'"
-              @click="action('POST', '/retry')">Продолжить или повторить</button>
-      <button @click="action('DELETE', '')">Удалить задание</button>
-    </template>
+    <div class="actions">
+      <button v-if="active" :disabled="current.status === 'cancelling'" @click="action('POST', '/cancel')">Отменить задание</button>
+      <template v-else>
+        <button v-if="current.options.mode !== 'import' && current.status !== 'complete'"
+                @click="action('POST', '/retry')">Продолжить или повторить</button>
+        <button class="danger" @click="action('DELETE', '')">Удалить задание</button>
+      </template>
+    </div>
     <ExperimentReports :key="current.id" :job-id="current.id" :active="active" :files="current.artifacts ?? []" />
   </section>
 </template>

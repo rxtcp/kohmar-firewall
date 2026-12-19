@@ -4,7 +4,7 @@ All Linux userspace targets use ISO C++23, including the controller, test fixtur
 
 | Profile | Required build and verification tools |
 | --- | --- |
-| Device and diagnostics | CMake 3.20 or newer, Qt 6 Core, Network and Sql with QSQLITE. CTest uses Qt Test and Python 3.9 or newer. The device exchange and lab tests generate temporary certificates with OpenSSL. The lab test also uses `htpasswd` (Ubuntu `apache2-utils`, Fedora `httpd-tools`). |
+| Device and diagnostics | CMake 3.20 or newer, Qt 6 Core, Network and Sql with QSQLITE. CTest uses Qt Test and Python 3.9 or newer. The device exchange and lab tests generate temporary certificates with OpenSSL. |
 | Controller only | CMake 3.20 or newer, or GNU Make. Both paths are Qt-free. Use `qmake6` for the optional qmake entry. The controller has no Qt link dependency. The standalone CTest fixture needs Python 3.9 or newer. |
 | Quality presets | CMake 3.20 or newer with Ninja, Qt 6 Core, Network, Sql and Test. The coverage runner requires CTest 3.26 or newer and the matching LLVM profiling tools. |
 

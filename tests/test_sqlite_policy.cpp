@@ -68,12 +68,34 @@ class SqlitePolicyTest : public QObject {
         rule.port_src = 0;
         QVERIFY(insertRule(rule));
         const auto migrated = readFile(path);
-        QCOMPARE(qFromBigEndian<quint32>(migrated.constData() + 60), 1u);
+        QCOMPARE(qFromBigEndian<quint32>(migrated.constData() + 60), 2u);
         const auto reopened = readPolicyRows(nullptr, false);
         QCOMPARE(reopened.size(), 1);
         QCOMPARE(reopened.first().id_rule, rule.id_rule);
         QCOMPARE(reopened.first().port_src, 0);
         QCOMPARE(readFile(path), migrated);
+    }
+
+    void versionOneRulesStayEnabledWhenMigratedAndReopened() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        const QString path = "db_firewall.sqlite";
+        QVERIFY(DbManager::initializePolicy(path));
+        QVERIFY(executeSql(path, {"ALTER TABLE rule DROP COLUMN enabled",
+                                  "INSERT INTO rule VALUES(1,1,'192.0.2.1','-',-1,443,1,1,'-','-',7)",
+                                  "PRAGMA user_version=1"}));
+        const auto initial = readFile(path);
+        QList<SqliteRuleRow> rows;
+        QVERIFY(readBootRows(path, rows, true));
+        QCOMPARE(rows.size(), 1);
+        QVERIFY(rows.first().enabled);
+        QCOMPARE(readFile(path), initial);
+        QVERIFY(DbManager::initializePolicy(path));
+        QVERIFY(DbManager::initializePolicy(path));
+        const auto reopened = readPolicyRows(nullptr, false);
+        QCOMPARE(reopened.size(), 1);
+        QVERIFY(reopened.first().enabled);
+        QCOMPARE(reopened.first().priority, 7);
     }
 
     void migrationFailureRollsBackAlteredTablesAndSchemaVersion() {
@@ -581,7 +603,7 @@ class SqlitePolicyTest : public QObject {
     void unsupportedVersionBlocksReadMigrationAndWrite_data() {
         QTest::addColumn<int>("version");
         QTest::newRow("negative") << -1;
-        QTest::newRow("future") << 2;
+        QTest::newRow("future") << 3;
     }
 
     void unsupportedVersionBlocksReadMigrationAndWrite() {
@@ -661,7 +683,7 @@ class SqlitePolicyTest : public QObject {
         QVERIFY(DbManager::initializePolicy(path));
         const auto migrated = readFile(path);
         QVERIFY(migrated.size() >= 64);
-        QCOMPARE(qFromBigEndian<quint32>(migrated.constData() + 60), 1u);
+        QCOMPARE(qFromBigEndian<quint32>(migrated.constData() + 60), 2u);
     }
 
     void refreshKeepsTheLastSnapshotWhenAnotherWriterLocksDuringLookup() {
@@ -749,7 +771,7 @@ class SqlitePolicyTest : public QObject {
         QVERIFY(executeSql(
             "db_firewall.sqlite",
             {"WITH RECURSIVE ids(id) AS (SELECT 2 UNION ALL SELECT id+1 FROM ids WHERE id <= " + limit +
-             ") INSERT INTO rule SELECT id,1,'-','-',-1,id,1,0,'-','-',id FROM ids"}));
+             ") INSERT INTO rule SELECT id,1,'-','-',-1,id,1,0,'-','-',id,1 FROM ids"}));
         QList<SqliteRuleRow> previous{existing};
         QVERIFY(!readBootRows("db_firewall.sqlite", previous));
         QVERIFY(!readBootRows("db_firewall.sqlite", previous, true));

@@ -34,6 +34,21 @@ class DeviceLinkTest : public QObject {
         QCOMPARE(encoded, request);
     }
 
+    void trafficCountersProduceRatesAndDiscardResets() {
+        const auto first = device::TrafficSample::parse(
+            "traffic_in_packets 10\ntraffic_out_packets 20\ntraffic_in_bytes 500\ntraffic_out_bytes "
+            "1000\ntraffic_allowed 22\ntraffic_blocked 8\n");
+        QVERIFY(first);
+        const auto second = device::TrafficSample::parse(
+            "traffic_in_packets 14\ntraffic_out_packets 24\ntraffic_in_bytes 1000\ntraffic_out_bytes "
+            "2000\ntraffic_allowed 28\ntraffic_blocked 10\n");
+        QVERIFY(second);
+        QCOMPARE(second->view(first, 2000).value("in_bps").toDouble(), 2000.0);
+        QCOMPARE(second->view(first, 2000).value("blocked_pps").toDouble(), 1.0);
+        QVERIFY(!first->view(second, 2000).contains("in_bps"));
+        QVERIFY(!device::TrafficSample::parse("traffic_in_packets 100"));
+    }
+
     void queuePreservesUnacknowledgedEventsAndReportsOverflow() {
         device::Events events;
         for (int index = 0; index < device::maxEvents + 1; ++index)
@@ -72,6 +87,102 @@ class DeviceLinkTest : public QObject {
         QCOMPARE(outcomes.first().toObject().value("command_id"), expired.value("command_id"));
         QCOMPARE(outcomes.first().toObject().value("status"), QJsonValue("expired"));
         QVERIFY(link.sentCommands().empty());
+    }
+
+    void captureOnlyStartupReportsAlertsWithoutInstallingAutomaticRules() {
+        using namespace runtime_client_fixture;
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        std::srand(1729);
+        QVERIFY(writeInputs());
+        CaptureDevice file;
+        NetlinkFixture link;
+        link.trackRules = true;
+        link.firewall.configured = 0;
+        const auto application = composeAdsApplication(createCapture(), link.takeManager());
+        device::Reporter reporter(*application);
+        application->startCapture();
+        application->startMonitoring();
+        QTRY_VERIFY(!reporter.queue().batch().isEmpty());
+        QCOMPARE(reporter.queue().batch().first().toObject().value("type"), QJsonValue("alert"));
+        QTRY_VERIFY(reporter.snapshot().value("filter").isObject());
+        QVERIFY(link.dynamicRules.empty());
+        QCOMPARE(reporter.queue().batch().size(), 1);
+        application->stop();
+    }
+
+    void modeSwitchesCheckActualFilterAndKeepCaptureRunning() {
+        using namespace runtime_client_fixture;
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeInputs());
+        CaptureDevice file;
+        NetlinkFixture link;
+        link.firewall.configured = 0;
+        const auto application = composeAdsApplication(createCapture(), link.takeManager());
+        const auto boot = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        auto clock = std::chrono::steady_clock::now();
+        device::Commands commands(*application, "lab", boot, "commands.json",
+                                  {{}, {}, [&] { return clock; }});
+        device::Reporter reporter(*application);
+        application->startCapture();
+        application->startMonitoring();
+        application->synchronizePolicy(false);
+        QTRY_VERIFY(application->captureStatistics().captureActive);
+        QTRY_VERIFY(reporter.snapshot().value("filter").toObject().value("policy_ready").toBool());
+        const auto request = [&](QString mode) {
+            return QJsonObject{
+                {"command_id", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                {"device_id", "lab"},
+                {"type", "firewall_mode"},
+                {"expires_at", QDateTime::currentDateTimeUtc().addSecs(60).toString(Qt::ISODateWithMs)},
+                {"parameters", QJsonObject{{"boot_id", boot}, {"mode", mode}}}};
+        };
+        auto trial = request("protection");
+        trial["parameters"] = QJsonObject{{"boot_id", boot}, {"mode", "protection"}, {"trial", true}};
+        commands.receive({trial}, {});
+        QTRY_COMPARE(commands.snapshot().value("mode_guard").toObject().value("phase"),
+                     QJsonValue("checking"));
+        const auto trialResult = commands.results();
+        QCOMPARE(trialResult.first().toObject().value("status"), QJsonValue("pending"));
+        commands.receive({}, trialResult);
+        QCOMPARE(commands.results().first().toObject().value("status"), QJsonValue("applied"));
+        auto pause = request("monitoring");
+        pause["parameters"] =
+            QJsonObject{{"boot_id", boot}, {"mode", "monitoring"}, {"duration_seconds", 300}};
+        commands.receive({pause}, commands.results());
+        QTRY_COMPARE(commands.snapshot().value("mode_guard").toObject().value("phase"),
+                     QJsonValue("monitoring"));
+        QVERIFY(!link.firewall.enabled);
+        clock += std::chrono::minutes(5);
+        QTRY_COMPARE(commands.snapshot().value("mode_guard").toObject().value("phase"),
+                     QJsonValue("restored"));
+        QVERIFY(link.firewall.enabled);
+        commands.receive({request("monitoring")}, commands.results());
+        QTRY_COMPARE(commands.results().first().toObject().value("status"), QJsonValue("applied"));
+        trial["command_id"] = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        commands.receive({trial}, commands.results());
+        QTRY_COMPARE(commands.snapshot().value("mode_guard").toObject().value("phase"),
+                     QJsonValue("checking"));
+        clock += std::chrono::seconds(31);
+        QTRY_COMPARE(commands.results().first().toObject().value("reason"), QJsonValue("trial_rolled_back"));
+        QVERIFY(!link.firewall.enabled);
+        const auto protect = request("protection");
+        commands.receive({protect}, commands.results());
+        QTRY_COMPARE(commands.results().first().toObject().value("status"), QJsonValue("applied"));
+        const auto observed = [&] { return reporter.snapshot().value("filter").toObject(); };
+        QVERIFY(observed().value("configured").toBool());
+        QVERIFY(observed().value("enabled").toBool());
+        link.clearSentCommands();
+        commands.receive({protect}, {});
+        QVERIFY(link.sentCommands().isEmpty());
+        commands.receive({request("monitoring")}, commands.results());
+        QTRY_COMPARE(commands.results().first().toObject().value("status"), QJsonValue("applied"));
+        QVERIFY(!observed().value("enabled").toBool());
+        QVERIFY(application->captureStatistics().captureActive);
+        commands.receive({request("stopped")}, commands.results());
+        QCOMPARE(commands.results().first().toObject().value("status"), QJsonValue("rejected"));
+        application->stop();
     }
 
     void trainingCommandsExposeRecordingAndRejectEmptyTcpSamples() {
@@ -260,7 +371,11 @@ class DeviceLinkTest : public QObject {
         auto connection = device::Connection::read(config, error);
         QVERIFY2(connection.has_value(), qPrintable(error));
         {
-            device::Client web(*application, *connection, "commands.json");
+            const device::Lifecycle lifecycle{qEnvironmentVariable("KOHMAR_TEST_STOP_REQUEST"),
+                                              qEnvironmentVariable("KOHMAR_TEST_RESUME_ID")};
+            if (!lifecycle.resumeId.isEmpty())
+                link.firewall.configured = 0;
+            device::Client web(*application, *connection, "commands.json", lifecycle);
             application->startCapture();
             application->startMonitoring();
             application->synchronizePolicy(true);
@@ -333,10 +448,32 @@ class DeviceLinkTest : public QObject {
         const auto events = reporter.queue().batch();
         QCOMPARE(events.at(0).toObject().value("type"), QJsonValue("alert"));
         QCOMPARE(events.at(0).toObject().value("detector"), QJsonValue("pst"));
+        const auto alert = events.at(0).toObject();
+        QVERIFY(alert.value("features").toObject().contains("states"));
+        QCOMPARE(alert.value("target").toObject().value("protocol").toInt(), 1);
+        QVERIFY(reporter.snapshot().value("automatic_rules").toArray().first().toObject().contains("source"));
         QCOMPARE(events.at(1).toObject().value("type"), QJsonValue("rule_linked"));
         QCOMPARE(events.at(1).toObject().value("alert_id"), events.at(0).toObject().value("alert_id"));
         QCOMPARE(events.at(2).toObject().value("rule_id").toInt(), link.dynamicRules.first().id_rule);
         QCOMPARE(events.at(2).toObject().value("status"), QJsonValue("applied"));
+        device::Commands review(*application, "lab", "boot", "review.json");
+        auto confirm = [&](const QString &bootId, const QString &alertId, const QString &expected) {
+            const QJsonObject command{
+                {"command_id", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                {"device_id", "lab"},
+                {"type", "confirm_alert"},
+                {"expires_at", QDateTime::currentDateTimeUtc().addSecs(60).toString(Qt::ISODateWithMs)},
+                {"parameters", QJsonObject{{"boot_id", bootId}, {"alert_id", alertId}}}};
+            review.receive({command}, review.results());
+            QCOMPARE(review.results().size(), 1);
+            QCOMPARE(review.results().first().toObject().value("status").toString(), expected);
+            review.receive({command}, {});
+            QCOMPARE(review.results().size(), 1);
+        };
+        confirm("old", alert.value("alert_id").toString(), "rejected");
+        confirm("boot", "999999", "rejected");
+        confirm("boot", alert.value("alert_id").toString(), "applied");
+        QCOMPARE(link.dynamicRules.size(), 1);
         if (web) {
             web->start();
             QTRY_VERIFY_WITH_TIMEOUT(web->exchangeConfirmed(), 12000);

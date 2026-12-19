@@ -109,6 +109,10 @@ RuntimeApplication::RuntimeApplication(PacketReceiver &capture, std::shared_ptr<
                   },
                   [this](const auto &alert) { emit detectorAlert(alert); }}),
       detectionSettings(detectors) {
+  connect(this, &AdsApplication::firewallUpdated, this, [this](const auto &view, bool) {
+    if (view && view->state)
+      reactions.setEnabled(view->state->configured && view->state->enabled && view->state->hooksActive);
+  });
   tcpTimer.setInterval(5);
   flowTimer.setInterval(100);
   connect(&tcpTimer, &QTimer::timeout, this, &RuntimeApplication::pollTcp);
@@ -159,8 +163,20 @@ void RuntimeApplication::startMonitoring() {
   if (monitoring || stopped)
     return;
   monitoring = true;
-  tcpTimer.start();
-  flowTimer.start();
+  const auto startPolling = [this] {
+    if (!stopped) {
+      tcpTimer.start();
+      flowTimer.start();
+    }
+  };
+  if (policy.hasKernel()) {
+    // Capture already runs. Check whether reactions are allowed before consuming its first alert.
+    reactions.setEnabled(false);
+    connect(this, &AdsApplication::firewallUpdated, this, startPolling, Qt::SingleShotConnection);
+    policyMonitoring.refreshFirewallStatus();
+  } else {
+    startPolling();
+  }
   policyMonitoring.start();
 }
 

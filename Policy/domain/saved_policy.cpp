@@ -1,7 +1,7 @@
 #include "saved_policy.h"
 
 #include <algorithm>
-#include <tuple>
+
 #include <utility>
 
 namespace policy {
@@ -10,22 +10,30 @@ RulePriority RulePriority::effective(RulePriority priority, RuleId id) {
   return priority.value > 0 ? priority : RulePriority{id.value};
 }
 
+namespace {
+bool networkValid(std::optional<std::uint32_t> address, unsigned prefix) {
+  return prefix == 32 || (prefix && prefix < 32 && address && (*address << prefix) == 0);
+}
+bool networkContains(std::optional<std::uint32_t> base, unsigned prefix, std::optional<std::uint32_t> address,
+                     unsigned otherPrefix) {
+  return !base || (address && prefix && prefix <= 32 && prefix <= otherPrefix &&
+                   ((*base ^ *address) >> (32 - prefix)) == 0);
+}
+} // namespace
+
 bool RuleMatch::valid() const {
-  return (direction == Direction::Input || direction == Direction::Output) && protocol <= Protocol::Icmp &&
+  return networkValid(source, sourcePrefix) && networkValid(destination, destinationPrefix) &&
+         (direction == Direction::Input || direction == Direction::Output) && protocol <= Protocol::Icmp &&
          verdict <= Verdict::Accept && (protocol != Protocol::Icmp || (!sourcePort && !destinationPort));
 }
 
 bool RuleMatch::covers(const RuleMatch &other) const {
-  return direction == other.direction && (protocol == Protocol::Any || protocol == other.protocol) &&
-         (!source || source == other.source) && (!destination || destination == other.destination) &&
+  return enabled && other.enabled && direction == other.direction &&
+         (protocol == Protocol::Any || protocol == other.protocol) &&
+         networkContains(source, sourcePrefix, other.source, other.sourcePrefix) &&
+         networkContains(destination, destinationPrefix, other.destination, other.destinationPrefix) &&
          (!sourcePort || sourcePort == other.sourcePort) &&
          (!destinationPort || destinationPort == other.destinationPort);
-}
-
-bool RuleMatch::operator==(const RuleMatch &other) const {
-  return std::tie(direction, source, destination, sourcePort, destinationPort, protocol, verdict) ==
-         std::tie(other.direction, other.source, other.destination, other.sourcePort, other.destinationPort,
-                  other.protocol, other.verdict);
 }
 
 SavedPolicy::SavedPolicy(std::vector<SavedRule> rules) : orderedRules(std::move(rules)) {}

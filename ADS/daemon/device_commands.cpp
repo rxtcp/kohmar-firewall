@@ -4,6 +4,7 @@
 #include "../../Runtime/application.h"
 #include "device_protocol.h"
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QFile>
@@ -19,30 +20,27 @@ namespace device {
 namespace {
 using Status = PolicyOperations::Status;
 
-QJsonValue ipv4(std::optional<std::uint32_t> address) {
-  return address ? QJsonValue(QHostAddress(*address).toString()) : QJsonValue();
-}
-
-QJsonObject matchView(const policy::RuleMatch &match) {
-  return {
-      {"direction", int(match.direction)},
-      {"protocol", int(match.protocol)},
-      {"verdict", int(match.verdict)},
-      {"source", ipv4(match.source)},
-      {"destination", ipv4(match.destination)},
-      {"source_port", match.sourcePort ? QJsonValue(int(*match.sourcePort)) : QJsonValue()},
-      {"destination_port", match.destinationPort ? QJsonValue(int(*match.destinationPort)) : QJsonValue()}};
-}
-
 std::optional<policy::CreateRule> readRule(const QJsonObject &input) {
-  const auto endpoint = [](const QJsonValue &value, QString &name) -> std::optional<std::uint32_t> {
+  bool valid = true;
+  const auto endpoint = [&valid](const QJsonValue &value, QString &name,
+                                 unsigned &prefix) -> std::optional<std::uint32_t> {
     name = value.toString().trimmed();
     if (name.isEmpty())
       return {};
+    const bool subnet = name.contains('/');
+    prefix = policy::extractPrefix(name);
     bool ipv4 = false;
     const auto address = QHostAddress(name).toIPv4Address(&ipv4);
-    if (!ipv4)
+    if (!ipv4) {
+      if (subnet || name == "-" || name.contains(':'))
+        valid = false;
       return {};
+    }
+    if (!prefix && !address) {
+      prefix = 32;
+      name.clear();
+      return {};
+    }
     name.clear();
     return address;
   };
@@ -57,19 +55,24 @@ std::optional<policy::CreateRule> readRule(const QJsonObject &input) {
     return static_cast<std::uint16_t>(number);
   };
   QString sourceName, destinationName;
-  bool valid = true;
+  unsigned sourcePrefix = 32, destinationPrefix = 32;
   const auto direction = input.value("direction").toInt(-1);
   const auto protocol = input.value("protocol").toInt(-1);
   const auto verdict = input.value("verdict").toInt(-1);
   if ((direction != 1 && direction != 2) || protocol < 0 || protocol > 3 || verdict < 0 || verdict > 1)
     return {};
   const policy::RuleMatch match{policy::Direction(direction),
-                                endpoint(input.value("source"), sourceName),
-                                endpoint(input.value("destination"), destinationName),
+                                endpoint(input.value("source"), sourceName, sourcePrefix),
+                                endpoint(input.value("destination"), destinationName, destinationPrefix),
                                 port(input.value("source_port"), valid),
                                 port(input.value("destination_port"), valid),
                                 policy::Protocol(protocol),
-                                policy::Verdict(verdict)};
+                                policy::Verdict(verdict),
+                                sourcePrefix,
+                                destinationPrefix,
+                                input.value("enabled").toBool(true)};
+  if (input.contains("enabled") && !input.value("enabled").isBool())
+    return {};
   const auto validName = [](const QString &name) {
     return name.isEmpty() || (name.size() <= 253 && policy::DnsEndpoint::isName(name));
   };
@@ -183,9 +186,12 @@ std::optional<detection::Settings> readSettings(const QJsonObject &values) {
 }
 } // namespace
 
-Commands::Commands(AdsApplication &application, QString device, QString boot, QString journal)
+Commands::Commands(AdsApplication &application, QString device, QString boot, QString journal,
+                   Lifecycle lifecycle)
     : application(application), device(std::move(device)), boot(std::move(boot)), journal(std::move(journal)),
-      tcp(application.tcpTraining()), som(application.flowTraining()) {
+      lifecycle(std::move(lifecycle)), tcp(application.tcpTraining()), som(application.flowTraining()) {
+  connect(&watchdog, &QTimer::timeout, this, &Commands::checkGuard);
+  watchdog.setInterval(500);
   QFile file(this->journal);
   if (file.exists()) {
     if (file.open(QIODevice::ReadOnly) && file.size() <= 4 * maxBodyBytes) {
@@ -221,7 +227,7 @@ Commands::Commands(AdsApplication &application, QString device, QString boot, QS
         {"desired", rows}, {"version", digest(QJsonArray{rows, inactive})}, {"inactive_dns", inactive}};
   });
   connect(&application, &AdsApplication::firewallUpdated, this, [this](const auto &view, bool changed) {
-    filter = view && view->state ? QJsonObject{{"enabled", view->state->enabled}} : QJsonObject{};
+    filter = view ? view->state : std::nullopt;
     haveObservedRules = view && view->saved.has_value();
     observedRules = {};
     if (haveObservedRules) {
@@ -238,16 +244,33 @@ Commands::Commands(AdsApplication &application, QString device, QString boot, QS
         observedRules.append(row);
       }
     }
+    if (guard && guard->phase == "restoring" && filter && filter->hooksActive &&
+        (guard->trial ? !filter->enabled : filter->configured && filter->enabled && filter->policyReady)) {
+      if (guard->trial)
+        complete(guard->id, "rejected", {}, {{"reason", "trial_rolled_back"}});
+      guard->phase = "restored";
+      watchdog.stop();
+    }
     if (changed && !running.isEmpty()) {
       const auto command = records.value(running).toObject().value("command").toObject();
-      if (command.value("type") == "filter") {
-        const auto requested = command.value("parameters").toObject().value("enabled");
-        if (filter.value("enabled") == requested)
-          complete(running, "applied");
-        else if (view && view->change == Status::Rejected)
-          complete(running, "rejected", "Kernel rejected the filter change");
-        else
-          complete(running, "pending", "Awaiting observed filter state");
+      if (command.value("type") == "filter" || command.value("type") == "firewall_mode") {
+        if (filterMatches(command)) {
+          if (guard && guard->id == running && guard->trial) {
+            guard->phase = "checking";
+            complete(running, "pending", {}, {{"reason", "verifying_link"}});
+          } else {
+            if (guard && guard->id == running)
+              guard->phase = "monitoring";
+            complete(running, "applied");
+          }
+        } else if (view && view->change == Status::Rejected) {
+          if (guard && guard->id == running) {
+            guard.reset();
+            watchdog.stop();
+          }
+          complete(running, "rejected", {}, {{"reason", "filter_rejected"}});
+        } else
+          complete(running, "pending", {}, {{"reason", "filter_unconfirmed"}});
       }
     }
   });
@@ -283,7 +306,10 @@ QJsonObject Commands::snapshot() const {
   QJsonArray cells;
   for (const double value : map.cells)
     cells.append(value);
-  return {{"policy", policy},
+  return {{"daemon_running", true},
+          {"mode_guard", guardView()},
+          {"module_loaded", filter ? QJsonValue(true) : QJsonValue()},
+          {"policy", policy},
           {"settings", settingsView(application.settings().values())},
           {"training", QJsonObject{{"tcp_recording", tcpRecording},
                                    {"som_recording", somRecording},
@@ -362,6 +388,21 @@ void Commands::reconcileWithdrawals() {
   }
 }
 
+bool Commands::filterMatches(const QJsonObject &command) const {
+  if (!filter)
+    return false;
+  const auto parameters = command.value("parameters").toObject();
+  if (command.value("type") == "filter")
+    return parameters.value("enabled") == filter->enabled && (!filter->enabled || filter->configured);
+  if (command.value("type") != "firewall_mode" || !filter->hooksActive ||
+      !application.captureStatistics().captureActive)
+    return false;
+  const auto mode = parameters.value("mode");
+  return mode == "monitoring"
+             ? !filter->enabled
+             : mode == "protection" && filter->enabled && filter->configured && filter->policyReady;
+}
+
 void Commands::reconcile() {
   const auto keys = records.keys();
   for (const auto &id : keys) {
@@ -372,8 +413,17 @@ void Commands::reconcile() {
     const auto command = record.value("command").toObject();
     const auto type = command.value("type").toString();
     const auto parameters = command.value("parameters").toObject();
-    if (type == "filter" && filter.value("enabled").isBool() &&
-        filter.value("enabled") == parameters.value("enabled"))
+    if (guard && guard->id == id) {
+      if (guard->phase == "applying" && filterMatches(command)) {
+        guard->phase = guard->trial ? "checking" : "monitoring";
+        if (guard->trial)
+          complete(id, "pending", {}, {{"reason", "verifying_link"}});
+      }
+      if (guard->trial || guard->phase != "monitoring")
+        continue;
+    }
+    if ((type != "firewall_mode" || parameters.value("boot_id") == boot || id == lifecycle.resumeId) &&
+        filterMatches(command))
       complete(id, "applied", "Observed requested filter state");
     if (type == "settings" && settingsView(application.settings().values()) == parameters)
       complete(id, "applied", "Observed requested settings");
@@ -388,13 +438,82 @@ void Commands::reconcile() {
   }
 }
 
+QJsonObject Commands::guardView() const {
+  if (!guard)
+    return {};
+  const auto left = std::chrono::ceil<std::chrono::seconds>(guard->deadline - lifecycle.now()).count();
+  return {{"phase", guard->phase},
+          {"command_id", guard->id},
+          {"seconds_left", int(std::max<qint64>(0, left))},
+          {"restore_mode",
+           guard->trial ? (guard->id == lifecycle.resumeId ? "stopped" : "monitoring") : "protection"}};
+}
+
+void Commands::checkGuard() {
+  if (!guard || guard->phase == "restored" || lifecycle.now() < guard->deadline)
+    return;
+  guard->phase = "restoring";
+  if (guard->trial && guard->id == lifecycle.resumeId) {
+    QCoreApplication::exit(43);
+    return;
+  }
+  if (application.policyRefreshActive())
+    return;
+  if (!guard->trial) {
+    const auto sync = application.policySynchronization();
+    if (!sync.lastConfirmed || sync.issue)
+      return;
+  }
+  // An unavailable or busy kernel is retried until the reported state matches.
+  application.setFiltering(!guard->trial);
+}
+
+void Commands::acceptTrial(const QJsonObject &receipt) {
+  if (!guard || !guard->trial || guard->phase != "checking" || lifecycle.now() >= guard->deadline ||
+      receipt.value("command_id") != guard->id || receipt.value("reason") != "verifying_link" ||
+      receipt != records.value(guard->id).toObject().value("result"))
+    return;
+  if (guard->id == lifecycle.resumeId) {
+    QSaveFile marker(lifecycle.stopRequest + ".confirmed");
+    const auto bytes = guard->id.toUtf8();
+    if (!marker.open(QIODevice::WriteOnly) || marker.write(bytes) != bytes.size() || !marker.commit())
+      return;
+  }
+  complete(guard->id, "applied", {}, {{"reason", "link_verified"}});
+  watchdog.stop();
+  guard.reset();
+}
+
+bool Commands::handOff(const QString &id, const QJsonObject &parameters) {
+  // Leave the launcher's command deliverable during startup. Report a failure if startup stalls.
+  if (parameters.value("mode") != "stopped")
+    return id == lifecycle.resumeId && !resumeDeadline.hasExpired() &&
+           (application.policyRefreshActive() || !filter || !application.captureStatistics().captureActive ||
+            (parameters.value("mode") == "protection" && !filter->policyReady));
+
+  if (parameters.size() != 2 + int(parameters.value("reason").isString()) ||
+      parameters.value("boot_id") != boot || tcpRecording || somRecording || training.running() ||
+      application.policyRefreshActive())
+    return false;
+
+  // The atomic marker is the launcher's receipt. Only it can confirm module removal.
+  QSaveFile marker(lifecycle.stopRequest);
+  const auto bytes = id.toUtf8();
+  if (!marker.open(QIODevice::WriteOnly) || marker.write(bytes) != bytes.size() || !marker.commit())
+    return false;
+  QCoreApplication::exit(42);
+  return true;
+}
+
 void Commands::receive(const QJsonArray &commands, const QJsonArray &acknowledgements) {
   for (const auto &item : acknowledgements) {
     const auto outcome = item.toObject();
     acknowledged.insert(outcome.value("command_id").toString(), outcome);
+    acceptTrial(outcome);
   }
   reconcile();
-  if (!running.isEmpty() || !journalAvailable)
+  if (!running.isEmpty() || !journalAvailable ||
+      (guard && (guard->phase == "restoring" || (guard->trial && guard->phase != "restored"))))
     return;
   for (const auto &item : commands) {
     auto command = item.toObject();
@@ -410,6 +529,9 @@ void Commands::receive(const QJsonArray &commands, const QJsonArray &acknowledge
       continue;
     }
     const auto expiry = QDateTime::fromString(command.value("expires_at").toString(), Qt::ISODateWithMs);
+    if (command.value("type") == "firewall_mode" && managed() && expiry > QDateTime::currentDateTimeUtc() &&
+        handOff(id, command.value("parameters").toObject()))
+      return;
     QJsonObject next;
     for (auto entry = records.constBegin(); entry != records.constEnd(); ++entry) {
       const auto saved = entry.value().toObject();
@@ -441,8 +563,69 @@ void Commands::receive(const QJsonArray &commands, const QJsonArray &acknowledge
 
 void Commands::execute(const QString &id, const QString &type, const QJsonObject &parameters) {
   const auto reject = [this, &id](QString detail) { complete(id, "rejected", std::move(detail)); };
+  if (type == "firewall_mode") {
+    const auto rejectMode = [this, &id](QString reason) {
+      complete(id, "rejected", {}, {{"reason", reason}});
+    };
+    const auto mode = parameters.value("mode");
+    const bool trial = parameters.value("trial").toBool();
+    const int duration = parameters.value("duration_seconds").toInt();
+    const bool timed = parameters.contains("duration_seconds");
+    const bool protecting = filter && filter->configured && filter->enabled && filter->policyReady;
+    if (parameters.size() != 2 + int(parameters.value("reason").isString()) + int(trial) + int(timed) ||
+        (parameters.value("boot_id") != boot && !(managed() && id == lifecycle.resumeId))) {
+      rejectMode("stale_boot");
+    } else if ((trial && (mode != "protection" || protecting)) ||
+               (timed && (mode != "monitoring" || !protecting || (duration != 300 && duration != 1800)))) {
+      rejectMode("guard_invalid");
+    } else if (mode == "stopped") {
+      if (!managed())
+        rejectMode("supervisor_unavailable");
+      else if (tcpRecording || somRecording || training.running())
+        rejectMode("training_active");
+      else if (application.policyRefreshActive())
+        rejectMode("policy_busy");
+      else
+        rejectMode("stop_request_failed");
+    } else if ((mode != "protection" && mode != "monitoring") || !filter || !filter->hooksActive ||
+               !application.captureStatistics().captureActive) {
+      rejectMode("capture_unavailable");
+    } else {
+      const auto sync = application.policySynchronization();
+      if (mode == "protection" &&
+          (!filter->policyReady || !sync.lastConfirmed || sync.issue || application.policyRefreshActive()))
+        rejectMode("policy_unconfirmed");
+      else if (!application.setFiltering(mode == "protection"))
+        rejectMode("filter_busy");
+      else if (trial || timed) {
+        guard = Guard{id, trial, lifecycle.now() + std::chrono::seconds(trial ? 30 : duration), "applying"};
+        watchdog.start();
+      } else {
+        watchdog.stop();
+        guard.reset();
+      }
+    }
+    return;
+  }
   if (type == "filter") {
+    if (parameters.value("enabled").toBool() && !filter && application.policyOperations().hasKernel()) {
+      // A legacy resume may only unpause an already configured filter.
+      connect(
+          &application, &AdsApplication::firewallUpdated, this,
+          [this, id] {
+            if (!filter || !filter->configured)
+              complete(id, "rejected", "Filter is not configured");
+            else if (filter->enabled)
+              complete(id, "applied");
+            else if (!application.setFiltering(true))
+              complete(id, "rejected", "Filter is unavailable or busy");
+          },
+          Qt::SingleShotConnection);
+      application.refreshFirewallStatus();
+      return;
+    }
     if (!parameters.value("enabled").isBool() ||
+        (parameters.value("enabled").toBool() && (!filter || !filter->configured)) ||
         !application.setFiltering(parameters.value("enabled").toBool()))
       reject("Filter operation invalid, unavailable or busy");
     return;
@@ -490,6 +673,12 @@ void Commands::execute(const QString &id, const QString &type, const QJsonObject
         criteria.reset();
     }
     std::optional<policy::PolicyChange> change;
+    if (type == "policy_reorder" && parameters.value("order").isArray()) {
+      policy::ReorderRules reorder;
+      for (const auto &value : parameters.value("order").toArray())
+        reorder.order.append(policy::RuleId{value.toInt()});
+      change = std::move(reorder);
+    }
     if (type == "policy_create" && criteria)
       change = QList<policy::CreateRule>{*criteria};
     if (type == "policy_edit" && rule.value > 0 && criteria)
@@ -552,16 +741,27 @@ void Commands::execute(const QString &id, const QString &type, const QJsonObject
       reject("Device is stopping");
     return;
   }
-  if (type == "correct" || type == "revoke") {
+  if (type == "correct" || type == "revoke" || type == "confirm_alert") {
     if (parameters.value("boot_id") != boot) {
       reject("Alert or rule belongs to a previous device run");
       return;
     }
-    if (type == "correct") {
+    if (type != "revoke") {
       bool valid = false;
       const auto alert = parameters.value("alert_id").toString().toULongLong(&valid);
       if (!valid || !alert) {
         reject("Invalid alert identifier");
+        return;
+      }
+      if (type == "confirm_alert") {
+        for (auto detector : {DetectorId::Pst, DetectorId::Som}) {
+          const auto history = application.alertHistory(detector);
+          if (std::ranges::any_of(history, [alert](const auto &row) { return row.id == AlertId(alert); })) {
+            complete(id, "applied", {}, {{"alert_id", QString::number(alert)}});
+            return;
+          }
+        }
+        complete(id, "rejected", {}, {{"reason", "alert_unavailable"}});
         return;
       }
       application.correct(AlertId(alert), [self, id](const auto &result) {

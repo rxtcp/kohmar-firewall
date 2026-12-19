@@ -75,12 +75,7 @@ class Lab:
     def device_command(self, args):
         binaries = args.bin_dir.resolve()
         project_lifecycle.check_binaries(binaries)
-        module = ROOT / "netfilter/ads_netfilter.ko"
-        if not module.is_file():
-            print("Building the lab module for the running kernel (make -C netfilter).", flush=True)
-            subprocess.run(["make", "-C", module.parent], check=True)
-            if not module.is_file():
-                raise RuntimeError(f"Missing module after build: {module}")
+        project_lifecycle.prepare_lab_module()
         elevation = "pkexec" if args.polkit or not sys.stdin.isatty() else "sudo"
         command = [elevation, "/usr/bin/python3", "-I", ROOT / "tools/project_lifecycle.py",
                    "start", "--stop-on-eof", "--bin-dir", binaries,
@@ -91,6 +86,8 @@ class Lab:
 
     def start(self, args, stopping):
         command = self.device_command(args) if args.mode == "lab" else None
+        if stopping():
+            return 0
         if self.owner.exists():
             raise RuntimeError("Cleanup pending. Run ./stop.sh before starting again.")
         running = subprocess.run([*self.compose, "ps", "-aq"], env=self.environment, check=True,
@@ -109,8 +106,7 @@ class Lab:
             if status:
                 raise RuntimeError(f"Docker Compose startup failed ({status})")
             address = f"https://127.0.0.1:{self.port}"
-            print(f"Kohmar Web: {address}  Login: operator\n"
-                  f"Password file: {self.credentials / 'operator-password'}", flush=True)
+            print(f"Kohmar Web: {address}", flush=True)
             if args.open_browser:
                 try:
                     subprocess.run(["xdg-open", address], check=True, timeout=10)

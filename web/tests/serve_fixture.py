@@ -18,8 +18,10 @@ def generate(directory, port):
     issue_certificates(directory, ("device", "other"), days=1)
     (directory / "access.json").write_text(json.dumps({
         "devices": {"lab": fingerprint(directory / "device.pem"), "other": fingerprint(directory / "other.pem")},
+        "browser": "fixture",
         "accounts": {
-            "fixture": {"devices": ["lab"], "passwordHash": PASSWORD_HASH, "operator": True},
+            "fixture": {"devices": ["lab"], "operator": True},
+            "admin": {"devices": ["lab"], "passwordHash": PASSWORD_HASH, "administrator": True},
             "observer": {"devices": ["lab"], "passwordHash": PASSWORD_HASH, "operator": False},
         },
     }))

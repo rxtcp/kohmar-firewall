@@ -27,8 +27,11 @@ void encodeMatch(const policy::RuleMatch &match, Command &command) {
   command.in_out = std::to_underlying(match.direction);
   command.src_ip = match.source.value_or(0);
   command.dest_ip = match.destination.value_or(0);
-  command.address_flags =
-      (match.source ? 0u : ADS_RULE_ANY_SOURCE) | (match.destination ? 0u : ADS_RULE_ANY_DESTINATION);
+  command.address_flags = (match.source ? 0u : ADS_RULE_ANY_SOURCE) |
+                          (match.destination ? 0u : ADS_RULE_ANY_DESTINATION) |
+                          ((32u - match.sourcePrefix) << ADS_RULE_SOURCE_SHIFT) |
+                          ((32u - match.destinationPrefix) << ADS_RULE_DESTINATION_SHIFT) |
+                          (match.enabled ? 0u : ADS_RULE_DISABLED);
   command.port_src = match.sourcePort ? *match.sourcePort : -1;
   command.port_dest = match.destinationPort ? *match.destinationPort : -1;
   command.proto = std::to_underlying(match.protocol);
@@ -150,8 +153,10 @@ QByteArray encodeSavedRules(const std::vector<policy::SavedRule> &rules) {
 std::optional<policy::AppliedRule> decodeAppliedRule(const AdsListedRule &entry, bool saved) {
   const auto &packet = entry.rule;
   const bool validId = saved ? packet.id_rule > 0 : packet.id_rule < 0;
-  if (!validId || packet.src_port < -1 || packet.src_port > 65535 || packet.dest_port < -1 ||
-      packet.dest_port > 65535)
+  if (!validId || (packet.address_flags & ~ADS_RULE_FLAGS) ||
+      ((packet.address_flags & ADS_RULE_ANY_SOURCE) && packet.src_ip) ||
+      ((packet.address_flags & ADS_RULE_ANY_DESTINATION) && packet.dest_ip) || packet.src_port < -1 ||
+      packet.src_port > 65535 || packet.dest_port < -1 || packet.dest_port > 65535)
     return std::nullopt;
   const policy::RuleMatch match{
       static_cast<policy::Direction>(packet.in_out),
@@ -160,7 +165,10 @@ std::optional<policy::AppliedRule> decodeAppliedRule(const AdsListedRule &entry,
       packet.src_port == -1 ? std::nullopt : std::optional<std::uint16_t>(packet.src_port),
       packet.dest_port == -1 ? std::nullopt : std::optional<std::uint16_t>(packet.dest_port),
       static_cast<policy::Protocol>(packet.proto),
-      static_cast<policy::Verdict>(packet.action)};
+      static_cast<policy::Verdict>(packet.action),
+      32u - ADS_RULE_HOST_BITS(packet.address_flags, ADS_RULE_SOURCE_SHIFT),
+      32u - ADS_RULE_HOST_BITS(packet.address_flags, ADS_RULE_DESTINATION_SHIFT),
+      !(packet.address_flags & ADS_RULE_DISABLED)};
   if (!match.valid())
     return std::nullopt;
   return policy::AppliedRule{

@@ -28,4 +28,31 @@
             );
         </sql>
     </changeSet>
+    <changeSet id="002-device-history" author="kohmar">
+        <sql>
+            CREATE TABLE device_sample (
+                device_id varchar(64) NOT NULL REFERENCES device_state(device_id) ON DELETE CASCADE,
+                boot_id uuid NOT NULL,
+                sequence varchar(64) NOT NULL,
+                sampled_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+                in_bps double precision, out_bps double precision,
+                allowed_pps double precision, blocked_pps double precision,
+                cpu_percent double precision CHECK(cpu_percent BETWEEN 0 AND 100),
+                memory_percent double precision CHECK(memory_percent BETWEEN 0 AND 100),
+                alerts integer NOT NULL CHECK(alerts BETWEEN 0 AND 64),
+                PRIMARY KEY (device_id, boot_id, sequence)
+            );
+            CREATE INDEX ix_device_sample_time ON device_sample(device_id,sampled_at);
+            CREATE TABLE device_audit (
+                device_id varchar(64) NOT NULL REFERENCES device_state(device_id) ON DELETE CASCADE,
+                command_id varchar(64) NOT NULL,
+                created_at varchar(64) NOT NULL,
+                state varchar(16) NOT NULL CHECK(state IN ('queued','delivered','pending','rejected','applied','expired','restored')),
+                recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+                document json NOT NULL CHECK(json_typeof(document)='object'),
+                PRIMARY KEY (device_id,command_id,created_at,state)
+            );
+            CREATE INDEX ix_device_audit_time ON device_audit(device_id, recorded_at DESC);
+        </sql>
+    </changeSet>
 </databaseChangeLog>

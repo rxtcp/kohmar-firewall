@@ -1,0 +1,110 @@
+.metrics { grid-template-columns: repeat(4, minmax(0, 1fr)) }
+.metrics .metric {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 14px;
+  min-height: 115px;
+  color: var(--muted);
+  font-size: .88rem;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: left;
+}
+.metric > div, .metric > svg { margin: 0 }
+.metric > svg { margin-left: auto; color: #7485a0 }
+.metric strong { display: block; color: var(--ink); font-size: 1.8rem; font-weight: 650; letter-spacing: -.03em; margin-top: 5px }
+.symbol { flex: none; display: grid; place-items: center; width: 46px; height: 46px; border-radius: 13px; background: #e8efff; color: #2c5edf }
+.teal { background: #daf6f0; color: #00897b }
+.orange { background: #ffede2; color: #db5b20 }
+.purple { background: #f0ebff; color: #7751d3 }
+.overview-grid { grid-template-columns: minmax(0, 2fr) minmax(320px, 1fr) }
+.health { display: flex; flex-direction: column }
+.health .health-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  border: none;
+  border-bottom: 1px solid #e8edf4;
+  border-radius: 0;
+  margin: 0;
+  padding: 14px 0;
+  font-size: .93rem;
+  font-weight: 500;
+  flex: 1;
+}
+.health h2 { margin-bottom: 10px }
+.health-row svg { color: #697e9d }
+.health-row span { margin-left: auto }
+.health .link { align-self: flex-start; margin: 13px 0 -4px }
+.activity { display: flex; flex-direction: column; min-height: 322px }
+.activity .empty { flex: 1; justify-content: center }
+.diagram { border-radius: 10px; background: radial-gradient(#dde7fc .8px, transparent .9px) center / 14px 14px, linear-gradient(#f7faff, #fff) }
+.diagram div { display: flex; align-items: center; margin-bottom: 12px }
+.diagram div svg { padding: 10px; color: #5075bd; background: white; border: 1px solid #dfe9fd; border-radius: 13px; box-sizing: content-box; box-shadow: 0 5px 12px #194dc211 }
+.diagram div svg:nth-child(3) { color: white; background: var(--blue); border: 0; border-radius: 19px }
+.diagram i { width: clamp(14px, 4vw, 55px); border-top: 2px dashed #91acf8 }
+.segments { display: flex; border-radius: 8px; background: #eff3f9; padding: 3px }
+.segments button { padding: 5px 12px; min-height: 26px; font-size: .82rem; border: 0; color: var(--muted); background: transparent; border-radius: 6px }
+.segments button[aria-pressed=true] { color: #194cd3; background: white; box-shadow: 0 1px 5px #11296019 }
+.activity .plot { position: relative; flex: 1; min-height: 154px; margin: 27px 8px 36px 36px; cursor: crosshair }
+.plot svg { width: 100%; height: 100%; position: absolute; overflow: visible }
+.gridline { position: absolute; width: 100%; border-top: 1px dashed #dce4ef }
+.gridline span { white-space: nowrap; position: absolute; right: calc(100% + 10px); transform: translateY(-55%) }
+.ticks, .gridline { color: var(--muted); font-size: .74rem; font-variant-numeric: tabular-nums }
+.ticks { position: absolute; top: calc(100% + 8px); width: 100%; display: flex; justify-content: space-between }
+.ticks span:only-child { margin: auto }
+.plot i { position: absolute; transform: translate(-50%,-50%); height: 5px; width: 5px; background: currentColor; border-radius: 50% }
+.plot i.alarm, .plot i.selected { height: 9px; width: 9px; box-shadow: 0 0 0 2px white }
+.plot i.selected { outline: 2px solid currentColor; outline-offset: 3px }
+.plot .readout { position: absolute; left: 50%; transform: translateX(-50%); top: -19px; background: #142545; color: white; border-radius: 7px; padding: 6px 10px; font-size: .82rem; width: max-content; max-width: 100%; pointer-events: none }
+.legend { color: var(--muted); font-size: .83rem; font-weight: 550 }
+.legend span { display: inline-flex; gap: 6px; align-items: center }
+.pst { color: #2257db }
+.som { color: #007f77 }
+.tag.pst { background: #eaf0ff }
+.tag.som { background: #dcf7f1 }
+.alarm { color: #cd4228 }
+.legend :is(.pst,.som,.threshold)::before { content: ''; width: 17px; border-top: 3px solid }
+.legend .threshold::before { border-top: 2px dashed }
+.legend .alarm::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: currentColor }
+.activity details { padding-top: 9px; margin-top: 10px }
+.activity summary { font-size: .83rem }
+.som-grid { display: grid; gap: 5px; overflow: auto; padding: 6px; max-height: 55vh }
+.som-grid button { min-height: 48px; border: none; font-size: .85rem; padding: 6px; font-variant-numeric: tabular-nums }
+.som-grid button:disabled { opacity: 1 }
+.som-grid button:hover:enabled, .som-grid button[aria-pressed=true] { box-shadow: inset 0 0 0 3px #162345 }
+.som-grid .winner { outline: 3px solid #eb730b; outline-offset: 0 }
+.scale { height: 10px; width: 130px; border-radius: 10px; background: linear-gradient(90deg, hsl(220 78% 97%), hsl(220 78% 39%)) }
+@media (max-width: 1300px) {
+  .metrics .metric { padding: 16px; gap: 10px }
+  .symbol { width: 38px; height: 38px; border-radius: 10px }
+  .metric strong { font-size: 1.5rem }
+}
+@media (max-width: 1100px) {
+  .overview-grid { grid-template-columns: minmax(0, 1fr) 286px }
+  .metrics .metric { flex-wrap: wrap }
+  .metric > svg { display: none }
+  .health .health-row { gap: 7px }
+}
+@media (max-width: 780px) {
+  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .overview-grid { grid-template-columns: minmax(0, 1fr) }
+  .metrics .metric { min-height: 96px; padding: 13px }
+  .ticks span:nth-child(even) { display: none }
+}
+@media (max-width: 500px) {
+  .metrics .metric { font-size: .82rem; position: relative; min-height: 90px; align-items: flex-start }
+  .metric strong { font-size: 1.35rem; margin-top: 13px; padding-right: 28px }
+  .symbol { position: absolute; bottom: 12px; right: 10px; width: 28px; height: 28px; border-radius: 8px }
+  .symbol svg { width: 17px }
+  .alerts .scroll { margin-top: 5px }
+  .alerts table, .alerts tbody, .alerts tr { display: block }
+  .alerts thead { position: absolute; clip-path: inset(100%); width: 1px; overflow: hidden }
+  .alerts tbody tr { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-block: 12px; border-top: 1px solid var(--border) }
+  .alerts td { display: block; border: 0; padding: 0 }
+  .alerts td:nth-child(3) { margin-left: auto }
+  .alerts td:nth-child(4) { width: 100% }
+  .alerts td:nth-child(4)::before { content: 'Оценка / порог  '; color: var(--muted) }
+}

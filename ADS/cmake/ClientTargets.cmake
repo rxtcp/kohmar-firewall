@@ -15,6 +15,7 @@ install(TARGETS ADS RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 
 add_library(ads_device STATIC
     daemon/device_protocol.cpp daemon/device_protocol.h
+    daemon/device_metrics.cpp daemon/device_metrics.h
     daemon/device_reporter.cpp daemon/device_reporter.h
     daemon/device_client.cpp daemon/device_client.h
     daemon/device_commands.cpp daemon/device_commands.h)
@@ -30,6 +31,7 @@ if(TARGET ads_drvctl)
     install(FILES "${PROJECT_BINARY_DIR}/kohmar-adsd.service"
         DESTINATION "lib/systemd/system")
     install(PROGRAMS "${KOHMAR_SOURCE_DIR}/tools/project_lifecycle.py"
+        "${KOHMAR_SOURCE_DIR}/tools/firewall_standby.py"
         DESTINATION "${CMAKE_INSTALL_LIBEXECDIR}/kohmar-firewall")
 endif()
 

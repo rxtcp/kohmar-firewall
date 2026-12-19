@@ -1,6 +1,5 @@
 """Exercise the isolated Compose service with temporary data and TLS credentials."""
 
-from base64 import b64encode
 from datetime import datetime, timedelta, timezone
 from http.cookiejar import CookieJar
 import json
@@ -53,15 +52,15 @@ def multipart(options, files):
     return bytes(body), f"multipart/form-data; boundary={boundary}"
 
 
-def experiment(client, base, credentials, csrf, options, files):
+def experiment(client, base, csrf, options, files):
     endpoint = base + "/api/experiments"
     body, media_type = multipart(options, files)
-    headers = credentials | csrf | {"Content-Type": media_type}
+    headers = csrf | {"Content-Type": media_type}
     job = json.loads(open_url(client, endpoint, data=body, headers=headers))
     deadline = time.monotonic() + 60
     while job["status"] in {"queued", "running"} and time.monotonic() < deadline:
         time.sleep(0.25)
-        job = json.loads(open_url(client, f'{endpoint}/{job["id"]}', headers=credentials))
+        job = json.loads(open_url(client, f'{endpoint}/{job["id"]}'))
     assert job["status"] == "complete", job
     return job["id"]
 
@@ -125,21 +124,20 @@ def check(compose, directory):
     asset = re.search(rb'<script[^>]+src="(/assets/[^"\s]+\.js)"', html)
     assert b'<div id="app">' in html and asset is not None, html
     assert open_url(browser, base + asset[1].decode())
-    expect_http_error(401, browser, base + "/api/session")
-    credentials = {"Authorization": "Basic " + b64encode(b"fixture:fixture-password").decode()}
-    session = json.loads(open_url(browser, base + "/api/session", headers=credentials))
+    session = json.loads(open_url(browser, base + "/api/session"))
+    assert session["user"] == "fixture" and session["devices"] == ["lab"]
     csrf = {session["csrf_header"]: session["csrf"]}
     device_path = "/api/devices/lab"
     legacy_report = f"/api/experiments/{LEGACY_JOB}/report?path=legacy.json"
-    assert len(json.loads(open_url(browser, base + device_path, headers=credentials))["events"]) == 3
-    assert json.loads(open_url(browser, base + legacy_report, headers=credentials)) == {"retained": True}
+    assert len(json.loads(open_url(browser, base + device_path))["events"]) == 3
+    assert json.loads(open_url(browser, base + legacy_report)) == {"retained": True}
     compose("exec", "-T", "web", "mv", "/var/lib/kohmar-web/devices/lab.json",
             "/var/lib/kohmar-web/devices/lab.json.backup")
     legacy_metadata = f"/var/lib/kohmar-web/experiments/fixture/{LEGACY_JOB}/job.json"
     compose("exec", "-T", "web", "mv", legacy_metadata, legacy_metadata + ".backup")
-    migrated = json.loads(open_url(browser, base + device_path, headers=credentials))
+    migrated = json.loads(open_url(browser, base + device_path))
     assert len(migrated.get("events", [])) == 3, "Device history must survive moving the legacy JSON aside"
-    assert json.loads(open_url(browser, base + legacy_report, headers=credentials)) == {"retained": True}
+    assert json.loads(open_url(browser, base + legacy_report)) == {"retained": True}
 
     frame = (ROOT / "contracts/v1/exchange.json").read_bytes()
     exchange = "/device/v1/exchange"
@@ -168,26 +166,25 @@ def check(compose, directory):
     capture = directory / "fixture.pcap"
     fixture["pcap"](capture, [(fixture["START"], fixture["ethernet"](fixture["udp"]()))])
     files = {capture.name: capture.read_bytes()}
-    score = experiment(browser, base, credentials, csrf,
+    score = experiment(browser, base, csrf,
                        {"mode": "score", "input": capture.name, "capture": "fixture"}, files)
     manifest = {"format_version": 1, "captures": [{
         "id": "fixture", "dataset": "fixture", "version": "1", "pcap": capture.name, "run": "score",
         "group": "fixture", "split": "test", "label_source": "fixture", "label_version": "1",
         "label_format": "scenario", "label": "benign",
     }]}
-    experiment(browser, base, credentials, csrf,
+    experiment(browser, base, csrf,
                {"mode": "dataset", "input": "experiment.json", "dataset": "fixture", "split": "test"},
                files | {"experiment.json": json.dumps(manifest).encode()})
-    experiment(browser, base, credentials, csrf,
+    experiment(browser, base, csrf,
                {"mode": "benchmark", "input": capture.name, "capture": "fixture", "repeat": 2}, files)
 
     compose("up", "--detach", "--force-recreate", "--wait", "--wait-timeout", "180")
     base = base_url()
     open_url(device, base + exchange, data=frame, headers=json_headers)
-    state = json.loads(open_url(browser, base + "/api/devices/lab", headers=credentials))
+    state = json.loads(open_url(browser, base + "/api/devices/lab"))
     assert len(state["events"]) == 3, state
-    report = json.loads(open_url(browser, base + f"/api/experiments/{score}/report?path=score%2Frun.json",
-                                 headers=credentials))
+    report = json.loads(open_url(browser, base + f"/api/experiments/{score}/report?path=score%2Frun.json"))
     assert report["status"] == "complete" and report["counts"]["accepted"] == 1, report
 
 

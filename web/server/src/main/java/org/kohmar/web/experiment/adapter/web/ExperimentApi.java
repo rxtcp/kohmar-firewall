@@ -2,7 +2,6 @@ package org.kohmar.web.experiment.adapter.web;
 
 import java.io.IOException;
 import java.nio.file.Files;
-import java.security.Principal;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -16,6 +15,7 @@ import org.kohmar.web.experiment.domain.ExperimentId;
 import org.kohmar.web.experiment.domain.ExperimentOptions;
 import org.kohmar.web.experiment.domain.JobKey;
 import org.kohmar.web.shared.adapter.web.ApiInput;
+import org.kohmar.web.shared.adapter.web.BrowserUser;
 import org.kohmar.web.shared.domain.Identifiers;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
@@ -55,12 +55,12 @@ class ExperimentApi {
     }
 
     @GetMapping
-    List<Experiment> list(Principal principal) {
-        return jobs.list(principal.getName());
+    List<Experiment> list(@BrowserUser String user) {
+        return jobs.list(user);
     }
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    Experiment submit(Principal principal, @RequestParam String options,
+    Experiment submit(@BrowserUser String user, @RequestParam String options,
                       @RequestParam MultiValueMap<String, String> fields,
                       @RequestParam("file") List<MultipartFile> files) throws IOException {
         if (options.length() > 4096) throw ApiInput.invalid();
@@ -77,13 +77,13 @@ class ExperimentApi {
             var file = files.get(index);
             uploads.add(new ExperimentOperations.Upload(paths.get(index), file.getSize(), file::getInputStream));
         }
-        return jobs.submit(principal.getName(), new ExperimentOptions(
+        return jobs.submit(user, new ExperimentOptions(
                 mapper.convertValue(request, new TypeReference<>() {})), uploads);
     }
 
-    private static JobKey key(Principal principal, String id) {
+    private static JobKey key(String user, String id) {
         if (!Identifiers.uuid(id)) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Experiment unavailable");
-        return new JobKey(principal.getName(), new ExperimentId(UUID.fromString(id)));
+        return new JobKey(user, new ExperimentId(UUID.fromString(id)));
     }
 
     private ObjectNode details(ExperimentOperations.Details details) {
@@ -94,30 +94,30 @@ class ExperimentApi {
     }
 
     @GetMapping("/{id}")
-    JsonNode job(Principal principal, @PathVariable String id) throws IOException {
-        return details(jobs.view(key(principal, id)));
+    JsonNode job(@BrowserUser String user, @PathVariable String id) throws IOException {
+        return details(jobs.view(key(user, id)));
     }
 
     @PostMapping("/{id}/cancel")
-    JsonNode cancel(Principal principal, @PathVariable String id) throws IOException {
-        return details(jobs.cancel(key(principal, id)));
+    JsonNode cancel(@BrowserUser String user, @PathVariable String id) throws IOException {
+        return details(jobs.cancel(key(user, id)));
     }
 
     @PostMapping("/{id}/retry")
-    Experiment retry(Principal principal, @PathVariable String id) throws IOException {
-        return jobs.retry(key(principal, id));
+    Experiment retry(@BrowserUser String user, @PathVariable String id) throws IOException {
+        return jobs.retry(key(user, id));
     }
 
     @DeleteMapping("/{id}")
-    Map<String, Boolean> delete(Principal principal, @PathVariable String id) throws IOException {
-        jobs.delete(key(principal, id));
+    Map<String, Boolean> delete(@BrowserUser String user, @PathVariable String id) throws IOException {
+        jobs.delete(key(user, id));
         return Map.of("deleted", true);
     }
 
     @GetMapping("/{id}/download")
-    ResponseEntity<Resource> download(Principal principal, @PathVariable String id, @RequestParam String path)
+    ResponseEntity<Resource> download(@BrowserUser String user, @PathVariable String id, @RequestParam String path)
             throws IOException {
-        var file = jobs.artifact(key(principal, id), path);
+        var file = jobs.artifact(key(user, id), path);
         return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM).contentLength(Files.size(file))
                 .header(HttpHeaders.CONTENT_DISPOSITION,
                         ContentDisposition.attachment().filename(file.getFileName().toString(),
@@ -126,8 +126,8 @@ class ExperimentApi {
     }
 
     @GetMapping("/{id}/report")
-    JsonNode report(Principal principal, @PathVariable String id, @RequestParam String path) throws IOException {
-        var file = jobs.artifact(key(principal, id), path);
+    JsonNode report(@BrowserUser String user, @PathVariable String id, @RequestParam String path) throws IOException {
+        var file = jobs.artifact(key(user, id), path);
         if (!path.endsWith(".json") || Files.size(file) > 4 * 1024 * 1024) throw ApiInput.invalid();
         try {
             var report = mapper.readTree(file.toFile());
@@ -139,13 +139,13 @@ class ExperimentApi {
     }
 
     @GetMapping("/{id}/rows")
-    ReportReader.Page rows(Principal principal, @PathVariable String id, @RequestParam String path,
+    ReportReader.Page rows(@BrowserUser String user, @PathVariable String id, @RequestParam String path,
                   @RequestParam(defaultValue = "0") long offset, @RequestParam(defaultValue = "128") int size,
                   @RequestParam Map<String, String> query) throws IOException {
         if (offset < 0 || size < 1 || size > 256 || !path.endsWith(".jsonl")) throw ApiInput.invalid();
         var filters = new LinkedHashMap<>(query);
         filters.keySet().retainAll(FILTERS);
-        var file = jobs.artifact(key(principal, id), path);
+        var file = jobs.artifact(key(user, id), path);
         return reader.rows(file, offset, size, filters);
     }
 }

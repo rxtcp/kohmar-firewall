@@ -173,6 +173,14 @@ class DriverControlTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(operations, [])
 
+    def test_monitoring_start_never_activates_configured_filter(self):
+        config = CONFIG.replace("drop_packets=off", "drop_packets=on") + "policy_database=/test/policy.sqlite\n"
+        result, operations = self.invoke("start-monitor", config=config)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("write 431 pass_packets", operations)
+        self.assertIn("write 431 sniffer", operations)
+        self.assertNotIn("write 431 drop_packets", operations)
+
     def test_filtering_requires_an_explicit_database_shared_with_ads(self):
         config = CONFIG.replace("drop_packets=off", "drop_packets=on")
         result, operations = self.invoke("start", config=config)

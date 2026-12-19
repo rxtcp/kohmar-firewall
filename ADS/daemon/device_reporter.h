@@ -2,9 +2,11 @@
 #define ADS_DEVICE_REPORTER_H
 
 #include "device_protocol.h"
+#include "device_metrics.h"
 
 #include <QElapsedTimer>
 #include <QObject>
+#include <QHash>
 
 class AdsApplication;
 
@@ -18,6 +20,9 @@ public:
 private:
   AdsApplication &application;
   Events events;
+  mutable Metrics metrics;
+  quint64 alertCount = 0;
+  QHash<int, qint64> firstSeen;
   QJsonValue filter;
   QElapsedTimer scoresClock;
   QJsonArray scoreSamples;

@@ -18,6 +18,7 @@ struct SqliteRuleRow {
   QString host_name_dest;
   QString host_name_src;
   int priority = 0;
+  bool enabled = true;
 };
 
 std::optional<policy::RuleMatch> parseRuleMatch(const SqliteRuleRow &rule);

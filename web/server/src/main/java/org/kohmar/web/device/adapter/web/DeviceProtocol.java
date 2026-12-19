@@ -36,7 +36,7 @@ final class DeviceProtocol {
 
     static CommandRequest command(ObjectMapper mapper, JsonNode message) {
         if (!Identifiers.uuid(message.path("command_id").asText()) || !message.path("type").isTextual()
-                || !message.path("parameters").isObject() || message.path("parameters").toString().length() > 8192)
+                || !message.path("parameters").isObject() || message.path("parameters").toString().length() > ("policy_reorder".equals(message.path("type").asText()) ? 12288 : 8192))
             throw invalid();
         return mapper.convertValue(message, CommandRequest.class);
     }

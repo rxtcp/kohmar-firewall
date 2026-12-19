@@ -14,6 +14,7 @@ public:
   explicit AlertReactions(AutomaticRules &automaticRules, RuleLinked linked = {})
       : automaticRules(automaticRules), linked(std::move(linked)) {}
 
+  void setEnabled(bool value) { enabled = value; }
   void request(AlertId alert, const detection::ReactionTarget &target,
                detection::ReactionSource source) override;
   void forget(AlertId alert) override;
@@ -25,6 +26,7 @@ public:
 private:
   AutomaticRules &automaticRules;
   RuleLinked linked;
+  bool enabled = true;
   std::map<AlertId, policy::AutomaticRule> byAlert;
 };
 

@@ -30,6 +30,15 @@ after the device build are `./start.sh lab --bin-dir "$PWD/build/device" --open-
 and `./stop.sh lab` in another terminal. Use `./start.sh web` and `./stop.sh web` for
 the browser and experiments alone.
 
+The [device dashboard](docs/WEB-OPERATIONS.md#управление-firewall-из-браузера) supports
+timed monitoring, a trial switch to protection and a full stop with remote restart.
+Use [diagnostics and reports](docs/WEB-OPERATIONS.md#наблюдение-и-расследование)
+to inspect decisions, review alerts and explore traffic history.
+
+The web interface opens without a login. Anyone who can reach the server shares the
+configured browser profile, including its device permissions and experiments. Keep the
+default loopback binding unless access is restricted to trusted clients.
+
 To run the web application in Docker, set `KOHMAR_WEB_CREDENTIALS` to the directory
 with the HTTPS credentials and PostgreSQL password, then run
 `docker compose -f web/compose.yaml up --build -d --wait`. Compose runs PostgreSQL 17

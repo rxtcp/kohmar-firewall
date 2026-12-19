@@ -15,13 +15,49 @@ async function closeFixture(fixture: ChildProcess) {
   })
 }
 
+test('browser opens the dashboard without credentials and retries a failed session load', async ({ page }) => {
+  await page.route('**/api/session', route => route.fulfill({ status: 503 }), { times: 1 })
+  await page.goto('/')
+  await expect(page.getByRole('alert')).toContainText('503')
+  const sessionRequest = page.waitForRequest('**/api/session')
+  await page.getByRole('button', { name: 'Повторить' }).press('Enter')
+  expect(await (await sessionRequest).headerValue('authorization')).toBeNull()
+  await expect(page.getByRole('combobox', { name: 'Устройство' })).toHaveValue('lab')
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await expect(page.locator('input[type=password]')).toHaveCount(0)
+})
+
+test('experiments remain available when the browser has no devices', async ({ page }) => {
+  await page.route('**/api/session', async route => {
+    const response = await route.fetch()
+    await route.fulfill({ json: { ...await response.json(), devices: [] } })
+  })
+  await page.goto('/')
+  await expect(page.getByText('Нет доступных устройств.')).toBeVisible()
+  await page.getByRole('button', { name: 'Эксперименты' }).press('Enter')
+  await expect(page.getByLabel('Сценарий')).toBeVisible()
+})
+
+test('shared browser session respects the device list and requires CSRF for commands', async ({ request }) => {
+  const session = await request.get('/api/session')
+  expect(session.status()).toBe(200)
+  expect(await session.json()).toMatchObject({ user: 'fixture', operator: true, devices: ['lab'] })
+  expect((await request.get('/api/devices/lab')).status()).toBe(200)
+  expect((await request.get('/api/devices/lab/history?minutes=1')).status()).toBe(200)
+  expect((await request.get('/api/devices/lab/audit?minutes=5')).status()).toBe(403)
+  const headers = { Authorization: `Basic ${Buffer.from('admin:fixture-password').toString('base64')}` }
+  expect((await request.get('/api/devices/lab/audit?minutes=5',{headers})).status()).toBe(200)
+  expect((await request.get('/api/devices/other/audit?minutes=5',{headers})).status()).toBe(404)
+  expect((await request.get('/api/devices/other')).status()).toBe(404)
+  const rejected = await request.post('/api/devices/lab/commands', { data: {} })
+  expect(rejected.status()).toBe(403)
+  expect(rejected.headers()['x-kohmar-csrf']).toBe('refresh')
+})
+
 test('browser sees the confirmed rule from an alert captured while disconnected', async ({ page }) => {
   const binary = process.env.KOHMAR_TEST_DEVICE_LINK
   test.skip(!binary, 'Pass the CTest device link fixture via KOHMAR_TEST_DEVICE_LINK')
   await page.goto('/')
-  await page.getByLabel('Имя пользователя').fill('fixture')
-  await page.getByLabel('Пароль').fill('fixture-password')
-  await page.getByRole('button', { name: 'Войти' }).press('Enter')
   await expect(page.getByText('Тревог нет.')).toBeVisible()
 
   await run(binary!, ['alertLinksToObservedAutomaticRuleWhileExchangeIsDisconnected'], {
@@ -56,6 +92,7 @@ test('observer and a request for a different device are rejected by the server',
   const session = await request.get('/api/session', { headers })
   expect(session.ok()).toBeTruthy()
   const account = await session.json()
+  expect(account).toMatchObject({ user: 'observer', operator: false })
   expect(await (await request.get('/api/devices/other', { headers })).status()).toBe(404)
   const response = await request.post('/api/devices/lab/commands', {
     headers: { ...headers, [account.csrf_header]: account.csrf }, data: {},
@@ -73,9 +110,6 @@ test('operator creates, edits and removes a rule using the device policy snapsho
   })
   try {
     await page.goto('/')
-    await page.getByLabel('Имя пользователя').fill('fixture')
-    await page.getByLabel('Пароль').fill('fixture-password')
-    await page.getByRole('button', { name: 'Войти' }).click()
     await page.getByRole('button', { name: 'Политика', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Создать правило' })).toBeEnabled({ timeout: 18000 })
     await page.getByLabel('Источник (IPv4 или DNS)', { exact: true }).fill('192.0.2.18')
@@ -101,9 +135,6 @@ test('operator saves settings and opens SOM cell details with no local GUI', asy
   })
   try {
     await page.goto('/')
-    await page.getByLabel('Имя пользователя').fill('fixture')
-    await page.getByLabel('Пароль').fill('fixture-password')
-    await page.getByRole('button', { name: 'Войти' }).click()
     await page.getByRole('button', { name: 'Настройки и обучение' }).click()
     await expect(page.getByRole('button', { name: 'Сохранить настройки' })).toBeEnabled({ timeout: 18000 })
     await page.getByLabel('Порог PST', { exact: true }).fill('38')
@@ -129,9 +160,6 @@ test('lost command response preserves the operation ID across a reload', async (
   })
   for (let attempt = 0; attempt < 2; ++attempt) {
     await page.goto('/')
-    await page.getByLabel('Имя пользователя').fill('fixture')
-    await page.getByLabel('Пароль').fill('fixture-password')
-    await page.getByRole('button', { name: 'Войти' }).click()
     await page.getByRole('button', { name: 'Политика', exact: true }).click()
     await page.getByRole('button', { name: 'Сверить политику и DNS' }).press('Enter')
     if (!attempt) await expect(page.getByRole('alert')).toBeVisible()
@@ -158,9 +186,6 @@ test('after a lost response an already recorded operation is found without anoth
     await route.abort()
   })
   await page.goto('/')
-  await page.getByLabel('Имя пользователя').fill('fixture')
-  await page.getByLabel('Пароль').fill('fixture-password')
-  await page.getByRole('button', { name: 'Войти' }).click()
   await page.getByRole('button', { name: 'Политика', exact: true }).click()
   const send = page.getByRole('button', { name: 'Сверить политику и DNS' })
   await expect(send).toBeEnabled()

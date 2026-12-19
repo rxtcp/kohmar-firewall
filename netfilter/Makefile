@@ -8,6 +8,11 @@ endif
 
 KDIR := /lib/modules/$(shell uname -r)/build
 
-.PHONY: all
+.PHONY: all rebuild
 all:
+	$(MAKE) -C $(KDIR) M=$(CURDIR) modules
+
+# Objects from a different kernel tree can be newer than the running kernel's headers.
+rebuild:
+	$(MAKE) -C $(KDIR) M=$(CURDIR) clean
 	$(MAKE) -C $(KDIR) M=$(CURDIR) modules

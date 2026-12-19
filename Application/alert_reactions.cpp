@@ -38,6 +38,8 @@ policy::Protocol ruleProtocol(detection::ReactionProtocol protocol) {
 
 void AlertReactions::request(AlertId alert, const detection::ReactionTarget &target,
                              detection::ReactionSource source) {
+  if (!enabled)
+    return;
   const policy::RuleMatch match{target.direction == detection::ReactionDirection::Input
                                     ? policy::Direction::Input
                                     : policy::Direction::Output,

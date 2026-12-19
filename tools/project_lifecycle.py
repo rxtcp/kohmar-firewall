@@ -8,7 +8,12 @@ import signal
 import stat
 import subprocess
 import sys
+import time
+import uuid
 
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from firewall_standby import Standby
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_DIRECTORY = Path("/run/kohmar-firewall-session")
@@ -54,11 +59,18 @@ def unload(state):
         state.unlink()
 
 
-def run_daemon(command, directory, request_lock, interrupted):
+def run_daemon(command, directory, request_lock, interrupted, trial=None):
     if interrupted() or stop_requested(request_lock):
         return 0
     with subprocess.Popen(command, cwd=directory, start_new_session=True) as ads:
+        deadline = time.monotonic() + 45
         while not interrupted() and not stop_requested(request_lock):
+            if trial:
+                marker, identifier = trial
+                if marker.exists() and marker.read_text() == identifier:
+                    trial = None
+                elif time.monotonic() >= deadline:
+                    break
             try:
                 status = ads.wait(timeout=0.2)
             except subprocess.TimeoutExpired:
@@ -71,7 +83,7 @@ def run_daemon(command, directory, request_lock, interrupted):
             print("adsd did not exit after SIGTERM. Sending SIGKILL.", file=sys.stderr)
             ads.kill()
             ads.wait()
-    return 0
+    return 43 if trial else 0
 
 
 def check_binaries(directory):
@@ -79,6 +91,38 @@ def check_binaries(directory):
         binary = directory / name
         if not binary.is_file() or not os.access(binary, os.X_OK):
             raise RuntimeError(f"Executable not found: {binary}. Build kohmar_session or set --bin-dir.")
+
+
+def module_release(module):
+    if not module.is_file():
+        return None
+    try:
+        result = subprocess.run(["modinfo", "-F", "vermagic", module], stdout=subprocess.PIPE, errors="replace")
+    except FileNotFoundError as error:
+        raise RuntimeError(f"Cannot check {module}: install modinfo (kmod).") from error
+    # vermagic starts with the full kernel release, followed by build flags.
+    fields = result.stdout.split()
+    return fields[0] if result.returncode == 0 and fields else None
+
+
+def prepare_lab_module():
+    module = ROOT / "netfilter/ads_netfilter.ko"
+    running = os.uname().release
+    built_for = module_release(module)
+    if built_for == running:
+        return
+
+    print(f"Building {module.name} for kernel {running} (previous: {built_for or 'missing or unknown'}).",
+          flush=True)
+    try:
+        subprocess.run(["make", "-C", module.parent, "rebuild"], check=True)
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise RuntimeError(f"Cannot build {module.name} for kernel {running}: {error}\n"
+                           f"Check make, GCC and kernel headers at /lib/modules/{running}/build.") from error
+    built_for = module_release(module)
+    if built_for != running:
+        raise RuntimeError(f"Invalid {module} after build: expected kernel {running}, "
+                           f"got {built_for or 'missing or unknown vermagic'}.")
 
 
 def start(args, request_lock, state):
@@ -137,23 +181,91 @@ def start(args, request_lock, state):
     if interrupted() or stop_requested(request_lock):
         return 0
 
-    # Prepare the stop command before loading the module. Publish it only after the
-    # controller confirms startup so this session cannot claim an existing module.
-    stop_command = [str(controller), "stop", *stop_args]
-    prepared_state = state.with_suffix(".pending")
-    prepared_state.write_text(json.dumps([stop_command, str(controller_directory)]))
-    try:
-        subprocess.run([controller, "start", *start_args], cwd=controller_directory, check=True, start_new_session=True)
-        try:
-            prepared_state.replace(state)
-        except OSError:
-            subprocess.run(stop_command, cwd=controller_directory, check=True, start_new_session=True)
-            raise
-    finally:
-        prepared_state.unlink(missing_ok=True)
+    # The combined lab prepares the module before requesting privileges. External configs
+    # may point at an independently installed module outside this checkout.
+    if not args.stop_on_eof and controller_directory in (ROOT / "drvctl", ROOT / "tools/clion"):
+        prepare_lab_module()
+        if interrupted() or stop_requested(request_lock):
+            return 0
 
+    stop_command = [str(controller), "stop", *stop_args]
+
+    def load(action):
+        if state.exists() or KERNEL_MODULE.exists():
+            raise RuntimeError("Module already loaded")
+        prepared = state.with_suffix(".pending")
+        prepared.write_text(json.dumps([stop_command, str(controller_directory)]))
+        try:
+            subprocess.run([controller, action, *start_args], cwd=controller_directory,
+                           check=True, start_new_session=True)
+            try:
+                prepared.replace(state)
+            except OSError:
+                subprocess.run(stop_command, cwd=controller_directory, check=True, start_new_session=True)
+                raise
+        finally:
+            prepared.unlink(missing_ok=True)
+
+    def stopping():
+        return interrupted() or stop_requested(request_lock)
+
+    standby = None
+    marker = state.with_name("stop-request")
+    if args.device_config:
+        try:
+            standby = Standby(args.device_config.resolve())
+            daemon_command.extend(("--stop-request", marker))
+        except (OSError, KeyError, ValueError, TypeError) as failure:
+            print(f"Web lifecycle unavailable: {failure}", file=sys.stderr)
+
+    if stopping():
+        return 0
+    load("start")
     try:
-        return run_daemon(daemon_command, directory, request_lock, interrupted)
+        resume = None
+        trial = None
+        confirmed = marker.with_suffix(".confirmed")
+        while not stopping():
+            confirmed.unlink(missing_ok=True)
+            marker.unlink(missing_ok=True)
+            command = daemon_command + (["--resume-id", resume] if resume else [])
+            status = run_daemon(command, directory, request_lock, interrupted, trial)
+            if not standby or stopping() or (status != 42 and not (resume and status)):
+                return status
+            if status == 42:
+                # A normal exit, signal or crash is never a request to enter standby.
+                command_id = str(uuid.UUID(marker.read_text()))
+                marker.unlink()
+                error = ""
+            else:
+                command_id = resume
+                error = "trial_rolled_back" if trial and status == 43 else "daemon_start_failed"
+                print(f"{command_id}: adsd exited with status {status}", file=sys.stderr)
+            while not stopping():
+                try:
+                    unload(state)
+                    if KERNEL_MODULE.exists():
+                        raise RuntimeError("Module still present")
+                except (OSError, RuntimeError, subprocess.CalledProcessError) as failure:
+                    error = "unload_failed"
+                    print(f"{command_id}: {error}: {failure}", file=sys.stderr)
+                request = standby.wait(command_id, error, KERNEL_MODULE.exists, stopping)
+                if request is None or stopping():
+                    return 0
+                mode, command_id = request
+                error = ""
+                if mode == "stopped":
+                    continue
+                try:
+                    # No filtering window on the way from stopped to monitoring.
+                    load("start-monitor" if mode in ("monitoring", "trial") else "start")
+                    resume = command_id
+                    trial = (confirmed, resume) if mode == "trial" else None
+                    break
+                except (OSError, RuntimeError, subprocess.CalledProcessError) as failure:
+                    error = "load_failed"
+                    print(f"{command_id}: {error}: {failure}", file=sys.stderr)
+        return 0
     finally:
         unload(state)
 

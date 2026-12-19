@@ -7,7 +7,7 @@
 
 namespace policy {
 
-enum class SavedRuleChange { Add, Edit, Remove };
+enum class SavedRuleChange { Add, Edit, Remove, Reorder };
 
 struct RuleId {
   int value = 0;
@@ -58,10 +58,13 @@ struct RuleMatch {
   std::optional<std::uint16_t> destinationPort;
   Protocol protocol;
   Verdict verdict;
+  unsigned sourcePrefix = 32;
+  unsigned destinationPrefix = 32;
+  bool enabled = true;
 
   bool valid() const;
   bool covers(const RuleMatch &other) const;
-  bool operator==(const RuleMatch &other) const;
+  bool operator==(const RuleMatch &other) const = default;
 };
 
 struct SavedRule {

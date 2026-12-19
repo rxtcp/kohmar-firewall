@@ -30,7 +30,7 @@ test('closing the tab and restarting Spring preserves the observed device rule a
     } finally { closeSync(fd) }
   }
   const api = await playwright.request.newContext({ baseURL, ignoreHTTPSErrors: true,
-    extraHTTPHeaders: { Connection: 'close', Authorization: `Basic ${Buffer.from('fixture:fixture-password').toString('base64')}` },
+    extraHTTPHeaders: { Connection: 'close' },
   })
   let server = start()
   let device: ReturnType<typeof run> | undefined
@@ -45,22 +45,17 @@ test('closing the tab and restarting Spring preserves the observed device rule a
     const context = await browser.newContext({ ignoreHTTPSErrors: true })
     const page = await context.newPage()
     await page.goto(baseURL)
-    await page.getByLabel('Имя пользователя').fill('fixture')
-    await page.getByLabel('Пароль').fill('fixture-password')
-    await page.getByRole('button', { name: 'Войти' }).click()
     await expect(page.getByRole('row').filter({ hasText: 'Подтверждено' })).toHaveCount(1, { timeout: 15000 })
     await page.close()
     const openTab = await context.newPage()
     await openTab.goto(baseURL)
-    await openTab.getByLabel('Имя пользователя').fill('fixture')
-    await openTab.getByLabel('Пароль').fill('fixture-password')
-    await openTab.getByRole('button', { name: 'Войти' }).click()
     await openTab.getByRole('button', { name: 'Эксперименты' }).click()
     await openTab.getByLabel('Сценарий').selectOption('import')
     await openTab.getByLabel('Файлы', { exact: true }).setInputFiles({
       name: 'report.json', mimeType: 'application/json', buffer: Buffer.from('{}'),
     })
     await stop(server)
+    expect(readFileSync(log,'utf8')).not.toContain('Graceful shutdown aborted')
     await new Promise(resolve => setTimeout(resolve, 2700))
     server = start()
     await expect.poll(async () => (await api.get('/api/session', { timeout: 1500 }).catch(() => undefined))?.status(),

@@ -3,6 +3,8 @@
 
 #include <linux/types.h>
 
+struct seq_file;
+void ads_hooks_stats(struct seq_file *output);
 int ads_hooks_register_notifier(void);
 void ads_hooks_unregister_notifier(void);
 int ads_hooks_select_interface(const char *name);

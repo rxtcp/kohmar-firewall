@@ -35,31 +35,45 @@ async function draw() {
   for (const [lane, name] of ['pst', 'som'].entries()) {
     const top = 12 + lane * 82
     const points = props.points.filter(point => point.detector === name)
-    const max = Math.max(1, ...points.flatMap(point => [point.score, point.threshold]))
-    const y = (value: number) => top + 64 - value / max * 58
-    context.strokeStyle = '#d1dce5'
+    const values = points.flatMap(point => [point.score, point.threshold])
+    const max = Math.max(1, ...values)
+    const min = Math.min(0, ...values)
+    const y = (value: number) => top + 60 - (value - min) / (max - min) * 55
+    const color = name === 'pst' ? '#265adb' : '#007f77'
+    context.fillStyle = '#f6f8fc'
+    context.fillRect(75, top, 880, 64)
+    context.strokeStyle = '#dfe5ef'
     context.strokeRect(75, top, 880, 64)
-    context.fillStyle = '#172738'
+    context.fillStyle = color
     context.fillText(name.toUpperCase(), 10, top + 34)
-    if (points.length) {
-      context.setLineDash([6, 4])
-      context.strokeStyle = '#657580'
-      context.beginPath()
-      context.moveTo(75, y(points[0].threshold))
-      context.lineTo(955, y(points[0].threshold))
-      context.stroke()
-      context.setLineDash([])
-    }
     context.save()
     context.beginPath()
     context.rect(75, top, 880, 64)
     context.clip()
+    if (points.length) {
+      context.setLineDash([6, 4])
+      context.strokeStyle = color
+      context.lineWidth = 1.5
+      context.beginPath()
+      let level = y(points[0].threshold)
+      context.moveTo(75, level)
+      for (const point of points) {
+        const time = x(point.timestamp_ns ?? point.closed_ns)
+        if (!Number.isFinite(time)) continue
+        context.lineTo(time, level)
+        level = y(point.threshold)
+        context.lineTo(time, level)
+      }
+      context.lineTo(955, level)
+      context.stroke()
+      context.setLineDash([])
+    }
     props.points.forEach((point, index) => {
       if (point.detector !== name) return
       const time = x(point.timestamp_ns ?? point.closed_ns)
       const score = y(point.score)
       if (!Number.isFinite(time)) return
-      context.strokeStyle = context.fillStyle = point.alert ? '#aa3014' : '#165886'
+      context.strokeStyle = context.fillStyle = point.alert ? '#cd4228' : color
       context.lineWidth = index === props.selected ? 4 : 2
       if (point.first_ns && point.last_ns) {
         context.beginPath()
@@ -96,13 +110,13 @@ watch([() => props.points, () => props.selected, () => props.first, () => props.
 
 <template>
   <div class="timeline">
-    <canvas ref="canvas" width="1000" height="190" role="img"
-            aria-label="Общая шкала времени для оценок PST и SOM текущей страницы" @click="select"></canvas>
+    <div class="scroll"><canvas ref="canvas" width="1000" height="190" role="img"
+            aria-label="Общая шкала времени для оценок PST и SOM текущей страницы" @click="select"></canvas></div>
     <div class="fields">
       <label>Масштаб <input v-model.number="zoom" type="range" min="1" max="40"></label>
       <label>Позиция <input v-model.number="position" type="range" min="0" max="100" :disabled="zoom === 1"></label>
+      <button @click="zoom = 1; position = 0">Весь интервал</button>
     </div>
-    <button @click="zoom = 1; position = 0">Весь интервал</button>
-    <p>Пунктир показывает порог. Квадрат отмечает тревогу или EOF. Все точки текущей страницы доступны в таблице.</p>
+    <p>Пунктир показывает порог. Красный квадрат отмечает тревогу, цветной квадрат без тревоги — конец файла (EOF). Все точки текущей страницы доступны в таблице.</p>
   </div>
 </template>

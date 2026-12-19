@@ -80,6 +80,13 @@ public:
       auto rule = toSqliteRow(edit->criteria);
       rule.id_rule = edit->id.value;
       rules.append(rule);
+    } else if (const auto *reorder = std::get_if<policy::ReorderRules>(&request)) {
+      action = Change::Reorder;
+      for (const auto id : reorder->order) {
+        SqliteRuleRow row{};
+        row.id_rule = id.value;
+        rules.append(row);
+      }
     } else {
       const auto &remove = std::get<policy::RemoveRule>(request);
       action = Change::Remove;

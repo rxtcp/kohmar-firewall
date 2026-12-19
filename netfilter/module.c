@@ -27,6 +27,7 @@ static int show_capture_stats(struct seq_file *output, void *unused)
 		   "unclassified drops %lld packets\n",
 		   ads_capture_count(), ads_hooks_filtered_count(),
 		   ads_policy_unclassified_drops());
+	ads_hooks_stats(output);
 	return 0;
 }
 

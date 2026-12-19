@@ -9,8 +9,10 @@ std::optional<policy::RuleMatch> parseRuleMatch(const SqliteRuleRow &rule) {
     return std::nullopt;
 
   bool sourceValid = false, destinationValid = false;
-  const auto source = QHostAddress(rule.ip_src).toIPv4Address(&sourceValid);
-  const auto destination = QHostAddress(rule.ip_dest).toIPv4Address(&destinationValid);
+  auto src = rule.ip_src, dst = rule.ip_dest;
+  const auto sourcePrefix = policy::extractPrefix(src), destinationPrefix = policy::extractPrefix(dst);
+  const auto source = QHostAddress(src).toIPv4Address(&sourceValid);
+  const auto destination = QHostAddress(dst).toIPv4Address(&destinationValid);
   if ((!sourceValid && rule.ip_src != "-") || (!destinationValid && rule.ip_dest != "-"))
     return std::nullopt;
 
@@ -20,7 +22,10 @@ std::optional<policy::RuleMatch> parseRuleMatch(const SqliteRuleRow &rule) {
                            rule.port_src == -1 ? std::nullopt : std::optional<std::uint16_t>(rule.port_src),
                            rule.port_dest == -1 ? std::nullopt : std::optional<std::uint16_t>(rule.port_dest),
                            static_cast<policy::Protocol>(rule.proto),
-                           static_cast<policy::Verdict>(rule.action)};
+                           static_cast<policy::Verdict>(rule.action),
+                           sourcePrefix,
+                           destinationPrefix,
+                           rule.enabled};
   if (!result.valid())
     return std::nullopt;
   return result;
@@ -62,21 +67,22 @@ std::optional<policy::InactiveDnsSelector> inactiveSelector(const SqliteRuleRow 
 }
 
 SqliteRuleRow toSqliteRow(const policy::CreateRule &rule) {
-  const auto address = [](std::optional<std::uint32_t> value) {
-    return value ? QHostAddress(*value).toString() : QStringLiteral("-");
+  const auto address = [](std::optional<std::uint32_t> value, unsigned prefix) {
+    return value ? policy::addressWithPrefix(QHostAddress(*value).toString(), prefix) : QStringLiteral("-");
   };
   const auto &match = rule.match;
   return {0,
           static_cast<unsigned>(match.direction),
-          address(match.source),
-          address(match.destination),
+          address(match.source, match.sourcePrefix),
+          address(match.destination, match.destinationPrefix),
           match.sourcePort ? *match.sourcePort : -1,
           match.destinationPort ? *match.destinationPort : -1,
           static_cast<unsigned>(match.protocol),
           static_cast<unsigned>(match.verdict),
           rule.destinationName,
           rule.sourceName,
-          rule.priority.value};
+          rule.priority.value,
+          match.enabled};
 }
 
 SqliteRuleRow toSqliteRow(const policy::ResolvedRule &rule) {

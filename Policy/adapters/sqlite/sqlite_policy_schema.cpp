@@ -8,6 +8,7 @@
 #include <QSet>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QSqlRecord>
 #include <QUuid>
 #include <QUrl>
 #include <optional>
@@ -29,7 +30,7 @@ Connection::~Connection() {
 }
 
 namespace {
-constexpr int currentVersion = 1;
+constexpr int currentVersion = 2;
 
 std::optional<int> schemaVersion(QSqlDatabase &db, const QString &attached = {}) {
   QSqlQuery query(db);
@@ -142,7 +143,16 @@ bool supportedSchema(QSqlDatabase &db) { return schemaVersion(db).has_value(); }
 
 bool ensureTables(QSqlDatabase &db) {
   const auto version = schemaVersion(db);
-  return version && (*version == currentVersion || migrateUnversioned(db));
+  if (!version || (!*version && !migrateUnversioned(db)))
+    return false;
+  const bool enabled = db.record("rule").contains("enabled");
+  if (*version == currentVersion)
+    return enabled;
+  QSqlQuery query(db);
+  return (enabled ||
+          query.exec(
+              "ALTER TABLE rule ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1))")) &&
+         query.exec("PRAGMA user_version=2");
 }
 
 bool copyPolicy(QSqlDatabase &db, const QString &path) {
@@ -158,8 +168,9 @@ bool copyPolicy(QSqlDatabase &db, const QString &path) {
   const auto columns =
       QStringLiteral("id_rule,in_out,ip_src,ip_dest,port_src,port_dest,proto,action,dest_name,src_name");
   const auto priority = sourceColumns(db, "rule").contains("priority") ? "priority" : "id_rule";
-  if (!query.exec("INSERT INTO rule(" + columns + ",priority) SELECT " + columns + ',' + priority +
-                  " FROM persisted.rule") ||
+  const auto enabled = sourceColumns(db, "rule").contains("enabled") ? "enabled" : "1";
+  if (!query.exec("INSERT INTO rule(" + columns + ",priority,enabled) SELECT " + columns + ',' + priority +
+                  ',' + enabled + " FROM persisted.rule") ||
       !query.exec("UPDATE rule_sequence SET next_id=(SELECT COALESCE(MAX(id_rule),0)+1 FROM rule)"))
     return false;
   if (!sourceColumns(db, "rule_sequence").isEmpty() &&

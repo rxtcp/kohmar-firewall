@@ -92,15 +92,26 @@ static void release_owner(struct ads_policy_owner *owner)
 	*owner = (struct ads_policy_owner) {};
 }
 
+static bool valid_address(u32 address, u32 flags, u32 any, unsigned int shift)
+{
+	u32 bits = ADS_RULE_HOST_BITS(flags, shift);
+
+	if (flags & any)
+		return !address && !bits;
+	return !(address & ((1U << bits) - 1));
+}
+
 static bool valid_rule(const struct Command *command)
 {
 	return (command->in_out == 1 || command->in_out == 2) && command->port_src >= -1 &&
 	       command->port_src <= 65535 && command->port_dest >= -1 &&
 	       command->port_dest <= 65535 && command->proto <= 3 && command->verdict <= 1 &&
 	       (command->proto != 3 || (command->port_src == -1 && command->port_dest == -1)) &&
-	       !(command->address_flags & ~(ADS_RULE_ANY_SOURCE | ADS_RULE_ANY_DESTINATION)) &&
-	       (!(command->address_flags & ADS_RULE_ANY_SOURCE) || !command->src_ip) &&
-	       (!(command->address_flags & ADS_RULE_ANY_DESTINATION) || !command->dest_ip);
+	       !(command->address_flags & ~ADS_RULE_FLAGS) &&
+	       valid_address(command->src_ip, command->address_flags,
+			     ADS_RULE_ANY_SOURCE, ADS_RULE_SOURCE_SHIFT) &&
+	       valid_address(command->dest_ip, command->address_flags,
+			     ADS_RULE_ANY_DESTINATION, ADS_RULE_DESTINATION_SHIFT);
 }
 
 static void set_rule(struct ads_rule *rule, const struct Command *command)
@@ -522,6 +533,16 @@ bool ads_policy_apply(const struct Command *command, const struct DynamicRuleFro
 				success = true;
 			}
 			break;
+		case ENABLE_PROTECTION_COMMAND:
+			/* Unlike START, arm a capture-only configuration, but only
+			 * for the socket which published the current policy.
+			 */
+			if (policy_ready && policy_owner.socket == sender) {
+				WRITE_ONCE(drop, true);
+				WRITE_ONCE(run_pause, true);
+				success = true;
+			}
+			break;
 		case START_COMMAND:
 		case PAUSE_COMMAND:
 			WRITE_ONCE(run_pause, command->action == START_COMMAND);
@@ -602,13 +623,16 @@ unsigned int ads_policy_verdict(const struct ads_policy_packet *packet)
 		if (rule->id_rule < 0 && (snapshot->automatic_epoch != READ_ONCE(automatic_epoch) ||
 					  time_after_eq(jiffies, entry->expires)))
 			continue;
-		if ((rule->in_out != packet->direction &&
+		if ((rule->address_flags & ADS_RULE_DISABLED) ||
+		    (rule->in_out != packet->direction &&
 		     rule->in_out != packet->second_direction) ||
 		    (rule->proto && rule->proto != packet->protocol) ||
 		    (!(rule->address_flags & ADS_RULE_ANY_SOURCE) &&
-		     rule->src_ip != packet->src_ip) ||
+		     ((rule->src_ip ^ packet->src_ip) >>
+		      ADS_RULE_HOST_BITS(rule->address_flags, ADS_RULE_SOURCE_SHIFT))) ||
 		    (!(rule->address_flags & ADS_RULE_ANY_DESTINATION) &&
-		     rule->dest_ip != packet->dest_ip))
+		     ((rule->dest_ip ^ packet->dest_ip) >>
+		      ADS_RULE_HOST_BITS(rule->address_flags, ADS_RULE_DESTINATION_SHIFT))))
 			continue;
 		if ((packet->protocol == 1 || packet->protocol == 2) &&
 		    (packet->fragmented || packet->src_port < 0) &&

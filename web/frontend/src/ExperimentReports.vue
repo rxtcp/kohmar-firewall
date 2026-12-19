@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { api, download, errorMessage } from './api'
 import ScoreTimeline from './ScoreTimeline.vue'
 
@@ -22,6 +22,11 @@ const alertsOnly = ref(false)
 const eofOnly = ref(false)
 const cell = ref('')
 const selected = ref(-1)
+const sourceHeading = ref<HTMLHeadingElement>()
+const reportTable = ref<HTMLTableElement>()
+function returnToRow() {
+  reportTable.value?.querySelector<HTMLButtonElement>('button[aria-pressed=true]')?.focus()
+}
 const packets = ref<Report[]>([])
 const packetMessage = ref('')
 const comparison = ref<Report>()
@@ -40,8 +45,16 @@ const isDetails = computed(() => chosen.value.endsWith('details.jsonl'))
 const liveReport = computed(() => chosen.value.endsWith('.jsonl') && !isScores.value && !isDetails.value
   && !chosen.value.endsWith('packets.jsonl'))
 const metrics = computed(() => report.value?.detectors?.[qualityDetector.value])
-const scoreRows = computed(() => page.value?.rows.map(row => row.value).filter(row =>
-  row.detector === 'pst' || row.detector === 'som') as any[] ?? [])
+// The timeline emits a page index, so keep rows of all detectors in their original positions.
+const scoreRows = computed(() => (page.value?.rows.map(row => row.value) ?? []) as InstanceType<typeof ScoreTimeline>['$props']['points'])
+const metricNames: Record<string, string> = {
+  precision: 'Точность', recall: 'Полнота', f1: 'F1', false_alerts_per_hour: 'Ложные тревоги в час',
+}
+const outcomes: Record<string, string> = {
+  TP: 'Верная тревога', FP: 'Ложная тревога', FN: 'Пропуск', TN: 'Верно определена норма',
+}
+const trialMax = computed(() => Math.max(1, ...benchmarkRuns.value.map(trial =>
+  Number(trial.report.benchmark?.[rates.value]) || 0)))
 const selectedValue = computed(() => page.value?.rows[selected.value]?.value)
 
 function endpoint(id: string, action = '') { return `/api/experiments/${id}${action}` }
@@ -145,6 +158,7 @@ function previousPage() {
 
 async function select(index: number) {
   selected.value = index
+  void nextTick(() => sourceHeading.value?.focus())
   packets.value = []
   packetMessage.value = ''
   const observation = selectedValue.value
@@ -271,14 +285,14 @@ function metric(name: string) {
       </select>
     </label>
   </div>
-  <details v-if="artifacts.length"><summary>Файлы запуска</summary>
+  <details v-if="artifacts.length" :open="!dataPaths.length"><summary>Файлы запуска</summary>
     <ul><li v-for="file in artifacts" :key="file.path">
       <button @click="exportFile(file.path)">Скачать {{ file.path }}</button> {{ file.size }} байт
     </li></ul>
   </details>
   <template v-if="page">
-    <p v-if="page.skipped">Пропущенные строки на странице: {{ page.skipped }}.</p>
-    <div v-if="isScores || isDetails" class="fields">
+    <p v-if="page.skipped" class="notice">Пропущенные строки на странице: {{ page.skipped }}.</p>
+    <div v-if="isScores || isDetails" class="actions">
       <label>Детектор <select v-model="detector"><option value="">Все</option><option value="pst">PST</option><option value="som">SOM</option></select></label>
       <label v-if="isScores" class="inline"><input v-model="alertsOnly" type="checkbox"> Только тревоги</label>
       <label v-if="isScores" class="inline"><input v-model="eofOnly" type="checkbox"> Только EOF</label>
@@ -292,7 +306,7 @@ function metric(name: string) {
       <p>Граница задержки указывается в каждой распознанной фазе.</p>
       <p v-if="missingPhases().length">Фазы без строк на странице: {{ missingPhases().join(', ') }}.</p>
     </template>
-    <div class="scroll"><table v-if="page.rows.length">
+    <div class="scroll"><table v-if="page.rows.length" ref="reportTable">
       <thead><tr><th>Строка</th><th v-if="isScores || isDetails">Детектор</th><th v-if="isScores">Время, нс</th>
         <th v-if="isScores">Оценка / порог</th><th v-if="isDetails">Единица / исход</th>
         <template v-if="liveReport"><th>Фаза / повтор</th><th>Подано / захвачено / обработано / оценено</th>
@@ -317,8 +331,11 @@ function metric(name: string) {
       <button :disabled="!history.length" @click="previousPage">Предыдущая страница</button>
       <button :disabled="!page.more" @click="nextPage">Следующая страница</button>
     </div>
-    <div v-if="selectedValue" class="panel">
-      <h3>{{ isScores ? `Исходная оценка ${selectedValue.observation_id}` : 'Исходная запись' }}</h3>
+    <div v-if="selectedValue" class="inset">
+      <div class="panel-title">
+        <h3 ref="sourceHeading" tabindex="-1">{{ isScores ? `Исходная оценка ${selectedValue.observation_id}` : 'Исходная запись' }}</h3>
+        <button @click="returnToRow">К строке {{ page.rows[selected].line }}</button>
+      </div>
       <pre>{{ JSON.stringify(selectedValue, null, 2) }}</pre>
       <button v-for="observation in selectedValue.observation_ids ?? []" :key="observation"
               @click="drill(selectedValue, observation)">К оценке {{ observation }}</button>
@@ -330,16 +347,25 @@ function metric(name: string) {
   </template>
   <template v-if="metrics">
     <label>Детектор отчёта <select v-model="qualityDetector"><option value="pst">PST</option><option value="som">SOM</option></select></label>
-    <p>{{ metrics.unit }} · порог {{ metrics.threshold }}</p>
-    <p>Покрытие разметки {{ metrics.scored }} / {{ metrics.eligible }}. Неизвестные {{ metrics.unknown }}, неприменимые {{ metrics.inapplicable }}.</p>
-    <p>Покрытие пакетов {{ report?.input?.accepted }} / {{ report?.input?.records }}.</p>
-    <div class="actions"><button v-for="(count, name) in metrics.confusion" :key="name" @click="details(String(name))">{{ name }} {{ count }}</button></div>
-    <dl class="facts"><div v-for="key in ['precision', 'recall', 'f1', 'false_alerts_per_hour']" :key="key"><dt>{{ key }}</dt><dd>{{ metric(key) }}</dd></div></dl>
-    <p>Задержка: {{ metrics.latency?.median_ns ?? metrics.latency?.reason }}. Измерений {{ metrics.latency?.measured }}.</p>
+    <p>{{ metrics.unit ?? 'Единица не указана' }} · порог {{ metrics.threshold ?? '—' }}</p>
+    <p>Покрытие разметки {{ metrics.scored ?? '—' }} / {{ metrics.eligible ?? '—' }}. Неизвестные {{ metrics.unknown ?? '—' }}, неприменимые {{ metrics.inapplicable ?? '—' }}.</p>
+    <p>Покрытие пакетов {{ report?.input?.accepted ?? '—' }} / {{ report?.input?.records ?? '—' }}.</p>
+    <dl class="facts"><div v-for="(label, key) in metricNames" :key="key"><dt>{{ label }}</dt><dd>{{ metric(key) }}</dd></div></dl>
+    <template v-if="metrics.confusion">
+      <h3>Матрица ошибок</h3>
+      <p>Выберите исход, чтобы открыть соответствующие строки разметки.</p>
+      <div class="matrix">
+        <button v-for="(label, name) in outcomes" :key="name" :class="name.startsWith('T') ? 'good' : 'warn'"
+                @click="details(name)">
+          <strong>{{ name }} {{ metrics.confusion[name] ?? '—' }}</strong>{{ label }}
+        </button>
+      </div>
+    </template>
+    <p>Медиана задержки, нс · {{ metrics.latency?.median_ns ?? metrics.latency?.reason ?? '—' }}. Измерений {{ metrics.latency?.measured ?? '—' }}.</p>
     <details><summary>Сопоставление разметки и исходные метрики</summary><pre>{{ JSON.stringify(report, null, 2) }}</pre></details>
   </template>
   <template v-else-if="report">
-    <div v-if="chosen.endsWith('series.json')">
+    <div v-if="chosen.endsWith('series.json')" class="series">
       <h3>Файловая серия</h3>
       <p>Повторы {{ report.trials }} · SHA-256 <code>{{ report.score_sha256 }}</code></p>
       <label>Скорость серии <select v-model="rates">
@@ -349,9 +375,13 @@ function metric(name: string) {
       <p v-if="report[rates]">Медиана {{ Number(report[rates].median).toFixed(2) }},
         диапазон {{ Number(report[rates].min).toFixed(2) }}–{{ Number(report[rates].max).toFixed(2) }}.</p>
       <p v-if="!benchmarkRuns.length">Есть агрегат серии. Файлы отдельных повторов отсутствуют.</p>
-      <ul v-else><li v-for="trial in benchmarkRuns" :key="trial.name">
-        {{ trial.name }} · {{ Number(trial.report.benchmark?.[rates]).toFixed(2) }} /с ·
-        {{ trial.report.score_sha256 === report.score_sha256 ? 'SHA-256 совпадает' : 'SHA-256 различается' }}
+      <ul v-else class="list"><li v-for="trial in benchmarkRuns" :key="trial.name">
+        <div class="trial">{{ trial.name }} · {{ Number(trial.report.benchmark?.[rates]).toFixed(2) }} /с
+          <progress :max="trialMax" :value="trial.report.benchmark?.[rates]" :aria-label="trial.name"></progress>
+        </div>
+        <span class="tag" :class="trial.report.score_sha256 === report.score_sha256 ? 'good' : 'warn'">
+          {{ trial.report.score_sha256 === report.score_sha256 ? 'SHA-256 совпадает' : 'SHA-256 различается' }}
+        </span>
         <button @click="view(trial.name)">Детали повтора</button>
       </li></ul>
       <label v-if="dataPaths.filter(f => f.path.endsWith('series.json')).length > 1">Сравнить с серией
@@ -369,6 +399,9 @@ function metric(name: string) {
         <li>Измеряемый цикл · {{ compareValue(benchmarkRuns[0]?.report.benchmark?.measurement, compareTrials?.benchmark?.measurement) }}</li>
       </ul>
     </div>
-    <pre>{{ JSON.stringify(report, null, 2) }}</pre>
+    <details :open="!chosen.endsWith('series.json')">
+      <summary>Исходный отчёт</summary>
+      <pre>{{ JSON.stringify(report, null, 2) }}</pre>
+    </details>
   </template>
 </template>

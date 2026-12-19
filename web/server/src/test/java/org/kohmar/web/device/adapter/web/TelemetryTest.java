@@ -29,6 +29,52 @@ class TelemetryTest extends PostgresTest {
     }
 
     @Test
+    void retriesDoNotDuplicateHistoryOrAudit() {
+        var frame = frame("chart").put("snapshot_sequence", "7");
+        var metrics = frame.withObjectProperty("snapshot").putObject("metrics");
+        metrics.put("memory_total_kib","500").put("memory_used_kib","300");
+        metrics.putObject("traffic").put("in_bps", 456);
+        devices.exchange(frame);
+        devices.exchange(frame);
+        var command = mapper.createObjectNode().put("command_id", UUID.randomUUID().toString()).put("type", "policy_sync");
+        command.putObject("parameters");
+        devices.enqueue("chart","operator",command);
+        devices.enqueue("chart","operator",command);
+        var points = service.history("chart", 5);
+        assertEquals(1, points.size());
+        var point = mapper.valueToTree(points.getFirst());
+        assertEquals(456,point.path("in_bps").asInt());
+        assertEquals(60,point.path("memory_percent").asInt());
+        assertEquals(1,point.path("samples").asInt());
+        assertEquals(1,service.audit("chart",5).size());
+        assertTrue(service.audit("another",5).isEmpty());
+    }
+
+    @Test
+    void restoredModeIsRecordedOnceAndBadMetricsStayUnknown() {
+        var frame = frame("restore").put("snapshot_sequence", "1");
+        frame.withArray("capabilities").add("commands").add("firewall_mode").add("mode_guard");
+        var snapshot = frame.withObjectProperty("snapshot").put("command_journal_available", true);
+        snapshot.putObject("metrics").put("cpu_percent", 101).put("memory_total_kib", "invalid");
+        devices.exchange(frame);
+        var id = UUID.randomUUID().toString();
+        var command = mapper.createObjectNode().put("command_id", id).put("type", "firewall_mode");
+        command.putObject("parameters").put("boot_id", frame.path("boot_id").asText())
+                .put("mode","monitoring").put("duration_seconds",300);
+        devices.enqueue("restore","operator",command);
+        devices.exchange(frame.put("snapshot_sequence", "2"));
+        frame.withArray("results").addObject().put("command_id",id).put("status","applied");
+        devices.exchange(frame.put("snapshot_sequence", "3"));
+        snapshot.putObject("mode_guard").put("command_id",id).put("phase","restored");
+        devices.exchange(frame.put("snapshot_sequence", "4"));
+        devices.exchange(frame.put("snapshot_sequence", "5"));
+        assertEquals(java.util.List.of("restored", "applied", "delivered", "queued"),
+                service.audit("restore",5).stream().map(row -> row.get("status")).toList());
+        assertTrue(service.history("restore",60).stream().allMatch(row -> row.cpuPercent() == null
+                && row.memoryPercent() == null));
+    }
+
+    @Test
     void telemetryOnlyAndUnavailableJournalDoNotConsumeCommands() {
         var frame = frame("telemetry");
         var id = UUID.randomUUID().toString();

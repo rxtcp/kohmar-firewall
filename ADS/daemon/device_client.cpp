@@ -60,11 +60,12 @@ std::optional<Connection> Connection::read(const QString &path, QString &error) 
   return Connection{id, endpoint, tls};
 }
 
-Client::Client(AdsApplication &application, Connection connection, QString journal)
+Client::Client(AdsApplication &application, Connection connection, QString journal, Lifecycle lifecycle)
     : connection(std::move(connection)), boot(QUuid::createUuid().toString(QUuid::WithoutBraces)),
       reporter(application) {
   if (!journal.isEmpty())
-    commands = std::make_unique<Commands>(application, this->connection.id, boot, std::move(journal));
+    commands = std::make_unique<Commands>(application, this->connection.id, boot, std::move(journal),
+                                          std::move(lifecycle));
   timer.setInterval(2000);
   connect(&timer, &QTimer::timeout, this, [this] { poll(); });
 }
@@ -92,11 +93,24 @@ void Client::poll() {
   QJsonArray results;
   if (commands) {
     capabilities.append("commands");
+    capabilities.append("firewall_mode");
+    capabilities.append("mode_guard");
+    capabilities.append("alert_review");
+    capabilities.append("policy_networks");
+    if (commands->managed())
+      capabilities.append("lifecycle");
     const auto extra = commands->snapshot();
     for (auto property = extra.constBegin(); property != extra.constEnd(); ++property)
       snapshot.insert(property.key(), property.value());
     results = commands->results();
   }
+  const auto filter = snapshot.value("filter").toObject();
+  const bool active = filter.value("enabled").toBool() && filter.value("configured").toBool();
+  const bool ready = filter.value("hooks_active").toBool() && snapshot.value("capture_active").toBool();
+  snapshot.insert("mode", !ready                                  ? "unknown"
+                          : !active                               ? "monitoring"
+                          : filter.value("policy_ready").toBool() ? "protection"
+                                                                  : "unknown");
   auto frame = exchange(connection.id, boot, snapshot, events, capabilities, results);
   frame.insert("snapshot_sequence", QString::number(++snapshotSequence));
   const auto body = QJsonDocument(frame).toJson(QJsonDocument::Compact);

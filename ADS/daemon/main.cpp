@@ -37,6 +37,10 @@ int main(int argc, char **argv) {
   const QCommandLineOption deviceOption("device-config", "Enable HTTPS device exchange with this JSON file.",
                                         "file");
   parser.addOption(deviceOption);
+  const QCommandLineOption stopRequest("stop-request", "Launcher stop request file.", "path");
+  const QCommandLineOption resumeId("resume-id", "Command handed off by the launcher.", "uuid");
+  parser.addOption(stopRequest);
+  parser.addOption(resumeId);
   parser.process(app);
   if (!parser.positionalArguments().isEmpty() ||
       (parser.isSet(databaseOption) && parser.value(databaseOption).isEmpty()))
@@ -97,8 +101,9 @@ int main(int argc, char **argv) {
         QObject::connect(application.get(), &AdsApplication::captureRecovered, &app,
                          [] { qInfo("adsd capture active"); });
         if (connection)
-          client = std::make_unique<device::Client>(*application, *connection,
-                                                    paths.file("web-commands-" + connection->id + ".json"));
+          client = std::make_unique<device::Client>(
+              *application, *connection, paths.file("web-commands-" + connection->id + ".json"),
+              device::Lifecycle{parser.value(stopRequest), parser.value(resumeId)});
         application->startCapture();
         application->startMonitoring();
         application->synchronizePolicy(true);

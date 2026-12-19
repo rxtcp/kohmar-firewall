@@ -51,6 +51,7 @@ GET_SAVED_RULES = 6
 GET_RULE = 7
 REPLACE_SAVED_RULES = 9
 GET_FIREWALL_STATE = 10
+ENABLE_PROTECTION = 12
 
 
 def module_settings(original_dir, overrides):
@@ -99,10 +100,62 @@ class NetfilterStandTest(unittest.TestCase):
                 self.assertEqual(failure.exception.errno, errno.ENODATA)
                 self.assertEqual(struct.unpack("=IIIII", self.request(link, GET_FIREWALL_STATE))[:3],
                                  (0, 1, 0))
+                self.assertEqual(self.request(link, ENABLE_PROTECTION), b"\x00")
                 self.assertEqual(self.replace_policy(link, []), b"\x01")
+                self.assertEqual(self.request(link, ENABLE_PROTECTION), b"\x01")
+                self.assertEqual(struct.unpack("=IIIII", self.request(link, GET_FIREWALL_STATE))[:3],
+                                 (1, 1, 1))
+                self.assertEqual(self.request(link, PAUSE), b"\x01")
+                self.assertEqual(struct.unpack("=IIIII", self.request(link, GET_FIREWALL_STATE))[:3],
+                                 (1, 0, 1))
+                self.assertEqual(self.request(link, ENABLE_PROTECTION), b"\x01")
                 setup.write(b"drop_packets\n")
                 self.assertEqual(struct.unpack("=IIIII", self.request(link, GET_FIREWALL_STATE))[:3],
                                  (1, 1, 1))
+
+    def test_monitoring_passes_and_captures_udp_until_protection_resumes(self):
+        with self.configure_module(drop_packets="on", policy_database="/run/unused.sqlite") as (controller, work):
+            subprocess.run([controller, "start-monitor", "--lab"], cwd=work, check=True)
+            with (self.policy_client() as owner, self.policy_client() as other,
+                  open(RING_DEVICE, "r+b", buffering=0) as device,
+                  mmap.mmap(device.fileno(), RING_SIZE, access=mmap.ACCESS_WRITE) as ring,
+                  socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender,
+                  socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver):
+                receiver.bind(("127.0.0.1", 0))
+                receiver.settimeout(.3)
+                rule = (7, 1, 0, -1, 0, receiver.getsockname()[1], 2, 0, ANY_SOURCE | ANY_DESTINATION)
+                self.assertEqual(self.replace_policy(owner, [rule]), b"\x01")
+                self.assertEqual(self.request(other, ENABLE_PROTECTION), b"\x00")
+                for index, action in enumerate((None, ENABLE_PROTECTION, PAUSE, ENABLE_PROTECTION)):
+                    if action is not None:
+                        self.assertEqual(self.request(owner, action), b"\x01")
+                    marker = f"mode-switch-{index}".encode()
+                    sender.sendto(marker, receiver.getsockname())
+                    if action == ENABLE_PROTECTION:
+                        with self.assertRaises(socket.timeout):
+                            receiver.recv(128)
+                    else:
+                        self.assertEqual(receiver.recv(128), marker)
+                    self.assertTrue(self.contains_packet(ring, marker))
+                self.assertEqual(self.list_rules(owner, GET_SAVED_RULES), [rule])
+                stats = dict(line.split() for line in pathlib.Path("/proc/ads_drv").read_text().splitlines()
+                             if line.startswith("traffic_"))
+                self.assertGreaterEqual(int(stats["traffic_in_packets"]), 4)
+                self.assertGreaterEqual(int(stats["traffic_out_packets"]), 4)
+                self.assertGreaterEqual(int(stats["traffic_out_bytes"]), 4 * len(marker))
+                self.assertGreaterEqual(int(stats["traffic_allowed"]), 2)
+                self.assertEqual(int(stats["traffic_blocked"]), 2)
+                for network, disabled, drops in [(0x7f000000, False, True), (0x7f000000, True, False),
+                                                 (0x7f000100, False, False)]:
+                    flags = ANY_DESTINATION | (8 << 8) | (int(disabled) << 24)
+                    subnet = (7, 1, network, -1, 0, receiver.getsockname()[1], 2, 0, flags)
+                    self.assertEqual(self.replace_policy(owner, [subnet]), b"\x01")
+                    sender.sendto(marker, receiver.getsockname())
+                    if drops:
+                        with self.assertRaises(socket.timeout):
+                            receiver.recv(128)
+                    else:
+                        self.assertEqual(receiver.recv(128), marker)
 
     def test_removed_interface_is_reported_as_inactive(self):
         interface = "adscheck0"

@@ -93,6 +93,34 @@ class DeviceCommandsTest : public QObject {
         directory.reset();
     }
 
+    void subnetAndDisabledRuleSurviveReloadAndReordering() {
+        synchronize();
+        QJsonObject network{{"source", "192.0.2.0/24"}, {"direction", 1}, {"protocol", 1}, {"verdict", 0}};
+        change("policy_create", {{"rule", network}});
+        QTRY_COMPARE(rows().size(), 1);
+        const auto first = rows().first().toObject().value("rule_id");
+        network.insert("enabled", false);
+        change("policy_edit", {{"rule_id", first}, {"rule", network}});
+        QTRY_VERIFY(!rows().first().toObject().value("enabled").toBool(true));
+        network.insert("source", "198.51.100.0/33");
+        change("policy_create", {{"rule", network}}, "rejected");
+        network.insert("source", "198.51.100.9");
+        network.insert("enabled", true);
+        change("policy_create", {{"rule", network}});
+        QTRY_COMPARE(rows().size(), 2);
+        const auto confirmed = policy().value("confirmed").toArray();
+        QCOMPARE(confirmed.size(), 2);
+        const auto second = confirmed.last().toObject().value("rule_id");
+        change("policy_reorder", {{"order", QJsonArray{first, first}}}, "rejected");
+        change("policy_reorder", {{"order", QJsonArray{second, first}}});
+        reopen();
+        synchronize();
+        const auto ordered = policy().value("confirmed").toArray();
+        QCOMPARE(ordered.first().toObject().value("rule_id"), second);
+        QCOMPARE(ordered.last().toObject().value("source"), QJsonValue("192.0.2.0/24"));
+        QCOMPARE(ordered.last().toObject().value("enabled"), QJsonValue(false));
+    }
+
     void unreadableOrFullJournalBlocksNewMutations() {
         const auto command = request("filter", {{"enabled", true}});
         const auto available = [&] {
@@ -379,6 +407,19 @@ class DeviceCommandsTest : public QObject {
         change("policy_create", {{"rule", anyInput}}, "rejected");
         QTRY_VERIFY(!app->policyRefreshActive());
         QVERIFY(rows().isEmpty());
+    }
+
+    void staleStopAndStopDuringTrainingNeverReachLauncher() {
+        commands =
+            std::make_unique<device::Commands>(*app, "lab", boot, journal, device::Lifecycle{"stop", {}});
+        send("firewall_mode", {{"mode", "stopped"}, {"boot_id", "older"}}, "rejected");
+        QCOMPARE(last.value("reason"), QJsonValue("stale_boot"));
+        QVERIFY(!QFile::exists("stop"));
+        send("tcp_start", {{"protocol", 1}}, "applied");
+        send("firewall_mode", {{"mode", "stopped"}, {"boot_id", boot}}, "rejected");
+        QCOMPARE(last.value("reason"), QJsonValue("training_active"));
+        QVERIFY(!QFile::exists("stop"));
+        send("training_cancel", {}, "applied");
     }
 
     void filteringValidatesTypeAndReflectsObservedKernelState() {

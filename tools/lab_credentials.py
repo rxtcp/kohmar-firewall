@@ -54,11 +54,6 @@ def provision(directory, port):
         # Publish one complete set. PostgreSQL retains its first password in its volume.
         with tempfile.TemporaryDirectory(dir=directory.parent) as temp:
             path = Path(temp)
-            password = secrets.token_urlsafe(24)
-            digest = subprocess.run(["htpasswd", "-niBC", "12", "operator"], input=password + "\n",
-                                    text=True, capture_output=True, check=True).stdout.strip().split(":", 1)[1]
-            (path / "operator-password").write_text(password + "\n")
-            (path / "operator-password").chmod(0o600)
             for name in ("postgres-password", "server.ssl.key-store-password"):
                 (path / name).write_text(secrets.token_urlsafe(32))
             issue_certificates(path, ("device",), days=365)
@@ -68,7 +63,7 @@ def provision(directory, port):
             (path / "device-ca.pem").write_bytes((path / "ca.pem").read_bytes())
             (path / "access.json").write_text(json.dumps({
                 "devices": {"lab": fingerprint(path / "device.pem")},
-                "accounts": {"operator": {"devices": ["lab"], "passwordHash": "{bcrypt}" + digest, "operator": True}},
+                "accounts": {"operator": {"devices": ["lab"], "operator": True}},
             }))
             # Compose bind mounts are read by distinct non-root UIDs inside the containers.
             for name in WEB_SECRETS:
@@ -76,7 +71,7 @@ def provision(directory, port):
             path.rename(directory)
     if directory.is_symlink() or directory.stat().st_mode & 0o077:
         raise RuntimeError(f"Expected a private credentials directory (0700): {directory}")
-    for name in (*WEB_SECRETS, "operator-password", "ca.pem", "device.key", "device.pem", "server.pem"):
+    for name in (*WEB_SECRETS, "ca.pem", "device.key", "device.pem", "server.pem"):
         if not (directory / name).is_file():
             raise RuntimeError(f"Incomplete lab credentials. Restore {directory / name} before starting.")
     write_device_config(directory, port)

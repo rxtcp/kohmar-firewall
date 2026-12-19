@@ -1,10 +1,29 @@
 #include "device_protocol.h"
 
+#include "../../Policy/domain/rule_commands.h"
+#include <QHostAddress>
 #include <QDateTime>
 
 #include <algorithm>
 
 namespace device {
+static QJsonValue ipv4(std::optional<std::uint32_t> address, unsigned prefix) {
+  return address ? QJsonValue(policy::addressWithPrefix(QHostAddress(*address).toString(), prefix))
+                 : QJsonValue();
+}
+
+QJsonObject matchView(const policy::RuleMatch &match) {
+  return {
+      {"direction", int(match.direction)},
+      {"protocol", int(match.protocol)},
+      {"verdict", int(match.verdict)},
+      {"enabled", match.enabled},
+      {"source", ipv4(match.source, match.sourcePrefix)},
+      {"destination", ipv4(match.destination, match.destinationPrefix)},
+      {"source_port", match.sourcePort ? QJsonValue(int(*match.sourcePort)) : QJsonValue()},
+      {"destination_port", match.destinationPort ? QJsonValue(int(*match.destinationPort)) : QJsonValue()}};
+}
+
 QString now() { return QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs); }
 
 void Events::append(QString type, QJsonObject data) {

@@ -7,6 +7,21 @@
 
 namespace policy {
 
+inline QString addressWithPrefix(QString address, unsigned prefix) {
+  return prefix == 32 ? address : address + '/' + QString::number(prefix);
+}
+
+// The network address must be canonical. RuleMatch::valid checks the host bits.
+inline unsigned extractPrefix(QString &address) {
+  const auto slash = address.indexOf('/');
+  if (slash < 0)
+    return 32;
+  const auto suffix = address.mid(slash + 1);
+  address.truncate(slash);
+  const unsigned prefix = suffix.toUInt();
+  return prefix <= 32 && QString::number(prefix) == suffix ? prefix : 33;
+}
+
 struct CreateRule {
   RuleMatch match;
   // A named endpoint without an address is resolved when creating the rule.
@@ -51,12 +66,17 @@ inline bool sameRuleCriteria(const CreateRule &a, const CreateRule &b) {
   const auto name = [](const QString &value) {
     return DnsEndpoint::isName(value) ? DnsEndpoint::canonicalName(value) : QString{};
   };
-  return a.match == b.match && name(a.sourceName) == name(b.sourceName) &&
+  auto criteria = a.match;
+  criteria.enabled = b.match.enabled;
+  return criteria == b.match && name(a.sourceName) == name(b.sourceName) &&
          name(a.destinationName) == name(b.destinationName);
 }
 
 using RemoveRule = std::variant<RuleId, InactiveDnsSelector>;
-using PolicyChange = std::variant<QList<CreateRule>, EditRule, RemoveRule>;
+struct ReorderRules {
+  QList<RuleId> order;
+};
+using PolicyChange = std::variant<QList<CreateRule>, EditRule, RemoveRule, ReorderRules>;
 
 } // namespace policy
 

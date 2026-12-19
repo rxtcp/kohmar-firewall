@@ -24,6 +24,11 @@
 #include "policy.h"
 
 static atomic64_t filtered_packets;
+static atomic64_t allowed_packets;
+static atomic64_t inbound_packets;
+static atomic64_t outbound_packets;
+static atomic64_t inbound_bytes;
+static atomic64_t outbound_bytes;
 static int min_packet_size;
 static int active_ifindex;
 static struct nf_hook_ops hooks[2];
@@ -157,8 +162,19 @@ static unsigned int capture_and_filter(struct sk_buff *skb, const struct net_dev
 		.count = packet_count,
 	});
 
+	/* Count decisions once per hook, even when forwarding touches both directions. */
+	if ((direction | second_direction) & 1) {
+		atomic64_add(packet_count, &inbound_packets);
+		atomic64_add(packet_length, &inbound_bytes);
+	}
+	if ((direction | second_direction) & 2) {
+		atomic64_add(packet_count, &outbound_packets);
+		atomic64_add(packet_length, &outbound_bytes);
+	}
 	if (verdict == NF_DROP)
 		atomic64_add(packet_count, &filtered_packets);
+	else
+		atomic64_add(packet_count, &allowed_packets);
 	ring = ads_capture_active();
 	if (ring && observe) {
 		if (fragmented)
@@ -246,11 +262,26 @@ s64 ads_hooks_filtered_count(void)
 	return atomic64_read(&filtered_packets);
 }
 
+void ads_hooks_stats(struct seq_file *output)
+{
+	seq_printf(output, "traffic_in_packets %lld\ntraffic_out_packets %lld\n"
+		   "traffic_in_bytes %lld\ntraffic_out_bytes %lld\n"
+		   "traffic_allowed %lld\ntraffic_blocked %lld\n",
+		   atomic64_read(&inbound_packets), atomic64_read(&outbound_packets),
+		   atomic64_read(&inbound_bytes), atomic64_read(&outbound_bytes),
+		   atomic64_read(&allowed_packets), atomic64_read(&filtered_packets));
+}
+
 int ads_hooks_start(int target, int priority)
 {
 	int ret;
 
 	atomic64_set(&filtered_packets, 0);
+	atomic64_set(&allowed_packets, 0);
+	atomic64_set(&inbound_packets, 0);
+	atomic64_set(&outbound_packets, 0);
+	atomic64_set(&inbound_bytes, 0);
+	atomic64_set(&outbound_bytes, 0);
 	hook_count = target < 0 ? 2 : 1;
 	hooks[0].pf = NFPROTO_IPV4;
 	hooks[0].hook = capture_hook;

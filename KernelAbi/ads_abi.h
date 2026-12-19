@@ -21,6 +21,7 @@
 #define REPLACE_SAVED_RULES_COMMAND 9
 #define GET_FIREWALL_STATE_COMMAND 10
 #define CLEAR_AUTOMATIC_RULES_COMMAND 11
+#define ENABLE_PROTECTION_COMMAND 12
 
 #define ADS_GENL_NAME "kohmar_firewall"
 #define ADS_GENL_VERSION 3
@@ -30,6 +31,14 @@
 #define ADS_GENL_ATTR_RULES 3
 #define ADS_RULE_ANY_SOURCE 1u
 #define ADS_RULE_ANY_DESTINATION 2u
+/* Zero host bits preserves exact addresses from earlier v3 peers. */
+#define ADS_RULE_SOURCE_SHIFT 8
+#define ADS_RULE_DESTINATION_SHIFT 16
+#define ADS_RULE_DISABLED (1u << 24)
+#define ADS_RULE_HOST_BITS(flags, shift) (((flags) >> (shift)) & 31u)
+#define ADS_RULE_FLAGS                                                                                       \
+  (ADS_RULE_ANY_SOURCE | ADS_RULE_ANY_DESTINATION | ADS_RULE_DISABLED | (31u << ADS_RULE_SOURCE_SHIFT) |     \
+   (31u << ADS_RULE_DESTINATION_SHIFT))
 #define ADS_RULES_PER_PAGE 64
 #define ADS_MAX_SAVED_RULES 1024
 #define ADS_MAX_AUTOMATIC_RULES 256

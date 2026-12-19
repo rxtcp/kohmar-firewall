@@ -189,13 +189,13 @@ int main(int argc, char **argv) {
   const std::string_view action = argc >= 2 ? argv[1] : "";
   const bool lab = argc == 3 && std::string_view(argv[2]) == "--lab";
   const bool configSelected = argc == 4 && std::string_view(argv[2]) == "--config";
-  const bool validAction = action == "stop"
-                               ? (argc == 2 || lab)
-                               : (action == "start" || action == "restart" || action == "policy-database") &&
-                                     (lab || configSelected);
+  const bool validAction = action == "stop" ? (argc == 2 || lab)
+                                            : (action == "start" || action == "restart" ||
+                                               action == "start-monitor" || action == "policy-database") &&
+                                                  (lab || configSelected);
   if (!validAction) {
-    std::cout
-        << "Usage ads_drvctl start|stop|restart|policy-database [--config /absolute/module.conf | --lab]\n";
+    std::cout << "Usage ads_drvctl start|stop|restart|start-monitor|policy-database [--config "
+                 "/absolute/module.conf | --lab]\n";
     return 2;
   }
   const auto mode = lab ? LaunchMode::Laboratory : LaunchMode::Installed;
@@ -222,9 +222,16 @@ int main(int argc, char **argv) {
 
   if (!lab && !trustedFile(config))
     return 1;
-  const auto settings = drvctl::loadSettings(config);
+  auto settings = drvctl::loadSettings(config);
   if (!settings || (!lab && !validateInstalledFiles(*settings)))
     return 1;
+  if (action == "start-monitor") {
+    if (!settings->capture) {
+      std::cerr << "Monitoring requires sniffer=on\n";
+      return 1;
+    }
+    settings->drop = false;
+  }
   const bool applied = action == "restart" ? restart(mode, *settings) : start(mode, *settings);
   return applied ? 0 : 1;
 }

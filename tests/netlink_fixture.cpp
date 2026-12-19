@@ -246,6 +246,11 @@ ssize_t __wrap_sendmsg(int fd, const msghdr *message, int flags) {
             active->firewall.policy_ready = true;
             active->firewall.owner_port = active->claimedPort;
             ++active->listGeneration;
+        } else if (command.action == ENABLE_PROTECTION_COMMAND) {
+            if (active->firewall.policy_ready)
+                active->firewall.enabled = active->firewall.configured = 1;
+            else
+                active->refused = true;
         } else if (command.action == PAUSE_COMMAND || command.action == START_COMMAND) {
             active->firewall.enabled = command.action == START_COMMAND;
         } else if (command.action == CLEAR_AUTOMATIC_RULES_COMMAND) {

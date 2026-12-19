@@ -35,6 +35,25 @@ case " $* " in
     *) exit 41 ;;
 esac
 """
+MODINFO = """#!/bin/sh
+set -eu
+test "$1" = -F
+test "$2" = vermagic
+test "$3" = "$LAB_TEST/netfilter/ads_netfilter.ko"
+cat "$3"
+test ! -f "$LAB_TEST/fail-modinfo"
+"""
+MAKE = """#!/bin/sh
+set -eu
+test "$1" = -C
+test "$2" = "$LAB_TEST/netfilter"
+test "$3" = rebuild
+echo build >> "$LAB_TEST/events"
+test ! -f "$LAB_TEST/fail-build"
+if test ! -f "$LAB_TEST/stale-build"; then
+    echo "$(uname -r) SMP preempt mod_unload" > "$2/ads_netfilter.ko"
+fi
+"""
 ELEVATE = """#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
@@ -71,6 +90,7 @@ class LabSessionTest(unittest.TestCase):
             self.env.pop(name, None)
         browser = '#!/bin/sh\nprintf "%s" "$1" > "$LAB_TEST/browser"\n'
         for name, source in {"docker": DOCKER, "sudo": ELEVATE, "pkexec": ELEVATE, "xdg-open": browser,
+                             "modinfo": MODINFO, "make": MAKE,
                              "ADS": "exit 1", "adsd": "exit 1", "ads_drvctl": "exit 1"}.items():
             script = self.bin / name
             script.write_text(source)
@@ -78,11 +98,12 @@ class LabSessionTest(unittest.TestCase):
         for name in ("start.sh", "stop.sh"):
             shutil.copy(ROOT / name, self.root)
         (self.root / "tools").mkdir()
-        for name in ("lab_session.py", "project_lifecycle.py", "lab_credentials.py"):
+        for name in ("lab_session.py", "project_lifecycle.py", "firewall_standby.py", "lab_credentials.py"):
             shutil.copy(ROOT / "tools" / name, self.root / "tools")
         (self.root / "web").symlink_to(ROOT / "web")
         (self.root / "netfilter").mkdir()
-        (self.root / "netfilter/ads_netfilter.ko").touch()
+        self.module = self.root / "netfilter/ads_netfilter.ko"
+        self.module.write_text(f"{os.uname().release} SMP preempt mod_unload\n")
 
     def command(self, action, mode="lab"):
         args = [self.root / f"{action}.sh", mode]
@@ -134,7 +155,8 @@ class LabSessionTest(unittest.TestCase):
             process = self.launch()
             self.assertEqual((self.root / "browser").read_text(), "https://127.0.0.1:19443")
             credentials = self.lab / "credentials"
-            password = (credentials / "operator-password").read_text().strip()
+            self.assertFalse((credentials / "operator-password").exists())
+            password = (credentials / "postgres-password").read_text().strip()
             self.assertGreaterEqual(len(password), 20)
             self.assertEqual(credentials.stat().st_mode & 0o777, 0o700)
             self.assertEqual((credentials / "device.key").stat().st_mode & 0o777, 0o600)
@@ -149,6 +171,8 @@ class LabSessionTest(unittest.TestCase):
             output = process.communicate(timeout=8)[0]
             self.assertEqual(process.returncode, 0, output)
             self.assertNotIn(password, output)
+            self.assertNotIn("Login:", output)
+            self.assertNotIn("Password file:", output)
             self.assertIn("https://127.0.0.1:19443", output)
             self.assertEqual(self.execute("stop").returncode, 0)
             self.assertEqual(self.history(), ["up", "device", "unloaded", "down"])
@@ -192,18 +216,44 @@ class LabSessionTest(unittest.TestCase):
         self.assertEqual(process.wait(timeout=8), 0)
         self.assertEqual(self.history(), ["up", "down"])
 
-    def test_missing_lab_module_is_built_before_starting_services(self):
-        (self.root / "netfilter/ads_netfilter.ko").unlink()
-        make = self.bin / "make"
-        make.write_text('#!/bin/sh\nset -e\ntest "$1" = -C\ntest "$2" = "$LAB_TEST/netfilter"\n'
-                        'echo build >> "$LAB_TEST/events"\ntouch "$2/ads_netfilter.ko"\n')
-        make.chmod(0o700)
-        process = self.launch()
-        self.assertEqual(self.execute("stop").returncode, 0)
-        self.assertEqual(process.wait(timeout=8), 0)
-        self.assertEqual(self.history(), ["build", "up", "device", "unloaded", "down"])
+    def test_missing_stale_or_unreadable_module_is_built_before_services(self):
+        for vermagic in (None, f"{os.uname().release}-old SMP", ""):
+            with self.subTest(vermagic=vermagic):
+                if vermagic is None:
+                    self.module.unlink()
+                else:
+                    self.module.write_text(vermagic)
+                process = self.launch()
+                self.assertEqual(self.execute("stop").returncode, 0)
+                self.assertEqual(process.wait(timeout=8), 0)
+                self.assertEqual(self.history(), ["build", "up", "device", "unloaded", "down"])
+                self.events.unlink()
+
+    def test_failed_or_still_incompatible_build_stops_before_compose(self):
+        self.module.write_text("old-release SMP")
+        (self.root / "denied").touch()
+        for flag in ("fail-build", "stale-build"):
+            with self.subTest(flag=flag):
+                (self.root / flag).touch()
+                result = self.execute("start")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.history(), ["build"])
+                self.assertIn(os.uname().release, result.stderr)
+                if flag == "stale-build":
+                    self.assertIn("old-release", result.stderr)
+                (self.root / flag).unlink()
+                self.events.unlink()
+
+    def test_failed_modinfo_cannot_confirm_compatibility_even_with_matching_output(self):
+        (self.root / "fail-modinfo").touch()
+        (self.root / "denied").touch()
+        result = self.execute("start")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("vermagic", result.stderr)
+        self.assertEqual(self.history(), ["build"])
 
     def test_web_only_can_retry_cleanup_without_starting_the_device(self):
+        self.module.unlink()
         process = self.launch("web", "up")
         (self.root / "fail-down").touch()
         process.terminate()

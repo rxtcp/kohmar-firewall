@@ -238,7 +238,7 @@ bool NetLinkManager::sendCommand(const Command &command) {
 NetLinkManager::PolicyResult NetLinkManager::setFiltering(bool enabled) {
   std::lock_guard<std::mutex> lock(exchangeMutex);
   Command command{};
-  command.action = enabled ? START_COMMAND : PAUSE_COMMAND;
+  command.action = enabled ? ENABLE_PROTECTION_COMMAND : PAUSE_COMMAND;
   return sendFilteringCommand(command);
 }
 
@@ -253,6 +253,10 @@ NetLinkManager::PolicyResult NetLinkManager::sendFilteringCommand(const Command 
   AdsFirewallState status{};
   if (!readFirewallState(status))
     return PolicyResult::Pending;
+  if (command.action == ENABLE_PROTECTION_COMMAND)
+    return status.configured && status.enabled && status.policy_ready && status.hooks_active
+               ? PolicyResult::Applied
+               : PolicyResult::Rejected;
   return status.enabled == unsigned(command.action == START_COMMAND) ? PolicyResult::Applied
                                                                      : PolicyResult::Rejected;
 }

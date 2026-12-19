@@ -23,7 +23,7 @@ struct Connection {
 
 class Client final : public QObject {
 public:
-  Client(AdsApplication &application, Connection connection, QString journal = {});
+  Client(AdsApplication &application, Connection connection, QString journal = {}, Lifecycle lifecycle = {});
   ~Client() override;
   void start();
   bool exchangeConfirmed() const { return connected; }

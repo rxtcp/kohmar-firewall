@@ -6,9 +6,6 @@ import { join, resolve } from 'node:path'
 
 async function open(page: Page) {
   await page.goto('/')
-  await page.getByLabel('Имя пользователя').fill('fixture')
-  await page.getByLabel('Пароль').fill('fixture-password')
-  await page.getByRole('button', { name: 'Войти' }).click()
   await page.getByRole('button', { name: 'Эксперименты' }).click()
 }
 

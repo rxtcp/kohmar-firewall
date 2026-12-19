@@ -1,0 +1,222 @@
+package org.kohmar.web.experiment.adapter.web;
+
+import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.jspecify.annotations.Nullable;
+import org.kohmar.web.experiment.application.StudyCommands;
+import org.kohmar.web.experiment.application.StudyFiles;
+import org.kohmar.web.experiment.application.StudyPlanner;
+import org.kohmar.web.experiment.application.StudyStand;
+import org.kohmar.web.experiment.application.StudyViews;
+import org.kohmar.web.experiment.domain.ExperimentId;
+import org.kohmar.web.experiment.domain.JobKey;
+import org.kohmar.web.experiment.domain.Study.FileId;
+import org.kohmar.web.experiment.domain.Study.Phase;
+import org.kohmar.web.experiment.domain.Study.Rejected;
+import org.kohmar.web.experiment.domain.Study.RunId;
+import org.kohmar.web.experiment.domain.StudyQuota;
+import org.kohmar.web.shared.adapter.web.Access;
+import org.kohmar.web.shared.adapter.web.BrowserUser;
+import org.kohmar.web.shared.domain.Identifiers;
+import org.kohmar.web.shared.domain.ValuedEnum;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.ModelAttribute;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+@RestController
+@RequestMapping("/api/experiments/interaction")
+class StudyApi {
+    private final StudyPlanner planner;
+    private final StudyStand stand;
+    private final StudyViews views;
+    private final StudyCommands commands;
+    private final StudyFiles files;
+    private final ObjectMapper json;
+    private final Access access;
+    private final List<String> users;
+
+    StudyApi(StudyPlanner planner, StudyStand stand, StudyViews views, StudyCommands commands, StudyFiles files,
+             ObjectMapper json, Access access, @Value("${kohmar.interaction.users:}") List<String> users) {
+        this.planner = planner;
+        this.stand = stand;
+        this.views = views;
+        this.commands = commands;
+        this.files = files;
+        this.json = json;
+        this.access = access;
+        this.users = users;
+    }
+
+    @ModelAttribute
+    void authorize(@BrowserUser String user, HttpServletRequest request) {
+        if (!request.isSecure()) throw new Rejected("forbidden", "https");
+        if (request.getRequestURI().endsWith("/capabilities") && request.getMethod().equals("GET")) return;
+        if (!users.contains(user)) throw new Rejected("forbidden", "stand_profile");
+        if (!request.getMethod().equals("GET") && !access.account(user).operator())
+            throw new Rejected("forbidden", "operator");
+    }
+
+    @ExceptionHandler
+    ResponseEntity<Map<String, String>> reject(Rejected rejection) {
+        int status = switch (rejection.reason) {
+            case "missing" -> 404;
+            case "forbidden" -> 403;
+            case "conflict" -> 409;
+            case "quota" -> 429;
+            case "size" -> 413;
+            case "unavailable" -> 503;
+            case "integrity" -> 422;
+            default -> 400;
+        };
+        return ResponseEntity.status(status).body(Map.of("reason", rejection.reason, "field", rejection.field));
+    }
+
+    @GetMapping("/capabilities")
+    JsonNode capabilities(@BrowserUser String user) {
+        boolean allowed = users.contains(user);
+        boolean available = allowed && stand.available();
+        var result = json.createObjectNode().put("available", available)
+                .put("operator", allowed && access.account(user).operator())
+                .put("reason", !allowed ? "stand_forbidden" : available ? "ok" : "agents_unavailable");
+        result.putArray("actions").add("preview").add("create").add("start").add("cancel").add("delete");
+        if (allowed) {
+            result.putArray("stands").add("local-test");
+            result.putArray("variants").addObject().put("adapter", "T01").put("codec", "json")
+                    .putArray("profiles").add("poll-v1").add("controlled");
+            result.set("example", json.readTree(planner.example()));
+            var limits = result.putObject("limits").put("active_stands", 1).put("retention_days", 30)
+                    .put("seconds", 80).put("payload_bytes", 7600);
+            limits.set("owner", json.valueToTree(StudyQuota.OWNER));
+            limits.set("service", json.valueToTree(StudyQuota.SERVICE));
+        }
+        return result;
+    }
+
+    private static byte[] body(HttpServletRequest request) throws IOException {
+        return request.getInputStream().readNBytes(65537);
+    }
+
+    @PostMapping(value = "/preview", consumes = MediaType.APPLICATION_JSON_VALUE)
+    JsonNode preview(HttpServletRequest request) throws IOException {
+        var preview = planner.preview(body(request));
+        var result = json.createObjectNode().put("plan_sha256", preview.hash()).put("runs", preview.runs())
+                .put("seconds", preview.seconds()).put("reserved_bytes", Long.toString(preview.bytes()))
+                .put("available", stand.available());
+        result.set("plan", json.readTree(preview.normalized()));
+        result.putArray("exclusions");
+        return result;
+    }
+
+    private static UUID token(HttpServletRequest request) {
+        String value = request.getHeader("Idempotency-Key");
+        if (value == null || !Identifiers.uuid(value)) throw new Rejected("invalid", "key");
+        return UUID.fromString(value);
+    }
+
+    private static long version(HttpServletRequest request) {
+        String value = request.getHeader("If-Match");
+        if (value == null || !value.matches("[1-9][0-9]{0,16}")) throw new Rejected("invalid", "version");
+        return Long.parseLong(value);
+    }
+
+    private static UUID uuid(String value) {
+        if (!Identifiers.uuid(value)) throw Rejected.missing();
+        return UUID.fromString(value);
+    }
+
+    private static JobKey key(String owner, String id) {
+        return new JobKey(owner, new ExperimentId(uuid(id)));
+    }
+
+    private static void page(int offset, int limit) {
+        if (offset < 0 || limit < 1 || limit > 50) throw new Rejected("invalid", "page");
+    }
+
+    @PostMapping(value = "/studies", consumes = MediaType.APPLICATION_JSON_VALUE)
+    JsonNode create(@BrowserUser String user, HttpServletRequest request) throws IOException {
+        return json.readTree(views.card(commands.create(user, token(request), planner.preview(body(request)))));
+    }
+
+    @GetMapping("/studies")
+    List<JsonNode> history(@BrowserUser String user, @RequestParam(defaultValue = "0") int offset,
+                           @RequestParam(defaultValue = "20") int limit) {
+        page(offset, limit);
+        return views.history(user, offset, limit).stream().map(json::readTree).toList();
+    }
+
+    @GetMapping("/studies/{id}")
+    JsonNode card(@BrowserUser String user, @PathVariable String id) {
+        return json.readTree(views.card(key(user, id)));
+    }
+
+    @PutMapping(value = "/studies/{id}", consumes = MediaType.APPLICATION_JSON_VALUE)
+    JsonNode edit(@BrowserUser String user, @PathVariable String id, HttpServletRequest request) throws IOException {
+        commands.revise(key(user, id), version(request), planner.preview(body(request)));
+        return card(user, id);
+    }
+
+    @PostMapping("/studies/{id}/start")
+    JsonNode start(@BrowserUser String user, @PathVariable String id, HttpServletRequest request) throws IOException {
+        String hash = request.getHeader("X-Plan-SHA256");
+        if (hash == null || !hash.matches("[a-f0-9]{64}")) throw new Rejected("invalid", "plan_sha256");
+        if (request.getInputStream().read() != -1) throw new Rejected("invalid", "body");
+        commands.start(key(user, id), token(request), version(request), hash);
+        return card(user, id);
+    }
+
+    @PostMapping("/studies/{id}/cancel")
+    JsonNode cancel(@BrowserUser String user, @PathVariable String id, HttpServletRequest request) throws IOException {
+        if (request.getInputStream().read() != -1) throw new Rejected("invalid", "body");
+        commands.cancel(key(user, id), token(request));
+        return card(user, id);
+    }
+
+    @GetMapping("/studies/{id}/runs")
+    List<JsonNode> runs(@BrowserUser String user, @PathVariable String id, @RequestParam @Nullable String phase,
+                        @RequestParam(defaultValue = "0") int offset, @RequestParam(defaultValue = "20") int limit) {
+        page(offset, limit);
+        if (phase != null && ValuedEnum.fromValue(Phase.class, phase).isEmpty()) throw new Rejected("invalid", "phase");
+        return views.runs(key(user, id), phase, offset, limit).stream().map(json::readTree).toList();
+    }
+
+    @GetMapping("/studies/{id}/runs/{run}")
+    JsonNode run(@BrowserUser String user, @PathVariable String id, @PathVariable String run) {
+        return json.readTree(views.run(key(user, id), new RunId(uuid(run))));
+    }
+
+    @GetMapping("/studies/{id}/artifacts/{artifact}")
+    ResponseEntity<byte[]> download(@BrowserUser String user, @PathVariable String id, @PathVariable String artifact) {
+        var file = commands.download(key(user, id), new FileId(uuid(artifact)));
+        try {
+            return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM)
+                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=" + file.name().replace('/', '-'))
+                    .body(files.read(file));
+        } catch (IOException failure) {
+            throw new Rejected("integrity", "artifact");
+        }
+    }
+
+    @DeleteMapping("/studies/{id}")
+    Map<String, Boolean> delete(@BrowserUser String user, @PathVariable String id) throws IOException {
+        var key = key(user, id);
+        files.delete(commands.remove(key));
+        commands.deleted(key);
+        return Map.of("deleted", true);
+    }
+}

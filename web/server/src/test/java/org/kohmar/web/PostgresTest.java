@@ -19,6 +19,7 @@ public abstract class PostgresTest {
         registry.add("spring.datasource.url", () -> POSTGRES.getJdbcUrl("postgres", "postgres"));
         registry.add("spring.datasource.username", () -> "postgres");
         registry.add("kohmar.data", DATA::toString);
+        registry.add("kohmar.interaction.dispatch", () -> "false");
     }
 
     private static EmbeddedPostgres startDatabase() {

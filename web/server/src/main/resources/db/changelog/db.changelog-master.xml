@@ -55,4 +55,87 @@
             CREATE INDEX ix_device_audit_time ON device_audit(device_id, recorded_at DESC);
         </sql>
     </changeSet>
+    <changeSet id="003-interaction-studies" author="kohmar">
+        <sql><![CDATA[
+            CREATE TABLE interaction_stand (
+                stand varchar(64) PRIMARY KEY,
+                generation bigint NOT NULL DEFAULT 0
+            );
+            INSERT INTO interaction_stand(stand) VALUES ('local-test');
+            CREATE TABLE interaction_study (
+                id uuid PRIMARY KEY,
+                owner varchar(64) NOT NULL,
+                stand varchar(64) NOT NULL REFERENCES interaction_stand,
+                status varchar(16) NOT NULL CHECK(status IN ('draft','queued','running','pausing','paused',
+                    'cancelling','complete','failed','cancelled','interrupted')),
+                version bigint NOT NULL DEFAULT 1 CHECK(version > 0),
+                revision bigint NOT NULL DEFAULT 1,
+                request json NOT NULL CHECK(json_typeof(request)='object'),
+                plan_hash varchar(64) NOT NULL,
+                reserved_bytes bigint NOT NULL DEFAULT 0 CHECK(reserved_bytes >= 0),
+                created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+                updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+                expires_at timestamptz NOT NULL DEFAULT (clock_timestamp() + interval '30 days'),
+                summary json, reason varchar(80), integrity varchar(32),
+                deleting boolean NOT NULL DEFAULT false,
+                CHECK(status <> 'complete' OR summary IS NOT NULL),
+                UNIQUE(owner,id)
+            );
+            CREATE INDEX ix_interaction_owner ON interaction_study(owner,created_at DESC,id DESC);
+            CREATE INDEX ix_interaction_queue ON interaction_study(status,created_at,id);
+            CREATE INDEX ix_interaction_expiry ON interaction_study(expires_at);
+            CREATE TABLE interaction_command (
+                owner varchar(64) NOT NULL, token uuid NOT NULL, fingerprint text NOT NULL,
+                study_id uuid NOT NULL, PRIMARY KEY(owner,token),
+                FOREIGN KEY(owner,study_id) REFERENCES interaction_study(owner,id) ON DELETE CASCADE
+            );
+            CREATE TABLE interaction_plan (
+                study_id uuid PRIMARY KEY REFERENCES interaction_study ON DELETE CASCADE,
+                manifest json NOT NULL CHECK(json_typeof(manifest)='object'),
+                parent_id uuid REFERENCES interaction_study
+            );
+            CREATE TABLE interaction_variant (
+                study_id uuid NOT NULL REFERENCES interaction_plan ON DELETE CASCADE,
+                variant_id varchar(64) NOT NULL, settings json NOT NULL,
+                PRIMARY KEY(study_id,variant_id)
+            );
+            CREATE TABLE interaction_run (
+                id uuid PRIMARY KEY, study_id uuid NOT NULL, variant_id varchar(64) NOT NULL,
+                repeat_index int NOT NULL CHECK(repeat_index >= 0),
+                ordinal int NOT NULL CHECK(ordinal >= 0),
+                UNIQUE(study_id,ordinal), UNIQUE(study_id,variant_id,repeat_index),
+                FOREIGN KEY(study_id,variant_id) REFERENCES interaction_variant ON DELETE CASCADE
+            );
+            CREATE TABLE interaction_attempt (
+                id uuid PRIMARY KEY, run_id uuid NOT NULL REFERENCES interaction_run ON DELETE CASCADE,
+                attempt_no int NOT NULL CHECK(attempt_no >= 1), UNIQUE(run_id,attempt_no),
+                phase varchar(16) NOT NULL CHECK(phase IN ('queued','preparing','warming_up','measuring',
+                    'draining','validating','complete','failed','cancelled','interrupted')),
+                validity varchar(16) NOT NULL DEFAULT 'incomplete' CHECK(validity IN ('valid','invalid','incomplete')),
+                selected boolean NOT NULL DEFAULT false, reason varchar(80), last_phase varchar(16),
+                started_at timestamptz, finished_at timestamptz, metrics json,
+                CHECK(NOT selected OR (phase='complete' AND validity='valid' AND metrics IS NOT NULL))
+            );
+            CREATE UNIQUE INDEX ix_interaction_selected ON interaction_attempt(run_id) WHERE selected;
+            CREATE INDEX ix_interaction_phase ON interaction_attempt(phase,run_id);
+            CREATE TABLE interaction_lease (
+                stand varchar(64) PRIMARY KEY REFERENCES interaction_stand,
+                attempt_id uuid NOT NULL UNIQUE REFERENCES interaction_attempt,
+                generation bigint NOT NULL, expires_at timestamptz NOT NULL
+            );
+            CREATE TABLE interaction_change (
+                study_id uuid NOT NULL REFERENCES interaction_study ON DELETE CASCADE,
+                revision bigint NOT NULL, status varchar(16) NOT NULL, attempt_id uuid REFERENCES interaction_attempt ON DELETE CASCADE,
+                phase varchar(16), reason varchar(80), recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+                PRIMARY KEY(study_id,revision)
+            );
+            CREATE TABLE interaction_file (
+                id uuid PRIMARY KEY, attempt_id uuid NOT NULL REFERENCES interaction_attempt ON DELETE CASCADE,
+                name varchar(100) NOT NULL, size_bytes bigint NOT NULL CHECK(size_bytes >= 0),
+                sha256 char(64) NOT NULL CHECK(sha256 ~ '^[0-9a-f]{64}$'),
+                state varchar(16) NOT NULL CHECK(state IN ('intent','published','missing','corrupt')),
+                UNIQUE(attempt_id,name)
+            );
+        ]]></sql>
+    </changeSet>
 </databaseChangeLog>

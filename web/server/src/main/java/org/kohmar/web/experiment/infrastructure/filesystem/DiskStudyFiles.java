@@ -1,0 +1,190 @@
+package org.kohmar.web.experiment.infrastructure.filesystem;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Optional;
+import org.kohmar.web.experiment.application.StudyFiles;
+import org.kohmar.web.experiment.domain.Study.Artifact;
+import org.kohmar.web.experiment.domain.Study.AttemptId;
+import org.kohmar.web.experiment.domain.Study.FileId;
+import org.kohmar.web.experiment.domain.Study.Work;
+import org.kohmar.web.shared.domain.Rejection;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+@Component
+class DiskStudyFiles implements StudyFiles {
+    private static final List<String> REQUIRED = List.of("result.json", "events.json", "before.json", "after.json", "plan.json");
+    private static final List<String> METRICS = List.of("summary.json", "report.json", "sender.json", "polls.jsonl",
+            "handler.jsonl", "schema.json");
+    private final Path data;
+    private final ObjectMapper json;
+
+    DiskStudyFiles(@Value("${kohmar.data}") Path data, ObjectMapper json) {
+        this.data = data.toAbsolutePath().normalize();
+        this.json = json;
+    }
+
+    private Path directory(String name) throws IOException {
+        try {
+            return ExperimentPaths.within(data, "interaction/" + name);
+        } catch (Rejection rejected) {
+            throw new IOException("unsafe_path", rejected);
+        }
+    }
+
+    @Override public Path staging() throws IOException {
+        return Files.createDirectories(directory("staging"));
+    }
+
+    private Path location(AttemptId attempt, boolean published) throws IOException {
+        return directory((published ? "published/" : "staging/") + attempt.value());
+    }
+
+    private static byte[] bytes(Path directory, String name) throws IOException {
+        Path path;
+        try {
+            path = ExperimentPaths.within(directory, name);
+        } catch (Rejection invalid) {
+            throw new IOException("unsafe_path", invalid);
+        }
+        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) throw new NoSuchFileException(name);
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.size(path) > 64L << 20)
+            throw new IOException("invalid_file");
+        try (var stream = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
+            return stream.readNBytes((64 << 20) + 1);
+        }
+    }
+
+    private static String hash(byte[] data) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+        } catch (NoSuchAlgorithmException missing) {
+            throw new IllegalStateException(missing);
+        }
+    }
+
+    @Override public boolean busy(AttemptId attempt) {
+        try {
+            return Files.exists(location(attempt, false).resolve("lease"), LinkOption.NOFOLLOW_LINKS);
+        } catch (IOException unsafe) {
+            return true;
+        }
+    }
+
+    private static Artifact describe(AttemptId attempt, Path folder, String name) throws IOException {
+        var data = bytes(folder, name);
+        return new Artifact(FileId.generate(), attempt, name, data.length, hash(data), "intent");
+    }
+
+    private void blocks(AttemptId attempt, Path folder, String role, List<Artifact> files) throws IOException {
+        String name = role + "/index.json";
+        var index = json.readTree(bytes(folder, name));
+        files.add(describe(attempt, folder, name));
+        if (!index.path("missing").asText().equals("0") || !index.path("blocks").isArray())
+            throw new IOException("incomplete_journal");
+        int position = 0;
+        for (var block : index.path("blocks")) {
+            String blockName = "block-" + position++ + ".jsonl";
+            if (!blockName.equals(block.path("name").asText())) throw new IOException("invalid_index");
+            var file = describe(attempt, folder, role + "/" + blockName);
+            if (file.size() != block.path("bytes").asLong() || !file.sha256().equals(block.path("sha256").asText()))
+                throw new IOException("corrupt_block");
+            files.add(file);
+        }
+    }
+
+    @Override public Outcome inspect(Work work) throws IOException {
+        var attempt = work.attempt();
+        Path target = location(attempt, true);
+        Path folder = Files.exists(target) ? target : location(attempt, false);
+        var files = new ArrayList<Artifact>();
+        try {
+            for (String name : REQUIRED) files.add(describe(attempt, folder, name));
+            var outcome = json.readTree(bytes(folder, "result.json"));
+            var plan = bytes(folder, "plan.json");
+            var manifest = json.readTree(work.manifest());
+            if (!outcome.path("clean").asBoolean() || !outcome.path("attempt_id").asText().equals(attempt.value().toString())
+                    || outcome.path("generation").asLong() != work.generation()
+                    || !hash(plan).equals(outcome.path("plan").asText())
+                    || !manifest.equals(json.readTree(plan).path("manifest"))
+                    || json.readTree(plan).path("repeat").asInt(-1) != work.ordinal()) throw new IOException("identity");
+            for (JsonNode pid : outcome.path("processes").values())
+                if (ProcessHandle.of(pid.asLong()).isPresent()) throw new IOException("live_agent");
+            if (!outcome.path("status").asText().equals("complete")) {
+                String reason = outcome.path("reason").asText();
+                return new Outcome(reason.matches("[a-z_0-9]{1,80}") ? reason : "agent_failed", null, files);
+            }
+            for (String name : METRICS) files.add(describe(attempt, folder, name));
+            for (String role : List.of("cpp", "java")) blocks(attempt, folder, role, files);
+            var summary = json.readTree(bytes(folder, "summary.json"));
+            if (!summary.path("plan_sha256").equals(manifest.path("plan_sha256"))
+                    || !summary.path("inputs_sha256").equals(manifest.path("runs").path(work.ordinal()).path("inputs_sha256"))
+                    || !summary.path("report").path("valid").asBoolean()
+                    || !summary.path("report").equals(json.readTree(bytes(folder, "report.json"))))
+                throw new IOException("metrics");
+            return new Outcome("ok", summary.toString(), files);
+        } catch (JacksonException invalid) {
+            throw new IOException("invalid_document", invalid);
+        }
+    }
+
+    private static byte[] verify(Path folder, Artifact file) throws IOException {
+        var data = bytes(folder, file.name());
+        if (data.length != file.size() || !hash(data).equals(file.sha256())) throw new IOException("corrupt");
+        return data;
+    }
+
+    @Override public void publish(AttemptId attempt, List<Artifact> indexed) throws IOException {
+        if (indexed.isEmpty()) throw new IOException("missing_intent");
+        var target = location(attempt, true);
+        var source = location(attempt, false);
+        if (!Files.exists(target)) {
+            for (var file : indexed) verify(source, file);
+            Files.createDirectories(target.getParent());
+            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+        }
+        for (var file : indexed) verify(target, file);
+    }
+
+    @Override public byte[] read(Artifact file) throws IOException {
+        return verify(location(file.attempt(), true), file);
+    }
+
+    @Override public Optional<String> damage(Artifact file) {
+        try {
+            read(file);
+            return Optional.empty();
+        } catch (NoSuchFileException missing) {
+            return Optional.of("missing");
+        } catch (IOException corrupt) {
+            return Optional.of("corrupt");
+        }
+    }
+
+    @Override public void delete(List<AttemptId> attempts) throws IOException {
+        for (var attempt : attempts) {
+            if (busy(attempt)) throw new IOException("leased");
+            for (boolean published : List.of(true, false)) {
+                var folder = location(attempt, published);
+                if (!Files.exists(folder)) continue;
+                try (var paths = Files.walk(folder)) {
+                    for (var path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+                }
+            }
+        }
+    }
+}

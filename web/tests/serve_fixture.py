@@ -42,7 +42,7 @@ def main():
                    check=True, stdout=subprocess.DEVNULL)
     os.execvp("java", [
         "java", "-XX:ActiveProcessorCount=2", "-Xms64m", "-Xmx384m",
-        "-jar", str(ROOT / "web/server/build/libs/kohmar-web-1.0.0.jar"),
+        "-jar", os.environ.get("KOHMAR_FIXTURE_SERVER", str(ROOT / "web/server/build/libs/kohmar-web-1.0.0.jar")),
         f"--spring.datasource.url=jdbc:postgresql://127.0.0.1:{database_port}/kohmar?currentSchema={schema}",
         f"--spring.liquibase.default-schema={schema}", f"--spring.liquibase.liquibase-schema={schema}",
         f"--server.port={port}", "--server.ssl.enabled=true", "--server.ssl.client-auth=want",

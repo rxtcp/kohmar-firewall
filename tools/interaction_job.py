@@ -1,0 +1,69 @@
+"""Run one server-authorized manifest. EOF on the parent control channel cancels the lease."""
+
+import json
+import select
+import sys
+import time
+from pathlib import Path
+
+from interaction.passport import ROOT
+from interaction.peer import Failure
+from interaction.t01 import PollAttempt
+
+
+class ManagedAttempt(PollAttempt):
+    def notify(self, phase):
+        if self.last != phase:
+            self.last = phase
+            try:
+                print(phase, flush=True)
+            except BrokenPipeError as error:
+                raise Failure("cancelled") from error
+
+    def start(self):
+        super().start()
+        self.last = None
+        self.origin = time.monotonic()
+        self.timing = self.plan["manifest"]["request"]["timing"]
+        self.progress()
+
+    def progress(self):
+        elapsed = time.monotonic() - self.origin - self.timing["warmup_s"]
+        if elapsed < 0:
+            self.notify("warming_up")
+        else:
+            if self.last in (None, "warming_up"):
+                self.notify("measuring")
+            if elapsed >= self.timing["measure_s"]:
+                self.notify("draining")
+
+    def status(self):
+        self.progress()
+        return super().status()
+
+    def _collect(self):
+        if self.last == "warming_up":
+            self.notify("measuring")
+        self.notify("draining")
+        self.notify("validating")
+        super()._collect()
+
+
+def cancelled():
+    return bool(select.select([sys.stdin], [], [], 0)[0])
+
+
+def main():
+    build, output = map(Path, sys.argv[1:])
+    job = json.loads(sys.stdin.buffer.readline(4194305))
+    manifest = job["manifest"]
+    attempt = ManagedAttempt(output, build / "benchmark_agent", ROOT / "web/server/build/libs/benchmark-agent.jar",
+                             manifest=manifest, repeat=job["ordinal"], generation=job["generation"])
+    if attempt.attempt_id != job["attempt"] or cancelled():
+        return 2
+    result = attempt.execute(cancelled)
+    return 0 if result["clean"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

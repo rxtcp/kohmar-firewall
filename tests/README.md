@@ -431,3 +431,32 @@ Compose и проверяет HTTPS, mTLS и три режима экспери�
 Для CTest включите `-DKOHMAR_WEB_DOCKER_TESTS=ON` в профиле с `-DBUILD_TESTING=ON`,
 затем выполните `ctest --test-dir build/tests -R '^test_web_docker$' --output-on-failure`.
 [Запуск веба в Docker](../docs/WEB-OPERATIONS.md#запуск-веб-интерфейса-в-docker)
+
+## Хранение и API исследований
+
+[HTTP-контракт и настройки стенда](../benchmark/README.md#api-исследований).
+Соберите Release и оба агента по разделу [опрос T01](#опрос-t01).
+Для проверок с агентами передайте абсолютный путь к сборке. Без переменной Gradle
+не создаёт динамические тесты стенда. Для приёмки убедитесь в наличии сценариев
+`real primary data and recovery`, `cancel active groups`, `concurrent start and queue quota`,
+`durable boundaries and lost acknowledgements` и `corruption before registration` в XML.
+Тестовый диспетчер вызывается явно, в запущенном JAR работает обычная очередь.
+
+```sh
+export KOHMAR_TEST_INTERACTION_BUILD="$PWD/build/interaction-release"
+(cd web/server && ./gradlew --no-daemon agentJar)
+(cd web/server && ./gradlew --no-daemon test --tests '*Study*Test' --rerun)
+(cd web/server && ./gradlew --no-daemon check bootJar)
+```
+
+Для проверки перехода с двух первых changeset используйте JAR, собранный командой
+`./gradlew --no-daemon bootJar` в web/server ревизии `aab2605`, и сохраните его
+перед пересборкой. Для регулярной проверки повторного запуска можно опустить
+KOHMAR_TEST_PREVIOUS_SERVER. Сценарий использует временные сертификаты, Docker,
+PostgreSQL 17 и порты 9443 и 9444. Временная копия раннего отчёта удаляется через API.
+Подготовьте браузер по [инструкции](#браузер-и-сервер).
+
+```sh
+export KOHMAR_TEST_PREVIOUS_SERVER="$PWD/build/interaction-evidence/05/api/before.jar"
+(cd web/frontend && npm test -- study-upgrade.spec.ts)
+```

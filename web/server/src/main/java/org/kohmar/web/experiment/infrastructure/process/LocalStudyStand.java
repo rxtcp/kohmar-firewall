@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.kohmar.web.experiment.application.StudyStand;
@@ -34,7 +35,8 @@ class LocalStudyStand implements StudyStand {
                 && Files.isRegularFile(root.resolve("contracts/benchmark/v1/schema.json"));
     }
 
-    @Override public void execute(Work work, Path directory, BooleanSupplier cancel, Consumer<Phase> progress)
+    @Override public void execute(Work work, Path directory, BooleanSupplier cancel, Consumer<Phase> progress,
+                                  BiConsumer<Long, Long> counts)
             throws IOException, InterruptedException {
         if (!available() || cancel.getAsBoolean()) return;
         var builder = new ProcessBuilder("python3", "-B", "tools/interaction_job.py", build.toString(), directory.toString())
@@ -55,7 +57,12 @@ class LocalStudyStand implements StudyStand {
                 while (output.ready()) {
                     String line = output.readLine();
                     if (line == null) break;
-                    progress.accept(ValuedEnum.fromValue(Phase.class, line).orElseThrow(IOException::new));
+                    if (line.matches("counts [0-9]{1,7} [0-9]{1,7}")) {
+                        var values = line.split(" ");
+                        counts.accept(Long.valueOf(values[1]), Long.valueOf(values[2]));
+                    } else {
+                        progress.accept(ValuedEnum.fromValue(Phase.class, line).orElseThrow(IOException::new));
+                    }
                 }
                 if (exited || cancel.getAsBoolean() || System.nanoTime() >= until) break;
             }

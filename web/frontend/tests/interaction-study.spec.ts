@@ -1,0 +1,240 @@
+import { expect, test, type Browser, type Page } from '@playwright/test'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { resolve } from 'node:path'
+
+const root = '/api/experiments/interaction'
+const evidence = process.env.KOHMAR_UI_EVIDENCE
+const build = process.env.KOHMAR_TEST_INTERACTION_BUILD
+const baseURL = 'https://127.0.0.1:9444'
+function save(name: string, value: unknown) {
+  if (evidence) {
+    mkdirSync(evidence, { recursive: true })
+    writeFileSync(resolve(evidence, name + '.json'), JSON.stringify(value, null, 2))
+  }
+}
+
+async function shot(page: Page, name: string) {
+  await page.evaluate(() => window.scrollTo(0, 0))
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  if (evidence) await page.screenshot({ path: resolve(evidence, name + '.png'), fullPage: true })
+}
+
+async function fixture(browser: Browser, agents: boolean) {
+  const dir = mkdtempSync(resolve(tmpdir(), 'kohmar-ui-'))
+  const context = await browser.newContext({ baseURL, ignoreHTTPSErrors: true })
+  let server: ChildProcess
+  async function stop() {
+    if (!server || server.exitCode !== null || server.signalCode !== null) return
+    await new Promise<void>(done => {
+      server.once('exit', () => done())
+      server.kill()
+    })
+  }
+  async function start() {
+    const fd = openSync(resolve(dir, 'server.log'), 'a')
+    try {
+      server = spawn('python3', ['../tests/serve_fixture.py'], { stdio: ['ignore', fd, fd], env: {
+        ...process.env, KOHMAR_WEB_FIXTURE_DIR: dir, KOHMAR_WEB_FIXTURE_PORT: '9444',
+        KOHMAR_INTERACTION_USERS: 'fixture', KOHMAR_INTERACTION_ROOT: resolve('../..'),
+        KOHMAR_TEST_NO_DEVICES: '1', KOHMAR_INTERACTION_BUILD: agents ? build : '',
+      } })
+    } finally { closeSync(fd) }
+    await expect.poll(async () => (await context.request.get('/api/session', { timeout: 1500 }).catch(() => undefined))?.status(),
+      { timeout: 65000, intervals: [300, 800, 1200] }).toBe(200)
+    expect((await (await context.request.get('/api/session')).json()).devices).toEqual([])
+  }
+  async function close() {
+    await context.close()
+    await stop()
+    rmSync(dir, { recursive: true, force: true })
+  }
+  function cpu() {
+    const fields = readFileSync('/proc/' + server.pid + '/stat', 'utf8').split(') ')[1].split(' ')
+    return Number(fields[11]) + Number(fields[12])
+  }
+  try { await start() } catch (error) { await close(); throw error }
+  return { context, stop, start, cpu, close }
+}
+
+async function open(page: Page) {
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Эксперименты', exact: true }).press('Enter')
+  await page.getByRole('button', { name: 'Java и C++', exact: true }).press('Enter')
+  await expect(page.getByRole('heading', { name: 'Связь Java и C++' })).toBeVisible()
+}
+
+test('study entry preserves file modes and explains unavailable agents', async ({ browser }) => {
+  test.setTimeout(90000)
+  const host = await fixture(browser, false)
+  try {
+    const page = await host.context.newPage()
+    await open(page)
+    await expect(page.getByText('Агенты недоступны', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Проверить план' })).toBeDisabled()
+    await shot(page, 'unavailable')
+    await page.getByRole('button', { name: 'Файловые эксперименты' }).press('Enter')
+    await expect(page.getByLabel('Сценарий').locator('option')).toHaveCount(4)
+  } finally { await host.close() }
+})
+
+async function launch(page: Page, twice = false) {
+  await page.getByRole('button', { name: 'Проверить план' }).press('Enter')
+  await expect(page.getByRole('heading', { name: 'План проверен' })).toBeFocused()
+  const run = page.getByRole('button', { name: 'Запустить исследование' })
+  if (twice) await run.evaluate((button: HTMLButtonElement) => { button.click(); button.click() })
+  else await run.press('Enter')
+  await expect(page.getByRole('heading', { name: 'Исследование', exact: true })).toBeVisible()
+  return new URL(page.url()).searchParams.get('study')!
+}
+
+async function complete(page: Page) {
+  await expect(page.getByText('Завершено', { exact: true }).filter({ visible: true }).first())
+    .toBeVisible({ timeout: 95000 })
+  await expect(page.locator('#study-card').locator('..').getByText('Завершено')).toBeVisible()
+}
+
+async function shortPlan(page: Page) {
+  for (const [label, value] of [['Повторы', '1'], ['Прогрев, с', '0'], ['Измерение, с', '2'],
+    ['Ожидание подтверждений, с', '4'], ['Пауза после прогона, с', '0']])
+    await page.getByLabel(label, { exact: true }).fill(value)
+}
+
+if (build) test('T01 example, live updates, reconnect, downloads and selection races', async ({ browser }) => {
+  test.setTimeout(240000)
+  const host = await fixture(browser, true)
+  const log: string[] = []
+  try {
+    const page = await host.context.newPage()
+    page.on('request', req => {
+      const url = new URL(req.url())
+      if (url.pathname.startsWith(root)) log.push(req.method() + ' ' + url.pathname)
+    })
+    await open(page)
+    await expect(page.getByText('Нет сохранённых исследований.')).toBeVisible()
+    await shot(page, 'form-1280')
+    const seed = page.getByLabel('Seed данных')
+    await seed.fill('18446744073709551616')
+    await page.getByRole('button', { name: 'Проверить план' }).press('Enter')
+    await expect(seed).toBeFocused()
+    await expect(seed).toHaveAttribute('aria-invalid', 'true')
+    await expect(page.getByRole('alert')).toBeVisible()
+    await shot(page, 'field-error')
+    await seed.fill('42')
+    await page.setViewportSize({ width: 360, height: 800 })
+    await shot(page, 'form-360')
+    const id = await launch(page, true)
+    expect(log.filter(entry => entry.endsWith('/start'))).toHaveLength(1)
+    await expect(page.getByText('События SSE')).toBeVisible()
+    await expect.poll(async () => Number(await page.getByText('Подтверждено в прогоне').locator('..').locator('dd').innerText()),
+      { timeout: 28000 }).toBeGreaterThan(0)
+    await shot(page, 'progress-360')
+    await host.context.setOffline(true)
+    await expect(page.getByText('Резервный опрос')).toBeVisible({ timeout: 8000 })
+    await host.context.setOffline(false)
+    await expect(page.getByText('События SSE')).toBeVisible({ timeout: 10000 })
+    await complete(page)
+    expect(log.filter(entry => entry.endsWith('/stream')).length).toBeGreaterThanOrEqual(2)
+    for (const index of [1, 2]) {
+      const run = page.getByRole('region', { name: 'Прогон ' + index, exact: true })
+      await expect(run.getByText('Доставлено уникальных').locator('..').locator('dd')).toHaveText('100')
+      await expect(run.getByText('Подтверждено', { exact: true }).locator('..').locator('dd')).toHaveText('100')
+      await run.getByText(/Первичные данные и отчёты/).press('Enter')
+      for (const role of ['cpp', 'java']) {
+        const [file] = await Promise.all([page.waitForEvent('download'),
+          run.getByRole('button', { name: 'Скачать ' + role + '/block-0.jsonl' }).press('Enter')])
+        const rows = readFileSync(await file.path(), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+        expect(rows).toHaveLength(100)
+        expect(new Set(rows.map(row => row.correlation_id)).size).toBe(100)
+        if (role === 'cpp') expect(rows.filter(row => row.ack_received_ns)).toHaveLength(100)
+        save('run-' + index + '-' + role, rows)
+      }
+    }
+    await shot(page, 'results-360')
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await shot(page, 'results-1280')
+    await page.getByRole('button', { name: 'Новое исследование' }).press('Enter')
+    const stopped = await launch(page)
+    await expect(page.getByText('Измерение', { exact: true })).toBeVisible({ timeout: 25000 })
+    const stop = page.getByRole('button', { name: 'Остановить исследование', exact: true })
+    await stop.press('Enter')
+    await expect(page.getByRole('button', { name: 'Продолжить выполнение' })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(stop).toBeFocused()
+    await stop.press('Enter')
+    await page.getByRole('button', { name: 'Подтвердить остановку' }).press('Enter')
+    await expect(page.locator('#study-card').locator('..').getByText('Отменено')).toBeVisible({ timeout: 20000 })
+    let release!: () => void
+    const blocked = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/studies/' + id, async route => {
+      const response = await route.fetch()
+      await blocked
+      await route.fulfill({ response })
+    }, { times: 1 })
+    const history = page.getByRole('region', { name: 'История исследований' })
+    const pending = page.waitForRequest('**/studies/' + id)
+    await history.getByRole('button', { name: new RegExp(id.slice(-8)) }).click()
+    await pending
+    await history.getByRole('button', { name: new RegExp(stopped.slice(-8)) }).click()
+    await expect(page.getByText(stopped, { exact: true })).toBeVisible()
+    const late = page.waitForResponse('**/studies/' + id)
+    release()
+    await late
+    await expect(page.getByText(stopped, { exact: true })).toBeVisible()
+    await page.close()
+    await host.stop()
+    await host.start()
+    const reopened = await host.context.newPage()
+    await reopened.goto('/?study=' + id)
+    await expect(reopened).toHaveURL(new RegExp('study=' + id + '$'))
+    await complete(reopened)
+    await expect(reopened.getByRole('region', { name: /^Прогон \d/ })).toHaveCount(2)
+  } finally {
+    save('requests', log)
+    await host.close()
+  }
+})
+
+if (build) test('same short input completes with open and closed tabs', async ({ browser }) => {
+  test.setTimeout(180000)
+  const host = await fixture(browser, true)
+  const samples = []
+  const hz = Number(execFileSync('getconf', ['CLK_TCK'], { encoding: 'utf8' }))
+  try {
+    for (const visible of [true, false]) {
+      const page = await host.context.newPage()
+      await open(page)
+      await shortPlan(page)
+      const id = await launch(page)
+      const calls: string[] = []
+      if (!visible) await page.close()
+      else page.on('request', request => calls.push(new URL(request.url()).pathname))
+      const start = Date.now()
+      const before = host.cpu()
+      let reads = 0
+      const endpoint = root + '/studies/' + id
+      await expect.poll(async () => {
+        reads++
+        return (await (await host.context.request.get(endpoint)).json()).status
+      }, { timeout: 50000, intervals: [1000] }).toBe('complete')
+      const ticks = host.cpu() - before
+      const ms = Date.now() - start
+      const run = (await (await host.context.request.get(endpoint + '/runs')).json())[0]
+      const metrics = run.attempts[0].metrics
+      expect(metrics.report.acknowledged).toBe('20')
+      samples.push({ visible, ms, serverTicks: ticks, hz, apiReads: reads, browserRequests: calls,
+        inputs: metrics.inputs_sha256, plan: metrics.plan_sha256, report: metrics.report })
+      const view = visible ? page : await host.context.newPage()
+      if (!visible) await view.goto('/?study=' + id)
+      await complete(view)
+      await expect(view.getByRole('region', { name: 'Прогон 1' }).getByText('Подтверждено').locator('..').locator('dd')).toHaveText('20')
+      await view.close()
+    }
+    expect(samples[0].inputs).toBe(samples[1].inputs)
+    expect(samples[0].plan).toBe(samples[1].plan)
+    expect(samples[0].browserRequests.length).toBeGreaterThan(0)
+    expect(samples[1].browserRequests).toHaveLength(0)
+    save('tab-load', samples)
+  } finally { await host.close() }
+})

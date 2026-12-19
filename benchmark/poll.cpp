@@ -270,7 +270,7 @@ private:
   device::Events queue;
 };
 
-void execute(std::stop_token token, const QString &attempt, quint16 port) {
+void execute(std::stop_token token, const QString &attempt, quint16 port, std::atomic<quint64> &counts) {
   Workload load(settings(attempt));
   Https connection(port);
   const auto &plan = load.plan;
@@ -284,6 +284,7 @@ void execute(std::stop_token token, const QString &attempt, quint16 port) {
   int skipped = 0;
   int commands = 0;
   int errors = 0;
+  quint64 confirmed = 0;
   auto due = start;
   while (due < end && wait(token, due)) {
     const auto now = Clock::now();
@@ -318,6 +319,7 @@ void execute(std::stop_token token, const QString &attempt, quint16 port) {
     trace.insert("acknowledged", acknowledged);
     if (acknowledged) {
       load.confirm(events, expected, ns(Clock::now() - origin));
+      confirmed += events.size();
       trace.insert("ack_ns", QString::number(ns(Clock::now() - sent)));
       if ((*reply)["result_ack"].toArray() == results)
         results = {};
@@ -334,6 +336,8 @@ void execute(std::stop_token token, const QString &attempt, quint16 port) {
     } else {
       ++errors;
     }
+    // One snapshot per exchange. Both values are bounded by the manifest's message limit.
+    counts.store((confirmed << 32) | load.dropped().toUInt(), std::memory_order_relaxed);
     traces.append(canonical(trace) + '\n');
     due += plan.interval;
     while (due < Clock::now() && due < end) {
@@ -366,7 +370,7 @@ QByteArray Poll::apply(const QByteArray &command, const QByteArray &parameter) {
     progress = Progress::Running;
     worker = std::jthread([this](std::stop_token token) {
       try {
-        execute(token, attempt, port);
+        execute(token, attempt, port, counts);
         progress = token.stop_requested() ? Progress::Failed : Progress::Complete;
       } catch (const std::bad_alloc &) {
         fault = "allocation";
@@ -383,6 +387,10 @@ QByteArray Poll::apply(const QByteArray &command, const QByteArray &parameter) {
       }
     });
     return "running";
+  }
+  if (command == "progress") {
+    const auto sample = counts.load(std::memory_order_relaxed);
+    return QByteArray::number(sample >> 32) + ' ' + QByteArray::number(static_cast<quint32>(sample));
   }
   if (command == "status") {
     switch (progress.load()) {

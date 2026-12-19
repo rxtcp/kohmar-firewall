@@ -8,7 +8,7 @@ export type Session = {
 }
 
 export class HttpError extends Error {
-  constructor(readonly status: number, message: string) { super(message) }
+  constructor(readonly status: number, message: string, readonly reason?: string, readonly field?: string) { super(message) }
 }
 
 let session: Session | undefined
@@ -26,7 +26,7 @@ async function request(url: string, init?: RequestInit, retry = true): Promise<R
   }
   if (!response.ok) {
     const body = await response.json().catch(() => null)
-    throw new HttpError(response.status, body?.message || body?.detail || `HTTP ${response.status}`)
+    throw new HttpError(response.status, body?.message || body?.detail || `HTTP ${response.status}`, body?.reason, body?.field)
   }
   return response
 }
@@ -65,4 +65,9 @@ export function json(body: unknown): RequestInit {
 
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+
+export function studyStream(id: string) {
+  return new EventSource('/api/experiments/interaction/studies/' + encodeURIComponent(id) + '/stream')
 }

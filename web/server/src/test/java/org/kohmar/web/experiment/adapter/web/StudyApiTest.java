@@ -81,6 +81,13 @@ class StudyApiTest extends PostgresTest {
     }
 
     @Test
+    void rootRedirectPreservesStudyIdAfterRestart() throws Exception {
+        var query = "?study=" + UUID.randomUUID();
+        mvc.perform(get("/" + query).secure(true)).andExpect(status().is3xxRedirection())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.redirectedUrl("/index.html" + query));
+    }
+
+    @Test
     void previewAndDraftAreIndependentAndReplayCannotChangeParameters() throws Exception {
         var preview = send(post(API + "/preview").content(request), 200);
         assertThat(preview.path("plan_sha256").asText()).hasSize(64);
@@ -133,10 +140,15 @@ class StudyApiTest extends PostgresTest {
     void foreignAccountCannotFetchOrMutateDraftAndOnlyOperatorsCanSubmit() throws Exception {
         var draft = draft();
         var url = LIST + "/" + draft.path("id").asText();
+        var stream = mvc.perform(get(url + "/stream").secure(true).session(session))
+                .andExpect(status().isOk()).andReturn();
+        assertThat(stream.getRequest().isAsyncStarted()).isTrue();
+        Objects.requireNonNull(stream.getRequest().getAsyncContext()).complete();
         as("bob", "ROLE_OPERATOR");
         assertThat(send(get(LIST), 200).size()).isZero();
         send(get(url), 404);
         send(get(url + "/runs"), 404);
+        send(get(url + "/stream"), 404);
         send(get(url + "/runs/" + UUID.randomUUID()), 404);
         send(get(url + "/artifacts/" + UUID.randomUUID()), 404);
         send(start(draft, UUID.randomUUID()), 404);
@@ -230,6 +242,10 @@ class StudyApiTest extends PostgresTest {
         assertThat(send(get(url + "/runs/" + run.path("id").asText()), 200)).isEqualTo(run);
         var attempt = run.path("attempts").path(0);
         assertThat(attempt.path("validity").asText()).isEqualTo("valid");
+        for (String agent : List.of("cpp", "java"))
+            assertThat(attempt.path("metrics").path("builds").path(agent).asText()).matches("[0-9a-f]{64}");
+        assertThat(db.queryForObject("SELECT acknowledged FROM interaction_attempt WHERE id=?", Long.class,
+                UUID.fromString(attempt.path("id").asText()))).isEqualTo(10L);
         var artifacts = attempt.path("files");
         assertThat(artifacts.size()).isGreaterThan(12);
         var first = artifacts.path(0);
@@ -303,7 +319,7 @@ class StudyApiTest extends PostgresTest {
 
     private Study.Work executeWithoutPublishing() throws Exception {
         var work = ledger.claim().orElseThrow();
-        stand.execute(work, files.staging(), () -> false, phase -> ledger.progress(work, phase));
+        stand.execute(work, files.staging(), () -> false, phase -> ledger.progress(work, phase), (ack, dropped) -> ledger.counts(work, ack, dropped));
         return work;
     }
 

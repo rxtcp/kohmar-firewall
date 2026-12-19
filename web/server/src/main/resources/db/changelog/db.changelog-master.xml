@@ -138,4 +138,11 @@
             );
         ]]></sql>
     </changeSet>
+    <changeSet id="004-interaction-progress" author="kohmar">
+        <sql>
+            ALTER TABLE interaction_attempt
+                ADD COLUMN acknowledged bigint NOT NULL DEFAULT 0 CHECK(acknowledged >= 0),
+                ADD COLUMN dropped bigint NOT NULL DEFAULT 0 CHECK(dropped >= 0);
+        </sql>
+    </changeSet>
 </databaseChangeLog>

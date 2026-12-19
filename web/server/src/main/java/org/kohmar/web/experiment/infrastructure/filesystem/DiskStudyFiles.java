@@ -24,6 +24,7 @@ import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 @Component
 class DiskStudyFiles implements StudyFiles {
@@ -136,6 +137,12 @@ class DiskStudyFiles implements StudyFiles {
                     || !summary.path("report").path("valid").asBoolean()
                     || !summary.path("report").equals(json.readTree(bytes(folder, "report.json"))))
                 throw new IOException("metrics");
+            var passport = json.readTree(bytes(folder, "before.json"));
+            if (summary instanceof ObjectNode metrics) {
+                metrics.set("builds", passport.path("artifacts"));
+                metrics.set("revision", passport.path("revision"));
+                metrics.set("dirty", passport.path("dirty"));
+            }
             return new Outcome("ok", summary.toString(), files);
         } catch (JacksonException invalid) {
             throw new IOException("invalid_document", invalid);

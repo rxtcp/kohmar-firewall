@@ -20,7 +20,7 @@ def generate(directory, port):
         "devices": {"lab": fingerprint(directory / "device.pem"), "other": fingerprint(directory / "other.pem")},
         "browser": "fixture",
         "accounts": {
-            "fixture": {"devices": ["lab"], "operator": True},
+            "fixture": {"devices": [] if os.environ.get("KOHMAR_TEST_NO_DEVICES") else ["lab"], "operator": True},
             "admin": {"devices": ["lab"], "passwordHash": PASSWORD_HASH, "administrator": True},
             "observer": {"devices": ["lab"], "passwordHash": PASSWORD_HASH, "operator": False},
         },

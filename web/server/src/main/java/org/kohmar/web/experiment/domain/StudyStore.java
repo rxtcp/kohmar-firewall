@@ -31,6 +31,7 @@ public interface StudyStore {
     Optional<Work> lease();
     Work claim(JobKey key);
     void progress(Work work, Phase phase);
+    void counts(Work work, long acknowledged, long dropped);
     void finish(Work work, Phase phase, @Nullable String summary, @Nullable String reason);
     boolean allAccepted(JobKey key);
     long indexedBytes(JobKey key);

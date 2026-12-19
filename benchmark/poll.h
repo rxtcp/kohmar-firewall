@@ -17,6 +17,7 @@ private:
   QByteArray fault{"internal"};
   quint16 port{};
   std::atomic<Progress> progress{Progress::Idle};
+  std::atomic<quint64> counts{};
   std::jthread worker;
 };
 } // namespace benchmark

@@ -7,6 +7,7 @@ import org.kohmar.web.experiment.domain.Study.RunId;
 
 public interface StudyViews {
     String card(JobKey key);
+    long revision(JobKey key);
     List<String> history(String owner, int offset, int limit);
     List<String> runs(JobKey key, @Nullable String phase, int offset, int limit);
     String run(JobKey key, RunId run);

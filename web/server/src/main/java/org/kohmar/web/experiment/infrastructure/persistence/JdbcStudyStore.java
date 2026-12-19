@@ -187,6 +187,14 @@ class JdbcStudyStore implements StudyStore {
         changed(work, phase, null);
     }
 
+    @Override public void counts(Work work, long acknowledged, long dropped) {
+        int rows = db.update("""
+                UPDATE interaction_attempt SET acknowledged=?, dropped=?
+                WHERE id=? AND acknowledged<=? AND dropped<=? AND (acknowledged<>? OR dropped<>?)
+                """, acknowledged, dropped, work.attempt().value(), acknowledged, dropped, acknowledged, dropped);
+        if (rows == 1) changed(work, work.phase(), null);
+    }
+
     private void changed(Work work, Phase phase, @Nullable String reason) {
         db.update("UPDATE interaction_study SET revision=revision+1,updated_at=clock_timestamp() WHERE id=?",
                 work.key().id().value());

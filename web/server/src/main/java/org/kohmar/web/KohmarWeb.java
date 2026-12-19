@@ -28,7 +28,7 @@ public class KohmarWeb {
 
             @Override
             public void addViewControllers(org.springframework.web.servlet.config.annotation.ViewControllerRegistry registry) {
-                registry.addRedirectViewController("/", "/index.html");
+                registry.addRedirectViewController("/", "/index.html").setKeepQueryParams(true);
             }
         };
     }

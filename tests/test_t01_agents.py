@@ -6,6 +6,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -87,6 +88,24 @@ class T01(unittest.TestCase):
         summary, _ = self.series("controlled", 500, seconds=2, warmup=1, drain=3, cooldown=0, command=True)
         self.assertTrue(summary["synthetic_handler"])
         self.assertEqual(summary["commands"], 1)
+
+    def test_progress_uses_acknowledged_sequences_not_sends(self):
+        observed = []
+
+        class ObservedAttempt(PollAttempt):
+            def status(self):
+                states = super().status()
+                peer = self.peers["cpp"]
+                peer.send("progress")
+                observed.append(tuple(map(int, peer.receive(time.monotonic() + 5).split())))
+                return states
+
+        run = ObservedAttempt(self.directory, args.cpp, args.jar, "controlled", 100, seconds=2, warmup=0, drain=1)
+        result = run.execute()
+        self.assertEqual(result["status"], "complete", result)
+        self.assertEqual(observed[-1], (20, 0))
+        self.assertTrue(any(0 < ack < 20 for ack, _ in observed))
+        self.assertEqual(observed, sorted(observed))
 
     def test_default_period_is_immutable(self):
         with self.assertRaises(ValueError):

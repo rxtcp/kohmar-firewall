@@ -36,6 +36,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -45,6 +46,7 @@ class StudyApi {
     private final StudyPlanner planner;
     private final StudyStand stand;
     private final StudyViews views;
+    private final StudyStreams streams;
     private final StudyCommands commands;
     private final StudyFiles files;
     private final ObjectMapper json;
@@ -52,10 +54,11 @@ class StudyApi {
     private final List<String> users;
 
     StudyApi(StudyPlanner planner, StudyStand stand, StudyViews views, StudyCommands commands, StudyFiles files,
-             ObjectMapper json, Access access, @Value("${kohmar.interaction.users:}") List<String> users) {
+             ObjectMapper json, Access access, StudyStreams streams, @Value("${kohmar.interaction.users:}") List<String> users) {
         this.planner = planner;
         this.stand = stand;
         this.views = views;
+        this.streams = streams;
         this.commands = commands;
         this.files = files;
         this.json = json;
@@ -94,7 +97,7 @@ class StudyApi {
         var result = json.createObjectNode().put("available", available)
                 .put("operator", allowed && access.account(user).operator())
                 .put("reason", !allowed ? "stand_forbidden" : available ? "ok" : "agents_unavailable");
-        result.putArray("actions").add("preview").add("create").add("start").add("cancel").add("delete");
+        result.putArray("actions").add("preview").add("create").add("start").add("cancel").add("delete").add("stream");
         if (allowed) {
             result.putArray("stands").add("local-test");
             result.putArray("variants").addObject().put("adapter", "T01").put("codec", "json")
@@ -158,6 +161,11 @@ class StudyApi {
                            @RequestParam(defaultValue = "20") int limit) {
         page(offset, limit);
         return views.history(user, offset, limit).stream().map(json::readTree).toList();
+    }
+
+    @GetMapping(value = "/studies/{id}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    SseEmitter stream(@BrowserUser String user, @PathVariable String id) {
+        return streams.open(key(user, id));
     }
 
     @GetMapping("/studies/{id}")

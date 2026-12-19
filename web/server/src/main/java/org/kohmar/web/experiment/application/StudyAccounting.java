@@ -13,6 +13,7 @@ public interface StudyAccounting {
     Optional<Work> active();
     Optional<Work> claim();
     void progress(Work work, Phase phase);
+    void counts(Work work, long acknowledged, long dropped);
     boolean cancelling(Work work);
     List<Artifact> intent(Work work, List<Artifact> files);
     void finish(Work work, String reason, @Nullable String summary);

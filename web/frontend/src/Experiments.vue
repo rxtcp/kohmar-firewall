@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api, errorMessage } from './api'
 import Icon from './Icon.vue'
 import { localTime } from './format'
+import StudyPanel from './studies/StudyPanel.vue'
 import ExperimentReports from './ExperimentReports.vue'
 
 type Job = { id: string; status: string; detail?: string; created_at: string; started_at?: string; updated_at?: string
@@ -13,6 +14,18 @@ const scenarios: Record<string, { name: string; hint: string }> = {
   dataset: { name: 'Датасет и разметка', hint: 'Загрузите манифест, захваты и разметку. Выберите манифест в качестве входного файла.' },
   benchmark: { name: 'Производительность', hint: 'Выберите файл PCAP и число повторов. В отчёте можно сравнить скорость обработки и результаты запусков.' },
   import: { name: 'Импорт готовых отчётов', hint: 'Загрузите JSON или JSONL. Для перехода между связанными отчётами выберите весь каталог.' },
+}
+const interaction = ref(new URLSearchParams(location.search).has('study'))
+function switchMode(study: boolean) {
+  if (interaction.value === study) return
+  interaction.value = study
+  const url = new URL(location.href)
+  if (study) url.searchParams.set('study', 'new')
+  else {
+    url.searchParams.delete('study')
+    void refresh()
+  }
+  history.replaceState(null, '', url)
 }
 const resultHeading = ref<HTMLHeadingElement>()
 const lists = ref<Job[]>([])
@@ -51,6 +64,7 @@ watch(uploads, selectedFiles => {
 })
 
 async function refresh() {
+  if (interaction.value) return
   now.value = Date.now()
   try {
     lists.value = await api<Job[]>('/api/experiments')
@@ -123,7 +137,12 @@ async function action(method: string, suffix: string) {
 </script>
 
 <template>
-  <div class="experiment-layout">
+  <div class="actions" role="group" aria-label="Вид эксперимента">
+    <button :class="{ primary: !interaction }" :aria-pressed="!interaction" @click="switchMode(false)">Файловые эксперименты</button>
+    <button :class="{ primary: interaction }" :aria-pressed="interaction" @click="switchMode(true)">Java и C++</button>
+  </div>
+  <StudyPanel v-if="interaction" />
+  <div v-show="!interaction" class="experiment-layout">
     <section class="panel">
       <h2>Новый эксперимент</h2>
       <p v-if="error" role="alert" class="error">{{ error }}</p>
@@ -184,7 +203,7 @@ async function action(method: string, suffix: string) {
       </li></ul>
     </section>
   </div>
-  <section v-if="current" class="panel report">
+  <section v-if="current" v-show="!interaction" class="panel report">
     <h2 ref="resultHeading" tabindex="-1">Результат <span class="tag" :class="current.status">{{ statuses[current.status] }}</span></h2>
     <p v-if="current.detail" role="status" :class="{ error: current.status === 'failed' }">{{ current.detail }}</p>
     <p>{{ localTime(current.created_at) }}<span v-if="elapsed !== undefined"> · {{ elapsed }} с</span> · <code>{{ current.id }}</code></p>

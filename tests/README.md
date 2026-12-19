@@ -460,3 +460,33 @@ PostgreSQL 17 и порты 9443 и 9444. Временная копия ранн
 export KOHMAR_TEST_PREVIOUS_SERVER="$PWD/build/interaction-evidence/05/api/before.jar"
 (cd web/frontend && npm test -- study-upgrade.spec.ts)
 ```
+
+## Интерфейс исследований
+
+Понадобятся [агенты и JAR](#хранение-и-api-исследований), Node из
+[.node-version](../web/frontend/.node-version), Docker и Chromium.
+Для системного Chrome укажите путь в KOHMAR_CHROMIUM. Из корня репозитория
+запустите проверку на свободных 9443 и 9444.
+
+```sh
+export KOHMAR_TEST_INTERACTION_BUILD="$PWD/build/interaction-release"
+export KOHMAR_TEST_ADS_EVAL="$KOHMAR_TEST_INTERACTION_BUILD/ads_eval"
+export KOHMAR_TEST_DEVICE_LINK="$KOHMAR_TEST_INTERACTION_BUILD/tests/test_device_link"
+export KOHMAR_UI_EVIDENCE="$PWD/build/interaction-evidence/06/ui"
+npm --prefix web/frontend ci
+npm --prefix web/frontend run build
+(cd web/frontend && npm test -- interaction-study.spec.ts)
+(cd web/frontend && npm test)
+```
+
+Без переменной KOHMAR_TEST_INTERACTION_BUILD запускается только проверка
+недоступности. С ней должны быть обнаружены три теста interaction-study.
+В изолированном профиле без устройства тесты поднимают JAR, проверяют разрыв
+SSE, отложенный ответ, загрузки, навигацию с клавиатуры, 360 и 1280 пикселей,
+остановку и повторное открытие по ID. Измерение влияния вкладки пишет tab-load.json.
+Используются реальные процессы и отдельный контрольный GET состояния раз в секунду
+при обоих режимах. Снимки и журнал путей без заголовков авторизации хранятся
+в KOHMAR_UI_EVIDENCE. Время CPU процесса Spring рассчитывается по разности utime и
+stime из /proc/PID/stat с делением суммы приращений на CLK_TCK. Агентам эти
+затраты не приписываются. Одна пара показывает наблюдавшиеся значения и
+пригодна только для функциональной проверки.

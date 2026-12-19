@@ -42,6 +42,10 @@ class StudyLedger implements StudyAccounting {
         current(work).filter(l -> l.phase() != phase).ifPresent(l -> store.progress(l, phase));
     }
 
+    @Override public void counts(Work work, long acknowledged, long dropped) {
+        current(work).ifPresent(lease -> store.counts(lease, acknowledged, dropped));
+    }
+
     @Override public boolean cancelling(Work work) {
         return store.require(work.key()).status() == Status.CANCELLING;
     }

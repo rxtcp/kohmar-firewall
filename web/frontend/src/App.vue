@@ -27,7 +27,7 @@ const deviceId = ref('')
 const device = ref<Device>()
 const error = ref('')
 const refreshing = ref(false)
-const screen = ref('overview')
+const screen = ref(new URLSearchParams(location.search).has('study') ? 'experiments' : 'overview')
 const current = computed(() => pages.find(page => page.id === screen.value)!)
 const menu = ref(false)
 const help = ref<HTMLDialogElement>()
@@ -117,6 +117,11 @@ const diagnostics = computed(() => [
 
 async function navigate(id: string, anchor?: string) {
   menu.value = false
+  if (id !== 'experiments' && screen.value === 'experiments') {
+    const url = new URL(location.href)
+    url.searchParams.delete('study')
+    history.replaceState(null, '', url)
+  }
   screen.value = id
   await nextTick()
   const target = anchor && document.getElementById(anchor)
@@ -174,7 +179,7 @@ async function navigate(id: string, anchor?: string) {
         <span class="connection" :class="{ live: online }">{{ online ? 'На связи' : device || error ? 'Нет связи' : 'Загрузка…' }}</span>
         <button class="icon" aria-label="Обновить данные" title="Обновить данные" :disabled="refreshing" @click="refresh"><Icon name="refresh" /></button>
       </template>
-      <span v-else-if="screen === 'experiments'" class="muted">Файловый анализ</span>
+      <span v-else-if="screen === 'experiments'" class="muted">Файлы и исследования</span>
     </header>
     <main id="main" tabindex="-1">
       <template v-if="!session">

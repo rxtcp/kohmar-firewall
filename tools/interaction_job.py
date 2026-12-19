@@ -39,7 +39,17 @@ class ManagedAttempt(PollAttempt):
 
     def status(self):
         self.progress()
-        return super().status()
+        states = super().status()
+        now = time.monotonic()
+        if now >= getattr(self, "next_sample", 0) or states["cpp"] == "complete":
+            self.next_sample = now + 1
+            peer = self.peers["cpp"]
+            peer.send("progress")
+            sample = peer.receive(min(self.deadline, now + self.idle))
+            if sample != getattr(self, "last_sample", None):
+                print("counts", sample, flush=True)
+                self.last_sample = sample
+        return states
 
     def _collect(self):
         if self.last == "warming_up":

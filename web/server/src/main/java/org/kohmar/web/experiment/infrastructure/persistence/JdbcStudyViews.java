@@ -19,6 +19,7 @@ class JdbcStudyViews implements StudyViews {
               'version',s.version,'revision',s.revision,'plan_sha256',s.plan_hash,'request',s.request,
               'created_at',s.created_at,'updated_at',s.updated_at,'expires_at',s.expires_at,'summary',s.summary,
               'reason',coalesce(s.integrity,s.reason),'phase',a.phase,'started_at',a.started_at,'ordinal',r.ordinal,
+              'acknowledged',a.acknowledged::text,'dropped',a.dropped::text,
               'attempt_id',a.id,'accepted',(SELECT count(*) FROM interaction_run x JOIN interaction_attempt y
                  ON x.id=y.run_id WHERE x.study_id=s.id AND y.selected))::text
             FROM interaction_study s LEFT JOIN interaction_lease l ON s.stand=l.stand
@@ -46,6 +47,11 @@ class JdbcStudyViews implements StudyViews {
 
     private static String document(ResultSet row, int index) throws SQLException {
         return Objects.requireNonNull(row.getString(1));
+    }
+
+    @Override public long revision(JobKey key) {
+        return db.query("SELECT revision FROM interaction_study WHERE owner=? AND id=? AND NOT deleting",
+                (r, i) -> r.getLong(1), key.owner(), key.id().value()).stream().findFirst().orElseThrow(Rejected::missing);
     }
 
     @Override public String card(JobKey key) {

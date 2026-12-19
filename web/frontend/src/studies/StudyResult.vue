@@ -1,0 +1,59 @@
+<script setup lang="ts">
+import { ref } from 'vue'
+import { download } from '../api'
+import { count } from '../format'
+import { explain, label, path, type Run } from './studies'
+
+const props = defineProps<{ id: string, runs: Run[] }>()
+const error = ref('')
+async function save(file: { id: string, name: string }) {
+  error.value = ''
+  try {
+    await download(path(props.id) + '/artifacts/' + file.id, file.name.replace('/', '-'))
+  } catch (reason) { error.value = explain(reason) }
+}
+</script>
+
+<template>
+  <div class="series">
+    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <section v-for="run in runs" :key="run.id" class="timeline" :aria-label="'Прогон ' + (run.ordinal + 1)">
+      <h3>Прогон {{ run.ordinal + 1 }}</h3>
+      <div class="series" v-for="attempt in run.attempts" :key="attempt.id">
+        <p>{{ label(attempt.phase) }} · {{ label(attempt.validity) }}
+          <span v-if="attempt.reason"> · {{ attempt.reason }} · {{ label(attempt.last_phase ?? attempt.phase) }}</span>
+        </p>
+        <template v-if="attempt.metrics">
+          <dl class="facts">
+            <div><dt>Запланировано</dt><dd>{{ count(attempt.metrics.report.planned) }}</dd></div>
+            <div><dt>Принято в очередь</dt><dd>{{ count(attempt.metrics.report.submitted) }}</dd></div>
+            <div><dt>Доставлено уникальных</dt><dd>{{ count(attempt.metrics.report.delivered) }}</dd></div>
+            <div><dt>Подтверждено</dt><dd>{{ count(attempt.metrics.report.acknowledged) }}</dd></div>
+            <div><dt>Отказы очереди</dt><dd>{{ count(attempt.metrics.report.unsent) }}</dd></div>
+            <div><dt>Повторы</dt><dd>{{ count(attempt.metrics.report.duplicates) }}</dd></div>
+            <div><dt>Медиана RTT, нс</dt><dd>{{ count(attempt.metrics.report.rtt.p50 ?? undefined) }}</dd></div>
+            <div><dt>p95 RTT, нс</dt><dd>{{ count(attempt.metrics.report.rtt.p95 ?? undefined) }}</dd></div>
+          </dl>
+          <p v-if="attempt.metrics.report.planned !== attempt.metrics.report.acknowledged || attempt.metrics.skipped_ticks"
+             class="error">Есть пропуски. Пропущено периодов опроса {{ attempt.metrics.skipped_ticks }}.
+            Без подтверждения {{ attempt.metrics.report.unconfirmed }}. Отказы очереди учтены отдельно.</p>
+          <p>Ответ тестового обработчика, часы отправителя. RTT включает ожидание опроса.</p>
+          <details>
+            <summary>Версии агентов и окружение</summary>
+            <p>Ревизия {{ attempt.metrics.revision ?? 'не указана' }}{{ attempt.metrics.dirty ? ' · есть локальные изменения' : '' }}</p>
+            <p>C++ · SHA-256 {{ attempt.metrics.builds.cpp }}</p>
+            <p>Java · SHA-256 {{ attempt.metrics.builds.java }}</p>
+          </details>
+        </template>
+        <details v-if="attempt.files.length">
+          <summary>Первичные данные и отчёты · {{ attempt.files.length }}</summary>
+          <div class="actions">
+            <button v-for="file in attempt.files" :key="file.id" :disabled="file.state !== 'published'" @click="save(file)">
+              {{ file.state === 'published' ? 'Скачать' : 'Недоступен' }} {{ file.name }}
+            </button>
+          </div>
+        </details>
+      </div>
+    </section>
+  </div>
+</template>

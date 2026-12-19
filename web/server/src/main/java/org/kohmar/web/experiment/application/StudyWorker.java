@@ -46,7 +46,7 @@ class StudyWorker implements StudyExecution {
         var work = claimed.get();
         try {
             stand.execute(work, files.staging(), () -> stopping || ledger.cancelling(work),
-                    phase -> ledger.progress(work, phase));
+                    phase -> ledger.progress(work, phase), (ack, dropped) -> ledger.counts(work, ack, dropped));
         } finally {
             publish(work);
         }

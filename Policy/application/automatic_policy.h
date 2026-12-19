@@ -27,7 +27,9 @@ public:
 signals:
   void error(AutomaticPolicy::Error reason, policy::RuleId id);
   void changed();
+  void observed();
   void ruleStatusChanged(const policy::AutomaticRule &rule, AutomaticPolicy::Origin origin, bool pending);
+  void ruleRejected(policy::RuleId id);
   void ruleStatusCleared(policy::RuleId id);
 };
 

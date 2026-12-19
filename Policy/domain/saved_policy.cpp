@@ -15,6 +15,13 @@ bool RuleMatch::valid() const {
          verdict <= Verdict::Accept && (protocol != Protocol::Icmp || (!sourcePort && !destinationPort));
 }
 
+bool RuleMatch::covers(const RuleMatch &other) const {
+  return direction == other.direction && (protocol == Protocol::Any || protocol == other.protocol) &&
+         (!source || source == other.source) && (!destination || destination == other.destination) &&
+         (!sourcePort || sourcePort == other.sourcePort) &&
+         (!destinationPort || destinationPort == other.destinationPort);
+}
+
 bool RuleMatch::operator==(const RuleMatch &other) const {
   return std::tie(direction, source, destination, sourcePort, destinationPort, protocol, verdict) ==
          std::tie(other.direction, other.source, other.destination, other.sourcePort, other.destinationPort,

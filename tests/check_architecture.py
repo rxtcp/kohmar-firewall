@@ -17,21 +17,24 @@ QT_GUI = re.compile(
     r"|Quick\w*|Qml\w*)(\.h)?$)",
     re.IGNORECASE,
 )
-CORE = {"Qt::Core"}
+CORE = {"Qt6::Core"}
 THREADS = {"Threads::Threads"}
-NETWORK = {"Qt::Network"}
+NETWORK = {"Qt6::Network"}
 CONTEXT_OPERATIONS = {"detection_application", "policy_application"}
 ADAPTERS = {"packet_capture", "sqlite_policy", "netlink_transport", "ads_data_paths"}
 PUBLIC_LINKS = {
     "policy_domain": CORE,
     "detection_domain": CORE,
-    "policy_application": {"policy_domain"},
-    "detection_application": {"detection_domain"},
+    "policy_application": {"policy_domain"} | THREADS,
+    "detection_application": {"detection_domain"} | THREADS,
     "alert_reactions": CONTEXT_OPERATIONS,
     "pst_model": CORE,
     "pst_dot": CORE,
     "pst_demo": set(),
     "som_model": CORE,
+    "som_demo": set(),
+    "ads_device": {"ads_runtime", "Qt6::Network"},
+    "adsd": set(),
     "ads_platform": CORE | THREADS,
     "ads_data_paths": CORE,
     "dns_resolution": NETWORK,
@@ -44,14 +47,16 @@ PUBLIC_LINKS = {
     "ads_eval": set(),
     "ads_policy_messages": CORE,
     "ads_cli": set(),
-    "ads_components": {"ads_runtime", "Qt::Widgets"},
     "ADS": set(),
 }
 PRIVATE_LINKS = {
     "pst_dot": {"pst_model"},
+    "som_demo": {"som_model"},
+    "ads_device": {"ads_policy_messages"},
+    "adsd": {"ads_device", "ads_data_paths"},
     "pst_demo": {"pst_model", "pst_dot"},
     "dns_resolution": THREADS | {"policy_application"},
-    "sqlite_policy": {"ads_data_paths", "Qt::Sql"} | NETWORK,
+    "sqlite_policy": {"ads_data_paths", "Qt6::Sql"} | NETWORK,
     "netlink_transport": THREADS,
     "packet_capture": {"ads_data_paths"},
     "packet_replay": {"ads_data_paths"},
@@ -59,25 +64,24 @@ PRIVATE_LINKS = {
     "ads_runtime": ADAPTERS | {"alert_reactions", "dns_resolution"},
     "ads_policy_messages": {"policy_domain"},
     "ads_cli": {"ads_runtime", "ads_data_paths", "ads_policy_messages"},
-    "ads_components": NETWORK | {"ads_policy_messages"},
-    "ADS": {"ads_components", "ads_data_paths", "ads_cli"},
+    "ADS": {"ads_cli"},
 }
 
 
-def check(root, sources, allowed, directories, shared=(), external_io=False, gui=False):
+def check(root, sources, allowed, directories, shared=(), external_io=False):
     for source in sorted(sources):
         relative = source.relative_to(root)
         if not any(relative.is_relative_to(Path(directory)) for directory in directories) and relative not in shared:
             yield f"{relative} belongs outside this target"
             continue
-        if not gui and relative.suffix == ".ui":
+        if relative.suffix == ".ui":
             yield f"{relative} is a Qt Widgets form"
             continue
         for header in INCLUDE.findall(source.read_text()):
             candidates = ((source.parent / header).resolve(), (root / header).resolve())
             forbidden = any(path.is_file() and path.is_relative_to(root) and path not in allowed
                             for path in candidates)
-            if forbidden or (not external_io and EXTERNAL_IO.match(header)) or (not gui and QT_GUI.match(header)):
+            if forbidden or (not external_io and EXTERNAL_IO.match(header)) or QT_GUI.match(header):
                 yield f"{relative} cannot include {header}"
 
 
@@ -95,7 +99,6 @@ def source_errors(layers, root=ROOT):
     client_api = files("runtime-api")
     operations = files("policy_application", "detection_application", "policy_domain", "detection_domain") | worker
     messages = files("ads_policy_messages")
-    widgets = files("ads_components") | client_api | operations | correction | messages
     runtime = files("ads_runtime", "alert_reactions", *ADAPTERS) | operations | headers(
         "Policy/adapters/dns/policy_name_resolver.h"
     )
@@ -140,16 +143,17 @@ def source_errors(layers, root=ROOT):
     yield from check(root, files("ads_eval"),
                      files("ads_eval", "ads_evaluation", "som_model"),
                      ("ADS/cli",), external_io=True)
+    yield from check(root, files("som_demo"), files("som_demo", "som_model") | headers(
+        "Detection/domain/som_training_parameters.h"
+    ), ("SOM",))
+    yield from check(root, files("ads_device", "adsd"),
+                     client_api | files("ads_device", "adsd", "ads_data_paths") | operations | messages,
+                     ("ADS/daemon",), external_io=True)
     yield from check(root, client_api, client_api | operations | correction, ("Runtime",))
     yield from check(root, messages, messages | files("policy_domain"), ("ADS/messages",))
-    yield from check(root, files("ads_components"), widgets, ("ADS/widgets",), external_io=True, gui=True)
     yield from check(root, files("ads_cli"), client_api | files("ads_cli", "ads_data_paths") | operations | messages,
                      ("ADS/cli",))
-    gui = bool(files("ads_components"))
-    entry_directory = "ADS/widgets" if gui else "ADS/cli"
-    yield from check(root, files("ADS"), widgets | files("ads_cli", "ads_data_paths"), (entry_directory,),
-                     external_io=True, gui=gui)
-
+    yield from check(root, files("ADS"), files("ads_cli"), ("ADS/cli",))
 
 def read_graph(file):
     graph = {}
@@ -159,19 +163,15 @@ def read_graph(file):
         target, links, interface, paths = line.split("|")
         deps = {dependency for dependency in (links + ";" + interface).split(";") if dependency}
         graph[target] = {
-            normalize(dependency.removeprefix("$<LINK_ONLY:").removesuffix(">")) for dependency in deps
+            dependency.removeprefix("$<LINK_ONLY:").removesuffix(">") for dependency in deps
         }
         exposed[target] = {
-            normalize(dependency)
+            dependency
             for dependency in interface.split(";")
             if dependency and not dependency.startswith("$<LINK_ONLY:")
         }
         sources[target] = {Path(path).resolve() for path in paths.split(";") if path}
     return graph, exposed, sources
-
-
-def normalize(dependency):
-    return re.sub(r"^Qt[56]::", "Qt::", dependency)
 
 
 def reachable(graph, source):
@@ -187,9 +187,6 @@ def reachable(graph, source):
 
 def link_errors(graph, exposed=None):
     expected = {target: links | PRIVATE_LINKS.get(target, set()) for target, links in PUBLIC_LINKS.items()}
-    if "ads_components" not in graph:
-        expected.pop("ads_components")
-        expected["ADS"] = {"ads_cli"}
     evaluation_targets = {"packet_replay", "ads_evaluation", "ads_eval"}
     if not evaluation_targets.intersection(graph):
         for target in evaluation_targets:

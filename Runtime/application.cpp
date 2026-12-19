@@ -97,7 +97,8 @@ RuntimeApplication::RuntimeApplication(PacketReceiver &capture, std::shared_ptr<
       policy(*policyStore, kernel, &systemNameResolver(),
              [this](const auto &mutation) { return policyMonitoring.mutate(mutation); }),
       automaticRules(std::move(kernel)), policyMonitoring(*this, policy, automaticRules, policyDatabase),
-      reactions(automaticRules),
+      reactions(automaticRules,
+                [this](AlertId alert, policy::RuleId rule) { emit automaticRuleLinked(alert, rule); }),
       processing(detectors, &reactions,
                  {[this](const DetectorScore &score) {
                     if (const auto *flow = std::get_if<FlowObservation>(&score.detail)) {

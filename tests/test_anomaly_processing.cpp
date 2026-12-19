@@ -244,6 +244,41 @@ class AnomalyProcessingTest : public QObject {
         QVERIFY(!notified);
     }
 
+    void revocationDuringPublicationDrainsTheWorkerBeforePublishingTheNextRule() {
+        NetlinkFixture link;
+        link.trackRules = true;
+        link.waitForRuleReply = true;
+        AutomaticRules controller(bindPolicyKernel(&link.manager()));
+        policy::RuleMatch match{policy::Direction::Input, 0xc0000202u,          {}, {}, 80,
+                                policy::Protocol::Tcp,    policy::Verdict::Drop};
+        const auto first = controller.enqueue(match, AutomaticRules::Origin::Tcp);
+        QVERIFY(first);
+        QVERIFY(link.awaitingReply.tryAcquire(1, 1500));
+        match.destinationPort = 81;
+        const auto second = controller.enqueue(match, AutomaticRules::Origin::Tcp);
+        QVERIFY(second);
+        match.destinationPort = 82;
+        const auto cancelled = controller.enqueue(match, AutomaticRules::Origin::Tcp);
+        QVERIFY(cancelled);
+        bool removed = false;
+        controller.revoke(*cancelled, [&](bool ok) { removed = ok; });
+        QVERIFY(removed);
+        removed = false;
+        controller.revoke(*first, [&](bool ok) { removed = ok; });
+        bool busy = false;
+        controller.revoke(*second, [&](bool ok) { busy = !ok; });
+        QVERIFY(busy);
+        link.continueReply.release(2);
+        QTRY_VERIFY(removed);
+        QTRY_COMPARE(controller.installedRules().size(), std::size_t(1));
+        QCOMPARE(controller.installedRules().front().id.value, second->id.value);
+        const auto sent = link.sentCommands();
+        QCOMPARE(sent.size(), 3);
+        QCOMPARE(sent.at(0).action, ADD_RULE_COMMAND);
+        QCOMPARE(sent.at(1).action, DELETE_MATCHING_RULE_COMMAND);
+        QCOMPARE(sent.at(2).ruleId, second->id.value);
+    }
+
     void clearingAutomaticRulesLeavesRulesOutsideThisSocket() {
         NetlinkFixture link;
         link.trackRules = true;

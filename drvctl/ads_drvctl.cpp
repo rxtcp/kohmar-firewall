@@ -191,12 +191,25 @@ int main(int argc, char **argv) {
   const bool configSelected = argc == 4 && std::string_view(argv[2]) == "--config";
   const bool validAction = action == "stop"
                                ? (argc == 2 || lab)
-                               : (action == "start" || action == "restart") && (lab || configSelected);
+                               : (action == "start" || action == "restart" || action == "policy-database") &&
+                                     (lab || configSelected);
   if (!validAction) {
-    std::cout << "Usage ads_drvctl start|stop|restart [--config /absolute/module.conf | --lab]\n";
+    std::cout
+        << "Usage ads_drvctl start|stop|restart|policy-database [--config /absolute/module.conf | --lab]\n";
     return 2;
   }
   const auto mode = lab ? LaunchMode::Laboratory : LaunchMode::Installed;
+  const std::string config = lab ? "module.conf" : configSelected ? argv[3] : "";
+  if (action == "policy-database") {
+    if (!lab && !trustedFile(config))
+      return 1;
+    const auto settings = drvctl::loadSettings(config);
+    if (!settings)
+      return 1;
+    if (!settings->policyDatabase.empty())
+      std::cout << settings->policyDatabase << '\n';
+    return 0;
+  }
   if (!lab && !trustedFile(kmod, FileRequirement::Executable))
     return 1;
   const ControllerLock lock;
@@ -207,7 +220,6 @@ int main(int argc, char **argv) {
   if (action == "stop")
     return stop(mode) ? 0 : 1;
 
-  const std::string config = lab ? "module.conf" : argv[3];
   if (!lab && !trustedFile(config))
     return 1;
   const auto settings = drvctl::loadSettings(config);

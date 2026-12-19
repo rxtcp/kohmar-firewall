@@ -42,19 +42,18 @@ class InstalledProductsTest(unittest.TestCase):
             som_data = data / "som"
             self.assertTrue((som_data / "flow.samples").is_file())
             self.assertTrue((som_data / "toRecognize.dat").is_file())
-            with subprocess.Popen(
-                [binaries / "SOM"], cwd=cwd, env=environment, stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, text=True,
-            ) as som:
-                try:
-                    stdout, stderr = som.communicate(timeout=1)
-                except subprocess.TimeoutExpired:
-                    som.terminate()
-                    stdout, stderr = som.communicate(timeout=5)
-                else:
-                    self.fail(f"SOM exited during startup ({som.returncode}): {stdout}{stderr}")
-            self.assertNotIn("Cannot open training sample", stderr)
-            self.assertNotIn("Couldn't open the file.", stdout + stderr)
+            self.assertFalse((binaries / "SOM").exists())
+            programs = ["ADS", "adsd", "som_demo", "pst_demo", "ads_drvctl"]
+            if (binaries / "ads_eval").is_file():
+                programs.append("ads_eval")
+            for program in programs:
+                linked = subprocess.run(["ldd", binaries / program], check=True, capture_output=True, text=True)
+                self.assertNotIn("libQt5", linked.stdout, program)
+                self.assertNotRegex(linked.stdout, r"libQt6(Gui|Widgets)\.so", program)
+            self.assertEqual(run("adsd", "--help").returncode, 0)
+            self.assertNotEqual(run("ADS", "--experiments").returncode, 0)
+            subprocess.run([sys.executable, Path(__file__).with_name("test_som_demo.py"), binaries / "som_demo"],
+                           check=True, timeout=30)
 
             shutil.copyfile(data / "pst/http.samples", cwd / "http.samples")
             pst = run("pst_demo")

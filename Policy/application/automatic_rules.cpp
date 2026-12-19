@@ -18,6 +18,7 @@ bool AutomaticRules::loadInitial() {
   if (!initial)
     return false;
   rules.reconcile(std::move(*initial));
+  emit observed();
   return true;
 }
 
@@ -43,35 +44,33 @@ std::optional<policy::AutomaticRule> AutomaticRules::enqueue(const policy::RuleM
 }
 
 void AutomaticRules::startNext() {
-  if (stopped || revoking || refreshTask.running())
+  // Revocation can join the publishing thread before its notification is delivered.
+  // Drain both notifications before reusing the publishing worker.
+  if (stopped || revoking || worker.running() || refreshTask.running())
     return;
   const auto next = rules.beginNext();
   if (!next)
     return;
   submitted = true;
-  worker.reset(QThread::create([this, rule = *next] { activeResult = kernel->addAutomaticRule(rule); }));
-  connect(
-      worker.get(), &QThread::finished, this,
-      [this, id = next->id] {
-        if (!revoking && rules.active() && rules.active()->id == id) {
-          finishActive();
-          startNext();
-        }
-      },
-      Qt::QueuedConnection);
-  worker->start();
+  worker.start([this, rule = *next] { activeResult = kernel->addAutomaticRule(rule); },
+               [this, id = next->id] {
+                 if (!revoking && rules.active() && rules.active()->id == id)
+                   finishActive();
+                 startNext();
+               });
 }
 
 void AutomaticRules::finishActive() {
-  worker->wait();
-  worker.reset();
+  worker.wait();
   const auto result = activeResult;
   const auto rule = rules.complete(result);
   Q_ASSERT(rule);
   const auto id = rule->id;
   if (result != Result::Applied)
     emit error(Error::NotConfirmed, id);
-  if (result != Result::Rejected) {
+  if (result == Result::Rejected) {
+    emit ruleRejected(id);
+  } else {
     reportedRules.insert(id);
     emit ruleStatusChanged(*rule, origins.at(id), result == Result::Pending);
   }
@@ -107,6 +106,7 @@ void AutomaticRules::refresh() {
             emit ruleStatusChanged(rule, origins.at(id), false);
             origins.erase(id);
           }
+          emit observed();
           emit changed();
         }
         startNext();
@@ -127,7 +127,7 @@ void AutomaticRules::revoke(policy::AutomaticRule rule, std::function<void(bool)
   ++rulesVersion;
   revocationTask.start(
       this,
-      [link = kernel, running = worker.get(), rule] {
+      [link = kernel, running = rules.active() ? &worker : nullptr, rule] {
         if (running)
           running->wait();
         return !link || link->removeAutomaticRule(rule) == Result::Applied;

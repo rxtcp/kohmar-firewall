@@ -69,12 +69,12 @@ public:
     Change action = Change::Add;
     if (const auto *add = std::get_if<QList<policy::CreateRule>>(&request)) {
       for (const auto &rule : *add) {
-        if (!rule.match.valid())
+        if (!rule.match.valid() || rule.priority.value < 0)
           return Error::InvalidRule;
         rules.append(toSqliteRow(rule));
       }
     } else if (const auto *edit = std::get_if<policy::EditRule>(&request)) {
-      if (edit->id.value <= 0 || !edit->criteria.match.valid())
+      if (edit->id.value <= 0 || !edit->criteria.match.valid() || edit->criteria.priority.value < 0)
         return Error::InvalidRule;
       action = Change::Edit;
       auto rule = toSqliteRow(edit->criteria);

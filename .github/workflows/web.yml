@@ -1,0 +1,110 @@
+name: Web migration
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  device:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++-14 ninja-build openssl apache2-utils qt6-base-dev libqt6sql6-sqlite
+      - run: |
+          CXX=g++-14 cmake -S ADS -B build/web-device -G Ninja \
+            -DBUILD_TESTING=ON -DKOHMAR_BUILD_EVAL=ON
+          cmake --build build/web-device --parallel 2
+          ctest --test-dir build/web-device -N
+          ctest --test-dir build/web-device -R '^test_(adsd_.*|project_lifecycle|lab_session|device_link|device_commands|device_exchange|ads_eval|eval_parity|dataset_evaluation|architecture(_rejections)?)$' --output-on-failure
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: evaluator-and-device-fixture
+          path: |
+            build/web-device/ads_eval
+            build/web-device/tests/test_device_link
+          if-no-files-found: error
+
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+          cache-dependency-path: |
+            web/server/build.gradle
+            web/server/settings.gradle
+            web/server/gradle/wrapper/gradle-wrapper.properties
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/frontend/.node-version
+          cache: npm
+          cache-dependency-path: web/frontend/package-lock.json
+      - run: ./gradlew --no-daemon check bootJar
+        working-directory: web/server
+      - run: npm ci && npm run build
+        working-directory: web/frontend
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: web-server-and-frontend
+          path: |
+            web/server/build/libs/kohmar-web-1.0.0.jar
+            web/frontend/dist
+          if-no-files-found: error
+
+  browser:
+    needs: [device, web]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/frontend/.node-version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-server-and-frontend
+          path: web
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: evaluator-and-device-fixture
+          path: build/browser-input
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libqt6core6t64 libqt6network6t64 libqt6test6t64 libqt6sql6-sqlite libstdc++6
+          chmod +x build/browser-input/ads_eval build/browser-input/tests/test_device_link
+      - run: npm ci && npx playwright install --with-deps chromium && npm test
+        working-directory: web/frontend
+        env:
+          KOHMAR_TEST_DEVICE_LINK: ${{ github.workspace }}/build/browser-input/tests/test_device_link
+          KOHMAR_TEST_ADS_EVAL: ${{ github.workspace }}/build/browser-input/ads_eval
+
+  container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 web/tests/test_docker.py

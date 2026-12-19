@@ -79,6 +79,7 @@ public:
 signals:
   void detectorScore(const DetectorScore &score);
   void detectorAlert(const AnomalyProcessing::DetectorAlert &alert);
+  void automaticRuleLinked(AlertId alert, policy::RuleId rule);
   void captureFailed(const QString &message);
   void captureRecovered();
   void policyRefreshActivity(bool active);

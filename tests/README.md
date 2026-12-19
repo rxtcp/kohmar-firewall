@@ -1,6 +1,11 @@
 # Тесты текущего поведения
 
-Пользовательские сценарии запускаются под Linux. Для сборки нужны CMake, компилятор C++23, Qt 5.15 или Qt 6 с модулями Widgets, Network, Sql и Test, плагин QSQLITE и Python 3.9 или новее. Qt запускается через платформу `offscreen`. Сокетным тестам нужен доступ к локальным Unix-сокетам.
+Пользовательские сценарии запускаются под Linux с CMake, компилятором C++23, Qt 6
+Core, Network, Sql и Test, плагином QSQLITE и Python 3.9 или новее.
+Сокетные тесты используют локальные Unix- и TCP-сокеты. Для обмена по mTLS
+нужны утилита `openssl` и поддержка TLS в Qt Network. Для `test_lab_session` установите
+`htpasswd` (Ubuntu `apache2-utils`, Fedora `httpd-tools`). Веб-проверки используют
+Java 25, Gradle Wrapper, Node.js и Docker отдельно от CMake.
 
 Из корня репозитория:
 
@@ -8,6 +13,27 @@
 cmake -S . -B build/tests -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Debug
 cmake --build build/tests
 ctest --test-dir build/tests --output-on-failure
+```
+
+Для отдельной проверки протокола устройства достаточно собрать цели
+`test_device_commands` и `test_device_link`. Тест `test_device_exchange` поднимает
+локальный HTTPS-сервер на свободном порту и подаёт ответы в настоящий клиент C++.
+Сертификаты действуют только в пределах временной фикстуры. Spring Boot, PostgreSQL,
+модуль ядра и доступ к внешней сети для этого набора не нужны.
+
+```sh
+cmake --build build/tests --target test_device_commands test_device_link
+ctest --test-dir build/tests -R '^test_device_(commands|link|exchange)$' --no-tests=error --output-on-failure
+```
+
+Для проверки фоновых задач используйте профиль TSan и GDB. В штатный прогон
+входит `test_device_link` с файловым кольцом и фикстурой Netlink. Сценарии с
+TLS-сервером запускаются отдельно в обычном CTest и в Playwright.
+
+```sh
+cmake --preset tsan
+cmake --build --preset tsan --parallel 2
+ctest --preset tsan --repeat until-fail:5 --output-on-failure
 ```
 
 | Набор | Наблюдаемое поведение |
@@ -18,34 +44,39 @@ ctest --test-dir build/tests --output-on-failure
 | `test_receiver_capture`, `test_receiver_ring_*` | Захват, чтение кольца, подготовка работников, восстановление, остановка, закрытие потокового окна в простое и счётчики |
 | `test_receiver_tcp` | Состояние TCP-сессий, запись выборок и воспроизведение обратной связи |
 | `test_common`, `test_packet_ring`, `test_common_sockets` | Конфигурация, ресурс кольца, дерево, потоки и очереди, обмен через локальные сокеты и владение адресом сигнала |
-| `test_ads` | Запуск окна, наблюдение оценок, пороги, таблицы тревог, коррекция и показ SOM |
-| `test_ads_policy` | Редактор и таблицы правил, ошибки DNS, публикация из приложения и статусы фильтрации |
+| `test_ads_models` | Регрессии поставляемых моделей PST и SOM, пороги, повторные TCP-рукопожатия и воспроизводимые окна |
+| `test_device_link` | Контракт JSON, переполнение очереди, связь тревоги и подтверждённого правила, повтор команд после перезапуска |
+| `test_device_commands` | Валидация команд, восстановление журнала, подтверждение фильтрации, DNS, приоритетов и настроек через публичный API |
+| `test_device_exchange` | Локальный обмен по mTLS с одноразовыми сертификатами OpenSSL, проверка версии, номера подтверждения и запуска, повтор результата после HTTP 503 |
 | `test_sqlite_policy`, `test_netlink_transport` | Миграция и атомарность хранилища, wire-формат, ответы и поколения страниц |
 | `test_ads_paths` | Приоритет локальной базы, исторического пути и шаблона, путь без рабочего override |
-| `test_installed_products` | Состав чистой установки, включая конфигурацию захвата ADS, и запуск ADS, SOM, `pst_demo` и `ads_drvctl` из отдельного рабочего каталога |
-| `test_ads_install`, `test_ads_qmake_package`, `test_som_qmake_package` | Запуск ADS с установленными ресурсами, переносимый префикс и совместимые qmake-входы |
-| `test_ads_training` | Настройки и обучение через диалоги, сохранность и повтор чтения выборок |
+| `test_installed_products`, `test_adsd_install` | Чистая установка, проверка библиотек Qt 6 без Gui и Widgets, ресурсные пути, сохранение SQLite и запуск из постороннего каталога |
+| `test_adsd_startup`, `test_som_demo` | Запуск службы без дисплея, завершение по SIGTERM, обучение и распознавание в диагностическом CLI |
+| Playwright | Подтверждённое правило в браузере, mTLS и роли, управление политикой, настройки и карта, PCAP, разметка и бенчмарк |
 | `test_detection_evaluation` | Сравнение PST, SOM и базовой модели на фиксированных синтетических профилях |
 | `test_saved_policy`, `test_alert_history` | Порядок и условия правил, DNS-селекторы, жизненный цикл автоматических правил, порог, хранение тревог и переходы коррекции |
 | `test_detection_context`, `test_policy_context` | Сценарии обнаружения, обучения, публикации и восстановления с подставными портами контекстов |
 | `test_anomaly_processing`, `test_policy_operations`, `test_receiver_ring_application*` | Политика с SQLite и фикстурой Netlink, добавление детектора, связь тревоги и правила, один источник результатов для двух подписчиков, остановка захвата и ожидание активной отправки |
-| `test_headless_client`, `test_ads` | Операции второго клиента на файловом кольце и проверка тех же данных и результатов через окно |
-| `test_architecture`, `test_architecture_rejections` | Публичные заголовки, прямые и транзитивные зависимости и отклонение запрещённых включений на временных фикстурах |
+| `test_headless_client` | Операции клиента на файловом кольце, потеря подтверждения, настройки, обучение и просмотр моделей |
+| `test_architecture`, `test_architecture_rejections` | Публичные заголовки, прямые и транзитивные зависимости, запрет смешивания версий Qt и недопустимых включений |
 | drvctl | Коды возврата, конфигурация по умолчанию, порядок операций при `start`, `stop` и `restart`, ошибки загрузки и открытия устройств |
-| Скрипты запуска | Запуск ADS после контроллера, завершение ADS перед выгрузкой, повторная остановка и ошибки запуска или выгрузки. `ctest --test-dir build/tests -R '^test_project_lifecycle$' --output-on-failure` |
+| Скрипты запуска | `test_project_lifecycle` проверяет порядок старта и остановки устройства. `test_lab_session` проверяет конфигурации CLion, сигналы, отказ авторизации и повторный запуск с сохранением ключей. Вместо Docker, браузера и повышения прав тест запускает локальные заглушки. `ctest --test-dir build/tests -R '^test_(project_lifecycle\|lab_session)$' --output-on-failure` |
 | netfilter | Команды по реальному Netlink, доступ к символьному устройству, размеры и смещения `mmap`, циклическая запись кольца, порог размера и доставка UDP до очереди SOM в `PacketReceiver` |
 
 Тесты используют временные каталоги и копию поставляемой базы SQLite. Фикстуры подменяют ответы ядра для тестов ADS и системные вызовы для CLI-тестов drvctl. В тестах обработчиков ADS часы и входная очередь управляются фикстурой. SOM использует фиксированное начальное состояние генератора, а числовые ожидания задаются контрольными примерами.
 
-Регрессионные тесты PST проверяют построение модели без контекста, отсутствие выборки и нормировку вероятностей после дообучения. Тесты SOM проверяют дробные расстояния, уменьшение скорости обучения и соседство прямоугольной карты. Тесты приёмника проверяют снимки TCP-состояний с номером предиктора, признаки flow и скорость потока, сброс счётчиков и изменение размера окна во время работы. Тесты ADS проверяют загрузку сохранённых правил, обработку отказов Netlink и обновление таблиц в GUI-потоке.
+Регрессионные тесты PST проверяют построение модели без контекста, отсутствие выборки и нормировку вероятностей после дообучения. Тесты SOM проверяют дробные расстояния, уменьшение скорости обучения и соседство прямоугольной карты. Тесты приёмника проверяют снимки TCP-состояний с номером предиктора, признаки flow и скорость потока, сброс счётчиков и изменение размера окна во время работы. Тесты ADS проверяют загрузку сохранённых правил, обработку отказов Netlink и доставку результатов подписчикам.
 
-Сценарии приёмника отдельно запускаются фильтром `ctest --test-dir build/tests -R '^test_receiver(_capture|_tcp|_ring_.*)?$' -LE '^kernel$' --output-on-failure`. Для выборки используйте ту же команду с `-N`. Метки `context`, `integration`, `packaging`, `qmake` и `kernel` доступны через `ctest --print-labels`. По умолчанию сценарии используют файловое кольцо и настоящие рабочие потоки. Они проверяют порядок TCP-оценок, появление flow-аномалии после двух кадров, доставку нового кадра после простоя, IPv4-опции, очистку флагов готовности, ошибки открытия и отображения устройства и остановку при пустом кольце.
+Сценарии приёмника отдельно запускаются фильтром `ctest --test-dir build/tests -R '^test_receiver(_capture|_tcp|_ring_.*)?$' -LE '^kernel$' --output-on-failure`. Для выборки используйте ту же команду с `-N`. Метки `context`, `integration`, `packaging` и `kernel` доступны через `ctest --print-labels`. По умолчанию сценарии используют файловое кольцо и настоящие рабочие потоки. Они проверяют порядок TCP-оценок, появление flow-аномалии после двух кадров, доставку нового кадра после простоя, IPv4-опции, очистку флагов готовности, ошибки открытия и отображения устройства и остановку при пустом кольце.
 
-Для проверки предметных моделей и прикладных сценариев без Widgets используйте отдельную конфигурацию сборки. [Команды headless-сборки](../docs/BUILDING.md#build-application-operations-without-qt-widgets)
+Для проверки предметных моделей и прикладных сценариев используйте сборку устройства. [Команды headless-сборки](../docs/BUILDING.md#build-application-operations-without-qt-widgets)
 
 ## Регрессии аудита `eb8a924`
 
-Номера соответствуют отчёту аудита. Для отдельного метода укажите исполняемый файл его набора, например `QT_QPA_PLATFORM=offscreen build/tests/tests/test_ads_policy kernelReceivesTheSnapshotOnlyAfterTheDesiredPolicyIsDurable`. Имена методов выводит параметр `-functions`.
+Таблица фиксирует исходные проверки до веб-миграции. Номера соответствуют отчёту аудита.
+Текущие прикладные проверки используют `test_policy_operations`, `test_sqlite_policy`,
+`test_anomaly_processing`, `test_ads_models` и `test_headless_client`. Для выборки методов
+используйте, например, `build/tests/tests/test_policy_operations kernelReceivesTheSnapshotOnlyAfterTheDesiredPolicyIsDurable`.
 
 | Пункты | Проверка |
 | --- | --- |
@@ -74,6 +105,8 @@ ctest --test-dir build/tests --output-on-failure
 | 95, 96 | `test_pst` и тесты SOM проверяют синтетические контрольные последовательности и окна, отделённые от обучения. Команды сборки и запуска описаны в [docs/BUILDING.md](../docs/BUILDING.md). |
 
 ## Регрессии ревизии `c271221`
+
+Историческое соответствие исходным сценариям до веб-миграции.
 
 | Дефект | Регрессионная проверка |
 | --- | --- |
@@ -184,8 +217,8 @@ gcovr --root . --filter '^(ADS|Application|Capture|Detection|KernelAbi|Platform|
 
 Порядок выбора базы до инициализации проверяет `ctest --test-dir build/tests -N -R '^test_ads_paths$'`,
 затем `ctest --test-dir build/tests -R '^test_ads_paths$' --output-on-failure`. Сценарий
-`test_ads_install` проверяет инициализацию ресурсов из установленного ADS, включая частичный
-override и запуск из постороннего каталога.
+`test_adsd_install` проверяет инициализацию ресурсов установленной службы, запуск
+из постороннего каталога и повторное открытие существующей базы.
 
 ## Запуск на стенде netfilter
 
@@ -203,33 +236,70 @@ logging=off
 
 Загрузите модуль через `./ads_drvctl start --lab`. Соберите модуль-фикстуру для проверки длины IPv4 командой `make -C /lib/modules/$(uname -r)/build M="$PWD/tests/kernel" modules` из корня репозитория. Переменная `KOHMAR_IPV4_TEST_MODULE` позволяет указать абсолютный путь к собранному `ads_ipv4_test.ko`.
 
-Соберите тестовую конфигурацию с `-DKOHMAR_NETFILTER_STAND=ON` и запустите `ctest --test-dir build/tests -L kernel --output-on-failure` в ВМ. Переменная `KOHMAR_DRVCTL_DIR` указывает каталог с `ads_drvctl` и его `module.conf`. Укажите путь к собранному `ADS` в `KOHMAR_POLICY_LOADER` для проверки запуска со временной SQLite. Вручную можно выполнить `python3 tests/test_netfilter_stand.py -v` и `QT_QPA_PLATFORM=offscreen build/tests/tests/receiver_ring_test live` из корня проекта. Первый тест перезапускает модуль и временно меняет MTU loopback. Второй сверяет правило с реальным ядром после потери подтверждений и очищает флаги готовности перед проверкой кольца. После проверок выгрузите модуль через `./ads_drvctl stop --lab`.
+Соберите тестовую конфигурацию с `-DKOHMAR_NETFILTER_STAND=ON` и запустите `ctest --test-dir build/tests -L kernel --output-on-failure` в ВМ. Переменная `KOHMAR_DRVCTL_DIR` указывает каталог с `ads_drvctl` и его `module.conf`. Укажите путь к собранному `ADS` в `KOHMAR_POLICY_LOADER` для проверки запуска со временной SQLite. Вручную можно выполнить `python3 tests/test_netfilter_stand.py -v` и `build/tests/tests/receiver_ring_test live` из корня проекта. Первый тест перезапускает модуль и временно меняет MTU loopback. Второй сверяет правило с реальным ядром после потери подтверждений и очищает флаги готовности перед проверкой кольца. После проверок выгрузите модуль через `./ads_drvctl stop --lab`.
 
 Используйте ADS и модуль из одной ревизии. Для операций управления правилами требуется `CAP_NET_ADMIN`. При `drop_packets=off` модуль продолжает захват, а применение правил включается через `drop_packets=on`.
 
 ## Оценка датасетов и полный тракт
 
-В сборке с `KOHMAR_BUILD_WIDGETS=ON` и `KOHMAR_BUILD_EVAL=ON` тест
-`test_experiments` запускает Qt Test через `QT_QPA_PLATFORM=offscreen`. Он использует
-локальные PCAP и Zeek из `pcap_fixture.py`, проверяет запуск и отмену дочерних процессов,
-полноту шкалы и таблицы оценок, матрицу с переходом к результатам, файловый бенчмарк и
-импорт частичного JSONL стенда. `test_experiments_startup` запускает настоящий
-`ADS --experiments` при недоступном каталоге состояния. `test_ads_startup` и
-`test_ads_install` проверяют вход из основного окна, доставку SIGTERM и пути ресурсов
-в сборке и при установке.
+С `-DKOHMAR_BUILD_EVAL=ON` доступны `test_ads_eval`, `test_eval_parity` и
+`test_dataset_evaluation`. Они проверяют файловый экспорт, совпадение штатных оценок
+и адаптеры разметки на синтетических данных. [CLI и форматы отчётов](../docs/DATASET-EVALUATION.md)
+
+Отдельный сценарий службы на одноразовой ВМ использует временную политику, семейство
+Netlink и синтетические UDP-датаграммы на loopback. Укажите каталог модуля ядра,
+собранного из той же ревизии. Стартуйте со снятым модулем.
 
 ```sh
-ctest --test-dir build/experiments -N -R '^test_(experiments(_startup)?|ads_startup|ads_install)$'
-ctest --test-dir build/experiments -R '^test_(experiments(_startup)?|ads_startup|ads_install)$' --output-on-failure
+python3 tests/test_adsd_vm.py --bin-dir build/tests \
+  --module-dir netfilter --launcher tools/project_lifecycle.py
 ```
 
-С `-DKOHMAR_BUILD_EVAL=ON` доступны `test_ads_eval`, `test_eval_parity` и
-`test_dataset_evaluation`. Они проверяют файловый прогон и экспорт, совпадение
-штатных оценок и адаптеры разметки на локальных синтетических данных. Команды
-запуска, форматы отчётов и пример описания PCAP приведены в
-[инструкции файловой оценки](../docs/DATASET-EVALUATION.md).
+Сценарий регистрируется в CTest с `-DKOHMAR_NETFILTER_STAND=ON` и
+`-DKOHMAR_ADSD_VM_MODULE_DIR=/absolute/module-directory`. Выполняйте `test_adsd_vm`
+отдельно, когда остальные тесты стенда не держат загруженный модуль.
 
-На [стенде netfilter](#запуск-на-стенде-netfilter) тест `test_capture_application_stand`
-добавляет к проверкам кольца доставку UDP-пакетов до оценки SOM штатного
-приложения. Вручную запустите из корня проекта в одноразовой ВМ
-`python3 tests/netfilter_capture_benchmark.py --application build/tests/tests/receiver_ring_test --repeat 2`.
+```sh
+ctest --test-dir build/tests -N -R '^test_adsd_vm$'
+ctest --test-dir build/tests -R '^test_adsd_vm$' --output-on-failure
+python3 tests/netfilter_capture_benchmark.py --application build/tests/tests/receiver_ring_test --repeat 2
+```
+
+Для сквозной проверки укажите `--device-config /path/to/device.json --hold-seconds 90`.
+Зарегистрируйте сертификат гостя и ограничьте его сеть подключением к тестовому
+HTTPS listener. Запустите Spring Boot после строки `"blocked": true` и проверьте
+исходную тревогу, номер правила и статус в браузере.
+
+## Браузер и сервер
+
+```sh
+(cd web/server && ./gradlew --no-daemon check bootJar)
+npm --prefix web/frontend ci
+npm --prefix web/frontend run build
+(cd web/frontend && npx playwright install chromium)
+(cd web/frontend && KOHMAR_TEST_ADS_EVAL="$PWD/../../build/tests/ads_eval" \
+  KOHMAR_TEST_DEVICE_LINK="$PWD/../../build/tests/tests/test_device_link" npm test)
+```
+
+Gradle проверяет backend на встроенном PostgreSQL и сохраняет отчёт JaCoCo в
+`web/server/build/reports/jacoco/test/html/index.html`. Команда `npm test` поднимает
+временный контейнер PostgreSQL 17. Playwright запускает HTTPS Spring Boot на loopback
+с отдельной схемой базы, каталогом и временными сертификатами. Для установленного
+Chrome можно передать `KOHMAR_CHROMIUM`. Проверки
+без артефакта пропускают сценарии, требующие соответствующего нативного запуска.
+CI передаёт оба артефакта отдельной задачей. [Веб-проверки CI](../.github/workflows/web.yml) ·
+[Приёмка миграции](../docs/WEB-MIGRATION-RESULTS.md)
+
+## Веб в Docker
+
+Проверка собирает образ, создаёт временные сертификаты, запускает отдельный проект
+Compose и проверяет HTTPS, mTLS и три режима экспериментов. Сценарий заполняет том
+файлами старой версии, выводит их из употребления после импорта, проверяет историю,
+порядок команд и чтение отчёта. После пересоздания обоих контейнеров он проверяет
+сохранённый отчёт и отсутствие повторной тревоги. Для
+запуска нужны Docker Engine, Compose, Python 3 и OpenSSL. Из корня репозитория
+выполните `python3 web/tests/test_docker.py`.
+
+Для CTest включите `-DKOHMAR_WEB_DOCKER_TESTS=ON` в профиле с `-DBUILD_TESTING=ON`,
+затем выполните `ctest --test-dir build/tests -R '^test_web_docker$' --output-on-failure`.
+[Запуск веба в Docker](../docs/WEB-OPERATIONS.md#запуск-веб-интерфейса-в-docker)

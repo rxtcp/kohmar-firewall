@@ -6,6 +6,7 @@
 #include "tests/support/NullLogger.h"
 #include "Platform/logging/PrintfLogger.h"
 #include "Platform/qt/StdThread.h"
+#include "Platform/qt/background_task.h"
 #include "tests/support/sockets/UnixSemaphore.h"
 #include "temporary_files.h"
 
@@ -370,6 +371,59 @@ private slots:
         QVERIFY(root && root->right);
         QCOMPARE(root->right->port_dest, unsigned(newChild));
         QCOMPARE(tree.balanceCount(root), 0);
+    }
+
+    void backgroundCompletionSurvivesJoinAndCanStartTheNextTask() {
+        BackgroundTask task;
+        const auto owner = std::this_thread::get_id();
+        int callbacks = 0;
+        task.start(
+            this, [] { return std::this_thread::get_id(); },
+            [&](auto thread) {
+                QVERIFY(thread && *thread != owner);
+                QVERIFY(std::this_thread::get_id() == owner);
+                QVERIFY(!task.running());
+                ++callbacks;
+                task.start(
+                    this, [] { return 42; },
+                    [&](auto value) {
+                        QCOMPARE(value.value_or(0), 42);
+                        ++callbacks;
+                    });
+            });
+        task.wait();
+        QCOMPARE(callbacks, 0);
+        QTRY_COMPARE(callbacks, 2);
+        QVERIFY(!task.running());
+    }
+
+    void backgroundCompletionIsDiscardedWhenItsReceiverIsGone() {
+        BackgroundTask task;
+        bool delivered = false;
+        {
+            QObject receiver;
+            task.start(&receiver, [] { return 7; }, [&](auto) { delivered = true; });
+        }
+        task.wait();
+        QTRY_VERIFY(!task.running());
+        QVERIFY(!delivered);
+    }
+
+    void backgroundFailureIsReportedAndTheWorkerCanBeReused() {
+        BackgroundTask task;
+        bool reported = false;
+        task.start(
+            this, []() -> int { throw std::runtime_error("controlled failure"); },
+            [&](auto result) { reported = !result; });
+        QTRY_VERIFY(reported);
+        task.start(this, [] { return 4; }, [&](auto result) { reported = !result; });
+        QTRY_VERIFY(!reported);
+        try {
+            runResponsive([]() -> int { throw std::runtime_error("failed"); });
+            QFAIL("Expected the worker exception in the caller");
+        } catch (const std::runtime_error &error) {
+            QCOMPARE(QString::fromUtf8(error.what()), QStringLiteral("failed"));
+        }
     }
 
     void stdThreadCanBeStartedAgainAfterJoining() {

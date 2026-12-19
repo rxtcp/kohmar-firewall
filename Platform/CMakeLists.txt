@@ -9,5 +9,5 @@ add_library(ads_platform STATIC
     qt/StdThread.h
     qt/background_task.h
 )
-target_link_libraries(ads_platform PUBLIC Qt${QT_VERSION_MAJOR}::Core Threads::Threads)
+target_link_libraries(ads_platform PUBLIC Qt6::Core Threads::Threads)
 set_target_properties(ads_platform PROPERTIES AUTOUIC OFF)

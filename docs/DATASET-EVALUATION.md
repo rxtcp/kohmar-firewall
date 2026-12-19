@@ -1,63 +1,30 @@
 # Файловая оценка ADS
 
-## Экран экспериментов
+## Эксперименты в браузере
 
-Из корня репозитория соберите ADS с Qt Widgets и файловой оценкой.
+Войдите на веб-сервер и откройте **Эксперименты**. Этот экран заменяет прежнюю
+команду `ADS --experiments` для файловых заданий. Сервер хранит историю и артефакты независимо от вкладки и от устройства.
+Для вычислений укажите установленный `ads_eval`, профиль и каталог Python-скриптов.
+Просмотр готовых отчётов работает без вычислителя. [Запуск сервера](WEB-OPERATIONS.md)
 
-```sh
-cmake -S ADS -B build/experiments -DKOHMAR_BUILD_WIDGETS=ON -DKOHMAR_BUILD_EVAL=ON \
-  -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build build/experiments
-build/experiments/ADS --experiments
-```
-
-В штатном ADS тот же экран открывается через **Setup → Experiments…** или **Ctrl+E**.
-Самостоятельный запуск работает без устройства захвата, Netlink и SQLite-политики. По умолчанию
-экран ищет `ads_eval` рядом с ADS, затем в `PATH`. Профиль и скрипты берутся из каталогов
-`ads-data` и `ads-tools` рядом с ADS или из установленных ресурсов. Пути можно изменить на
-экране. При сборке ADS через qmake соберите `ads_eval` через CMake по инструкции ниже и
-укажите путь к нему. Для расчёта метрик, проверки манифеста перед пакетным запуском и
-файлового бенчмарка нужен `python3` в `PATH`. Просмотр готовых отчётов работает без Python и
-без `ads_eval`.
-
-```sh
-cmake --install build/experiments --prefix "$PWD/build/experiments-install"
-build/experiments-install/bin/ADS --experiments
-QT_QPA_PLATFORM=offscreen ctest --test-dir build/experiments \
-  -R '^test_(experiments(_startup)?|ads_startup|ads_install|ads_eval|eval_parity|dataset_evaluation)$' \
-  --output-on-failure
-```
-
-- **One PCAP.** Выберите файл или перетащите его на окно, проверьте профиль и нажмите
-  **Run PCAP**. Для результата CLI выберите `run.json` через **Open results…** или его
-  каталог через **Open run folder…**. Шкала показывает время пакетов и закрытия окон.
-  Выберите маркер мышью или строку таблицы клавиатурой, чтобы увидеть исходные индексы и
-  доступные метаданные. Для прокрутки используйте **Zoom** и ползунок времени. Журнал
-  `<каталог результата>.log` содержит программу, аргументы и вывод процесса. Через историю
-  можно открыть журнал и каталог, включая частичный вывод отменённой задачи.
-- **Dataset и Quality.** Импортируйте манифест версии 1 или добавьте записи по одной.
-  Назначьте каталог готового результата в поле **Score directory** или отметьте записи
-  и нажмите **Run checked captures**. Пакет сохраняет копию настроек и выборок, последовательно
-  запускает оценки и после каждого успеха обновляет путь результата в таблице. После сбоя
-  можно повторить запись или продолжить очередь. Сохраните изменения через **Save manifest…**.
-  Отметьте пригодные захваты одного датасета и выборки и нажмите **Calculate metrics**.
-  Если есть недоступные части сценария, явно выберите, какие части войдут в расчёт.
-  В **Quality** выберите детектор, ячейку матрицы, единицу оценки и связанный захват.
-  Для старого отчёта доступна матрица без переходов. Для детализации отчёта CLI положите
-  `details.jsonl` рядом с JSON отчёта. Если пути к прогонам относительные, сохраняйте отчёт
-  рядом с манифестом.
-- **Performance.** Укажите PCAP, профиль, число повторов и условия, затем нажмите
-  **Measure speed**. Существующую серию можно открыть через её `series.json`. Для подробностей
-  сохраняйте вместе с ним подкаталоги `score` и `bench-*`. На вкладке **Live capture report**
-  импортируйте JSONL из режима `--application`, в том числе журнал ВМ со строками JSON.
-  Отчёт показывает пропуски фаз известных повторов и отсутствующие измерения.
+- **Один PCAP.** Выберите вход, укажите идентификатор и запустите задачу. Для результата
+  CLI загрузите `run.json`, `scores.jsonl` и при наличии `packets.jsonl` со своими
+  относительными путями. Выберите строку таблицы для исходной оценки и метаданных пакета.
+  Шкала использует исходные наносекунды и показывает точки текущей страницы.
+- **Датасет и разметка.** Загрузите манифест и входы каталогом. Укажите датасет и выборку.
+  Снимок манифеста после выполненных оценок и успешные прогоны остаются доступны при
+  частичном сбое. Готовый JSON метрик показывает покрытие и матрицу. Для детализации
+  загрузите `details.jsonl` в том же каталоге.
+- **Производительность.** Укажите PCAP, профиль, число повторов и условия. Для импорта серии
+  загрузите `series.json` вместе с исходными каталогами `score` и `bench-*`, если они
+  доступны. Режим импорта загружает также JSONL живого тракта, включая частичный вывод.
 
 ## Сборка и запуск
 
-Из корня репозитория соберите `ads_eval` с Qt Core. Инструмент читает локальные файлы и работает без Widgets, модуля ядра и дополнительных библиотек для PCAP.
+Из корня репозитория соберите `ads_eval` с Qt 6 Core. Инструмент читает локальные файлы и работает без Widgets, модуля ядра и дополнительных библиотек для PCAP.
 
 ```sh
-cmake -S ADS -B build/evaluation -DKOHMAR_BUILD_WIDGETS=OFF -DKOHMAR_BUILD_EVAL=ON \
+cmake -S ADS -B build/evaluation -DKOHMAR_BUILD_EVAL=ON \
   -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
 cmake --build build/evaluation
 ctest --test-dir build/evaluation -R '^test_(ads_eval|eval_parity|dataset_evaluation)$' --output-on-failure
@@ -157,7 +124,7 @@ python3 tools/benchmark_pcap.py --ads-eval build/evaluation/ads_eval \
 
 ```sh
 cmake -S ADS -B build/stand -DBUILD_TESTING=ON -DKOHMAR_NETFILTER_STAND=ON \
-  -DKOHMAR_BUILD_WIDGETS=OFF -DCMAKE_BUILD_TYPE=Release
+  -DCMAKE_BUILD_TYPE=Release
 cmake --build build/stand
 ctest --test-dir build/stand -L kernel --output-on-failure
 python3 tests/netfilter_capture_benchmark.py --application build/stand/tests/receiver_ring_test \

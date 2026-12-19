@@ -14,6 +14,102 @@ class NetlinkTransportTest : public QObject {
     Q_OBJECT
 
   private slots:
+    void lostRepliesRequireTheExactAutomaticRuleNotJustItsId() {
+        NetlinkFixture fixture;
+        auto &manager = fixture.manager();
+        fixture.trackRules = true;
+        const policy::AutomaticRule installed{{-3}, *parseRuleMatch(exampleRule())};
+        using Status = NetLinkManager::PolicyResult;
+        QCOMPARE(manager.addAutomaticRule(installed), Status::Applied);
+        QCOMPARE(fixture.dynamicRules.size(), 1);
+        fixture.trackRules = false; // Replies can be lost even when the kernel kept the previous state.
+        const auto checkDifferent = [&](auto member, auto value) {
+            auto different = installed;
+            different.match.*member = value;
+            fixture.lostReplies = 2;
+            QCOMPARE(manager.addAutomaticRule(different), Status::Rejected);
+            QCOMPARE(fixture.sentCommands().last().action, GET_RULE_COMMAND);
+            fixture.lostReplies = 2;
+            QCOMPARE(manager.removeAutomaticRule(different), Status::Applied);
+        };
+        checkDifferent(&policy::RuleMatch::direction, policy::Direction::Output);
+        checkDifferent(&policy::RuleMatch::source, 0xc0000264u);
+        checkDifferent(&policy::RuleMatch::destination, 0xc6336405u);
+        checkDifferent(&policy::RuleMatch::destination, 0u);
+        checkDifferent(&policy::RuleMatch::sourcePort, 443);
+        checkDifferent(&policy::RuleMatch::destinationPort, 0);
+        checkDifferent(&policy::RuleMatch::protocol, policy::Protocol::Udp);
+        checkDifferent(&policy::RuleMatch::verdict, policy::Verdict::Accept);
+        fixture.lostReplies = 2;
+        QCOMPARE(manager.removeAutomaticRule(installed), Status::Rejected);
+        fixture.dynamicRules.clear();
+        fixture.lostReplies = 2;
+        QCOMPARE(manager.addAutomaticRule(installed), Status::Rejected);
+    }
+
+    void invalidAutomaticRulesAndFailedSendsNeverReportApplication() {
+        NetlinkFixture fixture;
+        const policy::AutomaticRule rule{{-3}, *parseRuleMatch(exampleRule())};
+        auto invalid = rule;
+        invalid.match.protocol = policy::Protocol::Icmp;
+        using Status = NetLinkManager::PolicyResult;
+        QCOMPARE(fixture.manager().addAutomaticRule(invalid), Status::Rejected);
+        QCOMPARE(fixture.manager().removeAutomaticRule({{0}, rule.match}), Status::Rejected);
+        QVERIFY(fixture.sentCommands().isEmpty());
+        fixture.failSend = true;
+        QCOMPARE(fixture.manager().addAutomaticRule(rule), Status::Rejected);
+        QVERIFY(!fixture.manager().sendCommand(Command{CLEAR_AUTOMATIC_RULES_COMMAND}));
+        QVERIFY(!fixture.manager().readFilterState());
+        fixture.failSend = false;
+        fixture.familyError = EACCES;
+        QCOMPARE(fixture.manager().addAutomaticRule(rule), Status::Rejected);
+        QCOMPARE(fixture.sentCommands().size(), 1);
+        fixture.familyError = EPERM;
+        QCOMPARE(fixture.manager().removeAutomaticRule(rule), Status::Rejected);
+        QCOMPARE(fixture.sentCommands().size(), 2);
+    }
+
+    void changedFirewallStateInvalidatesAConcurrentRuleListing() {
+        for (auto field :
+             {&AdsFirewallState::owner_port, &AdsFirewallState::enabled, &AdsFirewallState::policy_ready,
+              &AdsFirewallState::configured, &AdsFirewallState::hooks_active}) {
+            NetlinkFixture fixture;
+            fixture.observeSavedRead = [&] { fixture.firewall.*field ^= 1u; };
+            const auto view = fixture.manager().inspectSavedPolicy();
+            QVERIFY(view.state);
+            QVERIFY(!view.saved);
+        }
+        NetlinkFixture fixture;
+        fixture.observeSavedRead = [&] { fixture.failSend = true; };
+        const auto interrupted = fixture.manager().inspectSavedPolicy();
+        QVERIFY(interrupted.state);
+        QVERIFY(!interrupted.saved);
+    }
+
+    void failedRetryAfterLostAcknowledgementStillNeedsReadBack() {
+        NetlinkFixture fixture;
+        fixture.trackRules = true;
+        fixture.lostReplies = 1;
+        fixture.refuseRequest = 2;
+        const policy::AutomaticRule rule{{-3}, *parseRuleMatch(exampleRule())};
+        using Status = NetLinkManager::PolicyResult;
+        QCOMPARE(fixture.manager().addAutomaticRule(rule), Status::Applied);
+        QCOMPARE(fixture.sentCommands().last().action, GET_RULE_COMMAND);
+        fixture.clearSentCommands();
+        fixture.lostReplies = 1;
+        const auto empty = *policy::SavedPolicy::order({});
+        QCOMPARE(fixture.manager().publishSavedPolicy(empty), Status::Applied);
+        QCOMPARE(fixture.sentCommands().last().action, GET_FIREWALL_STATE_COMMAND);
+        fixture.refuseRequest = 0;
+        fixture.lostReplies = 2;
+        fixture.observeSavedRead = [&] { fixture.firewall.policy_ready = false; };
+        QCOMPARE(fixture.manager().publishSavedPolicy(empty), Status::Pending);
+        fixture.observeSavedRead = {};
+        fixture.lostReplies = 2;
+        fixture.savedListUnreachable = true;
+        QCOMPARE(fixture.manager().publishSavedPolicy(empty), Status::Pending);
+    }
+
     void lostAcknowledgementRetriesTheSameRuleId() {
         NetlinkFixture link;
         SqliteRuleRow r = exampleRule();

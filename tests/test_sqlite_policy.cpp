@@ -530,6 +530,216 @@ class SqlitePolicyTest : public QObject {
         QCOMPARE(readFile(path), damaged);
     }
 
+    void damagedStoredRuleRejectsTheWholeSnapshot_data() {
+        QTest::addColumn<QString>("update");
+        for (const char *assignment :
+             {"id_rule = -1", "in_out = 0", "port_src = -2", "port_dest = 65536", "proto = 4", "action = 2",
+              "priority = 0", "ip_src = '::1'", "ip_dest = 'invalid'", "proto = 3, port_src = 0",
+              "proto = 3, port_src = -1, port_dest = 80"})
+            QTest::newRow(assignment) << QString(assignment);
+    }
+
+    void damagedStoredRuleRejectsTheWholeSnapshot() {
+        QFETCH(QString, update);
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        const QString path = "db_firewall.sqlite";
+        auto rule = exampleRule();
+        QVERIFY(insertRule(rule));
+        QVERIFY(executeSql(path, {"UPDATE rule SET " + update}));
+        const auto initial = readFile(path);
+        QList<SqliteRuleRow> previous{rule};
+        QVERIFY(!readBootRows(path, previous));
+        QVERIFY(!readBootRows(path, previous, true));
+        QCOMPARE(previous.first().id_rule, rule.id_rule);
+        QVERIFY(!DbManager::readSavedPolicy({}));
+        QVERIFY(!insertRule(rule));
+        QCOMPARE(readFile(path), initial);
+    }
+
+    void invalidPathsDoNotCreateOrReplacePolicyFiles() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(DbManager::databaseIdentity({}).isEmpty());
+        QVERIFY(QFile::link("missing-target", "dangling"));
+        QVERIFY(QDir().mkdir("directory"));
+        for (const QString &path : QStringList{"dangling", "absent/child", "directory"}) {
+            QVERIFY(!DbManager::initializePolicy(path));
+            QVERIFY(!DbManager::readSavedPolicy({}, false, path));
+            for (const auto change : {DbManager::Change::Add, DbManager::Change::Remove}) {
+                auto failure = DbManager::commitChange(change, {exampleRule()}, false, path);
+                QCOMPARE(std::get<policy::RuleChangeError>(failure), policy::RuleChangeError::Storage);
+            }
+        }
+        QList<SqliteRuleRow> rows;
+        QVERIFY(!readBootRows("absent", rows, true));
+        QVERIFY(!QFileInfo::exists("missing-target"));
+        QVERIFY(QFileInfo("dangling").isSymLink());
+        QVERIFY(!QFileInfo::exists("absent"));
+    }
+
+    void unsupportedVersionBlocksReadMigrationAndWrite_data() {
+        QTest::addColumn<int>("version");
+        QTest::newRow("negative") << -1;
+        QTest::newRow("future") << 2;
+    }
+
+    void unsupportedVersionBlocksReadMigrationAndWrite() {
+        QFETCH(int, version);
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        const QString path = "db_firewall.sqlite";
+        auto rule = exampleRule();
+        QVERIFY(insertRule(rule));
+        QVERIFY(executeSql(path, {"PRAGMA user_version=" + QString::number(version)}));
+        const auto before = readFile(path);
+        QList<SqliteRuleRow> rows;
+        QVERIFY(!readBootRows(path, rows));
+        QVERIFY(!readBootRows(path, rows, true));
+        QVERIFY(!DbManager::initializePolicy(path));
+        QVERIFY(!DbManager::readSavedPolicy({}));
+        QVERIFY(!eraseRule(rule.id_rule));
+        QCOMPARE(readFile(path), before);
+    }
+
+    void legacySelectorMigrationPreservesCacheExclusionsAndPriority() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        const QString path = "db_firewall.sqlite";
+        QVERIFY(DbManager::initializePolicy(path));
+        const QString old = R"(["ROTATING.TEST","","-","-",1,80,-1,1,0])";
+        const QString second = R"(["-","-","SECOND.TEST","",2,-1,53,2,1])";
+        QVERIFY(executeSql(path, {"PRAGMA user_version=0",
+                                  "INSERT INTO dns_group VALUES ('" + old + "',17),('" + old.toLower() +
+                                      "',31),('" + second + "',43)",
+                                  "INSERT INTO dns_endpoint VALUES ('" + old + "',0,'192.0.2.7'),('" + old +
+                                      "',0,'192.0.2.8')",
+                                  "INSERT INTO dns_exclusion VALUES ('" + old + "','192.0.2.8','-')"}));
+        const auto before = readFile(path);
+        const PolicyNameResolver::Refresh unavailable = [](const QStringList &) {
+            return PolicyNameResolver::Answers{};
+        };
+        auto boot = DbManager::readBootPolicy(path, unavailable);
+        QVERIFY(boot);
+        QCOMPARE(readFile(path), before);
+        QCOMPARE(boot->rows.size(), 1);
+        QCOMPARE(boot->rows.first().ip_src, QString("192.0.2.7"));
+        QCOMPARE(boot->rows.first().priority, 17);
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            auto current = DbManager::readSavedPolicy(unavailable);
+            QVERIFY(current);
+            QCOMPARE(current->rows.size(), 2);
+            QCOMPARE(current->snapshot.rules().size(), std::size_t(1));
+            QCOMPARE(current->snapshot.rules().front().priority.value, 17);
+            QCOMPARE(current->rows.last().host_name_dest, QString("second.test"));
+        }
+    }
+
+    void selectorMigrationFailureRollsBackAllTables_data() {
+        QTest::addColumn<QString>("operation");
+        for (const auto *operation : {"INSERT ON dns_group", "INSERT ON dns_exclusion",
+                                      "INSERT ON dns_endpoint", "DELETE ON dns_endpoint"})
+            QTest::newRow(operation) << QString(operation);
+    }
+
+    void selectorMigrationFailureRollsBackAllTables() {
+        QFETCH(QString, operation);
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        const QString path = "db_firewall.sqlite";
+        QVERIFY(DbManager::initializePolicy(path));
+        const QString key = R"(["ROTATING.TEST","","-","-",1,80,-1,1,0])";
+        QVERIFY(executeSql(path, {"PRAGMA user_version=0", "INSERT INTO dns_group VALUES ('" + key + "',17)",
+                                  "INSERT INTO dns_endpoint VALUES ('" + key + "',0,'192.0.2.7')",
+                                  "INSERT INTO dns_exclusion VALUES ('" + key + "','192.0.2.8','-')",
+                                  "CREATE TRIGGER broken BEFORE " + operation +
+                                      " BEGIN SELECT RAISE(ABORT,'write failure'); END"}));
+        const auto before = readFile(path);
+        QVERIFY(!DbManager::initializePolicy(path));
+        QCOMPARE(readFile(path), before);
+        QVERIFY(executeSql(path, {"DROP TRIGGER broken"}));
+        QVERIFY(DbManager::initializePolicy(path));
+        const auto migrated = readFile(path);
+        QVERIFY(migrated.size() >= 64);
+        QCOMPARE(qFromBigEndian<quint32>(migrated.constData() + 60), 1u);
+    }
+
+    void refreshKeepsTheLastSnapshotWhenAnotherWriterLocksDuringLookup() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        const QString path = "db_firewall.sqlite";
+        auto rule = exampleRule();
+        rule.host_name_src = "rotating.test";
+        QVERIFY(insertRule(rule));
+        QLockFile writer(path + ".policy.lock");
+        const auto before = readFile(path);
+        const auto refresh = [&](const QStringList &) {
+            writer.tryLock(0);
+            return PolicyNameResolver::Answers{};
+        };
+        QVERIFY(!DbManager::readSavedPolicy(refresh));
+        QVERIFY(writer.isLocked());
+        QVERIFY(!DbManager::initializePolicy(path));
+        QVERIFY(!DbManager::readSavedPolicy({}));
+        QCOMPARE(readFile(path), before);
+        writer.unlock();
+        const auto saved = DbManager::readSavedPolicy({});
+        QVERIFY(saved);
+        QCOMPARE(saved->rows.first().id_rule, rule.id_rule);
+    }
+
+    void failedDnsWriteRollsBackRowsAndSequence_data() {
+        QTest::addColumn<QString>("failure");
+        for (const char *sql :
+             {"DELETE FROM rule_sequence", "DROP TABLE rule_sequence",
+              "ALTER TABLE dns_group RENAME COLUMN priority TO damaged",
+              "CREATE TRIGGER broken BEFORE INSERT ON dns_group BEGIN SELECT RAISE(ABORT,'group'); END",
+              "CREATE TRIGGER broken BEFORE INSERT ON rule BEGIN SELECT RAISE(IGNORE); END",
+              "CREATE TRIGGER broken AFTER INSERT ON rule BEGIN UPDATE rule SET proto=7; END"})
+            QTest::newRow(sql) << QString(sql);
+    }
+
+    void failedDnsWriteRollsBackRowsAndSequence() {
+        QFETCH(QString, failure);
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        const QString path = "db_firewall.sqlite";
+        QVERIFY(DbManager::initializePolicy(path));
+        QVERIFY(executeSql(path, {failure}));
+        auto rule = exampleRule();
+        rule.host_name_src = "rotating.test";
+        const auto before = readFile(path);
+        QVERIFY(!insertRule(rule));
+        QCOMPARE(readFile(path), before);
+        QList<SqliteRuleRow> saved;
+        QVERIFY(readBootRows(path, saved));
+        QVERIFY(saved.isEmpty());
+    }
+
+    void existingGroupRejectsConflictingPrioritiesAndActiveSelectorRemoval() {
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        auto first = exampleRule();
+        first.host_name_src = "rotating.test";
+        first.priority = 12;
+        QVERIFY(insertRule(first));
+        auto other = first;
+        other.id_rule = 0;
+        other.ip_src = "192.0.2.70";
+        other.priority = 32;
+        QVERIFY(!insertRule(other));
+        first.priority = 21;
+        QVERIFY(!modifyRule(first));
+        QVERIFY(std::holds_alternative<policy::RuleChangeError>(
+            DbManager::commitChange(DbManager::Change::Remove, {other}, false)));
+        other.host_name_src = "unknown.test";
+        QVERIFY(std::holds_alternative<policy::RuleChangeError>(
+            DbManager::commitChange(DbManager::Change::Remove, {other}, false)));
+        auto saved = readPolicyRows(nullptr, false);
+        QCOMPARE(saved.size(), 1);
+        QCOMPARE(saved.first().priority, 12);
+    }
+
     void tooManySavedRulesAreRejectedAsOnePolicy() {
         TemporaryWorkingDirectory directory;
         QVERIFY(directory.enter());
@@ -542,6 +752,7 @@ class SqlitePolicyTest : public QObject {
              ") INSERT INTO rule SELECT id,1,'-','-',-1,id,1,0,'-','-',id FROM ids"}));
         QList<SqliteRuleRow> previous{existing};
         QVERIFY(!readBootRows("db_firewall.sqlite", previous));
+        QVERIFY(!readBootRows("db_firewall.sqlite", previous, true));
         QCOMPARE(previous.size(), 1);
         QCOMPARE(previous.first().id_rule, existing.id_rule);
         bool ok = true;

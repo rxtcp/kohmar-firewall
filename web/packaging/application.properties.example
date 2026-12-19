@@ -1,0 +1,17 @@
+server.address=127.0.0.1
+server.port=9443
+server.ssl.enabled=true
+server.ssl.client-auth=want
+server.ssl.key-store=file:${CREDENTIALS_DIRECTORY}/server.p12
+server.ssl.trust-certificate=file:${CREDENTIALS_DIRECTORY}/device-ca.pem
+server.servlet.session.cookie.secure=true
+spring.config.import=configtree:${CREDENTIALS_DIRECTORY}/
+spring.datasource.url=jdbc:postgresql://127.0.0.1:5432/kohmar
+spring.datasource.username=kohmar
+logging.structured.format.console=ecs
+kohmar.access=${CREDENTIALS_DIRECTORY}/access.json
+kohmar.frontend=/opt/kohmar-web/dist
+# The following are optional for importing and reading reports.
+kohmar.eval=/opt/kohmar-eval/bin/ads_eval
+kohmar.profile=/opt/kohmar-eval/share/kohmar-firewall
+kohmar.tools=/opt/kohmar-eval/share/kohmar-firewall/tools

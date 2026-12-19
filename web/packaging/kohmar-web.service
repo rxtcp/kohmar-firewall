@@ -1,0 +1,28 @@
+[Unit]
+Description=Kohmar Firewall web server and experiment runner
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=kohmar-web
+WorkingDirectory=/opt/kohmar-web
+LoadCredential=server.p12:/etc/kohmar-web/server.p12
+LoadCredential=device-ca.pem:/etc/kohmar-web/device-ca.pem
+LoadCredential=access.json:/etc/kohmar-web/access.json
+LoadCredential=server.ssl.key-store-password:/etc/kohmar-web/server.ssl.key-store-password
+LoadCredential=spring.datasource.password:/etc/kohmar-web/postgres-password
+ExecStart=/usr/bin/java -jar /opt/kohmar-web/kohmar-web-1.0.0.jar --spring.config.additional-location=file:/etc/kohmar-web/application.properties --kohmar.data=/var/lib/kohmar-web
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+CapabilityBoundingSet=
+TasksMax=256
+MemoryMax=3G
+
+[Install]
+WantedBy=multi-user.target

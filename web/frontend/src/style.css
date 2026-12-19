@@ -1,0 +1,39 @@
+:root {
+  font: 16px/1.5 system-ui, sans-serif;
+  color: #172738;
+  background: #edf2f6;
+  color-scheme: light;
+}
+body { margin: 0; }
+header { background: #17314b; color: white; padding: 1rem max(1rem, calc((100% - 78rem) / 2)); display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+h1 { margin: 0; font-size: 1.35rem; }
+h2 { margin: 0 0 .85rem; font-size: 1.25rem; }
+main { max-width: 78rem; margin: auto; padding: 1rem; }
+.panel { background: white; border: 1px solid #cbd6e0; border-radius: .65rem; padding: 1rem; margin-bottom: 1rem; }
+.login { max-width: 26rem; margin: 2rem auto; }
+label { display: grid; gap: .25rem; margin-bottom: .75rem; }
+input, select, button, textarea { font: inherit; padding: .35rem .65rem; color: inherit; }
+button { cursor: pointer; border: 1px solid #53718c; border-radius: .3rem; background: #e7f2fb; }
+button:disabled { opacity: .6; cursor: default; }
+:focus-visible { outline: 3px solid #005faf; outline-offset: 3px; }
+.error { color: #8d230d; }
+.facts { display: grid; gap: .8rem 1rem; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); margin-bottom: 0; }
+dt { color: #3e586c; }
+dd { margin: 0; font-weight: 600; }
+.scroll { overflow: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: .5rem; border-bottom: 1px solid #dfe7ed; text-align: left; }
+th { background: #f0f5f8; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+nav { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: 1rem; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .75rem; }
+.fields input, .fields select { min-width: 0; }
+.actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.inline { display: flex; align-items: center; gap: .5rem; }
+.editor { margin: 1rem 0; border-top: 1px solid #dfe7ed; }
+button[aria-pressed="true"], .winner { background: #165886; color: white; }
+.som-grid { display: grid; gap: .2rem; overflow: auto; margin: .5rem 0; }
+.som-grid button { padding: .2rem; }
+code { overflow-wrap: anywhere; }
+.timeline canvas { width: 100%; height: auto; max-width: 1000px; }
+.timeline input[type=range] { width: min(100%, 16rem); }

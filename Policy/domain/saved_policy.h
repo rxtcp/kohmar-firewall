@@ -60,6 +60,7 @@ struct RuleMatch {
   Verdict verdict;
 
   bool valid() const;
+  bool covers(const RuleMatch &other) const;
   bool operator==(const RuleMatch &other) const;
 };
 

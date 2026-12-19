@@ -75,7 +75,8 @@ SqliteRuleRow toSqliteRow(const policy::CreateRule &rule) {
           static_cast<unsigned>(match.protocol),
           static_cast<unsigned>(match.verdict),
           rule.destinationName,
-          rule.sourceName};
+          rule.sourceName,
+          rule.priority.value};
 }
 
 SqliteRuleRow toSqliteRow(const policy::ResolvedRule &rule) {

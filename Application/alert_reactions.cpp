@@ -49,8 +49,11 @@ void AlertReactions::request(AlertId alert, const detection::ReactionTarget &tar
                                 policy::Verdict::Drop};
   const auto origin =
       source == detection::ReactionSource::Tcp ? AutomaticRules::Origin::Tcp : AutomaticRules::Origin::Flow;
-  if (const auto rule = automaticRules.enqueue(match, origin))
+  if (const auto rule = automaticRules.enqueue(match, origin)) {
     byAlert.insert_or_assign(alert, *rule);
+    if (linked)
+      linked(alert, rule->id);
+  }
 }
 
 void AlertReactions::forget(AlertId alert) { byAlert.erase(alert); }
@@ -78,6 +81,8 @@ void AlertReactions::correct(AnomalyProcessing &processing, AlertId alert,
           finished(result);
           return;
         }
+        if (const auto rule = byAlert.find(alert); rule != byAlert.end())
+          result.withdrawnRuleId = rule->second.id.value;
         withdraw(alert, [this, detection, alert, result = std::move(result),
                          finished = std::move(finished)](bool removed) mutable {
           if (!detection)

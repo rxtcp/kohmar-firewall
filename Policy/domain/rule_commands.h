@@ -13,6 +13,7 @@ struct CreateRule {
   // An endpoint with both fields identifies a selected pair in the selector.
   QString sourceName;
   QString destinationName;
+  RulePriority priority{};
 };
 
 struct EditRule {

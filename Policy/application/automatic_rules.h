@@ -6,7 +6,6 @@
 #include "policy_ports.h"
 
 #include <QObject>
-#include <QThread>
 #include <functional>
 #include <map>
 #include <memory>
@@ -30,7 +29,7 @@ private:
   std::shared_ptr<const PolicyKernel> kernel;
   std::map<policy::RuleId, Origin> origins;
   std::set<policy::RuleId> reportedRules;
-  std::unique_ptr<QThread> worker;
+  BackgroundWorker worker;
   policy::PublicationResult activeResult = policy::PublicationResult::Rejected;
   BackgroundTask refreshTask;
   BackgroundTask revocationTask;

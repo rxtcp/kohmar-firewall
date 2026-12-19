@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="001-web-state" author="kohmar">
+        <sql>
+            CREATE TABLE device_state (
+                device_id varchar(64) CONSTRAINT pk_device_state PRIMARY KEY,
+                document json NOT NULL,
+                CONSTRAINT ck_device_state_id CHECK (device_id ~ '^[A-Za-z0-9_-]+$'),
+                CONSTRAINT ck_device_state_document CHECK (json_typeof(document) = 'object')
+            );
+
+            CREATE TABLE experiment_job (
+                owner varchar(64) NOT NULL,
+                job_id uuid NOT NULL,
+                created_at timestamptz NOT NULL,
+                document json NOT NULL,
+                CONSTRAINT pk_experiment_job PRIMARY KEY (owner, job_id),
+                CONSTRAINT ck_experiment_job_owner CHECK (owner ~ '^[A-Za-z0-9_-]+$'),
+                CONSTRAINT ck_experiment_job_document CHECK (json_typeof(document) = 'object')
+            );
+            CREATE INDEX ix_experiment_job_history ON experiment_job (owner, created_at DESC, job_id DESC);
+
+            CREATE TABLE data_import (
+                import_id varchar(64) CONSTRAINT pk_data_import PRIMARY KEY,
+                imported_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+        </sql>
+    </changeSet>
+</databaseChangeLog>

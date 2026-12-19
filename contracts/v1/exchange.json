@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "device_id": "lab",
+  "boot_id": "4d73800c-76f4-4f58-b473-5791c31cc88f",
+  "observed_at": "2026-06-11T09:00:00.000Z",
+  "capabilities": ["telemetry"],
+  "snapshot": {
+    "capture_active": true,
+    "filter": {"configured": true, "enabled": true, "policy_ready": true, "hooks_active": true},
+    "dropped_events": "0",
+    "automatic_rules": [{"rule_id": -1, "packets_matched": "0"}]
+  },
+  "events": [
+    {"sequence": "1", "type": "alert", "observed_at": "2026-06-11T08:59:59.000Z", "alert_id": "1", "detector": "som", "score": 37.5, "threshold": 30},
+    {"sequence": "2", "type": "rule_linked", "observed_at": "2026-06-11T08:59:59.010Z", "alert_id": "1", "rule_id": -1},
+    {"sequence": "3", "type": "rule_status", "observed_at": "2026-06-11T08:59:59.025Z", "rule_id": -1, "status": "applied"}
+  ],
+  "results": []
+}

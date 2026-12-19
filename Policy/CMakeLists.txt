@@ -5,7 +5,7 @@ add_library(policy_domain STATIC
     domain/rule_commands.h
 )
 set_target_properties(policy_domain PROPERTIES AUTOMOC OFF AUTOUIC OFF)
-target_link_libraries(policy_domain PUBLIC Qt${QT_VERSION_MAJOR}::Core)
+target_link_libraries(policy_domain PUBLIC Qt6::Core)
 
 add_library(policy_application STATIC
     application/automatic_policy.h
@@ -14,5 +14,5 @@ add_library(policy_application STATIC
     application/policy_ports.h
     ../Platform/qt/background_task.h
 )
-target_link_libraries(policy_application PUBLIC policy_domain)
+target_link_libraries(policy_application PUBLIC policy_domain Threads::Threads)
 set_target_properties(policy_application PROPERTIES AUTOUIC OFF)

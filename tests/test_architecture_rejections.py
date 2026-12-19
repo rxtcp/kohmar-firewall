@@ -2,7 +2,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from check_architecture import link_errors, source_errors
+from check_architecture import link_errors, read_graph, source_errors
 
 
 class ArchitectureRejections(unittest.TestCase):
@@ -35,14 +35,14 @@ class ArchitectureRejections(unittest.TestCase):
                 with self.subTest(layer=layer, header=header):
                     self.assert_rejects_include(layer, source, header)
 
-    def test_widget_and_client_interface_cannot_include_model_implementation(self):
-        self.assert_rejects_include("ads_components", "ADS/widgets/widget.cpp", "SOM/selforganizedmap.h")
+    def test_daemon_and_client_interface_cannot_include_model_implementation(self):
+        self.assert_rejects_include("ads_device", "ADS/daemon/device_reporter.cpp", "SOM/selforganizedmap.h")
         self.assert_rejects_include("runtime-api", "Runtime/application.h", "Capture/packet_receiver.h")
 
-    def test_widget_cannot_include_sqlite_or_netlink_adapters(self):
+    def test_daemon_cannot_include_sqlite_or_netlink_adapters(self):
         for header in ("Policy/adapters/sqlite/dbmanager.h", "Policy/adapters/netlink/netlinkmanager.h"):
             with self.subTest(header=header):
-                self.assert_rejects_include("ads_components", "ADS/widgets/widget.h", header)
+                self.assert_rejects_include("ads_device", "ADS/daemon/device_reporter.h", header)
 
     def test_non_ui_components_cannot_include_qt_gui_headers(self):
         cases = (
@@ -67,9 +67,18 @@ class ArchitectureRejections(unittest.TestCase):
                 with self.subTest(layer=layer, header=header):
                     self.assert_rejects_include(layer, model, header)
 
+    def test_qt5_is_rejected_even_when_qt6_is_also_linked(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "links.txt"
+            path.write_text("policy_domain|Qt6::Core;Qt5::Core|Qt6::Core|\n")
+            graph, exposed, _ = read_graph(path)
+        errors = [error for error in link_errors(graph, exposed) if error.startswith("policy_domain ")]
+        self.assertIn("policy_domain links directly to forbidden target Qt5::Core", errors)
+        self.assertFalse(any("Qt6::Core" in error for error in errors))
+
     def test_capture_cannot_include_or_link_the_pst_exporter(self):
         self.assert_rejects_include("packet_capture", "Capture/receiver.cpp", "PST/pst_dot.h")
-        graph = {"packet_capture": {"pst_dot"}, "pst_dot": {"pst_model", "Qt::Core"}}
+        graph = {"packet_capture": {"pst_dot"}, "pst_dot": {"pst_model", "Qt6::Core"}}
         self.assertIn("packet_capture links directly to forbidden target pst_dot", list(link_errors(graph)))
 
     def test_sqlite_cannot_include_kernel_abi(self):
@@ -87,18 +96,18 @@ class ArchitectureRejections(unittest.TestCase):
     def test_transitive_project_link_cannot_bypass_context_boundary(self):
         graph = {
             "policy_application": {"policy_domain"},
-            "policy_domain": {"Qt::Core", "adapter"},
+            "policy_domain": {"Qt6::Core", "adapter"},
             "adapter": {"detection_application"},
             "detection_application": {"detection_domain"},
-            "detection_domain": {"Qt::Core"},
+            "detection_domain": {"Qt6::Core"},
         }
         self.assertIn("policy_application reaches forbidden link target detection_application",
                       list(link_errors(graph)))
 
     def test_model_cannot_link_to_sqlite(self):
         graph = {
-            "pst_model": {"Qt::Core", "sqlite_policy"},
-            "sqlite_policy": {"policy_application", "Qt::Sql"},
+            "pst_model": {"Qt6::Core", "sqlite_policy"},
+            "sqlite_policy": {"policy_application", "Qt6::Sql"},
             "policy_application": {"policy_domain"},
         }
         errors = list(link_errors(graph))

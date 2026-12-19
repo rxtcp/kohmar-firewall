@@ -1,0 +1,90 @@
+plugins {
+    id 'java'
+    id 'checkstyle'
+    id 'jacoco'
+    id 'org.springframework.boot' version '4.2.0'
+    id 'io.spring.dependency-management' version '1.1.7'
+    id 'net.ltgt.errorprone' version '5.1.1'
+    id 'org.sonarqube' version '7.6.0.18749'
+}
+
+group = 'org.kohmar'
+version = '1.0.0'
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+    implementation 'org.springframework.boot:spring-boot-starter-security'
+    implementation 'org.springframework.boot:spring-boot-starter-data-jdbc'
+    implementation 'org.springframework.boot:spring-boot-starter-liquibase'
+    implementation 'org.jspecify:jspecify:1.0.1'
+    runtimeOnly 'org.postgresql:postgresql'
+
+    errorprone 'com.google.errorprone:error_prone_core:2.52.0'
+    errorprone 'com.uber.nullaway:nullaway:0.14.4'
+    testImplementation 'io.zonky.test:embedded-postgres:2.2.2'
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+}
+
+checkstyle {
+    toolVersion = '14.5.0'
+}
+
+jacoco {
+    toolVersion = '0.8.16'
+}
+
+tasks.named('jacocoTestReport') {
+    dependsOn(tasks.named('test'))
+    reports.xml.required = true
+}
+
+tasks.named('check') {
+    dependsOn(tasks.named('jacocoTestReport'))
+}
+
+sonar {
+    properties {
+        property('sonar.projectKey', 'kohmar-web')
+        property('sonar.host.url', providers.environmentVariable('SONAR_HOST_URL').orElse('http://localhost:9000').get())
+        property('sonar.sources', 'src/main/java,src/main/resources')
+        property('sonar.qualitygate.wait', 'true')
+    }
+}
+
+tasks.named('sonar') {
+    dependsOn(tasks.named('check'))
+}
+
+tasks.register('resolveContainerDependencies') {
+    group = 'build'
+    description = 'Resolves the artifacts needed to compile and package the application in Docker.'
+    def classpaths = files(configurations.compileClasspath, configurations.runtimeClasspath,
+            sourceSets.main.annotationProcessorPath)
+    doLast {
+        logger.lifecycle('Resolved {} artifacts for the container build.', classpaths.files.size())
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.errorprone {
+        disableAllWarnings = true
+        error('NullAway', 'EqualsIncompatibleType')
+        option('NullAway:OnlyNullMarked', 'true')
+        option('NullAway:JSpecifyMode', 'true')
+    }
+}

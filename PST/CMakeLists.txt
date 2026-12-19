@@ -7,11 +7,11 @@ add_library(pst_model STATIC
     pst_samples.cpp pst_samples.h
 )
 target_compile_features(pst_model PUBLIC cxx_std_23)
-target_link_libraries(pst_model PUBLIC Qt${QT_VERSION_MAJOR}::Core)
+target_link_libraries(pst_model PUBLIC Qt6::Core)
 set_target_properties(pst_model PROPERTIES AUTOMOC OFF AUTOUIC OFF)
 
 add_library(pst_dot STATIC pst_dot.cpp pst_dot.h)
-target_link_libraries(pst_dot PUBLIC Qt${QT_VERSION_MAJOR}::Core PRIVATE pst_model)
+target_link_libraries(pst_dot PUBLIC Qt6::Core PRIVATE pst_model)
 set_target_properties(pst_dot PROPERTIES AUTOMOC OFF AUTOUIC OFF)
 
 add_executable(pst_demo main.cpp)

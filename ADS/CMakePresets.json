@@ -15,8 +15,8 @@
       "name": "asan-ubsan",
       "inherits": "quality",
       "cacheVariables": {
-        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer",
-        "KOHMAR_TEST_QPA_PLATFORM": "minimal"
+        "CMAKE_CXX_FLAGS":
+            "-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
       }
     },
     {
@@ -35,35 +35,73 @@
     }
   ],
   "buildPresets": [
-    {"name": "quality", "configurePreset": "quality"},
-    {"name": "asan-ubsan", "configurePreset": "asan-ubsan"},
-    {"name": "tsan", "configurePreset": "tsan", "targets": ["test_receiver", "test_receiver_capture", "test_receiver_tcp", "receiver_ring_test"]},
-    {"name": "coverage", "configurePreset": "coverage"}
+    {
+      "name": "quality",
+      "configurePreset": "quality"
+    },
+    {
+      "name": "asan-ubsan",
+      "configurePreset": "asan-ubsan"
+    },
+    {
+      "name": "tsan",
+      "configurePreset": "tsan",
+      "targets": [
+        "test_receiver",
+        "test_receiver_capture",
+        "test_receiver_tcp",
+        "receiver_ring_test"
+      ]
+    },
+    {
+      "name": "coverage",
+      "configurePreset": "coverage"
+    }
   ],
   "testPresets": [
     {
       "name": "quality",
       "configurePreset": "quality",
-      "output": {"outputOnFailure": true},
-      "filter": {"exclude": {"label": "^kernel$"}},
-      "execution": {"noTestsAction": "error"}
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "exclude": {
+          "label": "^kernel$"
+        }
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
     },
     {
       "name": "asan-ubsan",
       "inherits": "quality",
       "configurePreset": "asan-ubsan",
-      "filter": {"exclude": {"label": "^(kernel|qmake)$"}},
-      "environment": {"UBSAN_OPTIONS": "print_stacktrace=1"}
+      "filter": {
+        "exclude": {
+          "label": "^kernel$"
+        }
+      },
+      "environment": {
+        "UBSAN_OPTIONS": "print_stacktrace=1"
+      }
     },
     {
       "name": "tsan",
       "inherits": "quality",
       "configurePreset": "tsan",
       "filter": {
-        "include": {"name": "^test_receiver(_capture|_tcp|_ring_.*)?$"},
-        "exclude": {"label": "^kernel$"}
+        "include": {
+          "name": "^test_receiver(_capture|_tcp|_ring_.*)?$"
+        },
+        "exclude": {
+          "label": "^kernel$"
+        }
       },
-      "environment": {"TSAN_OPTIONS": "halt_on_error=1"}
+      "environment": {
+        "TSAN_OPTIONS": "halt_on_error=1"
+      }
     }
   ]
 }

@@ -36,9 +36,7 @@ moc_predefs.h
 *.moc
 ui_*.h
 qrc_*.cpp
-/SOM/Makefile
 /ADS/ADS
-/SOM/SOM
 /drvctl/ads_drvctl
 
 # Native build and kernel module artifacts
@@ -75,3 +73,11 @@ core.[0-9]*
 *.sqlite-shm
 *.sqlite-wal
 .dot
+
+/web/server/target/
+/web/server/.gradle/
+/web/frontend/node_modules/
+/web/frontend/dist/
+/web/frontend/playwright-report/
+/web/frontend/test-results/
+/web/**/kohmar-data/

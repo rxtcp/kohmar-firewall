@@ -4,10 +4,9 @@ All Linux userspace targets use ISO C++23, including the controller, test fixtur
 
 | Profile | Required build and verification tools |
 | --- | --- |
-| ADS and SOM Widgets | CMake 3.20 or newer, or qmake and GNU Make. Use Qt 5.15 or Qt 6 Core, Network, Sql, Gui and Widgets with QSQLITE. CTest uses Qt Test and Python 3.9 or newer. |
-| Headless ADS | CMake 3.20 or newer, Qt 5.15 or Qt 6 Core, Network and Sql with QSQLITE. CTest uses Qt Test and Python 3.9 or newer. |
-| Controller only | CMake 3.20 or newer, or GNU Make. Both paths are Qt-free. The qmake entry needs qmake from Qt 5.15 or Qt 6 to generate the Makefile. The controller has no Qt link dependency. The standalone CTest fixture needs Python 3.9 or newer. |
-| Quality presets | CMake 3.20 or newer with Ninja and the Widgets dependencies. The coverage runner requires CTest 3.26 or newer and the matching LLVM profiling tools. |
+| Device and diagnostics | CMake 3.20 or newer, Qt 6 Core, Network and Sql with QSQLITE. CTest uses Qt Test and Python 3.9 or newer. The device exchange and lab tests generate temporary certificates with OpenSSL. The lab test also uses `htpasswd` (Ubuntu `apache2-utils`, Fedora `httpd-tools`). |
+| Controller only | CMake 3.20 or newer, or GNU Make. Both paths are Qt-free. Use `qmake6` for the optional qmake entry. The controller has no Qt link dependency. The standalone CTest fixture needs Python 3.9 or newer. |
+| Quality presets | CMake 3.20 or newer with Ninja, Qt 6 Core, Network, Sql and Test. The coverage runner requires CTest 3.26 or newer and the matching LLVM profiling tools. |
 
 ```sh
 cmake -S . -B build/controller -G Ninja -DKOHMAR_BUILD_QT=OFF -DBUILD_TESTING=ON
@@ -18,10 +17,10 @@ ctest --test-dir build/controller --output-on-failure
 
 ## Build and install ADS
 
-Build from the repository root in a fresh directory. Set `KOHMAR_QT_MAJOR_VERSION` to `5` or `6` when both versions are installed. Leaving it empty enables CMake's Qt discovery.
+Build from the repository root in a fresh directory. The device requires Qt 6. Remove any older Qt version selector from your build scripts. If Qt 6 is outside the default search paths, pass `-DCMAKE_PREFIX_PATH=/path/to/qt6`.
 
 ```sh
-cmake -S . -B build/qt6 -G Ninja -DKOHMAR_QT_MAJOR_VERSION=6 -DBUILD_TESTING=ON
+cmake -S . -B build/qt6 -G Ninja -DBUILD_TESTING=ON
 cmake --build build/qt6
 ctest --test-dir build/qt6 -N
 ctest --test-dir build/qt6 --output-on-failure
@@ -32,14 +31,18 @@ The `ADS/` CMake entry point is compatible with the same options. For Ninja Mult
 
 | Program | Build resources and data installed under `share/kohmar-firewall` |
 | --- | --- |
-| `ADS` | `ads-data/` beside the executable and the top-level installation data. The first run seeds the per-user directory with the settings, training files and SQLite database. The GUI bundles the default icon in its resources. With local overrides, ADS checks `db_firewall.sqlite`, `../Common/db_firewall.sqlite` and `assets/db_firewall.sqlite` relative to the working directory. Use `ADS --database path` or pass a database to the CLI explicitly. |
-| `SOM` | `flow.samples` and `toRecognize.dat` beside the executable and in the installed `som/` directory. Files in the working directory take precedence. |
+| `adsd`, `ADS` | The first service run seeds the per-user settings, training files and SQLite database. With local overrides, ADS checks `db_firewall.sqlite`, `../Common/db_firewall.sqlite` and `assets/db_firewall.sqlite`. Select a database with `adsd --database path` or the explicit argument to the administrative CLI. |
+| `som_demo` | `flow.samples` and `toRecognize.dat` in build `som-data/` and installed `som/`. Files in the working directory take precedence. |
 | `pst_demo` | Example input in `PST/http.samples`. Run from a directory containing `http.samples` to export the trained PST as a DOT file. |
 | `ads_drvctl` | Example configuration in `drvctl/module.conf`. Select an administrative configuration explicitly for installed `start` and `restart`. [Controller operation](#run-the-privileged-controller) |
 
-Installed ADS and SOM resolve data relative to the installed executable as well as local overrides. `CMAKE_INSTALL_BINDIR` and `CMAKE_INSTALL_DATADIR` control executable and data locations. The installation tests use a temporary prefix, an unrelated working directory and an empty user data directory. [Product checks](../tests/test_installed_products.py)
+Installed ADS and `som_demo` resolve data relative to the installed executable as well as local overrides. `CMAKE_INSTALL_BINDIR` and `CMAKE_INSTALL_DATADIR` control executable and data locations. The installation tests use a temporary prefix, an unrelated working directory and an empty user data directory. [Product checks](../tests/test_installed_products.py)
 
 ## Run the privileged controller
+
+For a combined Docker and local device session on a disposable VM, follow the
+[CLion and terminal lab instructions](WEB-OPERATIONS.md#локальный-стенд-в-clion).
+The `kohmar_session` target builds all three device executables for the active profile.
 
 Install the controller, ADS and the matching module under root-owned directories. Copy the
 example configuration to `/etc/kohmar-firewall/module.conf` and set `path_to_ads_drv` to the
@@ -94,7 +97,7 @@ Replace `targert` with `target` in existing `module.conf` files. If both keys
 are present, keep the intended value under `target` and remove `targert`.
 
 Missing ADS keys use their defaults. Invalid values use the same defaults and report the settings
-file and key. The GUI, configuration loader and apply scenario share validation ranges for detection and training.
+file and key. The configuration loader and apply scenario share validation ranges for detection and training.
 The apply command reports invalid requests and preserves comments and unknown keys when saving
 a valid update.
 
@@ -125,19 +128,18 @@ held-out predictions.
 | `policy_domain` | `Policy/domain/` | Rule identity and priority, DNS selectors, and automatic rule state. |
 | `policy_application` | `Policy/application/` | Reading, changing, publishing, and reconciling policy through `PolicyStore` and `PolicyKernel`. |
 | `alert_reactions` | `Application/` | Association of an alert with an automatic rule and coordination of correction and withdrawal. |
-| `pst_model`, `som_model` | `PST/`, `SOM/` | Models and sample files used by capture and the corresponding demonstrator. Each links Qt Core. |
+| `pst_model`, `som_model` | `PST/`, `SOM/` | Models and sample files used by capture and the corresponding demonstrator. Each links Qt 6 Core. |
 | `pst_dot` | `PST/` | DOT exporter used by `pst_demo`. |
 | `ads_platform`, `ads_data_paths` | `Platform/`, `Runtime/data/` | System services and workers, and location of application data. |
 | `packet_capture` | `Capture/` | Capture, sessions, windows and evaluation against the current models. |
 | `sqlite_policy`, `dns_resolution`, `netlink_transport` | `Policy/adapters/sqlite/`, `Policy/adapters/dns/`, `Policy/adapters/netlink/` | SQLite storage, name lookup and kernel transport. |
 | `ads_runtime` | `Runtime/` | Composition, timers, queue draining, background work, and shutdown. |
-| `ads_components` | `ADS/widgets/` | Qt Widgets for alerts, rules, settings and training. Each Qt Designer form lives beside its implementation. |
-| `ads_cli` | `ADS/cli/` | Policy commands used by both application entry points. |
-| `ads_policy_messages` | `ADS/messages/` | Localized publication error messages shared by the GUI and CLI. |
+| `ads_device`, `adsd` | `ADS/daemon/` | Headless lifecycle, bounded outgoing HTTPS telemetry, and typed device commands. |
+| `ads_cli` | `ADS/cli/` | Administrative policy commands. |
+| `ads_policy_messages` | `ADS/messages/` | Localized publication diagnostics used by the CLI and service. |
 
 `ADS/assets/` holds the default settings, training samples and SQLite template. Both builds copy
-these files into `ads-data/` beside the executable. Archived PST graphs live in `ADS/assets/graphs/`,
-and the bundled GUI icon lives in `ADS/widgets/resources/`.
+these files into `ads-data/` beside the executable. Archived PST graphs live in `ADS/assets/graphs/`.
 
 CMake checks direct links. `test_architecture` reads each target's actual links, public link interface and sources and checks them together with the runtime client headers. `test_architecture_rejections` exercises forbidden dependencies. [Target definitions](../cmake/KohmarBuild.cmake)
 
@@ -194,16 +196,16 @@ the correction worker, serialized with scorers, and accept at most 64 KiB per al
 
 ## Build application operations without Qt Widgets
 
-Disable the Widgets targets to run the domain tests and the application scenarios with Qt Core, Network, Sql, and Test. The same application scenarios are used by ADS.
+The device profile runs domain and application scenarios with Qt 6 Core, Network, Sql, and Test.
 
 ```sh
-cmake -S . -B build/application-tests -G Ninja -DKOHMAR_QT_MAJOR_VERSION=5 \
-  -DBUILD_TESTING=ON -DKOHMAR_BUILD_WIDGETS=OFF
+cmake -S . -B build/application-tests -G Ninja \
+  -DBUILD_TESTING=ON
 cmake --build build/application-tests
 ctest --test-dir build/application-tests --output-on-failure
 ```
 
-The headless build provides `ADS --check-policy database` and `ADS --load-policy [database]` without a Qt Widgets dependency. It also exposes the same `createAdsApplication` entry used by the GUI. A saved mutation that reports `Pending` starts a retry timer in the runtime. An immediate Netlink retry sends the committed snapshot again. Subsequent reconciliation reads the latest desired policy. The boot command returns success only after confirming application of the snapshot.
+The device build provides `adsd`, `ADS --check-policy database`, and `ADS --load-policy [database]`. The public `createAdsApplication` entry supports other local clients. A saved mutation that reports `Pending` starts a retry timer in the runtime. An immediate Netlink retry sends the committed snapshot again. Subsequent reconciliation reads the latest desired policy. The boot command returns success only after confirming application of the snapshot.
 
 Use `ADS --initialize-policy database` to create an empty versioned database or migrate an existing one.
 `--check-policy` and `--load-policy` read a consistent snapshot with DNS expansion on an in-memory copy.
@@ -218,22 +220,19 @@ ctest --test-dir build/application-tests -N -R "$filter"
 ctest --test-dir build/application-tests -R "$filter" --output-on-failure
 ```
 
-## Build with qmake
+## Build the controller with qmake
 
-Point qmake at the project file from a fresh directory. On systems with multiple Qt versions, choose the executable reported by `qmake -v` for the intended version.
+Run `qmake6` from a separate build directory and pass the absolute source path.
 
 ```sh
 repo_root="$PWD"
 build_root="$(mktemp -d)"
-mkdir -p "$build_root/ads" "$build_root/som" "$build_root/drvctl"
-(cd "$build_root/ads" && qmake "$repo_root/ADS/ADS.pro" && make)
-(cd "$build_root/som" && qmake "$repo_root/SOM/SOM.pro" && make)
-(cd "$build_root/drvctl" && qmake "$repo_root/drvctl/ads_drvctl.pro" && make)
+(cd "$build_root" && qmake6 "$repo_root/drvctl/ads_drvctl.pro" && make)
 ```
 
-`make -C ADS` can also run qmake in a separate directory. Set `BUILD_DIR` to choose that directory and `QMAKE` to choose the executable. The SOM build copies `flow.samples` and `toRecognize.dat` next to the executable. The demonstrator uses those copies when its working directory contains no replacement files.
-
-To select a compiler explicitly, pass `-spec linux-g++` or `-spec linux-clang` and use `-early QMAKE_CXX=/path/to/compiler QMAKE_LINK=/path/to/compiler` before the project path. For `make -C ADS`, pass these options via `QMAKE_ARGS`. For native `make -C drvctl`, use the `CXX` and `LINK` Make arguments.
+To select a compiler pass `-spec linux-g++` or `-spec linux-clang` and use
+`-early QMAKE_CXX=/path/to/compiler QMAKE_LINK=/path/to/compiler`. For native Make use
+the `CXX` and `LINK` variables.
 
 ## Build the driver and controller
 
@@ -248,40 +247,40 @@ The standalone CMake entry `cmake -S . -B build/driver -DKOHMAR_BUILD_QT=OFF` al
 
 Use the CTest command above for userspace. For sanitizer builds, use the presets below. For coverage and the disposable VM setup, see [the test instructions](../tests/README.md).
 
-The TSan preset runs only the three receiver fixtures that use Qt Test through GDB. Qt Test's
+The TSan preset runs the three Qt Test receiver fixtures and `test_device_link` through GDB. Qt Test's
 watchdog is disabled when it detects the debugger, and CTest still enforces the test timeouts.
 This avoids the watchdog shutdown diagnostic reproduced with a minimal Qt Test on Ubuntu 24.04.
-The packet workers and all file-ring scenarios still run with TSan. Install GDB and enable tracing
+The file-backed ring fixtures run directly under TSan. Device background jobs signal completion through a Linux eventfd. The owner thread consumes the notification and joins the worker before reading its result. Install GDB and enable tracing
 of child processes for this profile. Use `-DKOHMAR_TSAN_QTTEST_GDB=OFF` to retest the watchdog
 after a Qt update. Remove the launcher once the minimal fixture and the complete unwrapped suite
-pass the repeated TSan run on the supported profile. [Qt Test watchdog](https://github.com/qt/qtbase/blob/v5.15.13-lts-lgpl/src/testlib/qtestcase.cpp)
+pass the repeated TSan run on the supported profile.
 
 The packet and signal tests use local fixtures. `test_common_sockets` uses local Unix and TCP sockets. Run it in the test VM if the surrounding sandbox restricts socket sends. The kernel scenarios exercise live hooks and module load and unload, so run those in the disposable VM. The detector suites include held-out synthetic state sequences and packet windows.
 
 ## Code quality checks
 
-The [Code quality workflow](../.github/workflows/quality.yml) runs on pull requests and pushes to `main`. Its Ubuntu 24.04 matrix covers Qt 5.15 Widgets with GCC 14, Qt 5.15 headless with Clang 18, Qt 6 Widgets with Clang 18 and Qt 6 headless with GCC 14. The workflow records compiler, standard library and Qt versions, compilation commands, test registration and reports by revision. Compiler caches are keyed by runner architecture, compiler, Qt major, client, CMake inputs and revision. Check the repository's `main` ruleset separately when making CI a merge condition.
+The [Code quality workflow](../.github/workflows/quality.yml) runs on pull requests and pushes to `main`. Its Ubuntu 24.04 matrix covers Qt 6 with GCC 14 and Clang 19. The userspace presets run on Ubuntu 26.04 with Clang 21 and the matching Clazy package. Clang 19 and newer expose `std::expected` with the libstdc++ used in CI. The workflow records compiler, standard library and Qt versions, compilation commands, test registration and reports by revision. Compiler caches are keyed by runner architecture, compiler, Qt major, CMake inputs and revision. [Clang 19 changes](https://releases.llvm.org/19.1.0/tools/clang/docs/ReleaseNotes.html#c-20-feature-support) · [Clazy package](https://packages.ubuntu.com/en/resolute/clazy)
 
-The standard checker verifies the last `-std=` option of each C++ compile command. It accepts the ISO spellings `-std=c++23` and `-std=c++2b`. Configure CMake with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON` and run `python3 tools/check_cxx_standard.py --compile-commands build/quality/compile_commands.json`. To verify Make or qmake, capture a full build's command output and pass it with `--build-log`. The two qmake packaging tests check their build commands and the packaged resources. Run `ctest --preset quality -R '^test_cxx_standard_gate$'` to exercise the checker on accepted and rejected commands.
+The standard checker verifies the last `-std=` option of each C++ compile command. It accepts the ISO spellings `-std=c++23` and `-std=c++2b`. Configure CMake with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON` and run `python3 tools/check_cxx_standard.py --compile-commands build/quality/compile_commands.json`. To verify Make or qmake, capture a full build's command output and pass it with `--build-log`. Run `ctest --preset quality -R '^test_cxx_standard_gate$'` to exercise the checker on accepted and rejected commands.
 
-Use the presets from the repository root. Start in a separate build directory for each Qt version or compiler. The compatibility presets under `ADS/` configure the same targets.
+Use the presets from the repository root. Start in a separate build directory for each compiler. The compatibility presets under `ADS/` configure the same targets.
 
 ```sh
-export PATH="/usr/lib/llvm-18/bin:$PATH"
-CC=clang-18 CXX=clang++-18 cmake --preset quality -DKOHMAR_QT_MAJOR_VERSION=5
+export PATH="/usr/lib/llvm-21/bin:$PATH"
+CC=clang-21 CXX=clang++-21 cmake --preset quality
 cmake --build --preset quality
 ctest --preset quality -N
 ctest --preset quality
-python3 tools/check_cpp.py build/quality --tidy-runner /usr/lib/llvm-18/bin/run-clang-tidy
+python3 tools/check_cpp.py build/quality --tidy-runner /usr/lib/llvm-21/bin/run-clang-tidy
 ```
 
 The C++ checker runs `clang-tidy` on ADS, Application, Capture, Detection, Platform, Policy, Runtime, PST, SOM, drvctl and tests/support sources in the compilation database. Clazy checks ADS, Capture, Platform, Policy/adapters, Runtime, SOM and tests/support. The checker rejects warnings above the baseline in `tools/cpp-warnings.txt`. Moving a warning within its file preserves its baseline entry. Run the same command with `--update-baseline` when intentionally updating the analyzer versions or removing verified old warnings. Review the resulting diff.
 
-On Ubuntu 24.04, CI uses the C++ headers from `libstdc++-13-dev` for Clazy's Clang 15 frontend. Pass the library's include directories in search order with repeated `--clazy-cxx-include-dir` options when reproducing CI on a machine with newer GCC headers. The checker applies these paths to Clazy's copy of the compilation database.
+For a local SDK that keeps its C++ headers outside the default search paths, pass the library's include directories in search order with repeated `--clazy-cxx-include-dir` options. The checker applies these paths to Clazy's copy of the compilation database.
 
-Run the sanitizer presets in the same way, substituting `asan-ubsan` or `tsan` in all three commands. The ASan preset uses Qt's `minimal` platform to keep leak detection enabled. Qt 5's offscreen plugin leaves platform allocations alive at exit. The TSan preset builds and tests the flow, TCP and capture suites and file-backed ring fixtures. The hosted runner attempts to set `vm.mmap_rnd_bits` to 28 when needed for LLVM 18 TSan. If the runner denies access to the setting, the workflow reports the restriction and runs the TSan tests with the available address layout. Use a disposable VM with a compatible address layout if your local runtime reports an incompatible layout.
+Run the sanitizer presets in the same way, substituting `asan-ubsan` or `tsan` in all three commands. The TSan preset builds and tests the flow, TCP, capture and device link suites and file-backed ring fixtures. The hosted runner attempts to set `vm.mmap_rnd_bits` to 28 when needed for TSan. If the runner denies access to the setting, the workflow reports the restriction and runs the TSan tests with the available address layout. Use a disposable VM with a compatible address layout if your local runtime reports an incompatible layout.
 
-For coverage, configure and build with the `coverage` preset using Clang, then run `python3 tests/run_branch_coverage.py build/coverage` from the repository root with the matching `llvm-profdata` and `llvm-cov` on `PATH`. CI requires 80% branch coverage and uploads the HTML and JSON reports. Forked test processes merge profiles through the LLVM runtime, and coverage fixtures write counters before `_Exit`. The report identifies zero-hash mappings for unused inline definitions and fails on mismatches involving instrumented definitions. The `quality` preset runs the standalone qmake packaging tests. The ASan and coverage checks use the instrumented CMake targets.
+For coverage, configure and build with the `coverage` preset using Clang, then run `python3 tests/run_branch_coverage.py build/coverage` from the repository root with the matching `llvm-profdata` and `llvm-cov` on `PATH`. CI requires 80% branch coverage and uploads the HTML and JSON reports. Forked test processes merge profiles through the LLVM runtime, and coverage fixtures write counters before `_Exit`. The report identifies zero-hash mappings for unused inline definitions and fails on mismatches involving instrumented definitions. The ASan and coverage checks use the instrumented CMake targets.
 
 From the repository root, check formatting and scripts with the following commands. Replace `HEAD` with the base commit to include committed changes in the formatting check.
 
@@ -311,7 +310,23 @@ Run tests that load the module on the [disposable netfilter VM](../tests/README.
 
 ## Offline PCAP evaluator
 
-Enable `-DKOHMAR_BUILD_EVAL=ON` to build `ads_eval`. The target also works with
-`-DKOHMAR_BUILD_WIDGETS=OFF` and requires no additional PCAP library. See the
+Enable `-DKOHMAR_BUILD_EVAL=ON` to build `ads_eval`. The target requires no additional PCAP library. See the
 [offline evaluation guide](DATASET-EVALUATION.md) for the PCAP commands, dataset
 manifest, score and benchmark outputs, and end-to-end loopback test.
+
+
+## Independent web build
+
+```sh
+(cd web/server && ./gradlew --no-daemon check bootJar)
+npm --prefix web/frontend ci
+npm --prefix web/frontend run build
+```
+
+Build device binaries with CMake, the server with Java 25 and the Gradle wrapper, and
+the frontend with npm. Gradle runs the backend integration tests against an embedded
+PostgreSQL and writes the executable JAR to `web/server/build/libs/kohmar-web-1.0.0.jar`.
+The browser tests use PostgreSQL 17 in a temporary Docker container. CI supplies the native
+evaluator and device fixture to Playwright as a separate artifact.
+[Deployment and HTTPS configuration](WEB-OPERATIONS.md) ·
+[Protocol](../contracts/README.md) · [Web CI](../.github/workflows/web.yml)

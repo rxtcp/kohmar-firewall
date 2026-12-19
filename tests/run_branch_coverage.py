@@ -49,7 +49,7 @@ def collect_profile(build, profile, config):
     with tempfile.TemporaryDirectory(prefix="llvm-profile-", dir=build) as raw:
         # LLVM caches %p before fork. An online merge pool chooses its slot at write time.
         env = os.environ | {"LLVM_PROFILE_FILE": str(Path(raw) / "%4m.profraw")}
-        command = ["ctest", "--test-dir", build, "--output-on-failure", "--no-tests=error", "-LE", "^(kernel|qmake)$"]
+        command = ["ctest", "--test-dir", build, "--output-on-failure", "--no-tests=error", "-LE", "^kernel$"]
         if config:
             command.extend(["-C", config])
         subprocess.run(command, env=env, check=True)

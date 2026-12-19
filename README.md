@@ -2,40 +2,48 @@
 
 A research system for observing IPv4 traffic and detecting anomalies. ADS uses a variable-order
 Markov model for TCP state sequences and a self-organizing map for flow features. Capture and
-filtering run in a Linux kernel module. ADS and the SOM demonstrator use Qt.
+filtering run in a Linux kernel module. The headless `adsd` process owns capture,
+detection, and automatic rules. Spring Boot and Vue provide browser access to devices,
+saved policy, training, and experiments.
 
-## Build and observe traffic
+## Device and browser
 
 ```sh
-cmake -S . -B build/ads -DBUILD_TESTING=ON
-cmake --build build/ads
-ctest --test-dir build/ads --output-on-failure
+cmake -S ADS -B build/device -DBUILD_TESTING=ON -DKOHMAR_BUILD_EVAL=ON
+cmake --build build/device
+ctest --test-dir build/device --output-on-failure
+
+(cd web/server && ./gradlew --no-daemon check bootJar)
+npm --prefix web/frontend ci
+npm --prefix web/frontend run build
 ```
 
-Run the first capture on a disposable Linux VM. Build the matching kernel module and controller
-from the same revision, set the interface to `lo` and use `drop_packets=off`. The live stand
-checks capture, policy publication, verdicts and cleanup. An installed controller takes an
-explicit administrative configuration. [Build guide](docs/BUILDING.md),
-[live stand](tests/README.md#запуск-на-стенде-netfilter), [operations](docs/OPERATIONS.md)
+Build and release the device and web components independently. The device requires Qt 6 Core,
+Network, and Sql. The web build uses Java 25, Gradle and Node.js. The first capture can be run on
+a disposable Linux VM with the matching kernel module.
 
-After building ADS, `ads_drvctl` and the module, run `sudo ./start.sh` to start the module
-and open ADS. Run `sudo ./stop.sh` from another terminal to close ADS and unload the module.
-Use the [script setup instructions](docs/OPERATIONS.md#запуск-и-остановка-скриптами) for the
-network interface, desktop environment and administrative configuration.
+On a [local Linux lab VM](docs/WEB-OPERATIONS.md#локальный-стенд-в-clion), open the repository
+root in CLion and run **Kohmar Firewall**. It builds the device, starts the web app and
+PostgreSQL in Docker, opens https://127.0.0.1:9443 and requests authorization for local
+`adsd`. Use **Stop** or run **Kohmar Firewall Stop**. The equivalent terminal commands
+after the device build are `./start.sh lab --bin-dir "$PWD/build/device" --open-browser`
+and `./stop.sh lab` in another terminal. Use `./start.sh web` and `./stop.sh web` for
+the browser and experiments alone.
 
-[Kernel ABI and verified profiles](docs/KERNEL-ABI.md)
+To run the web application in Docker, set `KOHMAR_WEB_CREDENTIALS` to the directory
+with the HTTPS credentials and PostgreSQL password, then run
+`docker compose -f web/compose.yaml up --build -d --wait`. Compose runs PostgreSQL 17
+alongside the Spring Boot application. It persists database state and experiment files
+in separate named volumes. The web image includes Vue and the offline evaluation tools.
 
-<img src="kohmar_screen.png" width="400" />
-
-### Installed applications
-
-Build ADS with `cmake -S . -B build/ads` and `cmake --build build/ads`. Run `cmake --install build/ads --prefix /your/prefix` to install ADS, SOM, PST demo and the controller with their default data. ADS installs settings, samples and its SQLite database from `ADS/assets/`. ADS seeds missing files in its per-user data directory, normally `$XDG_DATA_HOME/ADS` or `~/.local/share/ADS`. ADS can start from any working directory. With local overrides, ADS checks `db_firewall.sqlite`, `../Common/db_firewall.sqlite` and `assets/db_firewall.sqlite` in that order, relative to the working directory. Use `ADS --database /path/to/db_firewall.sqlite` to select an explicit database.
-
-New installations exclude `kohmar-reader`. Installing over an older prefix may leave the old executable and example configuration on disk. Use a clean prefix to verify the installed contents.
+[Docker setup](docs/WEB-OPERATIONS.md#запуск-веб-интерфейса-в-docker) ·
+[Device setup, HTTPS registration, and shutdown](docs/WEB-OPERATIONS.md) ·
+[Build profiles](docs/BUILDING.md) · [Kernel ABI](docs/KERNEL-ABI.md) ·
+[Experiments and CLI](docs/DATASET-EVALUATION.md)
 
 ### Current architecture
 
-`Detection/domain/` and `Detection/application/` own detector scores, alerts, corrections, and training. `Policy/domain/` and `Policy/application/` own saved and applied policy, DNS selectors, and automatic rules. `Application/` connects eligible alerts to automatic rules. `Runtime/` assembles the contexts and owns capture, monitoring, and shutdown. ADS Widgets and headless clients use the same `AdsApplication` operations. `Capture/` handles packet capture and feature extraction. `Policy/adapters/` implements SQLite storage, DNS lookup, and Netlink transport. PST and SOM calculations are shared with their standalone programs. [CMake targets and headless commands](docs/BUILDING.md#ads-component-boundaries)
+`Detection/domain/` and `Detection/application/` own detector scores, alerts, corrections, and training. `Policy/domain/` and `Policy/application/` own saved and applied policy, DNS selectors, and automatic rules. `Application/` connects eligible alerts to automatic rules. `Runtime/` assembles the contexts and owns capture, monitoring, and shutdown. `adsd` and the administrative CLI use the same `AdsApplication` operations. `Capture/` handles packet capture and feature extraction. `Policy/adapters/` implements SQLite storage, DNS lookup, and Netlink transport. PST and SOM calculations are shared with their standalone programs. [CMake targets and headless commands](docs/BUILDING.md#ads-component-boundaries)
 
 Register a detector with `DetectorScorers::registerDetector` and pass the registry to `createAdsApplication`. Clients subscribe to `detectorScore` and `detectorAlert` and can read alert history, request SOM views, submit corrections, and manage policy. The tests show how to register a detector and how to consume the application from a client without Widgets. [Application factory](Runtime/compose.h), [registered-detector scenario](tests/test_anomaly_processing.cpp), [headless client](tests/test_headless_client.cpp)
 
@@ -55,7 +63,7 @@ The optional `#window N` metadata gives the reference count for scaling the TCP 
 
 With `drop_packets=on`, `drvctl start` loads the saved policy through `ADS --load-policy` before activating the filter hooks. Set `policy_database` to the database used by ADS and use `policy_loader` when the ADS executable is outside `PATH`. `sniffer=off` keeps filtering active and creates no capture node. The default configuration keeps `drop_packets=off`.
 
-Saved rules are published as one ordered kernel snapshot. All addresses of a DNS selector share its priority. ADS refreshes DNS while running, retains cached addresses through temporary resolver errors, and exposes selectors with no addresses in the rules window. Editing one resolved row pins that address pair, and removing one excludes the pair from future updates. The rules window shows the filter state, rule coverage by earlier rules, and match counts for the active snapshot. Automatic rules expire and are cleared when their owning Netlink client closes. A false alarm saves feedback before attempting to withdraw its automatic rule.
+Saved rules are published as one ordered kernel snapshot. All addresses of a DNS selector share its priority. ADS refreshes DNS while running, retains cached addresses through temporary resolver errors, and exposes selectors with no addresses in the browser policy view. Editing one resolved row pins that address pair, and removing one excludes the pair from future updates. The browser shows the last observed filter state and the desired and confirmed policy. Automatic rules expire and are cleared when their owning Netlink client closes. A false alarm saves feedback before attempting to withdraw its automatic rule.
 
 Each detection queue holds the latest 1024 results, separate from the capture-loss and filter counters. Each detector keeps up to 512 alerts. The SOM queue is cleared when a new map replaces the previous model. Manual rule writes, firewall status, DNS refreshes, settings rebuilds, and automatic rule requests use background work.
 

@@ -392,7 +392,10 @@ DbManager::Commit DbManager::commitChange(Change action, const QList<SqliteRuleR
       if (existing == before.cend())
         return fail(error);
       const SqliteRuleRow &old = *existing;
-      r.priority = old.priority;
+      if (!r.priority)
+        r.priority = old.priority;
+      if (action == Change::Edit && !key.isEmpty() && r.priority != old.priority)
+        return ChangeError::InvalidRule;
       const auto previousGroup = dnsGroup(old);
       if (!previousGroup.isEmpty()) {
         using ManualChange = policy::DnsSelector::ManualChange;
@@ -409,7 +412,10 @@ DbManager::Commit DbManager::commitChange(Change action, const QList<SqliteRuleR
       const auto priority = key.isEmpty() ? std::optional<int>(0) : groupPriority(db, key);
       if (!priority)
         return fail(error);
-      r.priority = *priority;
+      if (*priority && r.priority && r.priority != *priority)
+        return ChangeError::InvalidRule;
+      if (*priority)
+        r.priority = *priority;
     }
     const auto criteria = action != Change::Remove ? ruleCriteria(r) : std::nullopt;
     if (action != Change::Remove) {

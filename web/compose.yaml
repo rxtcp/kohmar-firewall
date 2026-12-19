@@ -1,0 +1,76 @@
+name: kohmar-web
+
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: kohmar
+      POSTGRES_USER: kohmar
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    secrets:
+      - postgres-password
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, kohmar, -d, kohmar]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  web:
+    build:
+      context: ..
+      dockerfile: web/Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 3g
+    pids_limit: 256
+    restart: unless-stopped
+    stop_grace_period: 45s
+    ports:
+      - target: 9443
+        published: "${KOHMAR_WEB_PORT:-9443}"
+        host_ip: "${KOHMAR_WEB_BIND:-127.0.0.1}"
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=512m
+    volumes:
+      - web-data:/var/lib/kohmar-web
+    secrets:
+      - source: server-keystore
+        target: server.p12
+      - source: device-ca
+        target: device-ca.pem
+      - source: access-registration
+        target: access.json
+      - source: keystore-password
+        target: server.ssl.key-store-password
+      - source: postgres-password
+        target: spring.datasource.password
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, --show-error, --insecure, https://127.0.0.1:9443/index.html]
+      interval: 3s
+      timeout: 2s
+      start_period: 90s
+      retries: 5
+
+secrets:
+  server-keystore:
+    file: "${KOHMAR_WEB_CREDENTIALS:?Set KOHMAR_WEB_CREDENTIALS to a private credentials directory}/server.p12"
+  device-ca:
+    file: "${KOHMAR_WEB_CREDENTIALS}/device-ca.pem"
+  access-registration:
+    file: "${KOHMAR_WEB_CREDENTIALS}/access.json"
+  keystore-password:
+    file: "${KOHMAR_WEB_CREDENTIALS}/server.ssl.key-store-password"
+  postgres-password:
+    file: "${KOHMAR_WEB_CREDENTIALS}/postgres-password"
+
+volumes:
+  web-data:
+  postgres-data:

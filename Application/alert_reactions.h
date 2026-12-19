@@ -10,7 +10,9 @@
 
 class AlertReactions final : public AlertReaction {
 public:
-  explicit AlertReactions(AutomaticRules &automaticRules) : automaticRules(automaticRules) {}
+  using RuleLinked = std::function<void(AlertId, policy::RuleId)>;
+  explicit AlertReactions(AutomaticRules &automaticRules, RuleLinked linked = {})
+      : automaticRules(automaticRules), linked(std::move(linked)) {}
 
   void request(AlertId alert, const detection::ReactionTarget &target,
                detection::ReactionSource source) override;
@@ -22,6 +24,7 @@ public:
 
 private:
   AutomaticRules &automaticRules;
+  RuleLinked linked;
   std::map<AlertId, policy::AutomaticRule> byAlert;
 };
 

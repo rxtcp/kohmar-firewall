@@ -22,6 +22,12 @@ raise SystemExit(project_lifecycle.run(project_lifecycle.parse_args(sys.argv[3:]
 
 CONTROLLER = """#!/bin/sh
 set -eu
+if [ "$1" = policy-database ]; then
+    if [ -f "$FIXTURE/configured-database" ]; then
+        cat "$FIXTURE/configured-database"
+    fi
+    exit 0
+fi
 echo "driver $*" >> "$EVENTS"
 case "$1" in
     start)
@@ -46,13 +52,11 @@ def event(message):
         print(message, file=log)
 
 def quit_ads(*_):
-    event("ADS exited")
+    event("adsd exited")
     sys.exit(0)
 
 signal.signal(signal.SIGTERM, quit_ads)
-event("ADS " + " ".join(sys.argv[1:]))
-if sys.argv[1:2] == ["--check-policy"]:
-    sys.exit(0)
+event("adsd " + " ".join(sys.argv[1:]))
 if Path(os.environ["FIXTURE"], "fail-app").exists():
     sys.exit(3)
 if Path(os.environ["FIXTURE"], "close-app").exists():
@@ -69,7 +73,8 @@ class ProjectLifecycleTest(unittest.TestCase):
         self.events = self.root / "events"
         self.environment = os.environ | {"EVENTS": str(self.events), "FIXTURE": str(self.root)}
         self.install("ads_drvctl", CONTROLLER)
-        self.install("ADS", ADS)
+        self.install("adsd", ADS)
+        self.install("ADS", '#!/bin/sh\nprintf "ADS %s\\n" "$*" >> "$EVENTS"\n')
         self.start_args = ("start", "--bin-dir", str(self.root))
 
     def install(self, name, source):
@@ -89,10 +94,12 @@ class ProjectLifecycleTest(unittest.TestCase):
     def recorded_events(self):
         return self.events.read_text().splitlines() if self.events.exists() else []
 
-    def launch_ads(self):
-        process = subprocess.Popen(self.command(*self.start_args), cwd=self.root, env=self.environment)
+    def launch_ads(self, *extra):
+        process = subprocess.Popen(self.command(*self.start_args, *extra), cwd=self.root,
+                                   env=self.environment, stdin=subprocess.PIPE)
 
         def finish():
+            process.stdin.close()
             if process.poll() is None:
                 process.terminate()
                 process.wait(timeout=8)
@@ -100,7 +107,7 @@ class ProjectLifecycleTest(unittest.TestCase):
         self.addCleanup(finish)
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline and process.poll() is None:
-            if "ADS " in self.recorded_events():
+            if "adsd " in self.recorded_events():
                 return process
             time.sleep(0.02)
         self.fail(f"ADS did not start ({process.poll()}): {self.recorded_events()}")
@@ -116,22 +123,34 @@ class ProjectLifecycleTest(unittest.TestCase):
             self.assertEqual(stopped.returncode, 0, stopped.stderr)
 
         self.assertEqual(process.wait(timeout=5), 0)
-        self.assertEqual(self.recorded_events(), ["driver start --lab", "ADS ", "ADS exited", "driver stop --lab"])
+        self.assertEqual(self.recorded_events(), ["driver start --lab", "adsd ", "adsd exited", "driver stop --lab"])
         self.assertFalse((self.root / "module").exists())
 
     def test_run_stop_signal_shuts_down_ads_before_unloading(self):
         process = self.launch_ads()
         process.send_signal(signal.SIGTERM)
         self.assertEqual(process.wait(timeout=5), 0)
-        self.assertEqual(self.recorded_events(), ["driver start --lab", "ADS ", "ADS exited", "driver stop --lab"])
+        self.assertEqual(self.recorded_events(), ["driver start --lab", "adsd ", "adsd exited", "driver stop --lab"])
         self.assertFalse((self.root / "module").exists())
+
+    def test_closing_the_supervisor_pipe_stops_the_privileged_session(self):
+        process = self.launch_ads("--stop-on-eof")
+        process.stdin.close()
+        self.assertEqual(process.wait(timeout=5), 0)
+        self.assertEqual(self.recorded_events(), ["driver start --lab", "adsd ", "adsd exited", "driver stop --lab"])
+
+    def test_cancelled_authorization_does_not_load_the_module(self):
+        result = subprocess.run(self.command(*self.start_args, "--stop-on-eof"), cwd=self.root,
+                                env=self.environment, input="", capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.recorded_events(), [])
 
     def test_selected_lab_config_is_used_for_start_and_unload(self):
         self.install("ads_drvctl", CONTROLLER.replace("set -eu\n", 'set -eu\ntest "$PWD" = "$FIXTURE"\n'))
         (self.root / "close-app").touch()
         result = self.run_script(*self.start_args, "--lab-config-dir", str(self.root))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.recorded_events(), ["driver start --lab", "ADS ", "driver stop --lab"])
+        self.assertEqual(self.recorded_events(), ["driver start --lab", "adsd ", "driver stop --lab"])
 
     def test_failed_driver_start_does_not_launch_ads(self):
         (self.root / "fail-start").touch()
@@ -143,7 +162,7 @@ class ProjectLifecycleTest(unittest.TestCase):
         (self.root / "fail-app").touch()
         result = self.run_script(*self.start_args)
         self.assertEqual(result.returncode, 3, result.stderr)
-        self.assertEqual(self.recorded_events(), ["driver start --lab", "ADS ", "driver stop --lab"])
+        self.assertEqual(self.recorded_events(), ["driver start --lab", "adsd ", "driver stop --lab"])
         self.assertFalse((self.root / "module").exists())
 
     def test_normal_exit_unloads_the_module_with_the_selected_config(self):
@@ -154,9 +173,25 @@ class ProjectLifecycleTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.recorded_events(), [
             f"ADS --check-policy {database}", f"driver start --config {config}",
-            f"ADS --database {database}", "driver stop",
+            f"adsd --database {database}", "driver stop",
         ])
         self.assertFalse((self.root / "module").exists())
+
+    def test_daemon_uses_the_configured_database_and_rejects_a_mismatch(self):
+        (self.root / "close-app").touch()
+        database = self.root / "policy database"
+        (self.root / "configured-database").write_text(f"{database}\n")
+        result = self.run_script(*self.start_args, "--database", str(self.root / "different"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("differs from policy_database", result.stderr)
+        self.assertEqual(self.recorded_events(), [])
+
+        result = self.run_script(*self.start_args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.recorded_events(), [
+            f"ADS --check-policy {database}", "driver start --lab",
+            f"adsd --database {database}", "driver stop --lab",
+        ])
 
     def test_stop_retries_failed_unload(self):
         process = self.launch_ads()

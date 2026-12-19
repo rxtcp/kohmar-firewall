@@ -17,6 +17,7 @@ struct AlertCorrectionResult {
   detection::FeedbackFailure error;
   bool feedbackSaved = false;
   std::optional<detection::FlowModelReload> flowModel = std::nullopt;
+  std::optional<int> withdrawnRuleId = std::nullopt;
 };
 
 #endif

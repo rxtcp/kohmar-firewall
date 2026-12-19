@@ -4,5 +4,5 @@ add_library(sqlite_policy STATIC
     sqlite_rule_row.cpp sqlite_rule_row.h
     sqlite_policy_store.cpp sqlite_policy_store.h
 )
-target_link_libraries(sqlite_policy PUBLIC policy_application PRIVATE ads_data_paths Qt${QT_VERSION_MAJOR}::Sql Qt${QT_VERSION_MAJOR}::Network)
+target_link_libraries(sqlite_policy PUBLIC policy_application PRIVATE ads_data_paths Qt6::Sql Qt6::Network)
 set_target_properties(sqlite_policy PROPERTIES AUTOMOC OFF AUTOUIC OFF)

@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import stat
 import subprocess
@@ -17,14 +18,17 @@ KERNEL_MODULE = Path("/sys/module/ads_netfilter")
 def parse_args(argv):
     parser = argparse.ArgumentParser(description="Manage an ADS and ads_netfilter session.")
     commands = parser.add_subparsers(dest="action", required=True)
-    start = commands.add_parser("start", prog="start.sh", description="Start the module and run ADS in the foreground.")
-    start.add_argument("--bin-dir", type=Path, default=ROOT / "build/ads", help="directory with ADS and ads_drvctl")
+    start = commands.add_parser("start", prog="start.sh", description="Start the module and run adsd in the foreground.")
+    start.add_argument("--bin-dir", type=Path, default=ROOT / "build/device", help="directory with adsd, ADS and ads_drvctl")
+    start.add_argument("--stop-on-eof", action="store_true", help=argparse.SUPPRESS)
     configuration = start.add_mutually_exclusive_group()
     configuration.add_argument("--config", type=Path, help="absolute administrative controller config path")
     configuration.add_argument("--lab-config-dir", type=Path, default=ROOT / "drvctl",
                                help="directory with module.conf for lab mode (default: drvctl/)")
     start.add_argument("--database", type=Path, help="select the ADS policy database")
-    commands.add_parser("stop", prog="stop.sh", description="Stop the ADS session and unload its kernel module.")
+    start.add_argument("--device-config", type=Path, default=os.environ.get("KOHMAR_DEVICE_CONFIG"),
+                       help="adsd HTTPS configuration (or KOHMAR_DEVICE_CONFIG)")
+    commands.add_parser("stop", prog="stop.sh", description="Stop the adsd session and unload its kernel module.")
     return parser.parse_args(argv)
 
 
@@ -50,7 +54,7 @@ def unload(state):
         state.unlink()
 
 
-def run_ads(command, directory, request_lock, interrupted):
+def run_daemon(command, directory, request_lock, interrupted):
     if interrupted() or stop_requested(request_lock):
         return 0
     with subprocess.Popen(command, cwd=directory, start_new_session=True) as ads:
@@ -62,12 +66,19 @@ def run_ads(command, directory, request_lock, interrupted):
             return status if status >= 0 else 128 - status
         ads.terminate()
         try:
-            ads.wait(timeout=15)
+            ads.wait(timeout=120)
         except subprocess.TimeoutExpired:
-            print("ADS did not exit after SIGTERM. Sending SIGKILL.", file=sys.stderr)
+            print("adsd did not exit after SIGTERM. Sending SIGKILL.", file=sys.stderr)
             ads.kill()
             ads.wait()
     return 0
+
+
+def check_binaries(directory):
+    for name in ("adsd", "ADS", "ads_drvctl"):
+        binary = directory / name
+        if not binary.is_file() or not os.access(binary, os.X_OK):
+            raise RuntimeError(f"Executable not found: {binary}. Build kohmar_session or set --bin-dir.")
 
 
 def start(args, request_lock, state):
@@ -75,11 +86,10 @@ def start(args, request_lock, state):
         raise RuntimeError("ads_netfilter is already loaded or awaiting cleanup. Stop the active session first.")
 
     directory = args.bin_dir.resolve()
+    check_binaries(directory)
     ads = directory / "ADS"
     controller = directory / "ads_drvctl"
-    for binary in (ads, controller):
-        if not binary.is_file() or not os.access(binary, os.X_OK):
-            raise RuntimeError(f"Executable not found: {binary}. Build ADS and ads_drvctl or set --bin-dir.")
+    daemon = directory / "adsd"
 
     if args.config is not None:
         if not args.config.is_absolute():
@@ -91,11 +101,24 @@ def start(args, request_lock, state):
         controller_directory = args.lab_config_dir.resolve()
         start_args = stop_args = ["--lab"]
 
-    ads_command = [ads]
-    if args.database is not None:
-        database = args.database.resolve()
+    configured = subprocess.run(
+        [controller, "policy-database", *start_args], cwd=controller_directory,
+        check=True, stdout=subprocess.PIPE, start_new_session=True,
+    ).stdout.removesuffix(b"\n")
+    database = args.database.resolve() if args.database is not None else None
+    if configured:
+        loader_database = (controller_directory / os.fsdecode(configured)).resolve()
+        if database is not None and database != loader_database:
+            raise RuntimeError("--database differs from policy_database in the module configuration.")
+        database = loader_database
+
+    daemon_command = [daemon]
+    if database is not None:
         subprocess.run([ads, "--check-policy", database], cwd=directory, check=True, start_new_session=True)
-        ads_command.extend(("--database", database))
+        daemon_command.extend(("--database", database))
+
+    if args.device_config is not None:
+        daemon_command.extend(("--device-config", args.device_config.resolve()))
 
     shutdown = False
 
@@ -103,8 +126,16 @@ def start(args, request_lock, state):
         nonlocal shutdown
         shutdown = True
 
+    # The unprivileged IDE process owns the other end of the pipe. Closing it
+    # also works when it cannot send a signal to this privileged child.
+    def interrupted():
+        return shutdown or (args.stop_on_eof and bool(select.select([0], [], [], 0)[0]) and not os.read(0, 1))
+
     for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, request_shutdown)
+
+    if interrupted() or stop_requested(request_lock):
+        return 0
 
     # Prepare the stop command before loading the module. Publish it only after the
     # controller confirms startup so this session cannot claim an existing module.
@@ -122,7 +153,7 @@ def start(args, request_lock, state):
         prepared_state.unlink(missing_ok=True)
 
     try:
-        return run_ads(ads_command, directory, request_lock, lambda: shutdown)
+        return run_daemon(daemon_command, directory, request_lock, interrupted)
     finally:
         unload(state)
 
@@ -139,12 +170,12 @@ def run(args):
         session = RUNTIME_DIRECTORY / "session.lock"
         with request.open("a") as request_lock, session.open("a") as session_lock:
             if args.action == "stop":
-                # The launcher observes this lock, waits for ADS, then releases the session.
+                # The launcher observes this lock, waits for adsd, then releases the session.
                 lock(request_lock)
                 lock(session_lock)
                 unload(state)
                 return 0
-            if not lock(request_lock, blocking=False) or not lock(session_lock, blocking=False):
+            if not lock(session_lock, blocking=False) or not lock(request_lock, blocking=False):
                 raise RuntimeError("An ADS session is already running or stopping.")
             fcntl.flock(request_lock, fcntl.LOCK_UN)
             return start(args, request_lock, state)

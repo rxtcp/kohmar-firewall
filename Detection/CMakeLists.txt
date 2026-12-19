@@ -9,7 +9,7 @@ add_library(detection_domain STATIC
     domain/som_training_parameters.h
 )
 set_target_properties(detection_domain PROPERTIES AUTOMOC OFF AUTOUIC OFF)
-target_link_libraries(detection_domain PUBLIC Qt${QT_VERSION_MAJOR}::Core)
+target_link_libraries(detection_domain PUBLIC Qt6::Core)
 
 add_library(detection_application STATIC
     application/alert_reaction.h
@@ -19,5 +19,5 @@ add_library(detection_application STATIC
     application/detector_registry.h
     application/detector_training.cpp application/detector_training.h
 )
-target_link_libraries(detection_application PUBLIC detection_domain)
+target_link_libraries(detection_application PUBLIC detection_domain Threads::Threads)
 set_target_properties(detection_application PROPERTIES AUTOUIC OFF)

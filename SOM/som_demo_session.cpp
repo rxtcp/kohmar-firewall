@@ -21,7 +21,7 @@ QString dataFile(const QString &name) {
   if (QFileInfo::exists(name))
     return name;
   const QDir binary(QCoreApplication::applicationDirPath());
-  const auto alongside = binary.filePath(name);
+  const auto alongside = binary.filePath(QStringLiteral("som-data/") + name);
   if (QFileInfo::exists(alongside))
     return alongside;
   return binary.filePath(QStringLiteral(SOM_INSTALLED_DATA "/") + name);
@@ -37,17 +37,17 @@ std::optional<SomTrainingSample> readRecognitionSample(QTextStream &stream, int 
     // The distributed recognition vector uses a decimal comma.
     const double value = token.replace(',', '.').toDouble(&ok);
     if (!ok || !std::isfinite(value)) {
-      error = QCoreApplication::translate("MainWindow", "Invalid value in toRecognize.dat");
+      error = QCoreApplication::translate("SomDemoSession", "Invalid value in toRecognize.dat");
       return {};
     }
     sample.setCoefficient(i, value);
   }
   if (!stream.readAll().trimmed().isEmpty()) {
-    error = QCoreApplication::translate("MainWindow", "Unexpected extra values in toRecognize.dat");
+    error = QCoreApplication::translate("SomDemoSession", "Unexpected extra values in toRecognize.dat");
     return {};
   }
   if ((dimension == 8 || dimension == 9) && !sample.isValidFlow(referenceWindow)) {
-    error = QCoreApplication::translate("MainWindow", "Invalid traffic features in toRecognize.dat");
+    error = QCoreApplication::translate("SomDemoSession", "Invalid traffic features in toRecognize.dat");
     return {};
   }
   return sample;
@@ -69,11 +69,11 @@ SomDemoSession::LoadResult SomDemoSession::load() {
   QFile file(dataFile("toRecognize.dat"));
   if (!QFileInfo(file.fileName()).isFile() || !file.open(QIODevice::ReadOnly | QIODevice::Text)) {
     result.recognitionError =
-        QCoreApplication::translate("MainWindow", "Cannot open the recognition vector %1.")
+        QCoreApplication::translate("SomDemoSession", "Cannot open the recognition vector %1.")
             .arg(file.fileName());
   } else if (file.size() > maximumRecognitionBytes) {
     result.recognitionError =
-        QCoreApplication::translate("MainWindow", "The recognition vector exceeds 64 KiB.");
+        QCoreApplication::translate("SomDemoSession", "The recognition vector exceeds 64 KiB.");
   } else {
     QTextStream stream(&file);
     recognitionInput = readRecognitionSample(stream, samples.first().getDimension(), referenceWindow,
@@ -95,7 +95,7 @@ std::unique_ptr<SelfOrganizedMap> SomDemoSession::train(QString &error,
                                                         const std::atomic_bool &stopping) const {
   auto candidate = createMap();
   if (!candidate->learn(samples, &stopping)) {
-    error = QCoreApplication::translate("MainWindow", "The SOM training work budget was exceeded.");
+    error = QCoreApplication::translate("SomDemoSession", "The SOM training work budget was exceeded.");
     return {};
   }
   error.clear();

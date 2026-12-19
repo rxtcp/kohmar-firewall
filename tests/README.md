@@ -302,6 +302,25 @@ Chrome можно передать `KOHMAR_CHROMIUM`. Проверки
 CI передаёт оба артефакта отдельной задачей. [Веб-проверки CI](../.github/workflows/web.yml) ·
 [Приёмка миграции](../docs/WEB-MIGRATION-RESULTS.md)
 
+### Исходный обмен Java и C++
+
+Для [паспорта этапа 00](../docs/JAVA-CPP-BASELINE.md) после сборки устройства, сервера
+и фронтенда выполните из корня проекта на свободных локальных портах 9443 и 9444
+
+```sh
+(cd web/frontend && KOHMAR_TEST_ADS_EVAL="$PWD/../../build/tests/ads_eval" \
+  KOHMAR_TEST_DEVICE_LINK="$PWD/../../build/tests/tests/test_device_link" \
+  npm test -- interaction-baseline.spec.ts --output ../../build/interaction-evidence/00/replay)
+```
+
+Для повторного запуска укажите новый каталог вывода, Playwright очищает его перед стартом.
+В подкаталоге теста появятся mobile.png, confirmed.png и v1.json. Сверяйте порядок и ID
+событий по проверкам [сценария](../web/frontend/tests/interaction-baseline.spec.ts).
+В JSON остаются только номера и типы событий, статусы аудита и относительные времена,
+методы и маршруты запросов браузера. Интервалы в traffic и audit имеют разные начала.
+Тест теряет ответ на уже принятый сервером POST и проверяет восстановление по тому же
+идентификатору без второй отправки. Проверка не требует загруженного модуля.
+
 ## Веб в Docker
 
 Проверка собирает образ, создаёт временные сертификаты, запускает отдельный проект

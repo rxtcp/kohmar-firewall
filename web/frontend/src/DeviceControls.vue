@@ -15,6 +15,11 @@ const props = defineProps<{
   capabilities?: string[]; snapshot?: Snapshot; commands?: Record<string, Command>; screen: string
 }>()
 const error = ref('')
+const errorPanel = ref<HTMLElement>()
+watch(errorPanel, panel => {
+  // The disabled submit button loses focus. Preserve any subsequent user navigation.
+  if (panel && document.activeElement === document.body) panel.focus()
+}, { flush: 'post' })
 const submitted = ref('')
 const submitting = ref(false)
 const canSend = computed(() => props.online && props.operator && props.supported && props.snapshot?.command_journal_available)
@@ -82,7 +87,7 @@ defineExpose({ send, ready })
 </script>
 
 <template>
-  <div v-if="error" role="alert" class="error feedback">
+  <div v-if="error" ref="errorPanel" tabindex="-1" role="alert" class="error feedback">
     <div>Не удалось отправить команду. {{ error }}</div>
     <button class="icon" aria-label="Скрыть ошибку" @click="error = ''"><Icon name="close" /></button>
   </div>

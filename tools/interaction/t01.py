@@ -1,0 +1,155 @@
+"""One real C++ -> Java mTLS polling attempt with an isolated, synthetic application handler."""
+
+import hashlib
+import json
+import uuid
+import secrets
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+from lab_credentials import issue_certificates
+
+from .executor import LocalAttempt, store
+from .passport import ROOT
+from .peer import JAVA_FLAGS, Failure, resources
+
+CONTRACT = ROOT / "contracts/benchmark/v1"
+
+
+def study_tool(java, jar, directory, action):
+    command = [java, *JAVA_FLAGS, "-cp", str(jar), "org.kohmar.web.experiment.infrastructure.benchmark.StudyTool", action]
+    try:
+        subprocess.run(command, cwd=directory, check=True, timeout=30, stdout=subprocess.DEVNULL,
+                       env={"LANG": "C", "MALLOC_ARENA_MAX": "2", "PATH": "/usr/bin:/bin"})
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        raise Failure("study_" + action) from error
+
+
+def read(directory, name):
+    return json.loads((directory / name).read_bytes())
+
+
+def rows(path):
+    return [json.loads(line) for line in path.read_bytes().splitlines()]
+
+
+class PollAttempt(LocalAttempt):
+    def __init__(self, base, cpp, jar, profile="poll-v1", period=2000, *, repeat=0, rate=10, seconds=10,
+                 warmup=2, drain=6, cooldown=1, command=False, manifest=None, generation=1):
+        if profile not in ("poll-v1", "controlled") or period not in (100, 500, 2000):
+            raise ValueError("profile")
+        if profile == "poll-v1" and period != 2000:
+            raise ValueError("period")
+        super().__init__(base, cpp.resolve(), jar.resolve(), lease_s=120, generation=generation)
+        if manifest is None:
+            with tempfile.TemporaryDirectory() as work:
+                directory = Path(work)
+                request = read(CONTRACT, "request.json")
+                settings = read(CONTRACT, "profile.json")
+                request["variants"][0]["profile"] = profile
+                request["timing"].update(warmup_s=warmup, measure_s=seconds, drain_s=drain, cooldown_s=cooldown)
+                request["workload"]["rate_per_second"] = [rate]
+                settings["transport"]["poll_ms"] = period
+                store(directory, "profile.json", settings)
+                store(directory, "request.json", request)
+                shutil.copy(CONTRACT / "schema.json", directory)
+                study_tool(self.java, self.jar, directory, "prepare")
+                manifest = read(directory, "manifest.json")
+        self.attempt_id = manifest["runs"][repeat]["attempt_id"]
+        parsed = uuid.UUID(self.attempt_id)
+        if str(parsed) != self.attempt_id or parsed.version != 7:
+            raise ValueError("identity")
+        self.path = base / self.attempt_id
+        self.work = self.path / "work"
+        self.plan = dict(adapter="T01", manifest=manifest, repeat=repeat, command=command, lease_s=self.lease)
+        self.encoded = json.dumps(self.plan, sort_keys=True, separators=(",", ":")).encode()
+        self.plan_hash = hashlib.sha256(self.encoded).hexdigest()
+
+    def _provision(self, role, directory):
+        super()._provision(role, directory)
+        shutil.copy(CONTRACT / "schema.json", directory)
+        credentials = self.work / "tls"
+        names = ["ca.pem", "device.pem"]
+        names.extend(["server.p12", "server.ssl.key-store-password"] if role == "java" else ["device.key"])
+        for name in names:
+            shutil.copy(credentials / name, directory)
+
+    def prepare(self, cancelled=lambda: False):
+        credentials = self.work / "tls"
+        credentials.mkdir(mode=0o700)
+        (credentials / "server.ssl.key-store-password").write_text(secrets.token_hex(18))
+        issue_certificates(credentials, ["device"], days=1)
+        super().prepare(cancelled)
+
+    def _collect(self):
+        for role in ("cpp", "java"):
+            source = self.work / role
+            target = self.path / role
+            target.mkdir()
+            for item in [source / "index.json", *source.glob("block-*.jsonl")]:
+                shutil.copy(item, target)
+            self.agents[role] = {"resolution_ns": self.peers[role].resolution, "plan": self.plan_hash}
+        for role, name in (("cpp", "sender.json"), ("cpp", "polls.jsonl"), ("java", "handler.jsonl")):
+            shutil.copy(self.work / role / name, self.path)
+        shutil.copy(CONTRACT / "schema.json", self.path)
+        self.phase = "validating"
+        study_tool(self.java, self.jar, self.path, "analyze")
+        report = read(self.path, "report.json")
+        polls = rows(self.path / "polls.jsonl")
+        handlers = rows(self.path / "handler.jsonl")
+        sender = read(self.path, "sender.json")
+        manifest = self.plan["manifest"]
+        run = manifest["runs"][self.plan["repeat"]]
+        settings = manifest["plan"]["settings"]["transport"]
+        fields = ("request_bytes", "response_bytes", "http", "snapshot")
+        by_id = {h["snapshot"]: h for h in handlers}
+        matched = len(polls) == len(by_id) == len(handlers) and all(
+            all(p.get(k) == by_id.get(p["snapshot"], {}).get(k) for k in fields) for p in polls)
+        boundaries = [(int(tick[key]), change) for tick in polls
+                      for key, change in (("sent_ns", 1), ("finished_ns", -1))]
+        active = peak = 0
+        for _, change in sorted(boundaries):
+            active += change
+            peak = max(active, peak)
+        summary = dict(sender, adapter="T01", kind="agents-mtls", level="transport", ack="handler",
+                       profile=manifest["request"]["variants"][0]["profile"], poll_ms=settings["poll_ms"],
+                       http_requests=len(polls), max_in_flight=peak, bytes_match=matched, report=report,
+                       request_bytes=str(sum(int(p.get("request_bytes", "0")) for p in polls)),
+                       response_bytes=str(sum(int(p.get("response_bytes", "0")) for p in polls)),
+                       plan_sha256=manifest["plan_sha256"], synthetic_handler=True)
+        store(self.path, "summary.json", summary)
+        if not matched or not report["valid"] or sender["http_errors"] or run["inputs_sha256"] != sender["inputs_sha256"]:
+            raise Failure("mismatch")
+        if self.plan["command"] and not (sender["commands"] == 1 and any(h["applied"] for h in handlers)):
+            raise Failure("command")
+
+    def _run(self, cancelled):
+        self.prepare(cancelled)
+        self.start()
+        timing = self.plan["manifest"]["request"]["timing"]
+        origin = time.monotonic()
+        while True:
+            if cancelled():
+                raise Failure("cancelled")
+            states = self.status()
+            for role, state in states.items():
+                if state.startswith("failed"):
+                    raise Failure(role + "_" + state)
+            if states["cpp"] == "complete":
+                break
+            self.events[-1]["resources"] = resources(self.peers.values(), self.work)
+            elapsed = time.monotonic() - origin - timing["warmup_s"]
+            if elapsed >= timing["measure_s"]:
+                self.phase = "draining"
+            elif elapsed >= 0:
+                self.phase = "measuring"
+            time.sleep(0.2)
+        self._both("drain", "drained")
+        self.phase = "writing"
+        self._both("report", "written")
+        self._both("stop", "stopped")
+        self._collect()
+        self.stop("ok")

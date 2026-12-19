@@ -92,18 +92,38 @@ tasks.withType(JavaCompile).configureEach {
 }
 
 sourceSets {
-    agent
+    agent {
+        compileClasspath += sourceSets.main.output
+    }
 }
 
 dependencies {
+    agentImplementation 'tools.jackson.core:jackson-databind:3.1.8'
     agentCompileOnly 'org.jspecify:jspecify:1.0.1'
 }
 
+tasks.register('agentLibs', Sync) {
+    from configurations.agentRuntimeClasspath
+    into layout.buildDirectory.dir('libs/agent-libs')
+}
+
 tasks.register('agentJar', Jar) {
+    dependsOn tasks.named('agentLibs')
+    from(sourceSets.main.output) {
+        include 'org/kohmar/web/experiment/infrastructure/benchmark/Contract*.class'
+        include 'org/kohmar/web/experiment/infrastructure/benchmark/Manifest*.class'
+        include 'org/kohmar/web/experiment/infrastructure/benchmark/Inputs*.class'
+        include 'org/kohmar/web/experiment/infrastructure/benchmark/Analysis*.class'
+        include 'org/kohmar/web/experiment/infrastructure/filesystem/ObservationLog*.class'
+        include 'org/kohmar/web/experiment/domain/measurement/**'
+        include 'org/kohmar/web/experiment/domain/ExperimentId.class'
+        include 'org/kohmar/web/shared/domain/UuidIdentifier.class'
+    }
     archiveFileName = 'benchmark-agent.jar'
     from sourceSets.agent.output
     manifest {
-        attributes('Main-Class': 'org.kohmar.agent.Agent')
+        attributes('Main-Class': 'org.kohmar.agent.Agent',
+                'Class-Path': configurations.agentRuntimeClasspath.files.collect { "agent-libs/${it.name}" }.sort().join(' '))
     }
     preserveFileTimestamps = false
     reproducibleFileOrder = true

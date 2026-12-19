@@ -58,7 +58,7 @@ class Peer:
     def __init__(self, role, artifact, java, directory, identity, lease, idle):
         binary = [str(artifact)] if role == "cpp" else [java, *JAVA_FLAGS, "-jar", str(artifact)]
         cpus = ",".join(map(str, sorted(os.sched_getaffinity(0))[:2]))
-        limit = 1024 if role == "java" else 384
+        limit = 1024 if role == "java" or (directory / "device.key").is_file() else 384
         # ASan reserves shadow address space. Keep the resident memory budget in diagnostic builds.
         diagnostic = role == "cpp" and b"libasan.so" in subprocess.check_output(
             ["/usr/bin/readelf", "-d", str(artifact)], timeout=5)
@@ -98,13 +98,14 @@ class Peer:
         line, _, self.buffer = self.buffer.partition(b"\n")
         return line.decode("ascii")
 
-    def ready(self, until):
+    def ready(self, until, capability):
         greeting = self._line(until)
-        head = self.prefix + f"0 {self.role} 1 echo {self.pid} "
+        head = self.prefix + f"0 {self.role} 1 {capability} {self.pid} "
         if not greeting.startswith(head):
             raise Failure("handshake")
         self.port, self.resolution = map(int, greeting[len(head):].split())
-        if self.resolution <= 0 or not (0 <= self.port <= 65535) or (self.port == 0) != (self.role == "java"):
+        listener = "java" if capability == "T01" else "cpp"
+        if self.resolution <= 0 or not (0 <= self.port <= 65535) or (self.port > 0) != (self.role == listener):
             raise Failure("capability")
 
     def _write(self, request):

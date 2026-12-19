@@ -388,6 +388,36 @@ python3 tools/run_interaction.py --build-dir build/tests --output build/agent-ch
 случайные порты loopback. Успешная самопроверка выдаёт complete и пять проверенных
 обменов каждой роли. Сохраните оба паспорта и итоговый файл в каталоге попытки.
 
+## Опрос T01
+
+[Что именно измеряют агенты](../benchmark/README.md#t01-опрос-по-https-с-json).
+Требуются зависимости [локальных агентов](#локальные-агенты), OpenSSL, Docker с
+PostgreSQL 17 и [тестовая среда веба](#браузер-и-сервер). В каталоге build/interaction-release
+включите исследования и Release. Используйте свободные порты 9443 и 9444.
+
+```sh
+(cd web/server && ./gradlew --no-daemon agentJar check bootJar)
+cmake -S ADS -B build/interaction-release -DBUILD_TESTING=ON -DKOHMAR_BUILD_EVAL=ON -DKOHMAR_BUILD_BENCHMARK=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake --build build/interaction-release
+root=$(mktemp -d)
+export KOHMAR_TEST_DEVICE_LINK="$PWD/build/interaction-release/tests/test_device_link"
+export KOHMAR_TEST_ADS_EVAL="$PWD/build/interaction-release/ads_eval"
+(cd web/frontend && npm test -- --output "$root/reference" t01-reference.spec.ts)
+KOHMAR_T01_EVIDENCE="$root/runs" ctest --test-dir build/interaction-release -R '^test_benchmark_t01$' --no-tests=error --output-on-failure
+python3 tools/check_t01.py "$(find "$root/reference" -name reference.json -print -quit)" "$root/runs"
+```
+
+Укажите KOHMAR_CHROMIUM при использовании системного Chrome. Каталог root содержит
+эталон и отдельные результаты семи попыток. Для каждой повторной проверки создавайте
+свежий каталог. Тест в Playwright запускает штатный клиент, теряет ответы за
+прокси и сверяет через публичный API сохранённые события и результаты двух команд.
+При запуске вне набора тестов укажите профиль, период и повтор.
+
+```sh
+python3 tools/run_interaction.py --build-dir build/interaction-release --output build/t01 --profile poll-v1 --repeat 0
+python3 tools/run_interaction.py --build-dir build/interaction-release --output build/t01 --profile controlled --period-ms 500 --command
+```
+
 ## Веб в Docker
 
 Проверка собирает образ, создаёт временные сертификаты, запускает отдельный проект

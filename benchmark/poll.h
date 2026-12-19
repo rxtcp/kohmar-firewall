@@ -1,0 +1,22 @@
+#pragma once
+
+#include <QByteArray>
+#include <QString>
+#include <atomic>
+#include <thread>
+
+namespace benchmark {
+class Poll {
+public:
+  explicit Poll(QString attempt);
+  QByteArray apply(const QByteArray &command, const QByteArray &parameter);
+
+private:
+  enum class Progress { Idle, Running, Complete, Failed };
+  QString attempt;
+  QByteArray fault{"internal"};
+  quint16 port{};
+  std::atomic<Progress> progress{Progress::Idle};
+  std::jthread worker;
+};
+} // namespace benchmark

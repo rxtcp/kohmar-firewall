@@ -58,7 +58,7 @@ def snapshot(run, side):
     def read(field, fetch):
         try:
             return fetch()
-        except (OSError, ValueError, StopIteration, KeyError, IndexError, subprocess.SubprocessError) as error:
+        except (OSError, ValueError, StopIteration, KeyError, IndexError, subprocess.SubprocessError, AttributeError) as error:
             issues.append(field + "." + type(error).__name__)
             return None
 
@@ -79,6 +79,8 @@ def snapshot(run, side):
 
     native = read("build", lambda: build(run.cpp)) or {}
     libraries_by_name = read("libraries", lambda: libraries(run.cpp)) or {}
+    for jar in sorted((run.jar.parent / "agent-libs").glob("*.jar")):
+        libraries_by_name[jar.name] = digest(jar)
     dirty = read("dirty", lambda: bool(command("git", "status", "--porcelain")))
     revision = read("revision", lambda: command("git", "rev-parse", "HEAD"))
     java_root = Path(run.java).resolve().parents[1]

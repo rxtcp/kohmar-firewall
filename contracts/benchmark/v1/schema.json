@@ -19,7 +19,7 @@
   },
   "https_settings": {
     "protocol": "https", "security": "mtls", "method": "POST", "client": "cpp", "compression": "off",
-    "poll_ms": [2000,2000], "transfer_timeout_ms": [5000,5000], "queue_capacity": [512,512],
+    "poll_ms": [100,2000], "transfer_timeout_ms": [5000,5000], "queue_capacity": [512,512],
     "batch_limit": [64,64], "in_flight": [1,1], "body_limit": [1048576,1048576],
     "connection": "reuse", "initial_poll": "immediate", "missed_tick": "skip", "retry": "same_id",
     "ack": "handler", "certificate_profile": "fixture"

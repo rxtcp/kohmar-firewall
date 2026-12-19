@@ -1,3 +1,5 @@
+#include "poll.h"
+#include <optional>
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QFile>
@@ -121,13 +123,16 @@ private:
 
 class Control {
 public:
-  explicit Control(QByteArray identity) : prefix(std::move(identity)) {}
+  Control(QByteArray identity, QString attempt) : prefix(std::move(identity)) {
+    if (QFile::exists("device.key"))
+      poll.emplace(std::move(attempt));
+  }
 
   int run() {
-    if (!echo.listen())
+    if (!poll && !echo.listen())
       return 2;
-    std::cout << prefix.constData() << "0 cpp 1 echo " << getpid() << ' ' << echo.port() << ' '
-              << resolution() << std::endl;
+    std::cout << prefix.constData() << "0 cpp 1 " << (poll ? "T01" : "echo") << ' ' << getpid() << ' '
+              << (poll ? 0 : echo.port()) << ' ' << resolution() << std::endl;
     std::array<char, 514> line{};
     while (state != "stopped" && std::cin.getline(line.data(), line.size()))
       std::cout << respond(line.data()).constData() << std::endl;
@@ -154,6 +159,12 @@ private:
   }
 
   QByteArray apply(const QByteArray &verb, const QByteArray &parameter, const QByteArray &key) {
+    if (poll) {
+      const auto response = poll->apply(verb, parameter);
+      if (response == "stopped")
+        state = response;
+      return response;
+    }
     if ((verb == "warm" || verb == "sample") && state == "disconnected")
       return state;
     if (verb == "status")
@@ -191,6 +202,7 @@ private:
   QByteArray reply;
   QByteArray state{"prepared"};
   Echo echo;
+  std::optional<benchmark::Poll> poll;
 };
 } // namespace
 
@@ -207,5 +219,5 @@ int main(int argc, char **argv) {
     return 1;
   alarm(lease);
   const auto identity = QByteArray("1 ") + argv[1] + ' ' + argv[2] + ' ' + argv[3] + ' ';
-  return Control(identity).run();
+  return Control(identity, QString::fromLatin1(argv[1])).run();
 }

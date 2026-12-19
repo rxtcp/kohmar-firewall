@@ -1,0 +1,409 @@
+#include "poll.h"
+
+#include "../ADS/daemon/device_protocol.h"
+#include "contract.h"
+#include "https.h"
+
+#include <QCryptographicHash>
+#include <QFile>
+#include <QJsonDocument>
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <stdexcept>
+#include <vector>
+
+namespace benchmark {
+namespace {
+using namespace std::chrono;
+using namespace std::chrono_literals;
+
+QByteArray read(const QString &path) {
+  QFile in(path);
+  if (!in.open(QIODevice::ReadOnly) || in.size() > 4194304)
+    throw std::runtime_error("input");
+  return in.readAll();
+}
+
+void write(const QString &path, const QByteArray &content) {
+  QFile out(path);
+  if (!out.open(QIODevice::WriteOnly | QIODevice::NewOnly) || out.write(content) != content.size() ||
+      !out.flush())
+    throw std::runtime_error("output");
+}
+
+qint64 ns(Clock::duration duration) { return duration_cast<nanoseconds>(duration).count(); }
+
+bool wait(std::stop_token token, Clock::time_point end) {
+  std::mutex lock;
+  std::unique_lock guard(lock);
+  std::condition_variable_any condition;
+  condition.wait_until(guard, token, end, [] { return false; });
+  return !token.stop_requested();
+}
+
+class Blocks {
+public:
+  void append(const QJsonObject &row) {
+    auto line = canonical(row) + '\n';
+    if (bytes.size() + line.size() > 262144)
+      flush();
+    bytes += line;
+    ++count;
+  }
+
+  void finish() {
+    flush();
+    write("index.json", canonical(QJsonObject{{"missing", "0"}, {"blocks", index}}));
+  }
+
+private:
+  void flush() {
+    if (!count)
+      return;
+    const auto name = QString("block-%1.jsonl").arg(index.size());
+    write(name, bytes);
+    const auto hash = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
+    index.append(QJsonObject{{"name", name},
+                             {"rows", count},
+                             {"bytes", bytes.size()},
+                             {"sha256", QString::fromLatin1(hash.toHex())}});
+    bytes.clear();
+    count = 0;
+  }
+  int count{};
+  QByteArray bytes;
+  QJsonArray index;
+};
+
+struct Transmission {
+  int frame{};
+  int batch{};
+  qsizetype bytes{};
+  qint64 poll{};
+  std::optional<qint64> confirmed;
+};
+
+struct Submission {
+  qint64 due{};
+  std::optional<qint64> submitted;
+  std::vector<Transmission> sends;
+};
+
+struct Settings {
+  QJsonObject identity;
+  QString attempt;
+  int rate{};
+  int count{};
+  int repeat{};
+  quint64 seed{};
+  QString corpus;
+  int size{};
+  milliseconds interval{};
+  seconds warmup{}, duration{}, drain{}, cooldown{};
+  QString inputsHash;
+};
+
+Settings settings(const QString &attempt) {
+  const auto config = QJsonDocument::fromJson(read("plan.json")).object();
+  Contract contract(read("schema.json"));
+  const auto manifest = contract.read("manifest", canonical(config["manifest"]));
+  if (!manifest)
+    throw std::runtime_error("manifest");
+  const auto repeat = config["repeat"].toInt(-1);
+  const auto run = manifest->value("runs").toArray().at(repeat).toObject();
+  if (run["attempt_id"].toString() != attempt)
+    throw std::runtime_error("attempt");
+  const auto request = manifest->value("request").toObject();
+  const auto load = request["workload"].toObject();
+  const auto times = request["timing"].toObject();
+  const auto transport = manifest->value("plan").toObject()["settings"].toObject()["transport"].toObject();
+  QJsonObject identity{{"schema_version", 1},
+                       {"study_id", manifest->value("study_id")},
+                       {"variant_id", run["variant_id"]},
+                       {"run_id", run["run_id"]},
+                       {"attempt_id", attempt},
+                       {"node_id", "cpp"},
+                       {"role", "sender"},
+                       {"source_id", "1"},
+                       {"stream_id", "main"},
+                       {"clock_id", "cpp-1-steady"},
+                       {"phase", "measure"},
+                       {"operation", load["corpus"]},
+                       {"direction", "cpp_to_java"},
+                       {"duplicate", false},
+                       {"out_of_order", false}};
+  return {identity,
+          attempt,
+          load["rate_per_second"].toArray().first().toInt(),
+          run["count"].toString().toInt(),
+          repeat,
+          load["seed"].toString().toULongLong(),
+          load["corpus"].toString(),
+          load["payload_bytes"].toArray().first().toInt(),
+          milliseconds(transport["poll_ms"].toInt()),
+          seconds(times["warmup_s"].toInt()),
+          seconds(times["measure_s"].toInt()),
+          seconds(times["drain_s"].toInt()),
+          seconds(times["cooldown_s"].toInt()),
+          run["inputs_sha256"].toString()};
+}
+
+class Workload {
+public:
+  explicit Workload(Settings config) : plan(std::move(config)), submissions(plan.count) {
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    for (int i = 0; i < plan.count; ++i) {
+      auto input = message(plan.seed, plan.repeat, i, plan.corpus, plan.size);
+      hash.addData(canonical(input) + '\n');
+      inputs.emplace_back(std::move(input));
+      submissions[i].due = i * 1000000000LL / plan.rate;
+    }
+    if (QString::fromLatin1(hash.result().toHex()) != plan.inputsHash)
+      throw std::runtime_error("input_hash");
+  }
+
+  void produce(std::stop_token token, Clock::time_point origin) {
+    for (int i = 0; i < plan.count; ++i) {
+      auto &record = submissions[i];
+      if (!wait(token, origin + nanoseconds(record.due)))
+        return;
+      std::scoped_lock lock(mutex);
+      const auto dropped = queue.droppedCount();
+      queue.append(plan.corpus, {{"benchmark", inputs[i]}, {"phase", "measure"}});
+      if (queue.droppedCount() == dropped)
+        record.submitted = ns(Clock::now() - origin);
+    }
+  }
+
+  QJsonArray batch() {
+    std::scoped_lock lock(mutex);
+    auto events = queue.batch();
+    for (qsizetype i = 0; i < events.size(); ++i) {
+      auto event = events[i].toObject();
+      event.insert("send_index", qint64(record(event).sends.size()));
+      events[i] = event;
+    }
+    return events;
+  }
+
+  QString dropped() {
+    std::scoped_lock lock(mutex);
+    return queue.droppedCount();
+  }
+
+  void sent(const QJsonArray &batch, int frame, qsizetype bytes, qint64 poll) {
+    for (const auto &event : batch)
+      record(event.toObject()).sends.push_back({frame, int(batch.size()), bytes, poll, {}});
+  }
+
+  void confirm(const QJsonArray &batch, const QString &ack, qint64 received) {
+    std::scoped_lock lock(mutex);
+    for (const auto &event : batch)
+      record(event.toObject()).sends.back().confirmed = received;
+    queue.acknowledge(ack);
+  }
+
+  void publish() const {
+    Blocks blocks;
+    for (int i = 0; i < plan.count; ++i) {
+      const auto &record = submissions[i];
+      auto base = plan.identity;
+      base.insert("sequence", QString::number(i + 1));
+      base.insert("correlation_id", inputs[i]["correlation_id"]);
+      base.insert("payload_bytes", plan.size);
+      base.insert("scheduled_ns", QString::number(record.due));
+      base.insert("deadline_ns", QString::number(ns(plan.duration + plan.drain)));
+      base.insert("send_index", 0);
+      base.insert("content_verified", false);
+      base.insert("ack_level", "none");
+      if (record.submitted)
+        base.insert("submitted_ns", QString::number(*record.submitted));
+      if (record.sends.empty()) {
+        base.insert("outcome", record.submitted ? "timeout" : "rejected");
+        base.insert("reason_code", record.submitted ? "drain_elapsed" : "overflow");
+        blocks.append(base);
+        continue;
+      }
+      int index = 0;
+      for (const auto &send : record.sends) {
+        auto row = base;
+        row.insert("send_index", index++);
+        row.insert("encoded_bytes", QString::number(canonical(inputs[i]).size()));
+        row.insert("framed_bytes", QString::number(send.bytes));
+        row.insert("batch_id", QString::number(send.frame));
+        row.insert("batch_count", send.batch);
+        if (send.confirmed) {
+          row.insert("outcome", "ok");
+          row.insert("content_verified", true);
+          row.insert("ack_level", "handler");
+          row.insert("ack_received_ns", QString::number(*send.confirmed));
+        } else {
+          row.insert("outcome", "timeout");
+          row.insert("reason_code", "no_ack");
+        }
+        blocks.append(row);
+      }
+    }
+    blocks.finish();
+  }
+
+  qint64 waitMaximum() const {
+    qint64 maximum = 0;
+    for (const auto &item : submissions)
+      if (item.submitted && !item.sends.empty())
+        maximum = std::max(maximum, item.sends.front().poll - *item.submitted);
+    return maximum;
+  }
+
+  const Settings plan;
+
+private:
+  Submission &record(const QJsonObject &event) {
+    const auto index = event["benchmark"].toObject()["sequence"].toString().toInt() - 1;
+    return submissions.at(index);
+  }
+  std::vector<Submission> submissions;
+  std::vector<QJsonObject> inputs;
+  std::mutex mutex;
+  device::Events queue;
+};
+
+void execute(std::stop_token token, const QString &attempt, quint16 port) {
+  Workload load(settings(attempt));
+  Https connection(port);
+  const auto &plan = load.plan;
+  const auto start = Clock::now();
+  const auto origin = start + plan.warmup;
+  const auto end = origin + plan.duration + plan.drain;
+  std::jthread producer([&](std::stop_token stop) { load.produce(stop, origin); });
+  QByteArray traces;
+  QJsonArray results;
+  int frameId = 0;
+  int skipped = 0;
+  int commands = 0;
+  int errors = 0;
+  auto due = start;
+  while (due < end && wait(token, due)) {
+    const auto now = Clock::now();
+    if (now >= end)
+      break;
+    const auto events = frameId == 0 ? QJsonArray{} : load.batch();
+    const auto expected =
+        events.isEmpty() ? QStringLiteral("0") : events.last().toObject()["sequence"].toString();
+    auto frame = device::exchange("lab", plan.attempt,
+                                  {{"dropped_events", load.dropped()}, {"command_journal_available", true}},
+                                  events, {"telemetry", "commands"}, results);
+    frame.insert("snapshot_sequence", QString::number(++frameId));
+    const auto body = QJsonDocument(frame).toJson(QJsonDocument::Compact);
+    if (body.size() > device::maxBodyBytes)
+      throw std::runtime_error("body_limit");
+    const auto sent = Clock::now();
+    load.sent(events, frameId, body.size(), ns(sent - origin));
+    auto response = connection.post(body, end);
+    auto &trace = response.trace;
+    trace.insert("snapshot", QString::number(frameId));
+    trace.insert("events", events.size());
+    trace.insert("poll_ns", QString::number(ns(now - start)));
+    trace.insert("sent_ns", QString::number(ns(sent - start)));
+    trace.insert("finished_ns", QString::number(ns(Clock::now() - start)));
+    trace.insert("encode_ns", QString::number(ns(sent - now)));
+    trace.insert("phase", now < origin ? "warmup" : now < origin + plan.duration ? "measure" : "drain");
+    const auto &reply = response.reply;
+    const bool acknowledged = reply && (*reply)["version"].toInt() == device::protocolVersion &&
+                              (*reply)["boot_id"].toString() == plan.attempt &&
+                              (*reply)["ack_sequence"].toString() == expected &&
+                              (*reply)["commands"].isArray() && (*reply)["commands"].toArray().size() <= 1;
+    trace.insert("acknowledged", acknowledged);
+    if (acknowledged) {
+      load.confirm(events, expected, ns(Clock::now() - origin));
+      trace.insert("ack_ns", QString::number(ns(Clock::now() - sent)));
+      if ((*reply)["result_ack"].toArray() == results)
+        results = {};
+      for (const auto &item : (*reply)["commands"].toArray()) {
+        auto command = item.toObject();
+        if (command["device_id"] != "lab" || command["type"] != "policy_sync")
+          throw std::runtime_error("command_type");
+        if (results.isEmpty()) {
+          ++commands;
+          results.append(QJsonObject{
+              {"command_id", command["command_id"]}, {"status", "applied"}, {"detail", "synthetic_handler"}});
+        }
+      }
+    } else {
+      ++errors;
+    }
+    traces.append(canonical(trace) + '\n');
+    due += plan.interval;
+    while (due < Clock::now() && due < end) {
+      ++skipped;
+      due += plan.interval;
+    }
+  }
+  if (!wait(token, end + plan.cooldown))
+    return;
+  producer.join();
+  load.publish();
+  write("polls.jsonl", traces);
+  write("sender.json", canonical(QJsonObject{{"inputs_sha256", plan.inputsHash},
+                                             {"skipped_ticks", skipped},
+                                             {"http_errors", errors},
+                                             {"commands", commands},
+                                             {"dropped", load.dropped()},
+                                             {"wait_max_ns", QString::number(load.waitMaximum())}}));
+}
+} // namespace
+
+Poll::Poll(QString attempt) : attempt(std::move(attempt)) {}
+
+QByteArray Poll::apply(const QByteArray &command, const QByteArray &parameter) {
+  if (command == "link" && !port) {
+    port = parameter.split(':').first().toUShort();
+    return port ? "ready" : "reject";
+  }
+  if (command == "start" && port && progress == Progress::Idle) {
+    progress = Progress::Running;
+    worker = std::jthread([this](std::stop_token token) {
+      try {
+        execute(token, attempt, port);
+        progress = token.stop_requested() ? Progress::Failed : Progress::Complete;
+      } catch (const std::bad_alloc &) {
+        fault = "allocation";
+        progress = Progress::Failed;
+      } catch (const std::runtime_error &error) {
+        const QByteArray reason(error.what());
+        for (const auto *name : {"input", "output", "manifest", "attempt", "input_hash", "credential",
+                                 "command_type", "body_limit"})
+          if (reason == name)
+            fault = name;
+        progress = Progress::Failed;
+      } catch (const std::exception &) {
+        progress = Progress::Failed;
+      }
+    });
+    return "running";
+  }
+  if (command == "status") {
+    switch (progress.load()) {
+    case Progress::Idle:
+      return "ready";
+    case Progress::Running:
+      return "running";
+    case Progress::Complete:
+      return "complete";
+    case Progress::Failed:
+      return "failed_" + fault;
+    }
+  }
+  if (command == "drain" && progress == Progress::Complete)
+    return "drained";
+  if (command == "report" && progress == Progress::Complete)
+    return "written";
+  if (command == "stop") {
+    worker.request_stop();
+    return "stopped";
+  }
+  return "reject";
+}
+} // namespace benchmark

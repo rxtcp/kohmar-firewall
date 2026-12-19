@@ -1,0 +1,27 @@
+#pragma once
+
+#include <QJsonObject>
+#include <QSslSocket>
+#include <chrono>
+#include <optional>
+
+namespace benchmark {
+using Clock = std::chrono::steady_clock;
+
+struct HttpResult {
+  QJsonObject trace;
+  std::optional<QJsonObject> reply;
+  Clock::time_point received;
+};
+
+class Https {
+public:
+  explicit Https(quint16 port);
+  HttpResult post(const QByteArray &body, Clock::time_point end);
+
+private:
+  QByteArray readBody(QJsonObject &trace, Clock::time_point end);
+  QSslSocket socket;
+  quint16 port;
+};
+} // namespace benchmark

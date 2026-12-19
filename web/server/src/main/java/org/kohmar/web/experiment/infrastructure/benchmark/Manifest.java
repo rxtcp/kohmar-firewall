@@ -24,6 +24,10 @@ final class Manifest {
                 load.path("devices").path(0).asInt() != 1 || load.path("payload_bytes").size() != 1 ||
                 load.path("rate_per_second").size() != 1)
             throw new IllegalArgumentException("combination " + prefix + "workload");
+        int interval = plan.path("settings").path("transport").path("poll_ms").asInt();
+        var profile = request.path("variants").path(0).path("profile").asText();
+        if (interval != 2000 && (!profile.equals("controlled") || (interval != 100 && interval != 500)))
+            throw new IllegalArgumentException("combination " + path + "/settings/transport/poll_ms");
         int rate = load.path("rate_per_second").path(0).asInt();
         int size = load.path("payload_bytes").path(0).asInt();
         long count = (long) rate * timing.path("measure_s").asInt();

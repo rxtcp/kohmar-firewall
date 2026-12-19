@@ -1,0 +1,198 @@
+package org.kohmar.web.experiment.infrastructure.benchmark;
+
+import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsExchange;
+import com.sun.net.httpserver.HttpsParameters;
+import com.sun.net.httpserver.HttpsServer;
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.KeyStore;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateFactory;
+import java.util.HashSet;
+import java.util.Set;
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManagerFactory;
+import org.kohmar.web.experiment.infrastructure.filesystem.ObservationLog;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+public final class PollServer implements AutoCloseable {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final int LIMIT = 1048576;
+    private static final String COMMAND = "235cd369-ec49-4ec6-90df-067bcc63d392";
+    private final String attempt;
+    private final long origin = System.nanoTime();
+    private final HttpsServer server;
+    private final Certificate client;
+    private final Inputs.Sample sample;
+    private final JsonNode run;
+    private final String study;
+    private final ObservationLog observations;
+    private final BufferedWriter frames;
+    private final Set<String> seen = new HashSet<>();
+    private final boolean withCommand;
+    private boolean applied;
+    private boolean closed;
+    private volatile boolean failed;
+
+    private static Certificate certificate(String file) throws Exception {
+        try (var input = Files.newInputStream(Path.of(file))) {
+            return CertificateFactory.getInstance("X.509").generateCertificate(input);
+        }
+    }
+
+    private static SSLContext context() throws Exception {
+        char[] password = Files.readString(Path.of("server.ssl.key-store-password")).toCharArray();
+        var identity = KeyStore.getInstance("PKCS12");
+        try (var input = Files.newInputStream(Path.of("server.p12"))) {
+            identity.load(input, password);
+        }
+        var keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        keys.init(identity, password);
+        var trust = KeyStore.getInstance("PKCS12");
+        trust.load(null, null);
+        trust.setCertificateEntry("issuer", certificate("ca.pem"));
+        var managers = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        managers.init(trust);
+        var context = SSLContext.getInstance("TLS");
+        context.init(keys.getKeyManagers(), managers.getTrustManagers(), null);
+        return context;
+    }
+
+    public PollServer(String attempt) throws Exception {
+        this.attempt = attempt;
+        var contract = new Contract(Files.readAllBytes(Path.of("schema.json")));
+        var plan = JSON.readTree(Path.of("plan.json"));
+        var manifest = contract.read("manifest", Contract.canonical(plan.path("manifest")));
+        int index = plan.path("repeat").asInt();
+        this.withCommand = plan.path("command").asBoolean();
+        run = manifest.path("runs").path(index);
+        study = manifest.path("study_id").asText();
+        if (!attempt.equals(run.path("attempt_id").asText())) throw new IOException("wrong_attempt");
+        var load = manifest.path("request").path("workload");
+        sample = new Inputs.Sample(Long.parseUnsignedLong(load.path("seed").asText()), index,
+                load.path("corpus").asText(), load.path("payload_bytes").path(0).asInt(),
+                Integer.parseInt(run.path("count").asText()), load.path("rate_per_second").path(0).asInt());
+        if (!sample.inputsHash().equals(run.path("inputs_sha256").asText())) throw new IOException("input_hash");
+        client = certificate("device.pem");
+        server = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 1);
+        server.setHttpsConfigurator(new HttpsConfigurator(context()) {
+            @Override
+            public void configure(HttpsParameters parameters) {
+                var defaults = getSSLContext().getDefaultSSLParameters();
+                defaults.setNeedClientAuth(true);
+                parameters.setSSLParameters(defaults);
+            }
+        });
+        frames = Files.newBufferedWriter(Path.of("handler.jsonl"));
+        observations = new ObservationLog(Path.of("."), 512, 262144);
+        server.createContext("/device/v1/exchange", exchange -> handle((HttpsExchange) exchange));
+        server.start();
+    }
+
+    public int port() {
+        return server.getAddress().getPort();
+    }
+
+    public boolean failed() {
+        return failed;
+    }
+
+    private void observe(JsonNode event, long received) throws IOException {
+        var message = event.path("benchmark");
+        var sequence = message.path("sequence").asText();
+        int index = Integer.parseInt(sequence) - 1;
+        if (index < 0 || index >= sample.count() || !sample.at(index).equals(message))
+            throw new IOException("invalid_content");
+        var phase = event.path("phase").asText();
+        var row = JSON.createObjectNode().put("schema_version", 1).put("study_id", study)
+                .put("variant_id", run.path("variant_id").asText()).put("run_id", run.path("run_id").asText())
+                .put("attempt_id", attempt).put("node_id", "java").put("role", "receiver").put("phase", phase)
+                .put("source_id", "1").put("stream_id", "main").put("sequence", sequence)
+                .put("correlation_id", message.path("correlation_id").asText()).put("send_index", event.path("send_index").asInt())
+                .put("operation", sample.corpus()).put("direction", "cpp_to_java").put("clock_id", "java-1-nano")
+                .put("received_ns", Long.toString(received)).put("payload_bytes", sample.size()).put("outcome", "ok")
+                .put("ack_level", "handler").put("duplicate", !seen.add(phase + sequence))
+                .put("out_of_order", false).put("content_verified", true);
+        row.put("handled_ns", Long.toString(System.nanoTime() - origin));
+        observations.offer(JSON.writeValueAsBytes(row));
+    }
+
+    private ObjectNode acknowledge(JsonNode frame, long received) throws IOException {
+        if (frame.path("version").asInt() != 1 || !frame.path("device_id").asText().equals("lab")
+                || !frame.path("boot_id").asText().equals(attempt) || !frame.path("events").isArray()
+                || frame.path("events").size() > 64 || !frame.path("results").isArray()
+                || frame.path("results").size() > 64) throw new IOException("protocol");
+        String ack = "0";
+        for (var entry : frame.path("events")) {
+            observe(entry, received);
+            ack = entry.path("sequence").asText();
+        }
+        var reply = JSON.createObjectNode().put("version", 1).put("boot_id", attempt).put("ack_sequence", ack);
+        var commands = reply.putArray("commands");
+        for (var result : frame.path("results")) {
+            if (!withCommand || !COMMAND.equals(result.path("command_id").asText())
+                    || !result.path("status").asText().equals("applied")) throw new IOException("command");
+            applied = true;
+        }
+        if (withCommand && !applied) {
+            var command = commands.addObject().put("command_id", COMMAND).put("device_id", "lab").put("type", "policy_sync");
+            command.putObject("parameters");
+        }
+        if (applied) reply.set("result_ack", frame.path("results"));
+        return reply;
+    }
+
+    private void handle(HttpsExchange exchange) throws IOException {
+        try (exchange) {
+            if (!client.equals(exchange.getSSLSession().getPeerCertificates()[0])
+                    || !exchange.getRequestMethod().equals("POST")
+                    || !exchange.getRequestURI().toString().equals("/device/v1/exchange")) {
+                exchange.sendResponseHeaders(403, -1);
+                return;
+            }
+            byte[] raw = exchange.getRequestBody().readNBytes(LIMIT + 1);
+            long received = System.nanoTime() - origin;
+            if (raw.length > LIMIT) {
+                exchange.sendResponseHeaders(413, -1);
+                return;
+            }
+            var frame = JSON.readTree(raw);
+            long decoded = System.nanoTime() - origin;
+            var reply = acknowledge(frame, received);
+            var bytes = JSON.writeValueAsBytes(reply);
+            long ready = System.nanoTime() - origin;
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            var meta = JSON.createObjectNode().put("request_bytes", Integer.toString(raw.length))
+                    .put("response_bytes", Integer.toString(bytes.length)).put("http", exchange.getProtocol())
+                    .put("tls", exchange.getSSLSession().getProtocol()).put("decode_ns", Long.toString(decoded - received))
+                    .put("handle_ns", Long.toString(ready - decoded)).put("commands", reply.path("commands").size())
+                    .put("applied", applied).put("snapshot", frame.path("snapshot_sequence").asText());
+            frames.write(meta.toString());
+            frames.newLine();
+        } catch (RuntimeException | IOException problem) {
+            failed = true;
+        }
+    }
+
+    @Override
+    public void close() throws IOException {
+        if (closed) return;
+        closed = true;
+        server.stop(0);
+        try (frames; observations) {
+            frames.flush();
+        }
+        var index = JSON.createObjectNode().put("missing", Long.toString(observations.missing()));
+        index.set("blocks", JSON.valueToTree(observations.blocks()));
+        Files.write(Path.of("index.json"), JSON.writeValueAsBytes(index));
+    }
+}

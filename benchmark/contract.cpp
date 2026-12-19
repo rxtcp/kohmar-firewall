@@ -150,6 +150,10 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
   if (params["variants"].toArray().size() != 1 || load["devices"].toArray() != QJsonArray{1} ||
       load["rate_per_second"].toArray().size() != 1 || load["payload_bytes"].toArray().size() != 1)
     return "combination " + prefix + "workload";
+  const auto interval = plan["settings"].toObject()["transport"].toObject()["poll_ms"].toInt();
+  const auto profile = params["variants"].toArray().first().toObject()["profile"].toString();
+  if (interval != 2000 && (profile != "controlled" || (interval != 100 && interval != 500)))
+    return "combination " + path + "/settings/transport/poll_ms";
   const auto rate = load["rate_per_second"].toArray().first().toInteger();
   const auto size = load["payload_bytes"].toArray().first().toInteger();
   const auto repeats = params["repetitions"].toInteger();

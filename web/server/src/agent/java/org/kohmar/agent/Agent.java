@@ -4,23 +4,27 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.TimeUnit;
+import org.jspecify.annotations.Nullable;
+import org.kohmar.web.experiment.infrastructure.benchmark.PollServer;
 
 public final class Agent {
     private final String prefix;
     private final Echo echo;
+    private final @Nullable PollServer poll;
     private int sequence;
     private String previous = "";
     private String reply = "";
     private String state = "prepared";
 
-    private Agent(String prefix, Echo echo) {
+    private Agent(String prefix, Echo echo, @Nullable PollServer poll) {
         this.prefix = prefix;
         this.echo = echo;
+        this.poll = poll;
     }
 
     private String apply(String command, String parameter, String key) throws IOException {
         switch (command) {
-            case "status" -> { return state; }
+            case "status" -> { return poll != null && poll.failed() ? "failed" : state; }
             case "stop" -> state = "stopped";
             case "drop" -> {
                 echo.close();
@@ -28,7 +32,8 @@ public final class Agent {
             }
             case "link" -> {
                 if (!state.equals("prepared")) return "reject";
-                echo.link(parameter);
+                if (poll == null) echo.link(parameter);
+                else if (!parameter.startsWith(poll.port() + ":")) return "reject";
                 state = "ready";
             }
             case "start" -> {
@@ -46,13 +51,15 @@ public final class Agent {
                 state = "measuring";
             }
             case "drain" -> {
-                if (!state.equals("measuring")) return "reject";
+                if (!state.equals(poll == null ? "measuring" : "running")) return "reject";
                 state = "drained";
             }
             case "report" -> {
                 if (!state.equals("drained")) return "reject";
                 state = "finished";
-                return echo.report();
+                if (poll == null) return echo.report();
+                poll.close();
+                return poll.failed() ? "failed" : "written";
             }
             default -> { return "reject"; }
         }
@@ -102,7 +109,7 @@ public final class Agent {
         });
     }
 
-    public static void main(String[] args) throws IOException {
+    public static void main(String[] args) throws Exception {
         if (args.length != 4 || !args[0].matches("[0-9a-f-]{36}") || !args[1].matches("[1-9][0-9]{0,8}")
                 || !args[2].equals(Echo.digest(Files.readAllBytes(Path.of("plan.json")))))
             throw new IllegalArgumentException("identity");
@@ -110,9 +117,15 @@ public final class Agent {
         if (lease < 1 || lease > 120) throw new IllegalArgumentException("lease");
         watch(lease);
         String prefix = "1 " + args[0] + " " + args[1] + " " + args[2] + " ";
-        try (var echo = new Echo(); var input = new java.io.BufferedReader(new java.io.InputStreamReader(System.in, java.nio.charset.StandardCharsets.US_ASCII))) {
-            var agent = new Agent(prefix, echo);
-            System.out.println(prefix + "0 java 1 echo " + ProcessHandle.current().pid() + " 0 " + resolution());
+        try (var echo = new Echo();
+             var poll = Files.exists(Path.of("server.p12")) ? new PollServer(args[0]) : null;
+             var input = new java.io.BufferedReader(new java.io.InputStreamReader(
+                     System.in, java.nio.charset.StandardCharsets.US_ASCII))) {
+            var agent = new Agent(prefix, echo, poll);
+            String capability = poll == null ? "echo" : "T01";
+            int port = poll == null ? 0 : poll.port();
+            System.out.println(prefix + "0 java 1 " + capability + " " + ProcessHandle.current().pid()
+                    + " " + port + " " + resolution());
             for (String line; !agent.state.equals("stopped") && (line = input.readLine()) != null;) {
                 if (line.length() > 512) throw new IOException("line_length");
                 System.out.println(agent.respond(line));

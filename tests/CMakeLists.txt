@@ -314,4 +314,8 @@ if(KOHMAR_BUILD_BENCHMARK)
         COMMAND Python3::Interpreter "${REPOSITORY}/tests/test_interaction_agents.py"
         --cpp "$<TARGET_FILE:benchmark_agent>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar")
     set_tests_properties(test_benchmark_agents PROPERTIES LABELS integration TIMEOUT 120)
+    add_test(NAME test_benchmark_t01
+        COMMAND Python3::Interpreter "${REPOSITORY}/tests/test_t01_agents.py"
+        --cpp "$<TARGET_FILE:benchmark_agent>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar")
+    set_tests_properties(test_benchmark_t01 PROPERTIES LABELS integration TIMEOUT 600)
 endif()

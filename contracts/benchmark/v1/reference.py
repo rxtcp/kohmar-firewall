@@ -139,6 +139,10 @@ def generate():
          "required /parameters/fault_profile")
     case("plan", plan | {"settings": profile | {"quotas": profile["quotas"] | {"max_messages": 199}}},
          "capacity /parameters/repetitions")
+    for period, name, error in ((100, "controlled", None), (500, "controlled", None), (500, "poll-v1", "combination /settings/transport/poll_ms"), (499, "controlled", "combination /settings/transport/poll_ms")):
+        selected = request["variants"][0] | {"profile": name}
+        settings = profile | {"transport": profile["transport"] | {"poll_ms": period}}
+        case("plan", plan | {"parameters": request | {"variants": [selected]}, "settings": settings}, error)
     case("observation", "nonfinite.invalid", "syntax /")
     (ROOT / "nonfinite.invalid").write_text('{"scheduled_ns":NaN}')
     builds = [dict(role="cpp", version="example", sha256="0" * 64)]

@@ -376,7 +376,13 @@ class DeviceLinkTest : public QObject {
             if (!lifecycle.resumeId.isEmpty())
                 link.firewall.configured = 0;
             device::Client web(*application, *connection, "commands.json", lifecycle);
-            application->startCapture();
+            const int queued = qEnvironmentVariableIntValue("KOHMAR_TEST_QUEUED_LINKS");
+            QVERIFY(queued >= 0 && queued <= device::maxEvents + 1);
+            for (int id = 1; id <= queued; ++id)
+                application->automaticRuleLinked(static_cast<AlertId>(id), policy::RuleId{-1});
+            // The ring fixture also produces a three-event alert. Keep a fixed input for queue boundaries.
+            if (queued == 0)
+                application->startCapture();
             application->startMonitoring();
             application->synchronizePolicy(true);
             web.start();

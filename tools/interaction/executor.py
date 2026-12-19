@@ -97,18 +97,22 @@ class LocalAttempt:
         self.deadline = time.monotonic() + self.lease
         return self
 
+    def _provision(self, role, directory):
+        (directory / "plan.json").write_bytes(self.encoded)
+
     def prepare(self, cancelled=lambda: False):
         identity = [self.attempt_id, str(self.generation), self.plan_hash]
         until = min(self.deadline, time.monotonic() + 30)
         for role, artifact in (("cpp", self.cpp), ("java", self.jar)):
             directory = self.work / role
             directory.mkdir()
-            (directory / "plan.json").write_bytes(self.encoded)
+            self._provision(role, directory)
             self.peers[role] = Peer(role, artifact, self.java, directory, identity, self.lease, self.idle)
         for peer in self.peers.values():
             peer.cancelled = cancelled
-            peer.ready(until)
-        self._both("link", "ready", f"{self.peers['cpp'].port}:{self.nonce}")
+            peer.ready(until, self.plan["adapter"])
+        listener = "java" if self.plan["adapter"] == "T01" else "cpp"
+        self._both("link", "ready", f"{self.peers[listener].port}:{self.nonce}")
         self.phase = "ready"
 
     def _both(self, command, expected=None, argument="-"):

@@ -349,6 +349,25 @@ PY
 с обоими нативными файлами. Тесты experiments.spec.ts охватывают как сформированные
 вычислителем отчёты, так и загружаемые JSON и JSONL.
 
+## Пересчёт измерений
+
+Из корня после настройки CMake с BUILD_TESTING выполните следующие команды.
+Для калибровки наблюдателя установите зависимости через `npm --prefix web/frontend ci`
+и укажите исполняемый файл Chromium. Без KOHMAR_CHROMIUM потребуется Chromium из Playwright.
+
+```sh
+ctest --test-dir build/tests -R '^test_benchmark_recalculation$' --no-tests=error --output-on-failure
+(cd web/server && ./gradlew --no-daemon test --tests '*MeasurementTest' --rerun)
+python3 tools/check_interaction.py contracts/benchmark/v1/metrics --actual web/server/build/measurements
+KOHMAR_CHROMIUM=/usr/bin/google-chrome node web/frontend/tests/calibrate-observer.mjs
+```
+
+[Методика и допуски](../contracts/benchmark/v1/metrics/README.md).
+CTest проверяет зафиксированные отчёты, второй запуск Python сравнивает независимый
+расчёт с фактическим результатом Java. Для повторной калибровки принудительно выполняйте
+задачу test. Файл calibration.json создаётся в web/server/build/measurements.
+Скрипт Chrome выводит отдельный JSON в stdout.
+
 ## Веб в Docker
 
 Проверка собирает образ, создаёт временные сертификаты, запускает отдельный проект

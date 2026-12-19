@@ -1,0 +1,13 @@
+[
+  {"control":0,"candidate":2},
+  {"control":10,"candidate":2},
+  {"control":14,"candidate":10},
+  {"control":11,"candidate":10},
+  {"control":100,"candidate":98},
+  {"control":20,"candidate":21},
+  {"control":42,"candidate":37},
+  {"control":50,"candidate":47},
+  {"control":5,"candidate":5},
+  {"control":3,"candidate":9},
+  {"control":10,"reason":"timeout"}
+]

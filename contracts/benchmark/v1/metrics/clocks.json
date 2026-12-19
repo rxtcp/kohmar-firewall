@@ -1,0 +1,4 @@
+[
+  {"clock_id":"cpp-1-steady","session_id":"cpp-1","type":"synthetic_steady","resolution_ns":"1","synchronized":false},
+  {"clock_id":"java-1-nano","session_id":"java-1","type":"synthetic_nano","resolution_ns":"1","synchronized":false}
+]

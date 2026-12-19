@@ -1,0 +1,154 @@
+{
+  "ackLevel": "handler",
+  "acknowledged": "93",
+  "brokerAcks": "1",
+  "conflicts": "0",
+  "delivered": "95",
+  "drainFraction": 0.010752688172043012,
+  "duplicates": "2",
+  "duringDrain": "1",
+  "encodedBytes": "8820",
+  "errorPercent": 8.0,
+  "errors": "8",
+  "framedBytes": "9800",
+  "generatorLag": {
+    "count": 98,
+    "iqr": "0",
+    "max": "60",
+    "mean": 1.6020408163265305,
+    "min": "1",
+    "p50": "1",
+    "p95": "1",
+    "p99": "60",
+    "p999": "60",
+    "sampleSd": 5.959900012858044,
+    "smallTail": [
+      "p95",
+      "p99",
+      "p999"
+    ],
+    "tailCounts": {
+      "p50": 49,
+      "p95": 4,
+      "p99": 0,
+      "p999": 0
+    }
+  },
+  "late": "1",
+  "lossPercent": 3.061224489795918,
+  "lossReason": null,
+  "missing": "0",
+  "notDelivered": "3",
+  "oneWay": {
+    "count": 0,
+    "iqr": null,
+    "max": null,
+    "mean": null,
+    "min": null,
+    "p50": null,
+    "p95": null,
+    "p99": null,
+    "p999": null,
+    "sampleSd": null,
+    "smallTail": [
+      "p50",
+      "p95",
+      "p99",
+      "p999"
+    ],
+    "tailCounts": {
+      "p50": 0,
+      "p95": 0,
+      "p99": 0,
+      "p999": 0
+    }
+  },
+  "oneWayReason": "incompatible_clocks",
+  "payloadBytes": "6272",
+  "planned": "100",
+  "plannedBytesPerSecond": 640000000.0,
+  "plannedRate": 10000000.0,
+  "processing": {
+    "count": 95,
+    "iqr": "0",
+    "max": "500",
+    "mean": 6.252631578947368,
+    "min": "1",
+    "p50": "1",
+    "p95": "1",
+    "p99": "500",
+    "p999": "500",
+    "sampleSd": 51.19631976904919,
+    "smallTail": [
+      "p95",
+      "p99",
+      "p999"
+    ],
+    "tailCounts": {
+      "p50": 47,
+      "p95": 4,
+      "p99": 0,
+      "p999": 0
+    }
+  },
+  "reordered": "0",
+  "rtt": {
+    "count": 92,
+    "iqr": "46",
+    "max": "93",
+    "mean": 47.5,
+    "min": "2",
+    "p50": "47",
+    "p95": "89",
+    "p99": "93",
+    "p999": "93",
+    "sampleSd": 26.70205984563738,
+    "smallTail": [
+      "p95",
+      "p99",
+      "p999"
+    ],
+    "tailCounts": {
+      "p50": 46,
+      "p95": 4,
+      "p99": 0,
+      "p999": 0
+    }
+  },
+  "scheduledRtt": {
+    "count": 92,
+    "iqr": "46",
+    "max": "141",
+    "mean": 49.141304347826086,
+    "min": "3",
+    "p50": "48",
+    "p95": "91",
+    "p99": "141",
+    "p999": "141",
+    "sampleSd": 28.182911789971232,
+    "smallTail": [
+      "p95",
+      "p99",
+      "p999"
+    ],
+    "tailCounts": {
+      "p50": 46,
+      "p95": 4,
+      "p99": 0,
+      "p999": 0
+    }
+  },
+  "submitted": "98",
+  "submittedBytesPerSecond": 627200000.0,
+  "submittedRate": 9800000.0,
+  "timeoutPercent": 5.0,
+  "timeouts": "5",
+  "transmissions": "98",
+  "unconfirmed": "2",
+  "unmatched": "3",
+  "unmatchedPercent": 3.061224489795918,
+  "unsent": "2",
+  "usefulBytesPerSecond": 588800000.0,
+  "usefulRate": 9200000.0,
+  "valid": true
+}

@@ -305,8 +305,13 @@ endif()
 
 add_characterization_test(test_benchmark_contract test_benchmark_contract.cpp)
 target_compile_definitions(test_benchmark_contract PRIVATE BENCHMARK_FIXTURES="${REPOSITORY}/contracts/benchmark/v1")
-add_library(benchmark_contract STATIC ../benchmark/contract.cpp ../benchmark/inputs.cpp)
-target_link_libraries(benchmark_contract PUBLIC Qt6::Core)
 target_link_libraries(test_benchmark_contract PRIVATE benchmark_contract)
 add_test(NAME test_benchmark_recalculation
     COMMAND Python3::Interpreter "${REPOSITORY}/tools/check_interaction.py" "${REPOSITORY}/contracts/benchmark/v1/metrics")
+
+if(KOHMAR_BUILD_BENCHMARK)
+    add_test(NAME test_benchmark_agents
+        COMMAND Python3::Interpreter "${REPOSITORY}/tests/test_interaction_agents.py"
+        --cpp "$<TARGET_FILE:benchmark_agent>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar")
+    set_tests_properties(test_benchmark_agents PROPERTIES LABELS integration TIMEOUT 120)
+endif()

@@ -1,0 +1,105 @@
+"""Allowlisted stand metadata. Never persist command lines, environment dumps or file paths."""
+
+import hashlib
+import json
+import os
+import platform
+import re
+import shlex
+import subprocess
+from pathlib import Path
+
+from .peer import JAVA_FLAGS
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def digest(path):
+    hash_value = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            hash_value.update(chunk)
+    return hash_value.hexdigest()
+
+
+def command(*argv):
+    return subprocess.check_output(argv, cwd=ROOT, timeout=5, stderr=subprocess.DEVNULL).decode().strip()
+
+
+def sources():
+    names = command("git", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    checksum = hashlib.sha256()
+    for name in sorted(names.split("\0")):
+        path = ROOT / name
+        if not name or not path.is_file() or path.is_symlink():
+            continue
+        checksum.update(name.encode() + b"\0" + digest(path).encode() + b"\n")
+    return checksum.hexdigest()
+
+
+def build(path):
+    commands = json.loads((path.parent / "compile_commands.json").read_bytes())
+    entry = next(row for row in commands if row["file"].endswith("/benchmark/agent.cpp"))
+    tokens = shlex.split(entry["command"])
+    flags = [t for t in tokens if re.fullmatch(r"-(?:std=\S+|O[0-3gsz]|Ofast|g|DNDEBUG|f(?:no-)?omit-frame-pointer)", t)]
+    return {"compiler": command(tokens[0], "-dumpfullversion", "-dumpversion"),
+            "flags": flags, "command_sha256": hashlib.sha256(entry["command"].encode()).hexdigest()}
+
+
+def libraries(path):
+    listing = command("/usr/bin/ldd", str(path))
+    resolved = [Path(p).resolve() for p in re.findall(r"=> (/\S+) \(", listing)]
+    return {lib.name: digest(lib) for lib in resolved}
+
+
+def snapshot(run, side):
+    issues = []
+
+    def read(field, fetch):
+        try:
+            return fetch()
+        except (OSError, ValueError, StopIteration, KeyError, IndexError, subprocess.SubprocessError) as error:
+            issues.append(field + "." + type(error).__name__)
+            return None
+
+    def text(path):
+        return Path(path).read_text().strip()
+
+    def cgroups():
+        base = Path("/sys/fs/cgroup") / text("/proc/self/cgroup").split("::")[-1].lstrip("/")
+        return {key: read(key, lambda key=key: text(base / key)) for key in ("cpu.max", "memory.max", "pids.max")}
+
+    def cpu():
+        return next(line.split(":", 1)[1].strip() for line in text("/proc/cpuinfo").splitlines()
+                    if line.startswith("model name"))
+
+    def vm():
+        value = subprocess.run(["systemd-detect-virt"], capture_output=True, timeout=3, text=True)
+        return value.stdout.strip() if value.returncode in (0, 1) else "unknown"
+
+    native = read("build", lambda: build(run.cpp)) or {}
+    libraries_by_name = read("libraries", lambda: libraries(run.cpp)) or {}
+    dirty = read("dirty", lambda: bool(command("git", "status", "--porcelain")))
+    revision = read("revision", lambda: command("git", "rev-parse", "HEAD"))
+    java_root = Path(run.java).resolve().parents[1]
+    artifacts = {"cpp": run.cpp, "java": run.jar, "jdk": Path(run.java),
+                 "jvm": java_root / "lib/server/libjvm.so"}
+    return {
+        "attempt_id": run.attempt_id, "generation": run.generation, "plan": run.plan_hash, "snapshot": side,
+        "revision": revision, "source_sha256": read("sources", sources), "dirty": dirty,
+        "exact_rebuild": "unavailable_local_changes" if dirty is not False else "revision",
+        "artifacts": {role: read(role, lambda path=path: digest(path)) for role, path in artifacts.items()},
+        "dependencies": libraries_by_name, "images": [], "compiler": native.get("compiler"),
+        "flags": native.get("flags"), "compile_sha256": native.get("command_sha256"),
+        "java": read("jdk", lambda: command(run.java, "--version").splitlines()),
+        "jvm": JAVA_FLAGS, "gc": "Serial", "coordinator": platform.python_version(),
+        "qt": read("qt", lambda: next(lib for lib in libraries_by_name if lib.startswith("libQt6Core."))),
+        "kernel": platform.release(), "os": read("os", lambda: platform.freedesktop_os_release()["PRETTY_NAME"]),
+        "cpu": read("cpu", cpu), "cores": os.cpu_count(), "affinity": sorted(os.sched_getaffinity(0))[:2],
+        "memory": os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"),
+        "numa": read("numa", lambda: text("/sys/devices/system/node/online")), "cgroup": read("cgroup", cgroups),
+        "virtualization": read("virtualization", vm), "background": {"loadavg": os.getloadavg(),
+            "available_kib": read("memory", lambda: int(text("/proc/meminfo").split("MemAvailable:")[1].split()[0]))},
+        "network": {"transport": "tcp", "interface": "lo", "mtu": read("mtu", lambda: int(text("/sys/class/net/lo/mtu")))},
+        "issues": issues,
+    }

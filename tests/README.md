@@ -340,7 +340,7 @@ with tempfile.TemporaryDirectory() as work:
         shutil.copy(source / name, target / name)
     subprocess.run([sys.executable, target / 'reference.py'], check=True)
     for file in source.iterdir():
-        if file.suffix in {'.json', '.invalid'} and file.name != 'schema.json':
+        if file.suffix in {'.json', '.invalid'} and file.name not in {'schema.json', 'self-check.json'}:
             assert filecmp.cmp(file, target / file.name, shallow=False), file
 PY
 ```
@@ -367,6 +367,26 @@ CTest проверяет зафиксированные отчёты, второ
 расчёт с фактическим результатом Java. Для повторной калибровки принудительно выполняйте
 задачу test. Файл calibration.json создаётся в web/server/build/measurements.
 Скрипт Chrome выводит отдельный JSON в stdout.
+
+## Локальные агенты
+
+[Назначение, протокол и бюджеты](../benchmark/README.md).
+Из корня на Linux с JDK 25 выполните команды ниже. Каталог вывода должен быть
+доступен только оператору стенда. Для дополнительной диагностической проверки
+настройте CMake с пресетом asan-ubsan и тем же параметром KOHMAR_BUILD_BENCHMARK.
+
+```sh
+(cd web/server && ./gradlew --no-daemon agentJar check bootJar)
+cmake -S ADS -B build/tests -DBUILD_TESTING=ON -DKOHMAR_BUILD_BENCHMARK=ON -DKOHMAR_BUILD_EVAL=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake --build build/tests
+ctest --test-dir build/tests -R '^test_benchmark_agents$' --no-tests=error --output-on-failure
+python3 tools/run_interaction.py --build-dir build/tests --output build/agent-checks
+```
+
+По умолчанию KOHMAR_BUILD_BENCHMARK отключён. Общий тест контракта не требует JAR.
+Проверка агентов использует только отдельные дочерние процессы, временные файлы и
+случайные порты loopback. Успешная самопроверка выдаёт complete и пять проверенных
+обменов каждой роли. Сохраните оба паспорта и итоговый файл в каталоге попытки.
 
 ## Веб в Docker
 

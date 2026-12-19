@@ -1,0 +1,177 @@
+"""Local Linux process boundary for the stand's trusted agent executables."""
+
+import hashlib
+import os
+import select
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+
+class Failure(Exception):
+    """Stable reason for an interrupted attempt."""
+
+
+JAVA_FLAGS = ["-Xmx40m", "-Xms8m", "-XX:ActiveProcessorCount=2", "-XX:MaxMetaspaceSize=48m",
+              "-XX:CompressedClassSpaceSize=16m", "-XX:ReservedCodeCacheSize=32m", "-XX:+UseSerialGC",
+              "-XX:-UsePerfData", "-Xss512k", "-XX:ErrorFile=/dev/null", "-Djava.io.tmpdir=."]
+
+
+def group(pid):
+    """Include adopted children as long as they remain in the agent process group."""
+    found = []
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdecimal():
+            continue
+        try:
+            if os.getpgid(int(proc.name)) == pid:
+                found.append(proc)
+        except ProcessLookupError:
+            continue
+    return found
+
+
+def resources(peers, work):
+    members = [p for peer in peers for p in group(peer.pid)]
+    if len(members) > 8:
+        raise Failure("process_limit")
+    rss = 0
+    files = 0
+    for member in members:
+        try:
+            rss += int((member / "statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+            files += len(list((member / "fd").iterdir()))
+        except (FileNotFoundError, ProcessLookupError):
+            raise Failure("agent_exit") from None
+    if rss > 512 * 1024**2:
+        raise Failure("memory_limit")
+    if files > 128:
+        raise Failure("file_limit")
+    size = sum(p.stat().st_size for p in work.rglob("*") if p.is_file())
+    if size > 512 * 1024**2:
+        raise Failure("disk_limit")
+    return {"rss": rss, "files": files, "processes": len(members), "disk": size}
+
+
+class Peer:
+    def __init__(self, role, artifact, java, directory, identity, lease, idle):
+        binary = [str(artifact)] if role == "cpp" else [java, *JAVA_FLAGS, "-jar", str(artifact)]
+        cpus = ",".join(map(str, sorted(os.sched_getaffinity(0))[:2]))
+        limit = 1024 if role == "java" else 384
+        # ASan reserves shadow address space. Keep the resident memory budget in diagnostic builds.
+        diagnostic = role == "cpp" and b"libasan.so" in subprocess.check_output(
+            ["/usr/bin/readelf", "-d", str(artifact)], timeout=5)
+        address_space = [] if diagnostic else [f"--as={limit * 1024**2}"]
+        command = ["/usr/bin/taskset", "-c", cpus, "/usr/bin/prlimit", *address_space,
+                   "--nofile=64", "--core=0", f"--cpu={lease}", "--fsize=268435456", "--",
+                   *binary, *identity, str(lease)]
+        self.role = role
+        self.idle = idle
+        self.prefix = "1 " + " ".join(identity) + " "
+        self.sequence = 0
+        self.cancelled = lambda: False
+        self.request = self.last = self.previous_reply = ""
+        self.buffer = bytearray()
+        self.process = subprocess.Popen(command, start_new_session=True, cwd=directory, bufsize=0,
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None if diagnostic else subprocess.DEVNULL,
+                                        env={"LANG": "C", "MALLOC_ARENA_MAX": "2", "PATH": "/usr/bin:/bin"})
+        self.pid = self.process.pid
+        self.sent = hashlib.sha256()
+        self.received = hashlib.sha256()
+
+    def _line(self, until):
+        while b"\n" not in self.buffer:
+            delay = until - time.monotonic()
+            if self.cancelled():
+                raise Failure("cancelled")
+            if delay <= 0:
+                raise Failure("idle_timeout")
+            if not select.select([self.process.stdout], [], [], min(0.1, delay))[0]:
+                continue
+            data = self.process.stdout.read(1024)
+            if not data:
+                raise Failure("agent_exit")
+            self.buffer.extend(data)
+            if len(self.buffer) > 2048:
+                raise Failure("control_limit")
+        line, _, self.buffer = self.buffer.partition(b"\n")
+        return line.decode("ascii")
+
+    def ready(self, until):
+        greeting = self._line(until)
+        head = self.prefix + f"0 {self.role} 1 echo {self.pid} "
+        if not greeting.startswith(head):
+            raise Failure("handshake")
+        self.port, self.resolution = map(int, greeting[len(head):].split())
+        if self.resolution <= 0 or not (0 <= self.port <= 65535) or (self.port == 0) != (self.role == "java"):
+            raise Failure("capability")
+
+    def _write(self, request):
+        frame = (request + "\n").encode("ascii")
+        if len(frame) > 513:
+            raise Failure("control_limit")
+        try:
+            if self.process.stdin.write(frame) != len(frame):
+                raise Failure("agent_exit")
+        except BrokenPipeError:
+            raise Failure("agent_exit") from None
+
+    def send(self, command, argument="-"):
+        self.sequence += 1
+        self.key = self.prefix + str(self.sequence) + " "
+        self.request = self.key + command + " " + argument
+        self._write(self.request)
+
+    def receive(self, until):
+        reply = self._line(until)
+        # A delayed original can precede the reply to the command following a retry.
+        if reply == self.previous_reply and not reply.startswith(self.key):
+            reply = self._line(until)
+        if not reply.startswith(self.key):
+            raise Failure("stale_reply")
+        self.previous_reply = reply
+        self.last = reply[len(self.key):]
+        return self.last
+
+    def started(self, until):
+        try:
+            return self.receive(min(until, time.monotonic() + self.idle / 2))
+        except Failure as error:
+            if str(error) != "idle_timeout" or time.monotonic() >= until:
+                raise
+            self._write(self.request)
+            return self.receive(until)
+
+    def replay(self):
+        self._write(self.request)
+        return self.receive(time.monotonic() + self.idle)
+
+    def probe(self, field):
+        parts = self.request.split()
+        parts[field] = "stale"
+        self._write(" ".join(parts))
+        return self._line(time.monotonic() + self.idle)
+
+    def record(self, nonce):
+        for role, digest in (("java", self.sent if self.role == "java" else self.received),
+                             ("cpp", self.sent if self.role == "cpp" else self.received)):
+            digest.update(hashlib.sha256((nonce + self.key + role).encode("ascii")).digest())
+
+    def close(self):
+        # The child is session leader. A reaped leader alone does not prove that the group is gone.
+        self.process.stdin.close()
+        for sig, timeout in ((None, 0.1), (signal.SIGTERM, 0.2), (signal.SIGKILL, 1.0)):
+            if sig:
+                try:
+                    os.killpg(self.pid, sig)
+                except ProcessLookupError:
+                    pass
+            try:
+                self.process.wait(timeout)
+            except subprocess.TimeoutExpired:
+                continue
+            if not group(self.pid):
+                break
+        self.process.stdout.close()
+        return self.process.poll() is not None and not group(self.pid)

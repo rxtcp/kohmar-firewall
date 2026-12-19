@@ -1,0 +1,211 @@
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QFile>
+#include <QRegularExpression>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <array>
+#include <chrono>
+#include <iostream>
+#include <algorithm>
+#include <utility>
+#include <unistd.h>
+
+namespace {
+QByteArray sha(const QByteArray &input) {
+  return QCryptographicHash::hash(input, QCryptographicHash::Sha256);
+}
+
+qint64 resolution() {
+  using namespace std::chrono;
+  auto step = nanoseconds::max();
+  auto last = steady_clock::now();
+  for (int i = 0; i < 10000; ++i) {
+    const auto now = steady_clock::now();
+    if (now > last)
+      step = std::min(step, duration_cast<nanoseconds>(now - last));
+    last = now;
+  }
+  return step.count();
+}
+
+class Echo {
+public:
+  bool listen() {
+    server.setMaxPendingConnections(1);
+    return server.listen(QHostAddress::LocalHost, 0);
+  }
+  quint16 port() const { return server.serverPort(); }
+
+  bool link(const QByteArray &parameter) {
+    const auto parts = parameter.split(':');
+    if (parts.size() != 2 || parts[0] != QByteArray::number(port()) || parts[1].size() != 64 ||
+        QByteArray::fromHex(parts[1]).toHex() != parts[1])
+      return false;
+    nonce = parts[1];
+    if (!server.hasPendingConnections() && !server.waitForNewConnection(1000))
+      return false;
+    // QTcpServer owns the accepted socket for the entire session.
+    socket = server.nextPendingConnection();
+    server.close();
+    if (!socket)
+      return false;
+    socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+    return true;
+  }
+
+  bool exchange(const QByteArray &key) {
+    const auto mine = sha(nonce + key + "cpp");
+    const auto other = sha(nonce + key + "java");
+    if (!socket || !send(mine))
+      return false;
+    ++transmissions;
+    if (!receive(other))
+      return false;
+    ++receipts;
+    if (!send(other) || !receive(mine))
+      return false;
+    sent.addData(mine);
+    received.addData(other);
+    ++verified;
+    return true;
+  }
+
+  void reset() {
+    sent.reset();
+    received.reset();
+    transmissions = 0;
+    receipts = 0;
+    verified = 0;
+  }
+
+  void close() {
+    server.close();
+    if (socket)
+      socket->abort();
+  }
+
+  QByteArray report() const {
+    return QByteArray::number(transmissions) + ' ' + QByteArray::number(receipts) + ' ' +
+           QByteArray::number(verified) + ' ' + sent.result().toHex() + ' ' + received.result().toHex();
+  }
+
+private:
+  bool send(const QByteArray &out) {
+    if (socket->write(out) != out.size())
+      return false;
+    while (socket->bytesToWrite() > 0) {
+      if (!socket->waitForBytesWritten(500))
+        return false;
+    }
+    return true;
+  }
+
+  bool receive(const QByteArray &expected) {
+    while (socket->bytesAvailable() < expected.size()) {
+      if (!socket->waitForReadyRead(500))
+        return false;
+    }
+    return socket->read(expected.size()) == expected;
+  }
+
+  QTcpServer server;
+  QTcpSocket *socket{};
+  QCryptographicHash sent{QCryptographicHash::Sha256};
+  QCryptographicHash received{QCryptographicHash::Sha256};
+  QByteArray nonce;
+  int transmissions{};
+  int receipts{};
+  int verified{};
+};
+
+class Control {
+public:
+  explicit Control(QByteArray identity) : prefix(std::move(identity)) {}
+
+  int run() {
+    if (!echo.listen())
+      return 2;
+    std::cout << prefix.constData() << "0 cpp 1 echo " << getpid() << ' ' << echo.port() << ' '
+              << resolution() << std::endl;
+    std::array<char, 514> line{};
+    while (state != "stopped" && std::cin.getline(line.data(), line.size()))
+      std::cout << respond(line.data()).constData() << std::endl;
+    return state == "stopped" ? 0 : 3;
+  }
+
+private:
+  QByteArray respond(const QByteArray &request) {
+    if (request == previous && sequence != 0)
+      return reply;
+    const auto key = prefix + QByteArray::number(sequence + 1) + ' ';
+    if (!request.startsWith(key))
+      return "reject";
+    const auto command = request.mid(key.size()).split(' ');
+    if (command.size() != 2)
+      return "reject";
+    const auto result = apply(command[0], command[1], key);
+    if (result == "reject")
+      return result;
+    ++sequence;
+    previous = request;
+    reply = key + result;
+    return reply;
+  }
+
+  QByteArray apply(const QByteArray &verb, const QByteArray &parameter, const QByteArray &key) {
+    if ((verb == "warm" || verb == "sample") && state == "disconnected")
+      return state;
+    if (verb == "status")
+      return state;
+    if (verb == "stop")
+      state = "stopped";
+    else if (verb == "drop" || (verb == "link" && state == "prepared" && !echo.link(parameter))) {
+      echo.close();
+      state = "disconnected";
+    } else if (verb == "link" && state == "prepared")
+      state = "ready";
+    else if (verb == "start" && state == "ready")
+      state = "running";
+    else if (verb == "reset" && state == "running") {
+      echo.reset();
+      state = "measuring";
+    } else if ((verb == "warm" && state == "running") || (verb == "sample" && state == "measuring")) {
+      if (!echo.exchange(key)) {
+        echo.close();
+        state = "disconnected";
+      }
+    } else if (verb == "drain" && state == "measuring")
+      state = "drained";
+    else if (verb == "report" && state == "drained") {
+      state = "finished";
+      return echo.report();
+    } else
+      return "reject";
+    return state;
+  }
+
+  const QByteArray prefix;
+  int sequence{};
+  QByteArray previous;
+  QByteArray reply;
+  QByteArray state{"prepared"};
+  Echo echo;
+};
+} // namespace
+
+int main(int argc, char **argv) {
+  QCoreApplication app(argc, argv);
+  if (argc != 5)
+    return 1;
+  QFile plan("plan.json");
+  const auto lease = QByteArray(argv[4]).toUInt();
+  if (lease < 1 || lease > 120 ||
+      !QRegularExpression("^[0-9a-f-]{36}$").match(QString::fromLatin1(argv[1])).hasMatch() ||
+      !QRegularExpression("^[1-9][0-9]{0,8}$").match(QString::fromLatin1(argv[2])).hasMatch() ||
+      !plan.open(QIODevice::ReadOnly) || plan.size() > 4096 || sha(plan.readAll()).toHex() != argv[3])
+    return 1;
+  alarm(lease);
+  const auto identity = QByteArray("1 ") + argv[1] + ' ' + argv[2] + ' ' + argv[3] + ' ';
+  return Control(identity).run();
+}

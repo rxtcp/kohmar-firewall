@@ -1,0 +1,1 @@
+{"adapter":"echo","capability":"echo","cooldown_ms":10,"drain_ms":20,"interval_ms":40,"measure_ms":200,"measure_pairs":5,"placement":"same_host","protocol":1,"warmup_ms":80}

@@ -1,0 +1,243 @@
+"""Unprivileged local coordinator for the echo self-check, independent of the data socket."""
+
+import hashlib
+import json
+import os
+import secrets
+import shutil
+import time
+import uuid
+from dataclasses import dataclass
+
+from .passport import ROOT, snapshot
+from .peer import Failure, Peer, group, resources
+
+
+@dataclass(frozen=True)
+class Window:
+    start: int
+    warmup: int
+    measure: int
+    drain: int
+    cooldown: int
+
+    def __post_init__(self):
+        if min(self.start, self.warmup, self.drain, self.cooldown) < 0 or self.measure <= 0:
+            raise ValueError("window")
+
+    def phase(self, instant):
+        offset = instant - self.start
+        if offset < 0:
+            return "ready"
+        for name in ("warmup", "measure", "drain", "cooldown"):
+            length = getattr(self, name)
+            if offset < length:
+                return name
+            offset -= length
+        return "done"
+
+
+def identifier():
+    value = ((time.time_ns() // 1000000) << 80) | (7 << 76) | (secrets.randbits(12) << 64)
+    return str(uuid.UUID(int=value | (2 << 62) | secrets.randbits(62)))
+
+
+def store(directory, name, data):
+    temporary = directory / (name + ".part")
+    with temporary.open("x", encoding="utf-8") as file:
+        json.dump(data, file, sort_keys=True)
+        file.flush()
+        os.fsync(file.fileno())
+    temporary.replace(directory / name)
+
+
+class LocalAttempt:
+    def __init__(self, base, cpp, jar, *, attempt_id=None, generation=1, idle_s=15, lease_s=60):
+        self.attempt_id = attempt_id or identifier()
+        parsed = uuid.UUID(self.attempt_id)
+        if str(parsed) != self.attempt_id or parsed.version != 7 or not 1 <= generation < 10**9:
+            raise ValueError("identity")
+        if not 1 <= lease_s <= 120 or not 0 < idle_s <= 15:
+            raise ValueError("lease")
+        self.generation = generation
+        self.path = base / self.attempt_id
+        self.work = self.path / "work"
+        self.cpp = cpp
+        self.jar = jar
+        self.java = shutil.which("java")
+        if not self.java:
+            raise ValueError("java")
+        self.idle = idle_s
+        self.lease = lease_s
+        self.nonce = secrets.token_hex(32)
+        self.peers = {}
+        self.agents = {}
+        self.phase = "queued"
+        self.reason = "interrupted"
+        self.events = []
+        self.plan = json.loads((ROOT / "contracts/benchmark/v1/self-check.json").read_bytes())
+        self.plan.update(lease_s=lease_s, idle_ms=int(idle_s * 1000))
+        self.encoded = json.dumps(self.plan, sort_keys=True, separators=(",", ":")).encode()
+        self.plan_hash = hashlib.sha256(self.encoded).hexdigest()
+
+    def accepts(self, response):
+        return all(response.get(k) == v for k, v in (("attempt_id", self.attempt_id),
+                   ("generation", self.generation), ("plan", self.plan_hash)))
+
+    def quarantined(self):
+        return (self.path / "lease").exists()
+
+    def __enter__(self):
+        self.path.mkdir(mode=0o700, parents=True, exist_ok=False)
+        (self.path / "lease").touch(exist_ok=False)
+        (self.path / "plan.json").write_bytes(self.encoded)
+        store(self.path, "before.json", snapshot(self, "before"))
+        self.work.mkdir()
+        self.phase = "preparing"
+        self.deadline = time.monotonic() + self.lease
+        return self
+
+    def prepare(self, cancelled=lambda: False):
+        identity = [self.attempt_id, str(self.generation), self.plan_hash]
+        until = min(self.deadline, time.monotonic() + 30)
+        for role, artifact in (("cpp", self.cpp), ("java", self.jar)):
+            directory = self.work / role
+            directory.mkdir()
+            (directory / "plan.json").write_bytes(self.encoded)
+            self.peers[role] = Peer(role, artifact, self.java, directory, identity, self.lease, self.idle)
+        for peer in self.peers.values():
+            peer.cancelled = cancelled
+            peer.ready(until)
+        self._both("link", "ready", f"{self.peers['cpp'].port}:{self.nonce}")
+        self.phase = "ready"
+
+    def _both(self, command, expected=None, argument="-"):
+        until = min(self.deadline, time.monotonic() + self.idle)
+        if until <= time.monotonic():
+            raise Failure("lease_expired")
+        for peer in self.peers.values():
+            peer.send(command, argument)
+        replies = {role: peer.started(until) if command == "start" else peer.receive(until)
+                   for role, peer in self.peers.items()}
+        if expected and any(value != expected for value in replies.values()):
+            raise Failure("data_lost" if "disconnected" in replies.values() else "state_mismatch")
+        if len(self.events) >= 1024:
+            raise Failure("event_limit")
+        self.events.append({"command": command, "phase": self.phase, "time_ns": str(time.monotonic_ns()),
+                            "sequence": self.peers["cpp"].sequence})
+        return replies
+
+    def start(self):
+        self._both("start", "running")
+        self.phase = "warming_up"
+
+    def status(self):
+        return self._both("status")
+
+    def drop_data(self):
+        self._both("drop", "disconnected")
+
+    def stop(self, reason):
+        self.reason = reason
+
+    @staticmethod
+    def _wait(instant, cancelled):
+        while True:
+            if cancelled():
+                raise Failure("cancelled")
+            left = instant - time.monotonic_ns()
+            if left <= 0:
+                return
+            time.sleep(min(left / 1e9, 0.01))
+
+    def _run(self, cancelled):
+        if cancelled():
+            raise Failure("cancelled")
+        self.prepare(cancelled)
+        self.start()
+        ms = 1000000
+        timing = Window(time.monotonic_ns(), *(self.plan[name + "_ms"] * ms for name in
+                                              ("warmup", "measure", "drain", "cooldown")))
+        self._both("warm", "running")
+        origin = timing.start + timing.warmup
+        self._wait(origin, cancelled)
+        self.phase = "measuring"
+        self._both("reset", "measuring")
+        for i in range(self.plan["measure_pairs"]):
+            self._wait(origin + i * self.plan["interval_ms"] * ms, cancelled)
+            if timing.phase(time.monotonic_ns()) != "measure":
+                raise Failure("generator_lag")
+            self._both("sample", "measuring")
+            for peer in self.peers.values():
+                peer.record(self.nonce)
+            self.events[-1]["resources"] = resources(self.peers.values(), self.work)
+        self._wait(origin + timing.measure, cancelled)
+        self.phase = "draining"
+        self._both("drain", "drained")
+        end = origin + timing.measure + timing.drain
+        self._wait(end, cancelled)
+        self.phase = "cooldown"
+        self._wait(end + timing.cooldown, cancelled)
+        summaries = self._both("report")
+        self.phase = "writing"
+        for role, data in summaries.items():
+            tx, rx, count, sent, received = data.split()
+            peer = self.peers[role]
+            self.agents[role] = {"sent": int(tx), "received": int(rx), "verified": int(count),
+                                 "resolution_ns": peer.resolution, "plan": self.plan_hash,
+                                 "sent_hash": sent, "received_hash": received}
+            store(self.path, role + ".json", self.agents[role])
+            if cancelled():
+                raise Failure("cancelled")
+        self.phase = "validating"
+        for role, peer in self.peers.items():
+            report = self.agents[role]
+            if (any(report[k] != self.plan["measure_pairs"] for k in ("sent", "received", "verified")) or report["sent_hash"] != peer.sent.hexdigest()
+                    or report["received_hash"] != peer.received.hexdigest()):
+                raise Failure("mismatch")
+        self._both("stop", "stopped")
+        self.stop("ok")
+
+    def __exit__(self, kind, value, traceback):
+        if isinstance(value, Failure):
+            self.reason = str(value)
+        elif kind:
+            self.reason = "executor_error"
+        clean = all([peer.close() for peer in self.peers.values()])
+        if self.reason == "ok" and any(peer.process.returncode != 0 for peer in self.peers.values()):
+            self.reason = "agent_exit"
+        if clean:
+            shutil.rmtree(self.work)
+        else:
+            self.reason = "cleanup_unproven"
+        store(self.path, "after.json", snapshot(self, "after"))
+        status = {"ok": "complete", "cancelled": "cancelled", "interrupted": "interrupted"}.get(self.reason, "failed")
+        record = {"status": status, "reason": self.reason, "attempt_id": self.attempt_id,
+                  "generation": self.generation, "plan": self.plan_hash, "last_phase": self.phase, "clean": clean,
+                  "processes": {k: peer.pid for k, peer in self.peers.items()}, "agents": self.agents}
+        store(self.path, "events.json", self.events)
+        store(self.path, "result.json", record)
+        if clean:
+            (self.path / "lease").unlink()
+        return isinstance(value, (Failure, OSError, ValueError))
+
+    def reconcile(self):
+        record = json.loads((self.path / "result.json").read_bytes())
+        if not self.accepts(record) or any(group(pid) for pid in record["processes"].values()):
+            return False
+        if self.work.is_dir():
+            shutil.rmtree(self.work)
+        (self.path / "lease").unlink(missing_ok=True)
+        return True
+
+    def execute(self, cancelled=lambda: False):
+        if self.quarantined():
+            raise Failure("quarantined")
+        result = self.path / "result.json"
+        if not result.exists():
+            with self:
+                self._run(cancelled)
+        data = json.loads(result.read_bytes())
+        if not self.accepts(data):
+            raise Failure("stale_result")
+        return data

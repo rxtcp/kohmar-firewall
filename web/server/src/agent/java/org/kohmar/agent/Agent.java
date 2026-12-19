@@ -1,0 +1,122 @@
+package org.kohmar.agent;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.concurrent.TimeUnit;
+
+public final class Agent {
+    private final String prefix;
+    private final Echo echo;
+    private int sequence;
+    private String previous = "";
+    private String reply = "";
+    private String state = "prepared";
+
+    private Agent(String prefix, Echo echo) {
+        this.prefix = prefix;
+        this.echo = echo;
+    }
+
+    private String apply(String command, String parameter, String key) throws IOException {
+        switch (command) {
+            case "status" -> { return state; }
+            case "stop" -> state = "stopped";
+            case "drop" -> {
+                echo.close();
+                state = "disconnected";
+            }
+            case "link" -> {
+                if (!state.equals("prepared")) return "reject";
+                echo.link(parameter);
+                state = "ready";
+            }
+            case "start" -> {
+                if (!state.equals("ready")) return "reject";
+                state = "running";
+            }
+            case "warm", "sample" -> {
+                if (state.equals("disconnected")) return state;
+                if (!state.equals(command.equals("warm") ? "running" : "measuring")) return "reject";
+                echo.exchange(key);
+            }
+            case "reset" -> {
+                if (!state.equals("running")) return "reject";
+                echo.reset();
+                state = "measuring";
+            }
+            case "drain" -> {
+                if (!state.equals("measuring")) return "reject";
+                state = "drained";
+            }
+            case "report" -> {
+                if (!state.equals("drained")) return "reject";
+                state = "finished";
+                return echo.report();
+            }
+            default -> { return "reject"; }
+        }
+        return state;
+    }
+
+    private String respond(String request) throws IOException {
+        if (request.equals(previous) && sequence != 0) return reply;
+        String key = prefix + (sequence + 1) + " ";
+        if (!request.startsWith(key)) return "reject";
+        var parts = request.substring(key.length()).split(" ", 2);
+        if (parts.length != 2) return "reject";
+        String value;
+        try {
+            value = apply(parts[0], parts[1], key);
+        } catch (IOException lost) {
+            echo.close();
+            state = "disconnected";
+            value = state;
+        }
+        if (value.equals("reject")) return value;
+        sequence++;
+        previous = request;
+        reply = key + value;
+        return reply;
+    }
+
+    private static long resolution() {
+        long step = Long.MAX_VALUE;
+        long last = System.nanoTime();
+        for (int i = 0; i < 10000; i++) {
+            long now = System.nanoTime();
+            if (now > last) step = Math.min(step, now - last);
+            last = now;
+        }
+        return step;
+    }
+
+    private static void watch(int seconds) {
+        Thread.ofPlatform().daemon().start(() -> {
+            try {
+                TimeUnit.SECONDS.sleep(seconds);
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+            }
+            Runtime.getRuntime().halt(70);
+        });
+    }
+
+    public static void main(String[] args) throws IOException {
+        if (args.length != 4 || !args[0].matches("[0-9a-f-]{36}") || !args[1].matches("[1-9][0-9]{0,8}")
+                || !args[2].equals(Echo.digest(Files.readAllBytes(Path.of("plan.json")))))
+            throw new IllegalArgumentException("identity");
+        int lease = Integer.parseInt(args[3]);
+        if (lease < 1 || lease > 120) throw new IllegalArgumentException("lease");
+        watch(lease);
+        String prefix = "1 " + args[0] + " " + args[1] + " " + args[2] + " ";
+        try (var echo = new Echo(); var input = new java.io.BufferedReader(new java.io.InputStreamReader(System.in, java.nio.charset.StandardCharsets.US_ASCII))) {
+            var agent = new Agent(prefix, echo);
+            System.out.println(prefix + "0 java 1 echo " + ProcessHandle.current().pid() + " 0 " + resolution());
+            for (String line; !agent.state.equals("stopped") && (line = input.readLine()) != null;) {
+                if (line.length() > 512) throw new IOException("line_length");
+                System.out.println(agent.respond(line));
+            }
+        }
+    }
+}

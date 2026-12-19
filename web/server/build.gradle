@@ -90,3 +90,21 @@ tasks.withType(JavaCompile).configureEach {
         option('NullAway:JSpecifyMode', 'true')
     }
 }
+
+sourceSets {
+    agent
+}
+
+dependencies {
+    agentCompileOnly 'org.jspecify:jspecify:1.0.1'
+}
+
+tasks.register('agentJar', Jar) {
+    archiveFileName = 'benchmark-agent.jar'
+    from sourceSets.agent.output
+    manifest {
+        attributes('Main-Class': 'org.kohmar.agent.Agent')
+    }
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+}

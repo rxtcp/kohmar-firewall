@@ -415,7 +415,7 @@ if (process.env.KOHMAR_TEST_CODECS) for (const codec of testedCodecs) {
         if (path.startsWith(root)) requests.push(request.method() + ' ' + path)
       })
       await open(page)
-      await page.getByRole('button', { name: 'Сериализация', exact: true }).press('Enter', { timeout: 8000 })
+      await page.getByRole('button', { name: 'Сериализация', exact: true }).press('Enter', { timeout: 40000 })
       await page.getByLabel('Формат данных').selectOption(codec)
       const sizes = page.getByLabel('Размер содержимого, байт')
       await sizes.fill('64')

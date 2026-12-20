@@ -68,6 +68,21 @@ public class StudyEnvironment {
         }
     }
 
+    public Map<String, String> codec(List<String> codecs) {
+        var proof = describe();
+        proof.remove("cpp_sha256");
+        for (String id : codecs) {
+            String executable = id.equals("K01") ? "benchmark_codec" : "benchmark_codec_pb";
+            proof.put(id + "_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, executable)));
+        }
+        if (codecs.contains("K02"))
+            proof.put("proto_sha256", hash(root.resolve("contracts/benchmark/v1/codec/messages.proto")));
+        proof.put("codec_runner_sha256", hash(root.resolve("tools/interaction/codecs.py")));
+        proof.put("codec_schema_sha256", hash(root.resolve("contracts/benchmark/v1/codec/schema.json")));
+        proof.remove("t01_sha256");
+        return proof;
+    }
+
     public Map<String, String> describe() {
         var result = new TreeMap<String, String>();
         result.put("cpu_profile", cpu);

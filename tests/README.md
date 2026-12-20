@@ -543,3 +543,95 @@ export KOHMAR_TEST_SINGLE_SERVER="$PWD/build/interaction-pre-matrix/web/server/b
 ```sh
 ctest --test-dir build/interaction-release -R '^test_benchmark_agents$' --no-tests=error --output-on-failure
 ```
+
+## Измерения кодеков
+
+Понадобятся [сборки и тестовое окружение T01](#опрос-t01). Сборка кодеков
+включается отдельно. При включённом профиле укажите каталог заголовков RapidJSON
+в RAPIDJSON_INCLUDE_DIR. Для Fedora 45 можно извлечь заголовки из подписанного
+rapidjson-devel в локальный каталог сборки. Остальные программы системы
+пакет не используют.
+
+```sh
+mkdir -p build/interaction-sdk/packages
+(cd build/interaction-sdk/packages && dnf5 download rapidjson-devel.x86_64)
+(cd build/interaction-sdk && rpmkeys --checksig packages/rapidjson-devel-*.rpm && \
+  rpm2cpio packages/rapidjson-devel-*.rpm | cpio -id './usr/include/rapidjson/*' './usr/share/licenses/*')
+cmake -S ADS -B build/interaction-release -DBUILD_TESTING=ON -DKOHMAR_BUILD_EVAL=ON \
+  -DKOHMAR_BUILD_BENCHMARK=ON -DKOHMAR_BUILD_CODECS=ON -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DRAPIDJSON_INCLUDE_DIR="$PWD/build/interaction-sdk/usr/include"
+cmake --build build/interaction-release
+export KOHMAR_TEST_INTERACTION_BUILD="$PWD/build/interaction-release"
+export KOHMAR_TEST_CODECS=1
+export KOHMAR_UI_EVIDENCE="$PWD/build/interaction-evidence/08/codecs"
+(cd web/server && ./gradlew --no-daemon agentJar)
+(cd web/server && ./gradlew --no-daemon check bootJar --max-workers=2)
+ctest --test-dir build/interaction-release -R '^test_benchmark_codec_json$' --no-tests=error --output-on-failure
+npm --prefix web/frontend ci
+npm --prefix web/frontend run build
+(cd web/frontend && npm test -- interaction-study.spec.ts -g 'K01 codec')
+(cd web/frontend && npm test -- interaction-study.spec.ts -g 'K01 measured corpus')
+python3 tools/check_codecs.py "$KOHMAR_UI_EVIDENCE/K01" "$KOHMAR_UI_EVIDENCE"/corpus/K01/*
+```
+
+[Измерительный профиль](../contracts/benchmark/v1/codec/README.md) фиксирует
+границы фаз. В «Эксперименты» → «Java и C++» выберите «Сериализация».
+Проверка из Chrome сохраняет выбранную попытку, отчёт, файлы обоих языков,
+сведения о повторном запуске и отмене. Отдельная серия через API сохраняет
+пять размеров байтовых данных, шесть структур и пустое тело. Для данных
+другой сборки выберите отдельный каталог KOHMAR_UI_EVIDENCE.
+
+### Дополнительная сборка K02
+
+Для второго кодека нужны заголовки RapidJSON из предыдущего примера и пакет
+компилятора схем с библиотеками той же версии. Для воспроизведения на Fedora 45
+подходит локальный SDK. Репозиторий fedora содержит protobuf 33.5-7.fc45
+и abseil-cpp 20260526.0-3.fc45. Пакеты lite и testing нужны для импортированных
+целей CMake. Не смешивайте версии из нескольких репозиториев.
+
+```sh
+(cd build/interaction-sdk/packages && dnf5 --repo=fedora download \
+  protobuf-devel.x86_64 protobuf-compiler.x86_64 protobuf-cpp.x86_64 protobuf-java.noarch \
+  protobuf-lite.x86_64 abseil-cpp.x86_64 abseil-cpp-devel.x86_64 abseil-cpp-testing.x86_64)
+(
+  set -eo pipefail
+  cd build/interaction-sdk
+  for f in packages/abseil-cpp-*.rpm packages/protobuf-*.rpm; do
+    rpmkeys --checksig "$f"
+    rpm2cpio "$f" | cpio -id --quiet './usr/include/*' './usr/lib64/*' \
+      './usr/share/licenses/*' './usr/bin/protoc*' './usr/share/java/*'
+  done
+  sha256sum packages/*.rpm
+)
+export KOHMAR_PROTOBUF_SDK="$PWD/build/interaction-sdk/usr"
+export KOHMAR_TEST_PROTOBUF=1 KOHMAR_TEST_CODECS=1
+export KOHMAR_TEST_INTERACTION_BUILD="$PWD/build/interaction-release"
+export KOHMAR_UI_EVIDENCE="$PWD/build/interaction-evidence/08/codecs"
+"$KOHMAR_PROTOBUF_SDK/bin/protoc" --version
+cmake -S ADS -B build/interaction-release -DBUILD_TESTING=ON -DKOHMAR_BUILD_EVAL=ON \
+  -DKOHMAR_BUILD_BENCHMARK=ON -DKOHMAR_BUILD_CODECS=ON -DKOHMAR_BUILD_PROTOBUF=ON \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+  -DRAPIDJSON_INCLUDE_DIR="$KOHMAR_PROTOBUF_SDK/include" \
+  -DProtobuf_DIR="$KOHMAR_PROTOBUF_SDK/lib64/cmake/protobuf" \
+  -Dabsl_DIR="$KOHMAR_PROTOBUF_SDK/lib64/cmake/absl" \
+  -Dutf8_range_DIR="$KOHMAR_PROTOBUF_SDK/lib64/cmake/utf8_range"
+cmake --build build/interaction-release --target benchmark_codec_pb
+cmake --build build/interaction-release
+(cd web/server && ./gradlew --no-daemon generateAgentProto agentJar)
+(cd web/server && ./gradlew --no-daemon check bootJar --max-workers=2)
+ctest --test-dir build/interaction-release -R '^test_benchmark_codec_(json|protobuf)$' --no-tests=error --output-on-failure
+npm --prefix web/frontend ci
+npm --prefix web/frontend run build
+(cd web/frontend && npm test -- interaction-study.spec.ts -g 'K02 codec')
+(cd web/frontend && npm test -- interaction-study.spec.ts -g 'K02 measured corpus')
+(cd web/frontend && npm test -- interaction-study.spec.ts -g 'paired formats')
+python3 tools/check_codecs.py "$KOHMAR_UI_EVIDENCE/K02" "$KOHMAR_UI_EVIDENCE"/corpus/K02/*
+```
+
+CMake вызывает protoc с --cpp_out для messages.pb.cc и messages.pb.h, Gradle
+с --java_out для Messages.java. Обе команды читают contracts/benchmark/v1/codec/messages.proto.
+Переменная KOHMAR_PROTOBUF_SDK задаёт каталог с bin/protoc и
+share/java/protobuf/protobuf-java.jar. При её отсутствии agentJar собирается
+без K02. Для отключения исследовательских целей используйте отдельное дерево
+сборки с KOHMAR_BUILD_PROTOBUF, KOHMAR_BUILD_CODECS и KOHMAR_BUILD_BENCHMARK
+в состоянии OFF.

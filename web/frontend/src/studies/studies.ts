@@ -1,17 +1,26 @@
 import { api, HttpError, json } from '../api'
 
-export type Request = {
+type CommonRequest = {
   schema_version: number
-  level: string
   placement: string
   stand_profile: string
   variants: { adapter: string, codec: string, profile: string }[]
-  workload: { corpus: string, seed: string, direction: string, payload_bytes: number[], rate_per_second: number[], devices: number[] }
-  timing: { warmup_s: number, measure_s: number, drain_s: number, cooldown_s: number }
+  workload: { corpus: string, seed: string, payload_bytes: number[] }
   repetitions: number
   order_seed: string
 }
-export type Capabilities = { available: boolean, operator: boolean, reason: string, example?: Request }
+export type TransportRequest = CommonRequest & {
+  level: 'transport'
+  workload: { direction: string, rate_per_second: number[], devices: number[] }
+  timing: { warmup_s: number, measure_s: number, drain_s: number, cooldown_s: number }
+}
+export type CodecRequest = CommonRequest & { level: 'codec' }
+export type Request = TransportRequest | CodecRequest
+export type CodecCatalog = { example: CodecRequest, formats: {
+  id: string, codec: string, available: boolean, reason: string
+}[] }
+export type Capabilities = { available: boolean, operator: boolean, reason: string, example?: TransportRequest,
+  codecs?: CodecCatalog }
 export type Variant = { transport: string, rate: number, size: number, devices: number }
 export type Origin = { study: Study, relation: 'derive' | 'reproduce' }
 export type Preview = { plan_sha256: string, runs: number, seconds: number, reserved_bytes: string,
@@ -27,11 +36,18 @@ export type Study = {
   summary?: { runs: number, accepted: number, acknowledged: string }
 }
 type Artifact = { name: string, id: string, size_bytes: string, state: string }
-type Metrics = { revision: string, dirty: boolean, builds: { java: string, cpp: string },
+export type CodecReport = {
+  codec: string, process_ready_ns: Record<string, string>, operations: {
+    language: string, operation: string, cold_ns: string, ns_per_object: number, objects_per_second: number | null,
+    allocated_bytes: number | null, encoded_bytes: number, ratio_json: number
+  }[]
+}
+type Metrics = { revision: string, dirty: boolean, builds: { java: string, cpp: string } } & (
+  { level: 'codec', report: CodecReport } | { level: 'transport',
   skipped_ticks: number, http_errors: number, report: {
     planned: string, submitted: string, acknowledged: string, delivered: string, unsent: string, unconfirmed: string,
     duplicates: string, missing: string, errors: string, rtt: { p50: string | null, p95: string | null, p99: string | null }
-  } }
+  } })
 export type Run = { id: string, ordinal: number, repeat_index: number, parameters: Request, attempts: { id: string, reason?: string, phase: string, validity: string,
   last_phase?: string, selected: boolean, files: Artifact[], metrics?: Metrics }[] }
 

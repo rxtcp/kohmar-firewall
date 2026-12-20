@@ -21,15 +21,17 @@ onUnmounted(() => window.clearInterval(timer))
     </div>
     <p><code>{{ card.id }}</code></p>
     <p v-if="card.parent_id">{{ card.relation === 'derive' ? 'Создано на основе' : 'Воспроизведение' }} {{ card.parent_id }}</p>
-    <p>{{ card.request.variants.map(item => item.profile).join(', ') }} ·
+    <p v-if="card.request.level === 'codec'">{{ card.request.variants.map(item => item.adapter).join(', ') }} ·
+      {{ card.request.workload.corpus }} · {{ card.request.workload.payload_bytes.join(', ') }} байт · Seed {{ card.request.workload.seed }}</p>
+    <p v-else>{{ card.request.variants.map(item => item.profile).join(', ') }} ·
       {{ card.request.workload.rate_per_second.join(', ') }} событий/с ·
       {{ card.request.workload.payload_bytes.join(', ') }} байт · Seed {{ card.request.workload.seed }}</p>
     <dl class="facts" v-if="active(card.status)">
-      <div><dt>Фаза</dt><dd>{{ label(card.phase ?? card.status) }}</dd></div>
+      <div><dt>Фаза</dt><dd>{{ card.request.level === 'codec' && card.phase === 'draining' ? 'Завершение записи' : label(card.phase ?? card.status) }}</dd></div>
       <div><dt>Прогон</dt><dd>{{ card.ordinal == null ? '—' : card.ordinal + 1 }} из {{ card.total }}</dd></div>
       <div><dt>{{ card.started_at ? 'Прошло с начала прогона' : 'С момента создания' }}</dt><dd>{{ elapsed }} с</dd></div>
-      <div><dt>Подтверждено в прогоне</dt><dd>{{ count(card.acknowledged) }}</dd></div>
-      <div><dt>Пропущено при переполнении</dt><dd>{{ count(card.dropped) }}</dd></div>
+      <div v-if="card.request.level === 'transport'"><dt>Подтверждено в прогоне</dt><dd>{{ count(card.acknowledged) }}</dd></div>
+      <div v-if="card.request.level === 'transport'"><dt>Пропущено при переполнении</dt><dd>{{ count(card.dropped) }}</dd></div>
       <div><dt>Обновления</dt><dd>{{ connected ? 'События SSE' : 'Резервный опрос' }}</dd></div>
     </dl>
     <p>Принято прогонов {{ card.accepted }} из {{ card.total }} · Обновлено {{ localTime(card.updated_at) }}</p>

@@ -10,4 +10,5 @@ public interface StudyPlanner {
     Preview preview(byte[] request);
     Plan freeze(ExperimentId id, Preview preview, @Nullable Origin origin);
     String example();
+    String codecExample();
 }

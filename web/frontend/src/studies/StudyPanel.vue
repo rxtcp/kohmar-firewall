@@ -3,6 +3,7 @@ import { nextTick, onMounted, ref } from 'vue'
 import { api, json } from '../api'
 import { create, explain, path, root, start, type Capabilities, type Origin, type Preview, type Request, type Study } from './studies'
 import { useStudy } from './useStudy'
+import CodecForm from './CodecForm.vue'
 import StudyForm from './StudyForm.vue'
 import StudyHistory from './StudyHistory.vue'
 import StudyPreview from './StudyPreview.vue'
@@ -11,6 +12,12 @@ import StudyStatus from './StudyStatus.vue'
 
 const stand = ref<Capabilities>()
 const origin = ref<Origin>()
+const level = ref<'transport' | 'codec'>('transport')
+function changeLevel(value: 'transport' | 'codec') {
+  level.value = value
+  checked.value = undefined
+  warning.value = ''
+}
 const checked = ref<{ request: Request, plan: Preview, createKey: string, startKey: string }>()
 const { selected, card, rows, runs, runPage, runOffset, offset, loading, connected, error, select, historyPage, refresh } = useStudy()
 const busy = ref(false)
@@ -65,6 +72,7 @@ async function copy(relation: Origin['relation']) {
   busy.value = true
   try {
     await reset()
+    level.value = study.request.level
     origin.value = { study, relation }
     if (relation === 'reproduce') {
       const plan = await api<Preview>(root + '/preview', json(study.request))
@@ -74,6 +82,7 @@ async function copy(relation: Origin['relation']) {
   finally { busy.value = false }
 }
 async function reset() {
+  level.value = card.value?.request.level ?? 'transport'
   origin.value = undefined
   checked.value = undefined
   warning.value = ''
@@ -112,8 +121,18 @@ async function reset() {
           </template>
           <template v-else-if="stand.example">
             <p v-if="origin?.relation === 'derive'">Измените параметры исследования {{ origin.study.id }} и проверьте отличия.</p>
-            <StudyForm v-if="origin?.relation !== 'reproduce'" :key="origin?.study.id"
-              :example="origin?.study.request ?? stand.example" :capabilities="stand" @checked="preview" @change="checked = undefined" />
+            <div class="actions" v-if="stand.codecs && !origin" role="group" aria-label="Уровень исследования">
+              <button :disabled="busy" :aria-pressed="level === 'transport'" @click="changeLevel('transport')">Передача T01</button>
+              <button :disabled="busy" :aria-pressed="level === 'codec'" @click="changeLevel('codec')">Сериализация</button>
+            </div>
+            <template v-if="origin?.relation !== 'reproduce'">
+              <CodecForm v-if="level === 'codec' && stand.codecs" :key="origin?.study.id" :catalog="stand.codecs"
+                :example="origin?.study.request.level === 'codec' ? origin.study.request : stand.codecs.example"
+                :operator="stand.operator" @checked="preview" @change="checked = undefined" />
+              <StudyForm v-else :key="'transport-' + origin?.study.id"
+                :example="origin?.study.request.level === 'transport' ? origin.study.request : stand.example"
+                :capabilities="stand" @checked="preview" @change="checked = undefined" />
+            </template>
             <StudyPreview v-if="checked" :key="checked.createKey" :plan="checked.plan" :origin="origin" :busy="busy" @launch="launch" />
           </template>
         </template>

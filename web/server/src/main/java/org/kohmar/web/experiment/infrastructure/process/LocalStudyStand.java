@@ -9,6 +9,7 @@ import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.kohmar.web.experiment.application.StudyStand;
+import org.kohmar.web.experiment.domain.CodecFormat;
 import org.kohmar.web.experiment.domain.Study.Phase;
 import org.kohmar.web.experiment.domain.Study.Work;
 import org.kohmar.web.shared.domain.ValuedEnum;
@@ -20,12 +21,18 @@ class LocalStudyStand implements StudyStand {
     private final Path root;
     private final Path build;
     private final boolean enabled;
+    private final InstalledCodecs codecs;
 
     LocalStudyStand(@Value("${kohmar.interaction.root:../..}") String root,
                     @Value("${kohmar.interaction.build:}") String directory) {
         this.root = Path.of(root).toAbsolutePath().normalize();
         enabled = !directory.isBlank();
         build = Path.of(directory).toAbsolutePath().normalize();
+        codecs = new InstalledCodecs(build, this.root);
+    }
+
+    @Override public boolean available(CodecFormat format) {
+        return available() && codecs.available(format);
     }
 
     @Override public boolean available() {

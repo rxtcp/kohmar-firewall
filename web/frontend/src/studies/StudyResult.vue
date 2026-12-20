@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import CodecResult from './CodecResult.vue'
 import { download } from '../api'
 import { count } from '../format'
 import { explain, label, pageSize, path, type Run } from './studies'
@@ -25,7 +26,9 @@ async function save(file: { id: string, name: string }) {
     </div>
     <section v-for="run in runs" :key="run.id" class="timeline" :aria-label="'Прогон ' + (run.ordinal + 1)">
       <h3>Прогон {{ run.ordinal + 1 }}</h3>
-      <p v-if="run.parameters">{{ run.parameters.variants[0].profile }} · {{ run.parameters.workload.payload_bytes[0] }} байт ·
+      <p v-if="run.parameters?.level === 'codec'">{{ run.parameters.variants[0].adapter }} · {{ run.parameters.workload.corpus }} ·
+        {{ run.parameters.workload.payload_bytes[0] }} байт · повтор {{ run.repeat_index + 1 }}</p>
+      <p v-else-if="run.parameters">{{ run.parameters.variants[0].profile }} · {{ run.parameters.workload.payload_bytes[0] }} байт ·
         {{ run.parameters.workload.rate_per_second[0] }} событий/с · повтор {{ run.repeat_index + 1 }}</p>
       <p v-if="!run.attempts?.length">Ожидает запуска</p>
       <div class="series" v-for="attempt in run.attempts" :key="attempt.id">
@@ -33,20 +36,23 @@ async function save(file: { id: string, name: string }) {
           <span v-if="attempt.reason"> · {{ attempt.reason }} · {{ label(attempt.last_phase ?? attempt.phase) }}</span>
         </p>
         <template v-if="attempt.metrics">
-          <dl class="facts">
-            <div><dt>Запланировано</dt><dd>{{ count(attempt.metrics.report.planned) }}</dd></div>
-            <div><dt>Принято в очередь</dt><dd>{{ count(attempt.metrics.report.submitted) }}</dd></div>
-            <div><dt>Доставлено уникальных</dt><dd>{{ count(attempt.metrics.report.delivered) }}</dd></div>
-            <div><dt>Подтверждено</dt><dd>{{ count(attempt.metrics.report.acknowledged) }}</dd></div>
-            <div><dt>Отказы очереди</dt><dd>{{ count(attempt.metrics.report.unsent) }}</dd></div>
-            <div><dt>Повторы</dt><dd>{{ count(attempt.metrics.report.duplicates) }}</dd></div>
-            <div><dt>Медиана RTT, нс</dt><dd>{{ count(attempt.metrics.report.rtt.p50 ?? undefined) }}</dd></div>
-            <div><dt>p95 RTT, нс</dt><dd>{{ count(attempt.metrics.report.rtt.p95 ?? undefined) }}</dd></div>
-          </dl>
-          <p v-if="attempt.metrics.report.planned !== attempt.metrics.report.acknowledged || attempt.metrics.skipped_ticks"
-             class="error">Есть пропуски. Пропущено периодов опроса {{ attempt.metrics.skipped_ticks }}.
-            Без подтверждения {{ attempt.metrics.report.unconfirmed }}. Отказы очереди учтены отдельно.</p>
-          <p>Ответ тестового обработчика, часы отправителя. RTT включает ожидание опроса.</p>
+          <CodecResult v-if="attempt.metrics.level === 'codec'" :report="attempt.metrics.report" />
+          <template v-else>
+            <dl class="facts">
+              <div><dt>Запланировано</dt><dd>{{ count(attempt.metrics.report.planned) }}</dd></div>
+              <div><dt>Принято в очередь</dt><dd>{{ count(attempt.metrics.report.submitted) }}</dd></div>
+              <div><dt>Доставлено уникальных</dt><dd>{{ count(attempt.metrics.report.delivered) }}</dd></div>
+              <div><dt>Подтверждено</dt><dd>{{ count(attempt.metrics.report.acknowledged) }}</dd></div>
+              <div><dt>Отказы очереди</dt><dd>{{ count(attempt.metrics.report.unsent) }}</dd></div>
+              <div><dt>Повторы</dt><dd>{{ count(attempt.metrics.report.duplicates) }}</dd></div>
+              <div><dt>Медиана RTT, нс</dt><dd>{{ count(attempt.metrics.report.rtt.p50 ?? undefined) }}</dd></div>
+              <div><dt>p95 RTT, нс</dt><dd>{{ count(attempt.metrics.report.rtt.p95 ?? undefined) }}</dd></div>
+            </dl>
+            <p v-if="attempt.metrics.report.planned !== attempt.metrics.report.acknowledged || attempt.metrics.skipped_ticks"
+               class="error">Есть пропуски. Пропущено периодов опроса {{ attempt.metrics.skipped_ticks }}.
+              Без подтверждения {{ attempt.metrics.report.unconfirmed }}. Отказы очереди учтены отдельно.</p>
+            <p>Ответ тестового обработчика, часы отправителя. RTT включает ожидание опроса.</p>
+          </template>
           <details>
             <summary>Версии агентов и окружение</summary>
             <p>Ревизия {{ attempt.metrics.revision ?? 'не указана' }}{{ attempt.metrics.dirty ? ' · есть локальные изменения' : '' }}</p>

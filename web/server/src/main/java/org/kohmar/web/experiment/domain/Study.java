@@ -73,7 +73,8 @@ public record Study(JobKey key, Status status, long version, String request, Str
             if (!relation.equals("reproduce") && !relation.equals("derive")) throw new Rejected("invalid", "relation");
         }
     }
-    public record Preview(String request, String normalized, String hash, StudyMatrix matrix,
+    public enum Level { TRANSPORT, CODEC }
+    public record Preview(Level level, String request, String normalized, String hash, StudyMatrix matrix,
                           List<Unit> units, String proof, String fingerprint) {
         public int runs() { return matrix.order().size(); }
         public long seconds() { return matrix.seconds(); }
@@ -86,7 +87,8 @@ public record Study(JobKey key, Status status, long version, String request, Str
     public record Artifact(FileId id, AttemptId attempt, String name, long size, String sha256, String state) {
         public Artifact {
             if (!name.matches("(?:(?:java|cpp)/(?:index[.]json|block-[0-9]+[.]jsonl)|"
-                    + "(?:summary|schema|events|report|result|plan|before|after|sender)[.]json|(?:polls|handler)[.]jsonl)")
+                    + "(?:java|cpp)/frame[.]bin|messages[.]proto|(?:polls|handler)[.]jsonl|"
+                    + "(?:source|summary|schema|events|report|result|plan|before|after|sender)[.]json)")
                     || size < 0 || size > 64L << 20 || !sha256.matches("[0-9a-f]{64}"))
                 throw new Rejected("integrity", "artifact");
         }

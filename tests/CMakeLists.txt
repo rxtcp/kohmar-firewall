@@ -319,3 +319,17 @@ if(KOHMAR_BUILD_BENCHMARK)
         --cpp "$<TARGET_FILE:benchmark_agent>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar")
     set_tests_properties(test_benchmark_t01 PROPERTIES LABELS integration TIMEOUT 600)
 endif()
+
+if(KOHMAR_BUILD_CODECS)
+    add_test(NAME test_benchmark_codec_json
+        COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_benchmark_codecs.py"
+        --cpp "$<TARGET_FILE:benchmark_codec>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar" --codec K01)
+    set_tests_properties(test_benchmark_codec_json PROPERTIES LABELS integration TIMEOUT 300)
+endif()
+
+if(KOHMAR_BUILD_PROTOBUF)
+    add_test(NAME test_benchmark_codec_protobuf
+        COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_benchmark_codecs.py"
+        --cpp "$<TARGET_FILE:benchmark_codec_pb>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar" --codec K02)
+    set_tests_properties(test_benchmark_codec_protobuf PROPERTIES LABELS integration TIMEOUT 300)
+endif()

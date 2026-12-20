@@ -39,7 +39,9 @@ def sources():
 
 def build(path):
     commands = json.loads((path.parent / "compile_commands.json").read_bytes())
-    entry = next(row for row in commands if row["file"].endswith("/benchmark/agent.cpp"))
+    unit = {"benchmark_codec": "/benchmark/codec/json.cpp",
+            "benchmark_codec_pb": "/benchmark/codec/protobuf.cpp"}.get(path.name, "/benchmark/agent.cpp")
+    entry = next(row for row in commands if row["file"].endswith(unit))
     tokens = shlex.split(entry["command"])
     flags = [t for t in tokens if re.fullmatch(r"-(?:std=\S+|O[0-3gsz]|Ofast|g|DNDEBUG|f(?:no-)?omit-frame-pointer)", t)]
     return {"compiler": command(tokens[0], "-dumpfullversion", "-dumpversion"),
@@ -102,6 +104,7 @@ def snapshot(run, side):
         "numa": read("numa", lambda: text("/sys/devices/system/node/online")), "cgroup": read("cgroup", cgroups),
         "virtualization": read("virtualization", vm), "background": {"loadavg": os.getloadavg(),
             "available_kib": read("memory", lambda: int(text("/proc/meminfo").split("MemAvailable:")[1].split()[0]))},
-        "network": {"transport": "tcp", "interface": "lo", "mtu": read("mtu", lambda: int(text("/sys/class/net/lo/mtu")))},
+        "network": None if run.cpp.name.startswith("benchmark_codec") else {
+            "transport": "tcp", "interface": "lo", "mtu": read("mtu", lambda: int(text("/sys/class/net/lo/mtu")))},
         "issues": issues,
     }

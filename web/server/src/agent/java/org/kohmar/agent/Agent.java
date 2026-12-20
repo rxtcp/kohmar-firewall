@@ -5,6 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.TimeUnit;
 import org.jspecify.annotations.Nullable;
+import org.kohmar.web.experiment.infrastructure.benchmark.CodecTool;
 import org.kohmar.web.experiment.infrastructure.benchmark.PollServer;
 
 public final class Agent {
@@ -118,6 +119,10 @@ public final class Agent {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length == 3 && args[0].equals("codec")) {
+            CodecTool.main(new String[]{args[1], args[2]});
+            return;
+        }
         if (args.length != 4 || !args[0].matches("[0-9a-f-]{36}") || !args[1].matches("[1-9][0-9]{0,8}")
                 || !matchesPlan(args[2]))
             throw new IllegalArgumentException("identity");

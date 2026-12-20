@@ -102,6 +102,29 @@ dependencies {
     agentCompileOnly 'org.jspecify:jspecify:1.0.1'
 }
 
+// Keep the schema compiler and runtime out of the default server and agent builds.
+def protobufSdk = providers.environmentVariable('KOHMAR_PROTOBUF_SDK')
+if (protobufSdk.isPresent()) {
+    def sdk = file(protobufSdk.get())
+    def schema = file('../../contracts/benchmark/v1/codec/messages.proto')
+    def generated = layout.buildDirectory.dir('generated/sources/agentProto')
+    def generate = tasks.register('generateAgentProto', Exec) {
+        inputs.files(schema, new File(sdk, 'bin/protoc'))
+        outputs.dir(generated)
+        doFirst { generated.get().asFile.mkdirs() }
+        commandLine new File(sdk, 'bin/protoc'), "--proto_path=${schema.parent}",
+                "--java_out=${generated.get().asFile}", schema
+    }
+    sourceSets.agent.java.srcDir('src/protoAgent/java')
+    sourceSets.agent.resources.srcDir('src/protoAgent/resources')
+    dependencies {
+        agentImplementation files(new File(sdk, 'share/java/protobuf/protobuf-java.jar'))
+    }
+    tasks.named('compileAgentJava') {
+        source(generate)
+    }
+}
+
 tasks.register('agentLibs', Sync) {
     from configurations.agentRuntimeClasspath
     into layout.buildDirectory.dir('libs/agent-libs')
@@ -127,4 +150,16 @@ tasks.register('agentJar', Jar) {
     }
     preserveFileTimestamps = false
     reproducibleFileOrder = true
+}
+
+tasks.named('test') {
+    // A cached result from a server-only build cannot establish a real agent run.
+    def agentBuild = providers.environmentVariable('KOHMAR_TEST_INTERACTION_BUILD')
+    inputs.property('interactionBuild', agentBuild.orElse(''))
+    inputs.property('codecTests', providers.environmentVariable('KOHMAR_TEST_CODECS').orElse(''))
+    inputs.property('protobufTests', providers.environmentVariable('KOHMAR_TEST_PROTOBUF').orElse(''))
+    if (agentBuild.isPresent()) {
+        dependsOn tasks.named('agentJar')
+        outputs.upToDateWhen { false }
+    }
 }

@@ -136,7 +136,7 @@ public final class Contract {
     private static void semantic(ObjectNode value, String path) {
         if (value.has("parameters")) Manifest.validatePlan(value, path);
         if (value.has("runs")) Manifest.validate(value, path);
-        if (value.has("variants")) {
+        if (value.has("variants") && !value.path("level").asText().equals("codec")) {
             int count = value.path("variants").size();
             var load = value.path("workload");
             for (String key : new String[]{"payload_bytes", "rate_per_second", "devices"}) {

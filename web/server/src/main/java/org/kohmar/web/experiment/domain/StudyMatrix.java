@@ -41,6 +41,34 @@ public record StudyMatrix(List<Variant> variants, List<Exclusion> excluded, List
         }
     }
 
+    private static void appendBlock(List<Trial> order, List<Variant> block, int repetitions, SplittableRandom random) {
+        for (int repeat = 0; repeat < repetitions; repeat++) {
+            var paired = new ArrayList<>(block);
+            for (int i = paired.size() - 1; i > 0; --i) Collections.swap(paired, i, random.nextInt(i + 1));
+            for (var item : paired) order.add(new Trial(item, repeat));
+        }
+    }
+
+    public static StudyMatrix codecs(List<String> codecs, List<Integer> sizes, int repetitions, long orderSeed,
+                                     int limit, long space) {
+        distinct(codecs, "variants");
+        distinct(sizes, "payload_bytes");
+        if (repetitions <= 0 || (long) codecs.size() * sizes.size() > limit / repetitions)
+            throw new Rejected("quota", "repetitions");
+        var variants = new ArrayList<Variant>();
+        var order = new ArrayList<Trial>();
+        var random = new SplittableRandom(orderSeed);
+        for (int size : sizes) {
+            // Codec trials have neither an arrival rate nor a device.
+            var group = codecs.stream().map(id -> new Variant(id, size, 0, 0)).toList();
+            variants.addAll(group);
+            appendBlock(order, group, repetitions, random);
+        }
+        long bytes = (long) order.size() * Study.MAX_ATTEMPTS * (4 << 20);
+        if (bytes > space) throw new Rejected("quota", "bytes");
+        return new StudyMatrix(List.copyOf(variants), List.of(), List.copyOf(order), order.size(), 2L * order.size(), bytes);
+    }
+
     private static StudyMatrix expand(Factors f, Schedule t, Limits limits, Function<Variant, String> exclusion) {
         long dimensions = Math.multiplyExact((long) f.sizes().size() * f.rates().size(),
                 (long) f.devices().size() * f.transports().size());
@@ -63,11 +91,7 @@ public record StudyMatrix(List<Variant> variants, List<Exclusion> excluded, List
             long count = Math.multiplyExact((long) rate * t.measure(), devices);
             messages = Math.addExact(messages, Math.multiplyExact(count, (long) t.repetitions() * block.size()));
             if (messages > limits.messages()) throw new Rejected("quota", "messages");
-            for (int repeat = 0; repeat < t.repetitions(); repeat++) {
-                var paired = new ArrayList<>(block);
-                for (int i = paired.size() - 1; i > 0; --i) Collections.swap(paired, i, random.nextInt(i + 1));
-                for (var item : paired) order.add(new Trial(item, repeat));
-            }
+            appendBlock(order, block, t.repetitions(), random);
         }
         if (variants.isEmpty()) throw new Rejected("invalid", "variants");
         long seconds = Math.multiplyExact((long) t.warmup() + t.measure() + t.drain() + t.cooldown(), order.size());

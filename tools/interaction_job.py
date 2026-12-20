@@ -6,6 +6,7 @@ import sys
 import time
 from pathlib import Path
 
+from interaction.codecs import EXECUTABLES, CodecAttempt
 from interaction.passport import ROOT
 from interaction.peer import Failure
 from interaction.t01 import PollAttempt
@@ -67,8 +68,13 @@ def main():
     build, output = map(Path, sys.argv[1:])
     job = json.loads(sys.stdin.buffer.readline(4194305))
     manifest = job["manifest"]
-    attempt = ManagedAttempt(output, build / "benchmark_agent", ROOT / "web/server/build/libs/benchmark-agent.jar",
-                             manifest=manifest, repeat=job["ordinal"], generation=job["generation"])
+    jar = ROOT / "web/server/build/libs/benchmark-agent.jar"
+    if manifest["request"]["level"] == "codec":
+        adapter = manifest["request"]["variants"][0]["adapter"]
+        attempt = CodecAttempt(output, build / EXECUTABLES[adapter], jar, manifest, job["ordinal"], job["generation"])
+    else:
+        attempt = ManagedAttempt(output, build / "benchmark_agent", jar, manifest=manifest, repeat=job["ordinal"],
+                                 generation=job["generation"])
     if attempt.attempt_id != job["attempt"] or cancelled():
         return 2
     result = attempt.execute(cancelled)

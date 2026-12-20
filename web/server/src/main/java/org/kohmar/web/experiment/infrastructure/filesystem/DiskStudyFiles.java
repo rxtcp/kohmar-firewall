@@ -31,6 +31,8 @@ class DiskStudyFiles implements StudyFiles {
     private static final List<String> REQUIRED = List.of("result.json", "events.json", "before.json", "after.json", "plan.json");
     private static final List<String> METRICS = List.of("summary.json", "report.json", "sender.json", "polls.jsonl",
             "handler.jsonl", "schema.json");
+    private static final List<String> CODEC_FILES = List.of("summary.json", "report.json", "source.json",
+            "schema.json", "cpp/frame.bin", "java/frame.bin");
     private final Path data;
     private final ObjectMapper json;
 
@@ -129,7 +131,10 @@ class DiskStudyFiles implements StudyFiles {
                 String reason = outcome.path("reason").asText();
                 return new Outcome(reason.matches("[a-z_0-9]{1,80}") ? reason : "agent_failed", null, files);
             }
-            for (String name : METRICS) files.add(describe(attempt, folder, name));
+            boolean codec = manifest.path("request").path("level").asText().equals("codec");
+            if (codec && manifest.path("request").path("variants").path(0).path("adapter").asText().equals("K02"))
+                files.add(describe(attempt, folder, "messages.proto"));
+            for (String name : codec ? CODEC_FILES : METRICS) files.add(describe(attempt, folder, name));
             for (String role : List.of("cpp", "java")) blocks(attempt, folder, role, files);
             var summary = json.readTree(bytes(folder, "summary.json"));
             if (!summary.path("plan_sha256").equals(manifest.path("plan_sha256"))
@@ -137,6 +142,7 @@ class DiskStudyFiles implements StudyFiles {
                     || !summary.path("report").path("valid").asBoolean()
                     || !summary.path("report").equals(json.readTree(bytes(folder, "report.json"))))
                 throw new IOException("metrics");
+            if (codec) verifyCodec(folder, files, summary, manifest);
             var passport = json.readTree(bytes(folder, "before.json"));
             if (summary instanceof ObjectNode metrics) {
                 metrics.set("builds", passport.path("artifacts"));
@@ -146,6 +152,30 @@ class DiskStudyFiles implements StudyFiles {
             return new Outcome("ok", summary.toString(), files);
         } catch (JacksonException invalid) {
             throw new IOException("invalid_document", invalid);
+        }
+    }
+
+    private static String checksum(List<Artifact> files, String name) throws IOException {
+        return files.stream().filter(file -> file.name().equals(name)).map(Artifact::sha256)
+                .findFirst().orElseThrow(() -> new IOException("missing_artifact"));
+    }
+
+    private void verifyCodec(Path folder, List<Artifact> files, JsonNode summary, JsonNode manifest) throws IOException {
+        var report = summary.path("report");
+        var adapter = manifest.path("request").path("variants").path(0).path("adapter");
+        var input = checksum(files, "source.json");
+        if (!adapter.equals(report.path("codec")) || !summary.path("inputs_sha256").asText().equals(input)
+                || report.path("operations").size() != 8 || report.has("rtt"))
+            throw new IOException("codec_report");
+        for (String role : List.of("cpp", "java")) {
+            var index = json.readTree(bytes(folder, role + "/index.json"));
+            String other = role.equals("java") ? "cpp" : "java";
+            if (!index.path("decoded_from").asText().equals(other)
+                    || !index.path("source_sha256").asText().equals(input)
+                    || !index.path("frame_sha256").asText().equals(checksum(files, role + "/frame.bin"))
+                    || !index.path("peer_sha256").asText().equals(checksum(files, other + "/frame.bin"))
+                    || index.path("blocks").size() != 1 || index.path("blocks").path(0).path("rows").asInt() != 40)
+                throw new IOException("codec_index");
         }
     }
 

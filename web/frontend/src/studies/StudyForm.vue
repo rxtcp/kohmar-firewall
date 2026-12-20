@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue'
 import { api, HttpError, json } from '../api'
-import { explain, root, type Capabilities, type Preview, type Request } from './studies'
+import { explain, root, type Capabilities, type Preview, type TransportRequest } from './studies'
 
-const props = defineProps<{ capabilities: Capabilities, example: Request }>()
-const emit = defineEmits<{ checked: [request: Request, preview: Preview], change: [] }>()
-const draft = ref<Request>(JSON.parse(JSON.stringify(props.example)))
+const props = defineProps<{ capabilities: Capabilities, example: TransportRequest }>()
+const emit = defineEmits<{ checked: [request: TransportRequest, preview: Preview], change: [] }>()
+const draft = ref<TransportRequest>(JSON.parse(JSON.stringify(props.example)))
 const sizes = ref(draft.value.workload.payload_bytes.join(', '))
 const rates = ref(draft.value.workload.rate_per_second.join(', '))
 const devices = ref(draft.value.workload.devices.join(', '))
@@ -36,7 +36,7 @@ async function preview() {
   error.value = ''
   field.value = ''
   try {
-    const request: Request = JSON.parse(JSON.stringify(draft.value))
+    const request: TransportRequest = JSON.parse(JSON.stringify(draft.value))
     request.workload.payload_bytes = numbers(sizes.value, 'payload_bytes')
     request.workload.rate_per_second = numbers(rates.value, 'rate_per_second')
     request.workload.devices = numbers(devices.value, 'devices')

@@ -401,6 +401,80 @@ class StudyApiTest extends PostgresTest {
         send(delete(url), 200);
     }
 
+    @Test
+    void codecPreviewHasNoTransportDelaysAndRejectsInvalidSizes() throws Exception {
+        var input = Files.readString(Path.of("../../contracts/benchmark/v1/codec/request.json"));
+        var result = send(post(API + "/preview").content(input), 200);
+        assertThat(result.path("runs").asInt()).isEqualTo(2);
+        var plan = result.path("plan");
+        assertThat(plan.path("parameters").path("level").asText()).isEqualTo("codec");
+        assertThat(plan.path("settings").has("transport")).isFalse();
+        assertThat(plan.path("settings").path("batches").asInt()).isEqualTo(9);
+        assertThat(plan.path("settings").path("warmup_ms").asInt()).isEqualTo(1000);
+        assertThat(send(post(API + "/preview").content(input.replace("[256]", "[127]")), 400)
+                .path("field").asText()).contains("payload_bytes");
+        var binary = input.replace("\"alert\"", "\"bytes\"");
+        var maximum = send(post(API + "/preview").content(binary.replace("[256]", "[65536]")), 200);
+        assertThat(maximum.path("order").path(0).path("variant").path("size").asInt()).isEqualTo(65536);
+        var overflow = send(post(API + "/preview").content(binary.replace("[256]", "[65537]")), 400);
+        assertThat(overflow.path("reason").asText()).isEqualTo("invalid");
+        assertThat(overflow.path("field").asText()).contains("payload_bytes");
+        send(post(API + "/preview").content(input.replace("K01", "K99")), 400);
+        send(post(API + "/preview").content(input.replace("[256]", "[256,256]")), 400);
+    }
+
+    @Test
+    void pairedCodecsShareAWorkloadAndRejectSwappedIdentifiers() throws Exception {
+        var input = Files.readString(Path.of("../../contracts/benchmark/v1/codec/request.json"));
+        send(post(API + "/preview").content(input.replace("K01", "K02")), 400);
+        send(post(API + "/preview").content(input.replace("json", "protobuf")), 400);
+        var both = input.replace("}]", "}, {\"adapter\":\"K02\",\"codec\":\"protobuf\",\"profile\":\"materialized-v1\"}]");
+        var preview = send(post(API + "/preview").content(both), 200);
+        assertThat(preview.path("runs").asInt()).isEqualTo(4);
+        assertThat(preview.path("combinations").asInt()).isEqualTo(2);
+        var limit = send(post(API + "/preview").content(both.replace("\"repetitions\": 2", "\"repetitions\": 8")), 200);
+        assertThat(limit.path("runs").asInt()).isEqualTo(16);
+        var excess = send(post(API + "/preview").content(both.replace("\"repetitions\": 2", "\"repetitions\": 9")), 429);
+        assertThat(excess.path("reason").asText()).isEqualTo("quota");
+        assertThat(excess.path("field").asText()).isEqualTo("repetitions");
+    }
+
+    @TestFactory
+    List<DynamicTest> realCodecs() {
+        if (System.getenv("KOHMAR_TEST_CODECS") == null) return List.of();
+        var tests = new java.util.ArrayList<DynamicTest>();
+        tests.add(DynamicTest.dynamicTest("K01 measurements published from both agents", () -> codec("K01", "json")));
+        if (System.getenv("KOHMAR_TEST_PROTOBUF") != null)
+            tests.add(DynamicTest.dynamicTest("K02 measurements published from both agents", () -> codec("K02", "protobuf")));
+        return tests;
+    }
+
+    private void codec(String adapter, String codec) throws Exception {
+        var input = Files.readString(Path.of("../../contracts/benchmark/v1/codec/request.json"))
+                .replace("K01", adapter).replace("json", codec).replace("\"repetitions\": 2", "\"repetitions\": 1");
+        var catalog = send(get(API + "/capabilities"), 200).path("codecs").path("formats");
+        assertThat(catalog.valueStream().filter(row -> row.path("available").asBoolean())
+                .map(row -> row.path("id").asText())).contains(adapter);
+        var draft = send(post(LIST).header("Idempotency-Key", UUID.randomUUID()).content(input), 200);
+        send(start(draft, UUID.randomUUID()), 200);
+        worker.step();
+        var url = LIST + "/" + draft.path("id").asText();
+        var card = send(get(url), 200);
+        assertThat(card.path("status").asText()).as(card.toString()).isEqualTo("complete");
+        assertThat(card.path("summary").has("acknowledged")).isFalse();
+        var attempt = send(get(url + "/runs"), 200).path(0).path("attempts").path(0);
+        var report = attempt.path("metrics").path("report");
+        assertThat(report.path("codec").asText()).isEqualTo(adapter);
+        if (adapter.equals("K02"))
+            assertThat(attempt.path("files").valueStream().map(f -> f.path("name").asText())).contains("messages.proto");
+        assertThat(report.path("operations").size()).isEqualTo(8);
+        assertThat(report.path("valid").asBoolean()).isTrue();
+        assertThat(report.has("rtt")).isFalse();
+        assertThat(attempt.path("files").valueStream().map(f -> f.path("name").asText()))
+                .contains("cpp/block-0.jsonl", "java/block-0.jsonl", "source.json", "cpp/frame.bin", "java/frame.bin");
+        send(delete(url), 200);
+    }
+
     private String matrixRequest() {
         return request.replace("[256]", "[256,512]").replace("[10]", "[5,10]")
                 .replace("\"repetitions\": 2", "\"repetitions\": 3");

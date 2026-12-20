@@ -4,6 +4,7 @@ import { count } from '../format'
 import type { Preview, Origin, Request } from './studies'
 
 const props = defineProps<{ plan: Preview, busy: boolean, origin?: Origin }>()
+const codec = computed(() => props.plan.plan.parameters.level === 'codec')
 const names: Record<string, string> = {
   seed: 'Seed данных', order_seed: 'Seed порядка', repetitions: 'Повторы', variants: 'Профили',
   rate_per_second: 'Скорость, событий/с', devices: 'Число устройств', payload_bytes: 'Размер, байт',
@@ -16,8 +17,8 @@ const names: Record<string, string> = {
   order_sha256: 'Порядок', java_sha256: 'Агент Java', cpp_sha256: 'Агент C++', kernel: 'Ядро',
 }
 function parameters(request: Request, proof?: Record<string, string>) {
-  const entries = { ...request.workload, ...request.timing, repetitions: request.repetitions,
-    order_seed: request.order_seed, variants: request.variants.map(item => item.profile), ...proof }
+  const entries = { ...request.workload, ...(request.level === 'transport' ? request.timing : {}), repetitions: request.repetitions,
+    order_seed: request.order_seed, variants: request.variants.map(item => item.adapter + '/' + item.profile), ...proof }
   return Object.fromEntries(Object.entries(entries).map(([key, value]) =>
     [key, Array.isArray(value) ? value.join(', ') : String(value)]))
 }
@@ -40,7 +41,10 @@ onMounted(() => title.value?.focus())
 <template>
   <section class="scenario" aria-label="Предварительный план">
     <h3 ref="title" tabindex="-1">План проверен</h3>
-    <p>{{ plan.available ? 'Агенты готовы' : 'Агенты недоступны' }} · один хост · 2 процесса · 1 имитируемое устройство</p>
+    <p>{{ plan.available ? 'Агенты готовы' : 'Агенты недоступны' }} · один хост
+      <template v-if="codec"> · 2 процесса подготовки и 2 измерителя · без сети</template>
+      <template v-else> · 2 процесса · 1 имитируемое устройство</template>
+    </p>
     <table>
       <caption>Расчёт последовательного запуска</caption>
       <tbody>
@@ -48,8 +52,8 @@ onMounted(() => title.value?.focus())
         <tr><th>Допущено</th><td>{{ plan.combinations }}</td></tr>
         <tr><th>Повторы</th><td>{{ plan.plan.parameters.repetitions }}</td></tr>
         <tr><th>Прогоны</th><td>{{ plan.runs }}</td></tr>
-        <tr><th>Сообщения</th><td>{{ count(plan.messages) }}</td></tr>
-        <tr><th>Время фаз, минимум</th><td>{{ count(plan.seconds) }} с</td></tr>
+        <tr><th>{{ codec ? 'Логические образцы' : 'Сообщения' }}</th><td>{{ count(plan.messages) }}</td></tr>
+        <tr><th>{{ codec ? 'Прогрев, минимум' : 'Время фаз, минимум' }}</th><td>{{ count(plan.seconds) }} с</td></tr>
         <tr><th>Резерв запуска и очистки</th><td>{{ count(plan.startup_s) }} с + {{ count(plan.cleanup_s) }} с</td></tr>
         <tr><th>Резерв восстановления</th><td>{{ count(plan.recovery_s) }} с</td></tr>
         <tr><th>Резерв повторных попыток</th><td>{{ count(plan.retry_s) }} с</td></tr>
@@ -67,7 +71,7 @@ onMounted(() => title.value?.focus())
     <details>
       <summary>Порядок прогонов</summary>
       <ol><li v-for="(trial, index) in plan.order" :key="index">{{ trial.variant.transport }} ·
-        {{ trial.variant.size }} байт · {{ trial.variant.rate }} событий/с · повтор {{ trial.repeat + 1 }}
+        {{ trial.variant.size }} байт · <template v-if="!codec">{{ trial.variant.rate }} событий/с · </template>повтор {{ trial.repeat + 1 }}
       </li></ol>
     </details>
     <template v-if="origin">

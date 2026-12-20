@@ -64,7 +64,7 @@ class StudyTransactions implements StudyCommands {
         if (current.status() != Status.DRAFT && store.replay(key.owner(), token, fingerprint).isPresent()) return;
         var preview = planner.preview(current.request().getBytes(StandardCharsets.UTF_8));
         current.checkStart(version, hash, preview);
-        if (!stand.available()) throw new Rejected("unavailable", "stand_profile");
+        if (!stand.available(preview)) throw new Rejected("unavailable", "stand_profile");
         var origin = store.origin(key);
         if (origin.isPresent() && !origin.get().fingerprint().equals(preview.fingerprint()))
             throw new Rejected("conflict", "environment");
@@ -118,7 +118,7 @@ class StudyTransactions implements StudyCommands {
         if (store.replay(key.owner(), token, action).isPresent()) return;
         var current = store.require(key);
         var plan = planner.preview(current.request().getBytes(StandardCharsets.UTF_8));
-        if (!stand.available()) throw new Rejected("unavailable", "stand_profile");
+        if (!stand.available(plan)) throw new Rejected("unavailable", "stand_profile");
         store.lock();
         if (store.replay(key.owner(), token, action).isPresent()) return;
         var study = store.require(key);

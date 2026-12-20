@@ -49,9 +49,11 @@ async function fixture(browser: Browser, agents: boolean) {
     expect((await (await context.request.get('/api/session')).json()).devices).toEqual([])
   }
   async function close() {
-    await context.close()
-    await stop()
-    rmSync(dir, { recursive: true, force: true })
+    try { await context.close() }
+    finally {
+      await stop()
+      rmSync(dir, { recursive: true, force: true })
+    }
   }
   function cpu() {
     const fields = readFileSync('/proc/' + server.pid + '/stat', 'utf8').split(') ')[1].split(' ')
@@ -77,6 +79,12 @@ test('study entry preserves file modes and explains unavailable agents', async (
     await expect(page.getByText('Агенты недоступны', { exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Проверить план' })).toBeDisabled()
     await shot(page, 'unavailable')
+    await page.getByRole('button', { name: 'Сериализация', exact: true }).press('Enter')
+    await expect(page.getByText(/Кодек недоступен/)).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Проверить план' })).toBeDisabled()
+    await expect(page.getByLabel('Формат данных').locator('option[value="K02"]')).toBeDisabled()
+    await expect(page.getByText(/libprotobuf/)).toBeVisible()
+    await shot(page, 'no-codec')
     await page.getByRole('button', { name: 'Файловые эксперименты' }).press('Enter')
     await expect(page.getByLabel('Сценарий').locator('option')).toHaveCount(4)
   } finally { await host.close() }
@@ -93,9 +101,7 @@ async function launch(page: Page, twice = false) {
 }
 
 async function complete(page: Page) {
-  await expect(page.getByText('Завершено', { exact: true }).filter({ visible: true }).first())
-    .toBeVisible({ timeout: 95000 })
-  await expect(page.locator('#study-card').locator('..').getByText('Завершено')).toBeVisible()
+  await expect(page.locator('#study-card').locator('..').getByText('Завершено')).toBeVisible({ timeout: 95000 })
 }
 
 async function shortPlan(page: Page) {
@@ -326,5 +332,157 @@ if (build) test('matrix pauses and resumes twelve runs after shutdown during att
     await expect(page.getByRole('cell', { name: 'single', exact: true })).toBeVisible()
     await shot(page, 'cpu-difference')
     expect((await card()).proof).toEqual(final.proof)
+  } finally { await host.close() }
+})
+
+const testedCodecs = process.env.KOHMAR_TEST_PROTOBUF ? ['K01', 'K02'] : ['K01']
+if (process.env.KOHMAR_TEST_CODECS) for (const codec of testedCodecs) {
+  test(codec + ' codec runs offline, downloads both logs, reproduces and cancels', async ({ browser }) => {
+    test.setTimeout(220000)
+    const host = await fixture(browser, true)
+    const requests: string[] = []
+    try {
+      const page = await host.context.newPage()
+      page.setDefaultTimeout(12000)
+      page.on('request', request => {
+        const path = new URL(request.url()).pathname
+        if (path.startsWith(root)) requests.push(request.method() + ' ' + path)
+      })
+      await open(page)
+      await page.getByRole('button', { name: 'Сериализация', exact: true }).press('Enter', { timeout: 8000 })
+      await page.getByLabel('Формат данных').selectOption(codec)
+      const sizes = page.getByLabel('Размер содержимого, байт')
+      await sizes.fill('64')
+      await page.getByRole('button', { name: 'Проверить план' }).press('Enter')
+      await expect(sizes).toBeFocused()
+      await expect(page.getByRole('alert')).toBeVisible()
+      await sizes.fill('256')
+      await page.getByLabel('Повторы', { exact: true }).fill('1')
+      const first = await launch(page)
+      await complete(page)
+      const attempts = async (id: string) => (await (await host.context.request.get(root + '/studies/' + id + '/runs')).json())[0].attempts
+      const [accepted] = await attempts(first)
+      expect(accepted.metrics.report.codec).toBe(codec)
+      if (codec === 'K02') expect(accepted.files.map((file: { name: string }) => file.name)).toContain('messages.proto')
+      expect(accepted.metrics.report.operations).toHaveLength(8)
+      expect(accepted.metrics.report).not.toHaveProperty('rtt')
+      await expect(page.getByText('Полный разбор', { exact: true })).toHaveCount(2)
+      await expect(page.getByText(/RTT/)).toHaveCount(0)
+      await shot(page, codec + '-report')
+      await page.setViewportSize({ width: 360, height: 900 })
+      await shot(page, codec + '-report-360')
+      await page.getByText(/Первичные данные и отчёты/).press('Enter')
+      for (const file of accepted.files) {
+        expect(file.name).toMatch(/^(?:(?:cpp|java)\/)?[a-z0-9.-]+$/)
+        // Space out explicit key presses so Chrome can start all downloads in this sequence.
+        const [download] = await Promise.all([page.waitForEvent('download'),
+          page.getByRole('button', { name: 'Скачать ' + file.name, exact: true }).press('Enter', { delay: 250 })])
+        const bytes = readFileSync(await download.path())
+        if (file.name.endsWith('block-0.jsonl')) expect(bytes.toString().trim().split('\n')).toHaveLength(40)
+        if (file.name === 'before.json') expect(JSON.parse(bytes.toString()).network).toBeNull()
+        if (evidence) {
+          const destination = resolve(evidence, codec, file.name)
+          mkdirSync(resolve(destination, '..'), { recursive: true })
+          writeFileSync(destination, bytes)
+        }
+      }
+      await page.getByRole('button', { name: 'Воспроизвести', exact: true }).press('Enter')
+      await expect(page.getByText('Проверенные условия совпадают')).toBeVisible()
+      await page.getByRole('button', { name: 'Запустить исследование' }).press('Enter')
+      await expect(page.getByRole('heading', { name: 'Исследование', exact: true })).toBeVisible()
+      const second = new URL(page.url()).searchParams.get('study')!
+      expect(second).not.toBe(first)
+      await complete(page)
+      const [replay] = await attempts(second)
+      expect(replay.metrics.inputs_sha256).toBe(accepted.metrics.inputs_sha256)
+      expect(replay.metrics.plan_sha256).toBe(accepted.metrics.plan_sha256)
+      await page.getByRole('button', { name: 'Воспроизвести', exact: true }).press('Enter')
+      await page.getByRole('button', { name: 'Запустить исследование' }).press('Enter')
+      await expect(page.getByText('Прогрев', { exact: true })).toBeVisible({ timeout: 25000 })
+      await page.getByRole('button', { name: 'Остановить исследование', exact: true }).press('Enter')
+      await page.getByRole('button', { name: 'Подтвердить остановку' }).press('Enter')
+      await expect(page.locator('#study-card').locator('..').getByText('Отменено')).toBeVisible({ timeout: 25000 })
+      const [cancelled] = await attempts(new URL(page.url()).searchParams.get('study')!)
+      expect(cancelled.selected).toBe(false)
+      save(codec + '-runs', { requests, accepted, replay, cancelled })
+    } finally { await host.close() }
+  })
+}
+
+if (process.env.KOHMAR_TEST_CODECS) for (const codec of testedCodecs) {
+  test(codec + ' measured corpus covers byte boundaries and structured messages', async ({ browser }) => {
+    test.setTimeout(265000)
+    const host = await fixture(browser, true)
+    const api = host.context.request
+    try {
+      const session = await (await api.get('/api/session')).json()
+      const headers = { [session.csrf_header]: session.csrf }
+      const stand = await (await api.get(root + '/capabilities')).json()
+      const format = stand.codecs.formats.find((row: { id: string }) => row.id === codec)
+      expect(format.available).toBe(true)
+      for (const corpus of ['bytes', 'empty', 'snapshot', 'alert', 'command', 'command_result', 'policy', 'som']) {
+        const data = structuredClone(stand.codecs.example)
+        data.variants[0] = { adapter: codec, codec: format.codec, profile: 'materialized-v1' }
+        data.repetitions = 1
+        data.workload.corpus = corpus
+        const sizes = corpus === 'bytes' ? [64, 256, 1024, 4096, 65536] : [corpus === 'empty' ? 0 : 256]
+        data.workload.payload_bytes = sizes
+        const preview = await (await api.post(root + '/preview', { data, headers })).json()
+        expect(preview.runs).toBe(sizes.length)
+        const draft = await (await api.post(root + '/studies', { data,
+          headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() } })).json()
+        const url = root + '/studies/' + draft.id
+        const start = await api.post(url + '/start', { headers: { ...headers, 'Idempotency-Key': crypto.randomUUID(),
+          'If-Match': String(draft.version), 'X-Plan-SHA256': preview.plan_sha256 } })
+        expect(start.status()).toBe(200)
+        await expect.poll(async () => (await (await api.get(url)).json()).status,
+          { timeout: 95000, intervals: [1000] }).toMatch(/^(complete|failed|interrupted)$/)
+        const runs = await (await api.get(url + '/runs')).json()
+        expect(runs).toHaveLength(sizes.length)
+        for (const [index, run] of runs.entries()) {
+          const attempt = run.attempts[0]
+          expect(attempt.phase, JSON.stringify(attempt)).toBe('complete')
+          expect(attempt.metrics.inputs_sha256).toMatch(/^[a-f0-9]{64}$/)
+          expect(run.parameters.workload.corpus).toBe(corpus)
+          expect(run.parameters.workload.payload_bytes).toEqual([sizes[index]])
+          expect(attempt.metrics.report).toMatchObject({ codec, corpus, payload_bytes: sizes[index] })
+          expect(attempt.metrics.report.operations).toHaveLength(8)
+          for (const file of attempt.files) {
+            expect(file.name).toMatch(/^(?:(?:cpp|java)\/)?[a-z0-9.-]+$/)
+            const response = await api.get(url + '/artifacts/' + file.id)
+            expect(response.status()).toBe(200)
+            if (evidence) {
+              const location = resolve(evidence, 'corpus', codec, corpus + '-' + sizes[index], file.name)
+              mkdirSync(resolve(location, '..'), { recursive: true })
+              writeFileSync(location, await response.body())
+            }
+            await response.dispose()
+          }
+        }
+      }
+    } finally { await host.close() }
+  })
+}
+
+if (process.env.KOHMAR_TEST_PROTOBUF) test('paired formats use the same source with separate reports', async ({ browser }) => {
+  test.setTimeout(180000)
+  const host = await fixture(browser, true)
+  try {
+    const page = await host.context.newPage()
+    await open(page)
+    await page.getByRole('button', { name: 'Сериализация', exact: true }).press('Enter')
+    await page.getByLabel('Формат данных').selectOption('paired', { timeout: 10000 })
+    await page.getByLabel('Повторы', { exact: true }).fill('1')
+    const id = await launch(page)
+    await complete(page)
+    const runs = await (await host.context.request.get(root + '/studies/' + id + '/runs')).json()
+    expect(runs).toHaveLength(2)
+    const [left, right] = runs.map((run: { attempts: { metrics: unknown }[] }) => run.attempts[0].metrics)
+    expect([left.report.codec, right.report.codec].sort()).toEqual(['K01', 'K02'])
+    expect(left.inputs_sha256).toBe(right.inputs_sha256)
+    expect(left.plan_sha256).not.toBe(right.plan_sha256)
+    await expect(page.getByText('Полный разбор', { exact: true })).toHaveCount(4)
+    await shot(page, 'codec-pair')
+    save('codec-pair', runs)
   } finally { await host.close() }
 })

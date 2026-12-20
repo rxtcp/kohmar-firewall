@@ -13,6 +13,7 @@ import org.kohmar.web.experiment.application.StudyStand;
 import org.kohmar.web.experiment.application.StudyViews;
 import org.kohmar.web.experiment.domain.ExperimentId;
 import org.kohmar.web.experiment.domain.JobKey;
+import org.kohmar.web.experiment.domain.CodecFormat;
 import org.kohmar.web.experiment.domain.Study;
 import org.kohmar.web.experiment.domain.Study.FileId;
 import org.kohmar.web.experiment.domain.Study.Phase;
@@ -105,6 +106,14 @@ class StudyApi {
             result.putArray("variants").addObject().put("adapter", "T01").put("codec", "json")
                     .putArray("profiles").add("poll-v1").add("controlled");
             result.set("example", json.readTree(planner.example()));
+            var codecs = result.putObject("codecs");
+            codecs.set("example", json.readTree(planner.codecExample()));
+            var formats = codecs.putArray("formats");
+            for (var format : CodecFormat.values()) {
+                boolean local = stand.available(format);
+                formats.addObject().put("id", format.value()).put("codec", format.codec())
+                        .put("available", local).put("reason", local ? "ok" : "codec_not_installed");
+            }
             var limits = result.putObject("limits").put("active_stands", 1).put("retention_days", 30)
                     .put("seconds", 80).put("payload_bytes", 7600);
             limits.set("owner", json.valueToTree(StudyQuota.OWNER));
@@ -122,7 +131,7 @@ class StudyApi {
         var preview = planner.preview(body(request));
         var result = json.createObjectNode().put("plan_sha256", preview.hash()).put("runs", preview.runs())
                 .put("seconds", preview.seconds()).put("reserved_bytes", Long.toString(preview.bytes()))
-                .put("available", stand.available());
+                .put("available", stand.available(preview));
         result.set("plan", json.readTree(preview.normalized()));
         var matrix = preview.matrix();
         var limits = result.path("plan").path("settings").path("quotas");

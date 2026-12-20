@@ -54,8 +54,8 @@ def resources(peers, work):
     return {"rss": rss, "files": files, "processes": len(members), "disk": size}
 
 
-class Peer:
-    def __init__(self, role, artifact, java, directory, identity, lease, idle):
+class ProcessGroup:
+    def __init__(self, role, artifact, java, directory, arguments, lease):
         binary = [str(artifact)] if role == "cpp" else [java, *JAVA_FLAGS, "-jar", str(artifact)]
         cpus = ",".join(map(str, sorted(os.sched_getaffinity(0))[:2]))
         limit = 1024 if role == "java" or (directory / "device.key").is_file() else 384
@@ -65,7 +65,34 @@ class Peer:
         address_space = [] if diagnostic else [f"--as={limit * 1024**2}"]
         command = ["/usr/bin/taskset", "-c", cpus, "/usr/bin/prlimit", *address_space,
                    "--nofile=64", "--core=0", f"--cpu={lease}", "--fsize=268435456", "--",
-                   *binary, *identity, str(lease)]
+                   *binary, *arguments]
+        self.process = subprocess.Popen(command, start_new_session=True, cwd=directory, bufsize=0,
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None if diagnostic else subprocess.DEVNULL,
+                                        env={"LANG": "C", "MALLOC_ARENA_MAX": "2", "PATH": "/usr/bin:/bin"})
+        self.pid = self.process.pid
+
+    def close(self):
+        # The child is session leader. A reaped leader alone does not prove that the group is gone.
+        self.process.stdin.close()
+        for sig, timeout in ((None, 0.1), (signal.SIGTERM, 0.2), (signal.SIGKILL, 1.0)):
+            if sig:
+                try:
+                    os.killpg(self.pid, sig)
+                except ProcessLookupError:
+                    pass
+            try:
+                self.process.wait(timeout)
+            except subprocess.TimeoutExpired:
+                continue
+            if not group(self.pid):
+                break
+        self.process.stdout.close()
+        return self.process.poll() is not None and not group(self.pid)
+
+
+class Peer(ProcessGroup):
+    def __init__(self, role, artifact, java, directory, identity, lease, idle):
+        super().__init__(role, artifact, java, directory, [*identity, str(lease)], lease)
         self.role = role
         self.idle = idle
         self.prefix = "1 " + " ".join(identity) + " "
@@ -73,10 +100,6 @@ class Peer:
         self.cancelled = lambda: False
         self.request = self.last = self.previous_reply = ""
         self.buffer = bytearray()
-        self.process = subprocess.Popen(command, start_new_session=True, cwd=directory, bufsize=0,
-                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None if diagnostic else subprocess.DEVNULL,
-                                        env={"LANG": "C", "MALLOC_ARENA_MAX": "2", "PATH": "/usr/bin:/bin"})
-        self.pid = self.process.pid
         self.sent = hashlib.sha256()
         self.received = hashlib.sha256()
 
@@ -158,21 +181,3 @@ class Peer:
         for role, digest in (("java", self.sent if self.role == "java" else self.received),
                              ("cpp", self.sent if self.role == "cpp" else self.received)):
             digest.update(hashlib.sha256((nonce + self.key + role).encode("ascii")).digest())
-
-    def close(self):
-        # The child is session leader. A reaped leader alone does not prove that the group is gone.
-        self.process.stdin.close()
-        for sig, timeout in ((None, 0.1), (signal.SIGTERM, 0.2), (signal.SIGKILL, 1.0)):
-            if sig:
-                try:
-                    os.killpg(self.pid, sig)
-                except ProcessLookupError:
-                    pass
-            try:
-                self.process.wait(timeout)
-            except subprocess.TimeoutExpired:
-                continue
-            if not group(self.pid):
-                break
-        self.process.stdout.close()
-        return self.process.poll() is not None and not group(self.pid)

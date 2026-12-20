@@ -148,9 +148,10 @@ class JdbcStudyStore implements StudyStore {
         if (status.terminal()) {
             db.update("""
                     UPDATE interaction_study SET
-                      summary=(SELECT json_build_object('runs',count(DISTINCT r.id),'accepted',count(*) FILTER(WHERE a.selected),
-                        'acknowledged',coalesce(sum(CAST(a.metrics->'report'->>'acknowledged' AS bigint))
-                          FILTER(WHERE a.selected),0)::text)
+                      summary=(SELECT json_strip_nulls(json_build_object('runs',count(DISTINCT r.id),'accepted',count(*) FILTER(WHERE a.selected),
+                        'acknowledged',CASE WHEN interaction_study.request->>'level'='codec' THEN NULL
+                          ELSE coalesce(sum(CAST(a.metrics->'report'->>'acknowledged' AS bigint))
+                          FILTER(WHERE a.selected),0)::text END))
                         FROM interaction_run r JOIN interaction_attempt a ON a.run_id=r.id WHERE r.study_id=s.id),
                       reserved_bytes=(SELECT coalesce(sum(f.size_bytes),0) FROM interaction_file f
                         JOIN interaction_attempt a ON a.id=f.attempt_id JOIN interaction_run r ON r.id=a.run_id

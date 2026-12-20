@@ -1,0 +1,74 @@
+syntax = "proto3";
+
+package kohmar.codec.v1;
+option java_package = "org.kohmar.agent.proto";
+option java_outer_classname = "Messages";
+
+// Scalar presence is part of the v1 contract, including false, zero and empty strings.
+message Envelope {
+  optional uint32 schema_version = 1;
+  optional string source_id = 2;
+  optional string stream_id = 3;
+  optional uint64 sequence = 4;
+  optional string correlation_id = 5;
+  optional uint32 payload_bytes = 6;
+  optional uint32 actual_bytes = 7;
+  optional string content_sha256 = 8;
+  reserved 9;
+  oneof body {
+    Empty empty = 10;
+    Binary bytes = 11;
+    Snapshot snapshot = 12;
+    Alert alert = 13;
+    Command command = 14;
+    CommandResult command_result = 15;
+    Policy policy = 16;
+    Som som = 17;
+  }
+}
+
+message Empty {}
+message Binary {
+  // The logical field is called hex. On the wire it contains the original octets.
+  optional bytes hex = 1;
+}
+message Snapshot {
+  optional uint64 packets = 1;
+  optional bool capture_active = 2;
+  optional uint32 cpu_milli_pct = 3;
+  optional string pad = 4;
+}
+message Alert {
+  enum Detector { DETECTOR_UNSPECIFIED = 0; PST = 1; SOM = 2; }
+  optional uint64 alert_id = 1;
+  optional Detector detector = 2;
+  optional uint32 score_milli = 3;
+  optional sint32 rule_id = 4;
+  optional string label = 5;
+  optional string pad = 6;
+}
+message Command {
+  enum Type { TYPE_UNSPECIFIED = 0; POLICY_SYNC = 1; }
+  optional string command_id = 1;
+  optional Type type = 2;
+  optional string pad = 3;
+}
+message CommandResult {
+  enum Status { STATUS_UNSPECIFIED = 0; APPLIED = 1; PENDING = 2; REJECTED = 3; }
+  optional string command_id = 1;
+  optional Status status = 2;
+  optional string pad = 3;
+}
+message Policy {
+  optional uint64 version = 1;
+  optional uint32 rule_id = 2;
+  optional uint32 priority = 3;
+  optional bool enabled = 4;
+  optional string pad = 5;
+}
+message Som {
+  optional uint32 row = 1;
+  optional uint32 column = 2;
+  repeated sint32 weights_milli = 3 [packed = true];
+  optional string pad = 4;
+}

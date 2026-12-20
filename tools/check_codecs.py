@@ -1,0 +1,112 @@
+"""Recompute materialized-v1 results from downloaded frames, indices and raw observations."""
+
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+
+
+def require(value, message):
+    if not value:
+        raise ValueError(message)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def canonical(document):
+    return json.dumps(document, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def token(data):
+    return len(data) + data[0] + data[len(data) // 2] + data[-1]
+
+
+def verify_operation(operation, samples, role, codec, encoded, other, source, check_byte, actual):
+    cold, *steady = [row for row in samples if row["operation"] == operation]
+    require(cold["phase"] == "cold" and cold["objects"] == 1 and len(steady) == 9, "missing cold or warm sample")
+    count = min(1024, max(8, 524288 // len(other)))
+    expected = check_byte if operation == "decode" else token(other if operation == "loop" else encoded)
+    for row in [cold, *steady]:
+        require(row["language"] == role and row["codec"] == codec, "wrong measurement group")
+        require(row["encoded_bytes"] == len(encoded) and int(row["elapsed_ns"]) >= 0, "bytes or time")
+        if row is not cold:
+            require(row["phase"] == "warm" and row["objects"] == count, "batch size")
+        checksum = 0
+        for _ in range(row["objects"]):
+            checksum = (31 * checksum + expected) % (1 << 64)
+        require(int(row["check"]) == checksum, "observation checksum")
+    median = sorted(int(r["elapsed_ns"]) for r in steady)[4] / count
+    allocated = [int(r["allocated_bytes"]) for r in steady if r["allocated_bytes"] is not None]
+    require(len(allocated) in (0, 9) and all(n >= 0 for n in allocated), "allocation")
+    fields = dict(ns_per_object=median, ratio_json=len(encoded) / len(source),
+                  allocated_bytes=sorted(allocated)[4] / count if allocated else None,
+                  objects_per_second=1e9 / median if median else None)
+    for key, value in fields.items():
+        require(actual[key] is None if value is None else math.isclose(value, actual[key], rel_tol=1e-12), key)
+    require(actual["encoded_bytes"] == len(encoded) and cold["elapsed_ns"] == actual["cold_ns"], "wrong size or cold")
+    return dict(operation=operation, language=role, cold_ns=cold["elapsed_ns"], encoded_bytes=len(encoded), **fields)
+
+
+def verify(directory):
+    def read(name):
+        return json.loads((directory / name).read_bytes())
+
+    source = (directory / "source.json").read_bytes()
+    item = json.loads(source)
+    require(source == canonical(item), "noncanonical source")
+    content = item.pop("content_sha256")
+    require(digest(canonical(item)) == content, "content")
+    plan = read("plan.json")
+    manifest = plan["manifest"]
+    run = manifest["runs"][plan["repeat"]]
+    summary = read("summary.json")
+    require(run["inputs_sha256"] == digest(source) == summary["inputs_sha256"], "input hash")
+    require(source == canonical(run["source"]) and run["repeat_index"] == plan["repeat"], "input identity")
+    require(summary["plan_sha256"] == manifest["plan_sha256"] == run["variant_id"], "summary plan")
+    require(manifest["request"] == manifest["plan"]["parameters"], "request")
+    require(manifest["plan_sha256"] == digest(canonical(manifest["plan"])), "plan")
+    result = read("result.json")
+    require(result["clean"] and result["status"] == "complete", "attempt status")
+    require(result["plan"] == digest((directory / "plan.json").read_bytes()), "attempt plan")
+    codec = manifest["request"]["variants"][0]["adapter"]
+    require(result["attempt_id"] == run["attempt_id"], "attempt identity")
+    require(plan["adapter"] == codec == summary["adapter"] and summary["level"] == "codec", "adapter")
+    report = read("report.json")
+    require(report == summary["report"] and report["valid"] and report["codec"] == codec, "report")
+    if "corpus" in report or "payload_bytes" in report:
+        require(report.get("corpus") == item["corpus"] and report.get("payload_bytes") == item["payload_bytes"],
+                "report input")
+    require("rtt" not in report and len(report["operations"]) == 8, "level")
+    for passport in ("before.json", "after.json"):
+        environment = read(passport)
+        require(environment["network"] is None and environment["attempt_id"] == result["attempt_id"], "environment")
+    operations = []
+    for role, peer in (("cpp", "java"), ("java", "cpp")):
+        frame = (directory / role / "frame.bin").read_bytes()
+        other = (directory / peer / "frame.bin").read_bytes()
+        require(frame == other and (codec != "K01" or frame == source), "wire form")
+        index = read(role + "/index.json")
+        require(index["missing"] == "0" and index["decoded_from"] == peer, "direction")
+        require(index["frame_sha256"] == digest(frame) and index["peer_sha256"] == digest(other)
+                and index["source_sha256"] == digest(source), "frame")
+        require(index["process_ready_ns"] == report["process_ready_ns"][role], "startup")
+        block, = index["blocks"]
+        require(block["name"] == "block-0.jsonl" and block["rows"] == 40, "block")
+        raw = (directory / role / "block-0.jsonl").read_bytes()
+        require(block["sha256"] == digest(raw) and block["bytes"] == len(raw), "raw block")
+        samples = [json.loads(row) for row in raw.splitlines()]
+        require(len(samples) == 40, "record count")
+        for op in ("loop", "encode", "encode_reuse", "decode"):
+            actual, = [entry for entry in report["operations"] if entry["language"] == role and entry["operation"] == op]
+            operations.append(verify_operation(op, samples, role, codec, frame, other, source, ord(content[0]), actual))
+    return dict(codec=codec, corpus=item["corpus"], payload_bytes=item["payload_bytes"], repeat=plan["repeat"],
+                plan_sha256=manifest["plan_sha256"], inputs_sha256=digest(source), operations=operations)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directories", type=Path, nargs="+")
+    print(json.dumps([verify(directory) for directory in parser.parse_args().directories], indent=2))

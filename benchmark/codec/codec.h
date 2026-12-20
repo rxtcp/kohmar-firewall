@@ -1,0 +1,21 @@
+#pragma once
+
+#include <QJsonObject>
+#include <memory>
+
+namespace benchmark::codec {
+constexpr qsizetype maxFrame = 262144;
+
+class Codec {
+public:
+  virtual ~Codec() = default;
+  virtual void prepare(const QJsonObject &logical) = 0;
+  // Borrowed until the next write. The caller consumes the bytes in the same iteration.
+  virtual QByteArrayView encode(bool reuse) = 0;
+  virtual quint64 materialize(QByteArrayView frame) const = 0;
+  virtual QByteArray logical(const QByteArray &frame) const = 0;
+};
+
+std::unique_ptr<Codec> makeCodec(const QString &id);
+QByteArray measure(Codec &codec, const QString &id, const QByteArray &peer, const QJsonObject &expected);
+} // namespace benchmark::codec

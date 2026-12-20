@@ -5,11 +5,22 @@ import java.nio.file.Path;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import org.kohmar.web.experiment.domain.CodecFormat;
+import org.kohmar.web.experiment.domain.Study.Level;
+import org.kohmar.web.experiment.domain.Study.Preview;
 import org.kohmar.web.experiment.domain.Study.Phase;
 import org.kohmar.web.experiment.domain.Study.Work;
 
 public interface StudyStand {
     boolean available();
+    boolean available(CodecFormat format);
+
+    default boolean available(Preview preview) {
+        if (preview.level() != Level.CODEC) return available();
+        return preview.matrix().variants().stream().map(variant -> CodecFormat.require(variant.transport()))
+                .distinct().allMatch(this::available);
+    }
+
     void execute(Work work, Path directory, BooleanSupplier cancel, Consumer<Phase> progress,
                  BiConsumer<Long, Long> counts)
             throws IOException, InterruptedException;

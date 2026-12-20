@@ -1,0 +1,6 @@
+{
+  "schema_version": 1, "level": "codec", "placement": "same_host", "stand_profile": "local-test",
+  "variants": [{"adapter": "K01", "codec": "json", "profile": "materialized-v1"}],
+  "workload": {"generator_version": 1, "corpus": "alert", "seed": "42", "payload_bytes": [256]},
+  "repetitions": 2, "order_seed": "1701"
+}

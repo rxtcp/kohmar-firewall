@@ -67,6 +67,8 @@ async function fixture(browser: Browser, agents: boolean, isolated = false, with
       mkdirSync(directory)
       for (const name of ['benchmark_agent', 'benchmark_agent_pb', 'benchmark_agent_grpc'])
         copyFileSync(resolve(build, name), resolve(directory, name))
+      for (const name of ['libbenchmark_ipc_ring.so', 'libbenchmark_native.so'])
+        if (existsSync(resolve(build, name))) copyFileSync(resolve(build, name), resolve(directory, name))
     }
     await start()
   } catch (error) { await close(); throw error }
@@ -761,7 +763,7 @@ if (build && process.env.KOHMAR_TEST_GRPC) test('all five transports share logic
 })
 
 if (build && process.env.KOHMAR_TEST_GRPC) test('transport start rechecks executable availability after preview', async ({ browser }) => {
-  test.setTimeout(150000)
+  test.setTimeout(240000)
   const host = await fixture(browser, true, true)
   try {
     const api = host.context.request
@@ -769,15 +771,26 @@ if (build && process.env.KOHMAR_TEST_GRPC) test('transport start rechecks execut
     const headers = { [session.csrf_header]: session.csrf }
     const { example, variants } = await (await api.get(root + '/capabilities')).json()
     const results = []
-    for (const adapter of transports) {
+    const adapters = [...transports, ...(process.env.KOHMAR_TEST_NATIVE ? ['T08'] : []),
+      ...(process.env.KOHMAR_TEST_FFM ? ['T09'] : [])]
+    for (const adapter of adapters) {
       const item = variants.find((v: { adapter: string }) => v.adapter === adapter)
       expect(item.available).toBe(true)
-      const data = { ...example, variants: [{ adapter, codec: item.codec, profile: 'controlled' }] }
+      const profile = item.profiles.includes('controlled') ? 'controlled' : 'local'
+      const data = { ...example, variants: [{ adapter, codec: item.codec, profile }] }
+      if (item.codec === 'bytes') {
+        data.placement = 'in_process'
+        data.workload = { ...data.workload, direction: 'java_native', corpus: 'bytes' }
+      }
       const preview = await (await api.post(root + '/preview', { data, headers })).json()
       expect(preview.available).toBe(true)
       const draft = await (await api.post(root + '/studies', { data,
         headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() } })).json()
-      const name = adapter === 'T05' ? 'benchmark_agent_grpc' : item.codec === 'protobuf' ? 'benchmark_agent_pb' : 'benchmark_agent'
+      const dependencies: Record<string, string> = {
+        T05: 'benchmark_agent_grpc', T07: 'libbenchmark_ipc_ring.so',
+        T08: 'libbenchmark_native.so', T09: 'libbenchmark_native.so',
+      }
+      const name = dependencies[adapter] ?? (item.codec === 'protobuf' ? 'benchmark_agent_pb' : 'benchmark_agent')
       const file = resolve(host.dir, 'agents', name)
       renameSync(file, file + '.disabled')
       try {

@@ -354,6 +354,12 @@ def format_pairs(folders, *, transports=False, local_ipc=False):
                     and report["planned"] == report["acknowledged"] and report["duplicates"] == "0", "local IPC control")
             for name in ("protocol", "security", "certificate_profile", "ring_abi", "slot_capacity"):
                 plan["settings"]["transport"].pop(name, None)
+            native_access = "--enable-native-access=ALL-UNNAMED"
+            if config["adapter"] == "T07" and native_access in conditions["jvm"]:
+                require(environment.get("ipc", {}).get("native_access") is True
+                        and conditions["jvm"].count(native_access) == 1, "mmap native access")
+                conditions["jvm"] = [flag for flag in conditions["jvm"] if flag != native_access]
+            conditions["artifacts"] = {name: environment["artifacts"][name] for name in ("cpp", "java", "jdk", "jvm")}
         if transports:
             require(variant["codec"] == "protobuf" and settings["security"] == "mtls"
                     and settings["compression"] == "off" and settings["connection"] == "reuse"
@@ -379,6 +385,9 @@ def format_pairs(folders, *, transports=False, local_ipc=False):
                               rtt_count=report["rtt"]["count"], errors=report["errors"], timeouts=report["timeouts"],
                               retransmissions=int(report["transmissions"]) - int(report["submitted"]),
                               overflow=int(report["unsent"]))
+        if local_ipc:
+            group[adapter]["jvm"] = environment["jvm"]
+            group[adapter]["artifacts"] = conditions["artifacts"]
         if adapter == "T05":
             # 5-byte gRPC message prefix. HTTP/2 headers, flow-control frames and TLS are excluded.
             group[adapter]["grpc_message_bytes"] = group[adapter]["body_bytes"] + 10 * len(polls)

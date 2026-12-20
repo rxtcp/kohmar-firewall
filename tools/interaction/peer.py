@@ -66,8 +66,9 @@ def resources(peers, work):
 
 
 class ProcessGroup:
-    def __init__(self, role, artifact, java, directory, arguments, lease, *, private=False, native_access=False):
+    def __init__(self, role, artifact, java, directory, arguments, lease, *, private=False, native_access=False, check_jni=False):
         access = ["--enable-native-access=ALL-UNNAMED"] if native_access else []
+        access += ["-Xcheck:jni"] if check_jni else []
         binary = [str(artifact)] if role == "cpp" else [java, *JAVA_FLAGS, *access, "-jar", str(artifact)]
         cpus = ",".join(map(str, sorted(os.sched_getaffinity(0))[:2]))
         limit = 1024 if role == "java" or (directory / "device.key").is_file() else 384
@@ -104,9 +105,9 @@ class ProcessGroup:
 
 
 class Peer(ProcessGroup):
-    def __init__(self, role, artifact, java, directory, identity, lease, idle, *, private=False, native_access=False):
+    def __init__(self, role, artifact, java, directory, identity, lease, idle, *, private=False, native_access=False, check_jni=False):
         super().__init__(role, artifact, java, directory, [*identity, str(lease)], lease,
-                         private=private, native_access=native_access)
+                         private=private, native_access=native_access, check_jni=check_jni)
         self.initialize(role, identity, idle)
 
     def initialize(self, role, identity, idle):
@@ -145,7 +146,7 @@ class Peer(ProcessGroup):
             raise Failure("handshake")
         self.port, self.resolution = map(int, greeting[len(head):].split())
         listener = "cpp" if capability == "echo" else "java"
-        expects_port = capability not in ("T06", "T07") and self.role == listener
+        expects_port = capability not in ("T06", "T07", "T08") and self.role == listener
         if self.resolution <= 0 or not (0 <= self.port <= 65535) or (self.port > 0) != expects_port:
             raise Failure("capability")
 

@@ -97,6 +97,14 @@ final class T01Planner {
             var settings = profile.deepCopy();
             if (!variant.transport().equals("poll-v1"))
                 ((ObjectNode) settings.path("transport")).put("poll_ms", commands ? 100 : 500);
+            if (variant.transport().equals("T08")) {
+                var transportSettings = (ObjectNode) settings.path("transport");
+                transportSettings.put("protocol", "jni").put("method", "call").put("security", "agent_process")
+                        .put("client", "java").put("ack", "local").put("native_abi", 1).put("poll_ms", 0)
+                        .put("batch_limit", 4).put("initial_poll", "none").put("missed_tick", "none").remove("certificate_profile");
+                if (request.path("variants").size() == 1) normalized.set("settings", settings);
+                else normalized.withObjectProperty("transports").set(variant.transport(), transportSettings);
+            }
             if (java.util.Set.of("T03", "T04", "T05", "T06", "T07").contains(variant.transport())) {
                 var transportSettings = (ObjectNode) settings.path("transport");
                 boolean mmap = variant.transport().equals("T07");

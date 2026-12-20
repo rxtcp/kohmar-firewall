@@ -119,6 +119,15 @@ def generate():
         "protocol": "mmap", "slot_capacity": 8, "ring_abi": 1}}
     case("plan", local | {"parameters": request | {"variants": [mapped]}, "settings": mapped_profile})
     case("plan", local | {"parameters": request | {"variants": [mapped]}}, "combination /settings/transport")
+    jni = {"adapter": "T08", "codec": "bytes", "profile": "local"}
+    native_request = request | {"variants": [jni], "placement": "in_process",
+                                "workload": request["workload"] | {"corpus": "bytes", "direction": "java_native"}}
+    native_profile = local_profile | {"transport": local_profile["transport"] | {
+        "protocol": "jni", "security": "agent_process", "ack": "local", "method": "call",
+        "client": "java", "native_abi": 1, "batch_limit": 4}}
+    case("request", native_request)
+    case("request", native_request | {"placement": "two_hosts"}, "combination /placement")
+    case("plan", local | {"parameters": native_request, "settings": native_profile})
     case("request", reverse)
     case("request", reverse | {"placement": "two_hosts"})
     case("request", request | {"placement": "two_hosts"})

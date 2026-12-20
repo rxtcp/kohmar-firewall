@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import CodecResult from './CodecResult.vue'
+import NativeResult from './NativeResult.vue'
 import { download } from '../api'
 import { count } from '../format'
 import { explain, label, pageSize, path, type Run } from './studies'
@@ -35,8 +36,8 @@ async function save(file: { id: string, name: string }) {
         {{ run.parameters.workload.payload_bytes[0] }} байт · повтор {{ run.repeat_index + 1 }}.
         Независимых повторов принято {{ accepted(run) }} из {{ run.parameters.repetitions }}.</p>
       <p v-else-if="run.parameters">{{ run.parameters.variants[0].adapter }} ·
-        {{ run.parameters.workload.direction === 'java_to_cpp' ? 'Java → C++' : 'C++ → Java' }} ·
-        {{ run.parameters.placement === 'two_hosts' ? 'два узла' : 'один хост' }} · {{ run.parameters.variants[0].profile }} · {{ run.parameters.workload.payload_bytes[0] }} байт ·
+        {{ run.parameters.placement === 'in_process' ? 'Java → библиотека C++' : run.parameters.workload.direction === 'java_to_cpp' ? 'Java → C++' : 'C++ → Java' }} ·
+        {{ run.parameters.placement === 'in_process' ? 'одна JVM' : run.parameters.placement === 'two_hosts' ? 'два узла' : 'один хост' }} · {{ run.parameters.variants[0].profile }} · {{ run.parameters.workload.payload_bytes[0] }} байт ·
         {{ run.parameters.workload.rate_per_second[0] }} событий/с · повтор {{ run.repeat_index + 1 }}</p>
       <p v-if="!run.attempts?.length">Ожидает запуска</p>
       <div class="series" v-for="attempt in run.attempts" :key="attempt.id">
@@ -45,6 +46,7 @@ async function save(file: { id: string, name: string }) {
         </p>
         <template v-if="attempt.metrics">
           <CodecResult v-if="attempt.metrics.level === 'codec'" :report="attempt.metrics.report" />
+          <NativeResult v-else-if="attempt.metrics.level === 'native'" :report="attempt.metrics.report" />
           <template v-else>
             <p v-if="run.parameters.variants[0].adapter === 'T06'">UDS · Protobuf · локальные полномочия</p>
             <p v-else-if="run.parameters.variants[0].adapter === 'T07'">mmap · Protobuf · две очереди по 8 слотов</p>
@@ -72,7 +74,7 @@ async function save(file: { id: string, name: string }) {
           <details>
             <summary>Версии агентов и окружение</summary>
             <p>Ревизия {{ attempt.metrics.revision ?? 'не указана' }}{{ attempt.metrics.dirty ? ' · есть локальные изменения' : '' }}</p>
-            <p>C++ · SHA-256 {{ attempt.metrics.builds.cpp }}</p>
+            <p v-if="attempt.metrics.builds.cpp">C++ · SHA-256 {{ attempt.metrics.builds.cpp }}</p>
             <p>Java · SHA-256 {{ attempt.metrics.builds.java }}</p>
           </details>
         </template>

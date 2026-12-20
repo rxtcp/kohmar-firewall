@@ -24,7 +24,7 @@ onUnmounted(() => window.clearInterval(timer))
     <p v-if="card.request.level === 'codec'">{{ card.request.variants.map(item => item.adapter).join(', ') }} ·
       {{ card.request.workload.corpus }} · {{ card.request.workload.payload_bytes.join(', ') }} байт · Seed {{ card.request.workload.seed }}</p>
     <p v-else>{{ card.request.workload.direction === 'java_to_cpp' ? 'Java → C++' : 'C++ → Java' }} ·
-      {{ card.request.placement === 'two_hosts' ? 'два узла' : 'один хост' }} ·
+      {{ card.request.placement === 'in_process' ? 'одна JVM агента' : card.request.placement === 'two_hosts' ? 'два узла' : 'один хост' }} ·
       {{ card.request.variants.map(item => item.adapter + '/' + item.profile).join(', ') }} ·
       {{ card.request.workload.rate_per_second.join(', ') }} событий/с ·
       {{ card.request.workload.payload_bytes.join(', ') }} байт · Seed {{ card.request.workload.seed }}</p>

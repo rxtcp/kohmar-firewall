@@ -154,15 +154,27 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
   const auto interval = transport["poll_ms"].toInt();
   const auto profile = params["variants"].toArray().first().toObject()["profile"].toString();
   const auto adapter = params["variants"].toArray().first().toObject()["adapter"];
+  const bool native = adapter == "T08";
   const bool mmap = adapter == "T07";
   const bool local = mmap || adapter == "T06";
   const bool stream = local || adapter == "T03" || adapter == "T04" || adapter == "T05";
   const auto protocol = mmap ? "mmap" : local ? "uds" : adapter == "T05" ? "grpc" : stream ? "wss" : "https";
-  if (transport.contains("ring_abi") != mmap || transport.contains("slot_capacity") != mmap ||
-      transport.contains("certificate_profile") == local ||
-      (local ? transport["security"] != "same_uid" : transport["security"] == "same_uid"))
+  if (transport.contains("native_abi") != native || transport["ack"] != (native ? "local" : "handler") ||
+      transport["client"] != (native ? "java" : "cpp"))
     return "combination " + path + "/settings/transport";
-  if (stream) {
+  if (transport.contains("ring_abi") != mmap || transport.contains("slot_capacity") != mmap ||
+      transport.contains("certificate_profile") == (local || native) ||
+      (native  ? transport["security"] != "agent_process"
+       : local ? transport["security"] != "same_uid"
+               : (transport["security"] != "mtls" && transport["security"] != "mtls12")))
+    return "combination " + path + "/settings/transport";
+  if (native) {
+    if (transport["protocol"] != "jni" || transport["method"] != "call" || interval != 0 ||
+        transport["batch_limit"].toInt() != 4 || transport["initial_poll"] != "none" ||
+        transport["missed_tick"] != "none" || transport["compression"] != "off" ||
+        transport["connection"] != "reuse")
+      return "combination " + path + "/settings/transport";
+  } else if (stream) {
     if (transport["protocol"] != protocol || transport["method"] != "stream" || interval != 0 ||
         transport["batch_limit"].toInt() != 1 || transport["initial_poll"] != "none" ||
         transport["missed_tick"] != "none" || transport["security"] != (local ? "same_uid" : "mtls") ||
@@ -172,7 +184,8 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
              transport["batch_limit"].toInt() != 64 || transport["initial_poll"] != "immediate" ||
              transport["missed_tick"] != "skip")
     return "combination " + path + "/settings/transport";
-  if (!stream && interval != 2000 && (profile != "controlled" || (interval != 100 && interval != 500)))
+  if (!native && !stream && interval != 2000 &&
+      (profile != "controlled" || (interval != 100 && interval != 500)))
     return "combination " + path + "/settings/transport/poll_ms";
   if (profile == "poll-v1" && (transport["security"] != "mtls" || transport["connection"] != "reuse" ||
                                transport["compression"] != "off"))
@@ -256,9 +269,9 @@ QString semantic(const QJsonObject &object, const QString &path) {
     const bool binary = object["adapter"] == "T02" || object["adapter"] == "T04" ||
                         object["adapter"] == "T05" || object["adapter"] == "T06" ||
                         object["adapter"] == "T07";
-    if (object["codec"] != (binary ? "protobuf" : "json"))
+    if (object["codec"] != (object["adapter"] == "T08" ? "bytes" : binary ? "protobuf" : "json"))
       return "choice " + path + "/codec";
-    if (object["adapter"] == "T06" || object["adapter"] == "T07"
+    if (object["adapter"] == "T06" || object["adapter"] == "T07" || object["adapter"] == "T08"
             ? object["profile"] != "local"
             : object["profile"] == "local" ||
                   (object["adapter"] != "T01" && object["profile"] != "controlled"))
@@ -269,10 +282,16 @@ QString semantic(const QJsonObject &object, const QString &path) {
     if (workload["direction"] == "java_to_cpp" && workload["corpus"] != "command")
       return "choice " + path + "/workload/direction";
     const auto variants = object["variants"].toArray();
-    for (const auto &variant : variants)
+    for (const auto &variant : variants) {
+      const bool native = variant.toObject()["adapter"] == "T08";
+      if ((object["placement"] == "in_process") != native)
+        return "combination " + path + "/placement";
+      if ((workload["direction"] == "java_native") != native || (native && workload["corpus"] != "bytes"))
+        return "choice " + path + "/workload/direction";
       if ((variant.toObject()["adapter"] == "T06" || variant.toObject()["adapter"] == "T07") &&
           object["placement"] != "same_host")
         return "combination " + path + "/placement";
+    }
     auto count = variants.size();
     for (auto factor : {"payload_bytes", "rate_per_second", "devices"}) {
       auto length = workload[factor].toArray().size();

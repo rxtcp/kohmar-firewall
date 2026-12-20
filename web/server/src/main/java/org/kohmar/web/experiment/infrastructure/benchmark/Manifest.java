@@ -28,21 +28,27 @@ final class Manifest {
         int interval = transport.path("poll_ms").asInt();
         var profile = request.path("variants").path(0).path("profile").asText();
         String adapter = request.path("variants").path(0).path("adapter").asText();
+        boolean nativeCall = adapter.equals("T08");
         boolean mmap = adapter.equals("T07");
         boolean local = mmap || adapter.equals("T06");
         boolean stream = local || java.util.Set.of("T03", "T04", "T05").contains(adapter);
-        String protocol = mmap ? "mmap" : local ? "uds" : adapter.equals("T05") ? "grpc" : stream ? "wss" : "https";
-        if (transport.has("ring_abi") != mmap || transport.has("slot_capacity") != mmap
-                || transport.has("certificate_profile") == local || transport.path("security").asText().equals("same_uid") != local)
+        String protocol = nativeCall ? "jni" : mmap ? "mmap" : local ? "uds" : adapter.equals("T05") ? "grpc" : stream ? "wss" : "https";
+        if (transport.has("native_abi") != nativeCall || !transport.path("ack").asText().equals(nativeCall ? "local" : "handler")
+                || !transport.path("client").asText().equals(nativeCall ? "java" : "cpp")
+                || transport.has("ring_abi") != mmap || transport.has("slot_capacity") != mmap
+                || transport.has("certificate_profile") == (local || nativeCall)
+                || (nativeCall ? !transport.path("security").asText().equals("agent_process") :
+                    transport.path("security").asText().equals("same_uid") != local
+                    || transport.path("security").asText().equals("agent_process")))
             throw new IllegalArgumentException("combination " + path + "/settings/transport");
         if (!transport.path("protocol").asText().equals(protocol)
-                || !transport.path("method").asText().equals(stream ? "stream" : "POST")
-                || transport.path("batch_limit").asInt() != (stream ? 1 : 64)
-                || !transport.path("initial_poll").asText().equals(stream ? "none" : "immediate")
-                || !transport.path("missed_tick").asText().equals(stream ? "none" : "skip")
-                || (stream && interval != 0))
+                || !transport.path("method").asText().equals(nativeCall ? "call" : stream ? "stream" : "POST")
+                || transport.path("batch_limit").asInt() != (nativeCall ? 4 : stream ? 1 : 64)
+                || !transport.path("initial_poll").asText().equals(stream || nativeCall ? "none" : "immediate")
+                || !transport.path("missed_tick").asText().equals(stream || nativeCall ? "none" : "skip")
+                || ((stream || nativeCall) && interval != 0))
             throw new IllegalArgumentException("combination " + path + "/settings/transport");
-        if (!stream && interval != 2000 && (!profile.equals("controlled") || (interval != 100 && interval != 500)))
+        if (!nativeCall && !stream && interval != 2000 && (!profile.equals("controlled") || (interval != 100 && interval != 500)))
             throw new IllegalArgumentException("combination " + path + "/settings/transport/poll_ms");
         if ((stream || profile.equals("poll-v1")) && (!transport.path("security").asText().equals(local ? "same_uid" : "mtls")
                 || !transport.path("connection").asText().equals("reuse")

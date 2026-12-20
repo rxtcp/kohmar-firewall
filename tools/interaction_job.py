@@ -8,6 +8,7 @@ from pathlib import Path
 
 from interaction.codecs import EXECUTABLES, CodecAttempt
 from interaction.passport import ROOT
+from interaction.native import NativeAttempt
 from interaction.peer import Failure
 from interaction.t01 import PollAttempt
 
@@ -96,6 +97,9 @@ def main():
     if manifest["request"]["level"] == "codec":
         adapter = manifest["request"]["variants"][0]["adapter"]
         attempt = CodecAttempt(output, build / EXECUTABLES[adapter], jar, manifest, job["ordinal"], job["generation"])
+    elif manifest["request"]["variants"][0]["adapter"] == "T08":
+        attempt = NativeAttempt(output, build / "benchmark_agent", jar, manifest, job["ordinal"], job["generation"],
+                                notify=lambda phase: print(phase, flush=True))
     else:
         attempt = ManagedAttempt(output, build / "benchmark_agent", jar, manifest=manifest, repeat=job["ordinal"],
                                  generation=job["generation"])

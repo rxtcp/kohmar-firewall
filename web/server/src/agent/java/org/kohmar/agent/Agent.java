@@ -7,23 +7,31 @@ import java.util.concurrent.TimeUnit;
 import org.jspecify.annotations.Nullable;
 import org.kohmar.web.experiment.infrastructure.benchmark.CodecTool;
 import org.kohmar.web.experiment.infrastructure.benchmark.PollServer;
+import org.kohmar.web.experiment.infrastructure.benchmark.NativeMeasure;
 
 public final class Agent {
     private final String prefix;
     private final Echo echo;
     private final @Nullable PollServer poll;
+    private final @Nullable NativeMeasure nativeMeasure;
     private int sequence;
     private String previous = "";
     private String reply = "";
     private String state = "prepared";
 
-    private Agent(String prefix, Echo echo, @Nullable PollServer poll) {
+    private Agent(String prefix, Echo echo, @Nullable PollServer poll, @Nullable NativeMeasure nativeMeasure) {
         this.prefix = prefix;
         this.echo = echo;
         this.poll = poll;
+        this.nativeMeasure = nativeMeasure;
     }
 
     private String apply(String command, String parameter, String key) throws IOException {
+        if (nativeMeasure != null) {
+            String reply = nativeMeasure.apply(command, parameter);
+            if (reply.equals("stopped")) state = reply;
+            return reply;
+        }
         switch (command) {
             case "status" -> { return poll != null && poll.failed() ? "failed" : state; }
             case "stop" -> state = "stopped";
@@ -129,6 +137,10 @@ public final class Agent {
             PollServer.probeMapped(Path.of(args[2]));
             return;
         }
+        if (args.length == 3 && args[0].equals("probe") && args[1].equals("T08")) {
+            NativeMeasure.probe(Path.of(args[2]));
+            return;
+        }
         if (args.length == 3 && args[0].equals("codec")) {
             CodecTool.main(new String[]{args[1], args[2]});
             return;
@@ -141,11 +153,13 @@ public final class Agent {
         watch(lease);
         String prefix = "1 " + args[0] + " " + args[1] + " " + args[2] + " ";
         try (var echo = new Echo();
-             var poll = Files.exists(Path.of("schema.json")) ? new PollServer(args[0], Integer.parseInt(args[1])) : null;
+             var nativeMeasure = Files.exists(Path.of("native.so")) ? new NativeMeasure(args[0], Integer.parseInt(args[1]),
+                     new tools.jackson.databind.ObjectMapper().readTree(Path.of("plan.json")), Path.of("native.so")) : null;
+             var poll = nativeMeasure == null && Files.exists(Path.of("schema.json")) ? new PollServer(args[0], Integer.parseInt(args[1])) : null;
              var input = new java.io.BufferedReader(new java.io.InputStreamReader(
                      System.in, java.nio.charset.StandardCharsets.US_ASCII))) {
-            var agent = new Agent(prefix, echo, poll);
-            String capability = poll == null ? "echo" : poll.adapter();
+            var agent = new Agent(prefix, echo, poll, nativeMeasure);
+            String capability = nativeMeasure != null ? "T08" : poll == null ? "echo" : poll.adapter();
             int port = poll == null ? 0 : poll.port();
             System.out.println(prefix + "0 java 1 " + capability + " " + ProcessHandle.current().pid()
                     + " " + port + " " + resolution());

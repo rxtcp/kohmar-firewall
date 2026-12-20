@@ -109,12 +109,14 @@ class StudyApi {
                 boolean installed = stand.available(transport, false);
                 boolean nodes = installed && stand.available(transport, true);
                 var entry = variants.addObject().put("adapter", transport.value()).put("codec", transport.codec())
-                        .put("protocol", transport.protocol()).put("security", transport.local() ? "same_uid" : "mtls").put("ack", "handler")
+                        .put("protocol", transport.protocol()).put("security", transport.nativeCall() ? "agent_process" : transport.local() ? "same_uid" : "mtls")
+                        .put("ack", transport.nativeCall() ? "local" : "handler")
                         .put("client", "cpp").put("server", "java").put("level", "transport")
                         .put("available", installed && available).put("nodes", installed && nodes)
                         .put("reason", !installed ? "adapter_not_installed" : available ? "ok" : "agents_unavailable");
                 entry.set("profiles", json.valueToTree(transport.profiles()));
-                entry.putArray("directions").add("cpp_to_java").add("java_to_cpp");
+                if (transport.nativeCall()) entry.putArray("directions").add("java_native");
+                else entry.putArray("directions").add("cpp_to_java").add("java_to_cpp");
             }
             result.set("example", json.readTree(planner.example()));
             var codecs = result.putObject("codecs");

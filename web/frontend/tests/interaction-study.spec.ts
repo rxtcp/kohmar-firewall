@@ -798,3 +798,58 @@ if (build && process.env.KOHMAR_TEST_GRPC) test('transport start rechecks execut
     save('missing-executables', results)
   } finally { await host.close() }
 })
+
+if (build && process.env.KOHMAR_TEST_NATIVE) test('T08 JNI uses only the agent JVM and publishes call metrics', async ({ browser }) => {
+  test.setTimeout(220000)
+  const host = await fixture(browser, true)
+  try {
+    const page = await host.context.newPage()
+    page.setDefaultTimeout(25000)
+    await open(page)
+    await expect(page.getByLabel('Повторы', { exact: true })).toBeVisible({ timeout: 40000 })
+    await shortPlan(page)
+    await page.getByLabel('Адаптер').selectOption('T08')
+    await expect(page.getByLabel('Размещение')).toHaveValue('in_process')
+    await expect(page.getByLabel('Размещение').locator('option')).toHaveCount(1)
+    await page.getByLabel('Прогрев, с', { exact: true }).fill('3')
+    const api = host.context.request
+    const session = await (await api.get('/api/session')).json()
+    const { example } = await (await api.get(root + '/capabilities')).json()
+    const rejected = await api.post(root + '/preview', {
+      headers: { [session.csrf_header]: session.csrf },
+      data: { ...example, placement: 'two_hosts', variants: [{ adapter: 'T08', codec: 'bytes', profile: 'local' }] },
+    })
+    expect(rejected.status()).toBe(400)
+    expect(await rejected.json()).toMatchObject({ field: 'placement' })
+    const first = await launch(page)
+    await complete(page)
+    const url = root + '/studies/' + first
+    const runs = await (await api.get(url + '/runs')).json()
+    const [accepted] = runs[0].attempts
+    expect(accepted.metrics).toMatchObject({ level: 'native', ack: 'local', report: { acknowledged: '20', ackLevel: 'local' } })
+    await expect(page.getByText('Медиана RTT, нс')).toHaveCount(0)
+    await expect(page.getByText('Медиана вызова, нс')).toHaveCount(4)
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await shot(page, 'T08-1280')
+    await page.setViewportSize({ width: 360, height: 900 })
+    await shot(page, 'T08-360')
+    await saveAttempt(api, url, accepted.files, evidence && resolve(evidence, 'T08'))
+    await page.getByRole('button', { name: 'Воспроизвести', exact: true }).press('Enter')
+    await expect(page.getByText('Проверенные условия совпадают')).toBeVisible({ timeout: 20000 })
+    await page.getByRole('button', { name: 'Запустить исследование' }).press('Enter')
+    await expect(page.getByRole('heading', { name: 'Исследование', exact: true })).toBeVisible()
+    await complete(page)
+    const repeatedId = new URL(page.url()).searchParams.get('study')
+    const [repeated] = await (await api.get(root + '/studies/' + repeatedId + '/runs')).json()
+    expect(repeatedId).not.toBe(first)
+    expect(repeated.attempts[0].metrics.inputs_sha256).toBe(accepted.metrics.inputs_sha256)
+    await page.getByRole('button', { name: 'Воспроизвести', exact: true }).press('Enter')
+    await expect(page.getByText('Проверенные условия совпадают')).toBeVisible({ timeout: 20000 })
+    await page.getByRole('button', { name: 'Запустить исследование' }).press('Enter')
+    await expect(page.getByRole('heading', { name: 'Исследование', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Остановить исследование', exact: true }).press('Enter')
+    await expect(page.getByRole('button', { name: 'Продолжить выполнение' })).toBeFocused()
+    await page.getByRole('button', { name: 'Подтвердить остановку' }).press('Enter')
+    await expect(page.locator('#study-card').locator('..').getByText('Отменено')).toBeVisible({ timeout: 25000 })
+  } finally { await host.close() }
+})

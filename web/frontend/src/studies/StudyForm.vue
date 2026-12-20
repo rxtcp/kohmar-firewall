@@ -15,13 +15,20 @@ const commands = computed(() => draft.value.workload.direction === 'java_to_cpp'
 const selected = computed(() => props.capabilities.variants?.filter(item => selection.value.split('+').includes(item.adapter)) ?? [])
 const nodes = computed(() => selected.value.length > 0 && selected.value.every(item => item.nodes))
 const single = computed(() => selection.value === 'T01')
+const native = computed(() => selected.value.some(item => item.codec === 'bytes'))
 const ipc = computed(() => selected.value.some(item => ['uds', 'mmap'].includes(item.protocol)))
 function installed(ids: string[]) {
   return ids.every(id => props.capabilities.variants?.some(item => item.adapter === id && item.available))
 }
 watch(selection, () => {
-  if (!single.value) profile.value = ['T06', 'T07'].includes(selection.value) ? 'local' : 'controlled'
-  if (ipc.value) draft.value.placement = 'same_host'
+  if (!single.value) profile.value = native.value || ['T06', 'T07'].includes(selection.value) ? 'local' : 'controlled'
+  if (native.value) {
+    draft.value.placement = 'in_process'
+    draft.value.workload.direction = 'java_native'
+  } else {
+    if (ipc.value || draft.value.placement === 'in_process') draft.value.placement = 'same_host'
+    if (draft.value.workload.direction === 'java_native') draft.value.workload.direction = 'cpp_to_java'
+  }
 })
 const form = ref<HTMLFormElement>()
 const busy = ref(false)
@@ -50,7 +57,7 @@ async function preview() {
   field.value = ''
   try {
     const request: TransportRequest = JSON.parse(JSON.stringify(draft.value))
-    request.workload.corpus = commands.value ? 'command' : 'alert'
+    request.workload.corpus = native.value ? 'bytes' : commands.value ? 'command' : 'alert'
     request.workload.payload_bytes = numbers(sizes.value, 'payload_bytes')
     request.workload.rate_per_second = numbers(rates.value, 'rate_per_second')
     request.workload.devices = numbers(devices.value, 'devices')
@@ -78,7 +85,8 @@ async function preview() {
   <form ref="form" @submit.prevent="preview">
     <div class="scenario">
       <strong>Транспорт · local-test</strong>
-      <p v-if="ipc">Два процесса на одном хосте. Локальный IPC использует закрытый каталог попытки и проверяет локальные полномочия.</p>
+      <p v-if="native">Вызов внутри процесса агента. Отдельная JVM загружает библиотеку C++ с ABI 1.</p>
+      <p v-else-if="ipc">Два процесса на одном хосте. Локальный IPC использует закрытый каталог попытки и проверяет локальные полномочия.</p>
       <p v-else-if="!nodes">Два узла недоступны. Проверьте запуск обоих исполнителей и версии агентов.</p>
     </div>
     <p id="study-lists">Для матрицы введите размеры, скорости и число устройств через запятую в каждом поле.
@@ -102,20 +110,22 @@ async function preview() {
         </label>
         <label>Размещение
           <select v-model="draft.placement">
-            <option value="same_host">{{ ipc ? 'Два процесса на одном хосте' : 'Один хост' }}</option>
-            <option v-if="!ipc" value="two_hosts" :disabled="!nodes">Два изолированных узла</option>
+            <option v-if="native" value="in_process">Вызов внутри процесса агента</option>
+            <option v-else value="same_host">{{ ipc ? 'Два процесса на одном хосте' : 'Один хост' }}</option>
+            <option v-if="!ipc && !native" value="two_hosts" :disabled="!nodes">Два изолированных узла</option>
           </select>
         </label>
         <label>Направление
           <select v-model="draft.workload.direction">
-            <option value="cpp_to_java">C++ → Java · тревоги</option>
-            <option value="java_to_cpp">Java → C++ · команды</option>
+            <option v-if="native" value="java_native">Java → библиотека C++</option>
+            <option v-else value="cpp_to_java">C++ → Java · тревоги</option>
+            <option v-if="!native" value="java_to_cpp">Java → C++ · команды</option>
           </select>
         </label>
         <label>Профиль обмена
           <select v-model="profile">
             <option v-if="single" value="poll-v1">poll-v1 · штатный опрос</option>
-            <option v-if="['T06', 'T07'].includes(selection)" value="local">local · локальный IPC</option>
+            <option v-if="native || ['T06', 'T07'].includes(selection)" value="local">local · {{ native ? 'C ABI' : 'локальный IPC' }}</option>
             <option v-else value="controlled">controlled · управляемый</option>
             <option v-if="single" value="both">Оба профиля · парное сравнение</option>
           </select>
@@ -147,7 +157,8 @@ async function preview() {
       </div>
       <p v-if="error" id="study-error" class="error" role="alert">{{ error }}</p>
     </fieldset>
-    <p v-if="ipc">Один запрос в обработке. Предел тела Protobuf 1 МиБ. UDS использует четырёхбайтовый префикс, mmap — две очереди по 8 слотов.
+    <p v-if="native">Пустой переход, массив, подготовленный буфер и пакет до четырёх элементов. Результат проверяется по эталонной сумме.</p>
+    <p v-else-if="ipc">Один запрос в обработке. Предел тела Protobuf 1 МиБ. UDS использует четырёхбайтовый префикс, mmap — две очереди по 8 слотов.
       Результат подтверждает обработчик. Суммарная длительность фаз до 80 с на прогон.</p>
     <p v-else-if="commands">Одна команда за опрос. Результат возвращается при следующем опросе.
       Период poll-v1 составляет 2 с, controlled для команд — 100 мс. Учитывайте время возврата последнего результата.</p>

@@ -1040,3 +1040,28 @@ export KOHMAR_TEST_INTERACTION_BUILD="$b" KOHMAR_TEST_MMAP=1 KOHMAR_UI_EVIDENCE=
 (cd web/frontend && npm test -- interaction-study.spec.ts -g 'T07 transport commands')
 python3 tools/check_transport.py "$run/browser/T07-same_host"
 ```
+
+### T08 и JNI
+
+Укажите JDK 25 через `JAVA_HOME` и `PATH`. К конфигурации с агентами
+добавьте `-DKOHMAR_BUILD_NATIVE=ON -DBUILD_TESTING=ON`. Вместе с библиотекой
+будут собраны отдельно загружаемые тестовые фикстуры несовместимого ABI и
+аварийного завершения. У рабочего профиля есть только основной путь библиотеки.
+
+```sh
+b="$PWD/build/interaction-release"
+cmake --build "$b" --target benchmark_agent benchmark_native benchmark_native_wrong_abi benchmark_native_crash_fixture
+(cd web/server && ./gradlew --no-daemon agentJar check bootJar)
+mkdir -p build/interaction-evidence/10
+run=$(mktemp -d "$PWD/build/interaction-evidence/10/jni.XXXXXX")
+export KOHMAR_NATIVE_EVIDENCE="$run/agents"
+ctest --test-dir "$b" -R '^test_benchmark_native_calls$' --no-tests=error --output-on-failure
+export KOHMAR_TEST_INTERACTION_BUILD="$b" KOHMAR_TEST_NATIVE=1 KOHMAR_UI_EVIDENCE="$run/browser"
+(cd web/frontend && npm test -- interaction-study.spec.ts -g 'T08 JNI')
+python3 tools/check_native.py "$run/browser/T08"
+```
+
+Два чистых запуска сверяют 100 входов во всех режимах с `-Xcheck:jni`.
+Тест проверяет типизированные ошибки ABI и короткого буфера, отдельное завершение
+JVM и следующую попытку. После очистки проверяются завершение группы и отсутствие
+рабочего каталога. Дампы отключены.

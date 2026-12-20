@@ -89,6 +89,10 @@ public class StudyEnvironment {
             proof.put("T05_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "benchmark_agent_grpc")));
             proof.put("service_sha256", hash(root.resolve("contracts/benchmark/v1/codec/service.proto")));
         }
+        if (variants.contains("T08")) {
+            proof.put("native_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "libbenchmark_native.so")));
+            proof.put("native_runner_sha256", hash(root.resolve("tools/interaction/native.py")));
+        }
         boolean protobuf = variants.stream().anyMatch(id -> List.of("T02", "T04", "T05", "T06", "T07").contains(id));
         if (protobuf) {
             String binary = build.isBlank() ? "unavailable" : hash(Path.of(build, "benchmark_agent_pb"));

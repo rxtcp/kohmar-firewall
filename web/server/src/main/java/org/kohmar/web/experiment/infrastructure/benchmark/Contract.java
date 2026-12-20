@@ -136,9 +136,10 @@ public final class Contract {
     private static void semantic(ObjectNode value, String path) {
         if (value.has("adapter") && value.path("adapter").asText().startsWith("T")) {
             String adapter = value.path("adapter").asText();
-            boolean local = adapter.equals("T06") || adapter.equals("T07");
+            boolean nativeCall = adapter.equals("T08");
+            boolean local = nativeCall || adapter.equals("T06") || adapter.equals("T07");
             boolean binary = java.util.Set.of("T02", "T04", "T05", "T06", "T07").contains(adapter);
-            if (!value.path("codec").asText().equals(binary ? "protobuf" : "json"))
+            if (!value.path("codec").asText().equals(nativeCall ? "bytes" : binary ? "protobuf" : "json"))
                 throw new IllegalArgumentException("choice " + path + "/codec");
             String profile = value.path("profile").asText();
             if (local ? !profile.equals("local") : profile.equals("local") || !adapter.equals("T01") && !profile.equals("controlled"))
@@ -152,6 +153,14 @@ public final class Contract {
                 throw new IllegalArgumentException("combination " + path + "/placement");
             int count = value.path("variants").size();
             var load = value.path("workload");
+            for (var variant : value.path("variants")) {
+                boolean nativeCall = variant.path("adapter").asText().equals("T08");
+                if (value.path("placement").asText().equals("in_process") != nativeCall)
+                    throw new IllegalArgumentException("combination " + path + "/placement");
+                if (load.path("direction").asText().equals("java_native") != nativeCall
+                        || nativeCall && !load.path("corpus").asText().equals("bytes"))
+                    throw new IllegalArgumentException("choice " + path + "/workload/direction");
+            }
             if (load.path("direction").asText().equals("java_to_cpp") && !load.path("corpus").asText().equals("command"))
                 throw new IllegalArgumentException("choice " + path + "/workload/direction");
             for (String key : new String[]{"payload_bytes", "rate_per_second", "devices"}) {

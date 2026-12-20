@@ -43,8 +43,14 @@ export type CodecReport = {
     allocated_bytes: number | null, encoded_bytes: number, ratio_json: number
   }[]
 }
+export type NativeReport = {
+  planned: string, acknowledged: string, errors: string, operations: Record<string, {
+    transitions: number, elements: number, copy_bytes: number, ns_per_element: number,
+    duration: { p50?: string, p95?: string }
+  }>
+}
 type Metrics = { revision: string, dirty: boolean, builds: { java: string, cpp: string } } & (
-  { level: 'codec', report: CodecReport } | { level: 'transport',
+  { level: 'codec', report: CodecReport } | { level: 'native', report: NativeReport } | { level: 'transport',
   poll_ms: number, queue_peak?: number, skipped_ticks: number, http_errors: number, report: {
     planned: string, submitted: string, acknowledged: string, delivered: string, unsent: string, unconfirmed: string,
     duplicates: string, missing: string, errors: string, rtt: { p50: string | null, p95: string | null, p99: string | null }

@@ -41,6 +41,7 @@ class LocalStudyStand implements StudyStand {
 
     @Override public boolean available(Transport transport, boolean nodes) {
         if (!available()) return false;
+        if (transport.nativeCall()) return !nodes && nativeAvailable(transport);
         boolean binary = transport.codec().equals("protobuf");
         boolean grpc = transport == Transport.GRPC;
         if (grpc && !Files.isRegularFile(root.resolve("contracts/benchmark/v1/codec/service.proto"))) return false;
@@ -58,6 +59,20 @@ class LocalStudyStand implements StudyStand {
             }
             return InstalledCodecs.probe("java", "-Xmx40m", "-XX:ActiveProcessorCount=2", "-XX:-UsePerfData",
                     "-jar", root.resolve("web/server/build/libs/benchmark-agent.jar").toString(), "probe", transport.value());
+        } catch (IOException unavailable) {
+            return false;
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private boolean nativeAvailable(Transport transport) {
+        var library = build.resolve("libbenchmark_native.so");
+        try {
+            return Files.isRegularFile(library) && InstalledCodecs.probe("java", "--enable-native-access=ALL-UNNAMED",
+                    "-Xmx40m", "-XX:ActiveProcessorCount=2", "-XX:-UsePerfData", "-jar",
+                    root.resolve("web/server/build/libs/benchmark-agent.jar").toString(), "probe", transport.value(), library.toString());
         } catch (IOException unavailable) {
             return false;
         } catch (InterruptedException stopped) {

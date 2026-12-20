@@ -5,6 +5,7 @@ import type { Preview, Origin, Request } from './studies'
 
 const props = defineProps<{ plan: Preview, busy: boolean, origin?: Origin }>()
 const codec = computed(() => props.plan.plan.parameters.level === 'codec')
+const native = computed(() => props.plan.plan.parameters.placement === 'in_process')
 const ipc = computed(() => props.plan.plan.parameters.variants.some(item => ['T06', 'T07'].includes(item.adapter)))
 const names: Record<string, string> = {
   direction: 'Направление', placement: 'Размещение', seed: 'Seed данных', order_seed: 'Seed порядка', repetitions: 'Повторы', variants: 'Профили',
@@ -42,12 +43,17 @@ onMounted(() => title.value?.focus())
 <template>
   <section class="scenario" aria-label="Предварительный план">
     <h3 ref="title" tabindex="-1">План проверен</h3>
-    <p>{{ plan.available ? 'Агенты готовы' : 'Агенты недоступны' }} · {{ plan.plan.parameters.placement === 'two_hosts' ? 'два изолированных узла' : 'один хост' }}
+    <p>{{ plan.available ? 'Агенты готовы' : 'Агенты недоступны' }} · {{ native ? 'Вызов внутри процесса агента' : plan.plan.parameters.placement === 'two_hosts' ? 'два изолированных узла' : 'один хост' }}
       <template v-if="codec"> · 2 процесса подготовки и 2 измерителя · без сети</template>
+      <template v-else-if="native"> · одна JVM · ABI 1</template>
       <template v-else-if="ipc"> · Два процесса на одном хосте</template>
       <template v-else> · 2 процесса · 1 имитируемое устройство</template>
     </p>
-    <p v-if="plan.plan.parameters.level === 'transport'">
+    <p v-if="native">
+      {{ plan.plan.parameters.variants.map(item => item.adapter).join(' / ') }} · байтовый вход ·
+      результат вызова проверяется по ожидаемой сумме. Пакет до четырёх элементов.
+    </p>
+    <p v-else-if="plan.plan.parameters.level === 'transport'">
       {{ plan.plan.parameters.workload.direction === 'java_to_cpp' ? 'Java → C++ · команды' : 'C++ → Java · телеметрия' }} ·
       одно соединение · подтверждение тестового обработчика · без сжатия.
       <span v-for="item in plan.plan.parameters.variants" :key="item.adapter + item.profile">

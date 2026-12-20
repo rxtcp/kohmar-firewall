@@ -33,6 +33,12 @@ def runtime(build, plugin):
         shutil.copy(build / "benchmark_agent_pb", native)
     else:
         (native / "benchmark_agent_pb").unlink(missing_ok=True)
+    grpc = build / "benchmark_agent_grpc"
+    if grpc.is_file():
+        artifacts.append(grpc)
+        shutil.copy(grpc, native)
+    else:
+        (native / grpc.name).unlink(missing_ok=True)
     for artifact in artifacts:
         listing = subprocess.check_output(["ldd", artifact], text=True)
         for link in re.findall(r"=> (/\S+) \(", listing):

@@ -53,7 +53,7 @@ class Transport(unittest.TestCase):
             shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
 
     def test_controls_have_unique_verified_variant_ids(self):
-        if args.adapter in ("T03", "T04"):
+        if args.adapter in ("T03", "T04", "T05"):
             with self.assertRaises((ValueError, Failure)):
                 self.attempt(controls={"connection": "two"})
             return
@@ -118,11 +118,23 @@ class Transport(unittest.TestCase):
             self.assertTrue(attempt.reconcile())
             self.assertFalse(attempt.quarantined())
         self.keep(attempt)
-        following = self.attempt()
-        self.assertEqual(following.execute()["status"], "complete")
+        following = self.attempt(warmup=2, drain=5)
+        resumed = following.execute()
         self.keep(following)
+        self.assertEqual(resumed["status"], "complete", resumed)
+
+    def check_deadline(self):
+        attempt = self.attempt(fault="deadline", drain=6)
+        attempt.execute()
+        self.keep(attempt)
+        calls = rows(attempt.path / "polls.jsonl")
+        self.assertIn(4, [row.get("rpc_status") for row in calls])
+        self.assertGreater(calls[-1]["session"], 1)
+        self.assertEqual(read(attempt.path, "report.json")["acknowledged"], "3")
 
     def test_delivery(self):
+        if args.adapter == "T05":
+            self.check_deadline()
         for direction in ("cpp_to_java", "java_to_cpp"):
             rate = 2 if direction == "java_to_cpp" else 10
             attempt = self.attempt(rate=rate, seconds=100 // rate, direction=direction)
@@ -182,9 +194,10 @@ class Transport(unittest.TestCase):
             attempt.stop("cancelled")
         self.keep(attempt)
         self.assertEqual(read(attempt.path, "result.json")["status"], "cancelled")
-        following = self.attempt()
-        self.assertEqual(following.execute()["status"], "complete")
+        following = self.attempt(warmup=2, drain=5)
+        resumed = following.execute()
         self.keep(following)
+        self.assertEqual(resumed["status"], "complete", resumed)
 
     def test_unauthorized_destination_and_identity(self):
         for fault in ("wrong_server", "untrusted_server", "other_client"):
@@ -221,6 +234,45 @@ class Transport(unittest.TestCase):
             raise Failure("cancelled")
         self.keep(attempt)
         self.assertEqual(read(attempt.path, "result.json")["reason"], "cancelled")
+
+    def grpc_boundaries(self, attempt):
+        import grpc
+        credentials = attempt.work / "tls"
+        port = attempt.peers["java"].port
+
+        def connect(client):
+            creds = grpc.ssl_channel_credentials((credentials / "ca.pem").read_bytes(),
+                                                 (credentials / "device.key").read_bytes() if client else None,
+                                                 (credentials / "device.pem").read_bytes() if client else None)
+            channel = grpc.secure_channel(f"127.0.0.1:{port}", creds, options=(("grpc.enable_retries", 0),))
+            self.addCleanup(channel.close)
+            return channel.stream_stream("/kohmar.transport.v1.Exchange/Transfer")
+
+        empty = protobuf_request(attempt.attempt_id)
+        with self.assertRaises(grpc.RpcError) as rejected:
+            list(connect(False)(iter([empty]), timeout=4))
+        self.assertIn(rejected.exception.code(), (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.UNAUTHENTICATED))
+        call = connect(True)
+        for data, code in ((protobuf_request(attempt.attempt_id, 1048577), grpc.StatusCode.RESOURCE_EXHAUSTED),
+                           (protobuf_request(attempt.attempt_id, version=2), grpc.StatusCode.ABORTED),
+                           (empty[:-1], grpc.StatusCode.INTERNAL)):
+            with self.assertRaises(grpc.RpcError) as rejected:
+                list(call(iter([data]), timeout=4))
+            self.assertEqual(rejected.exception.code(), code)
+        # Half-close immediately and continue reading until both application replies arrive.
+        responses = call(iter([protobuf_request(attempt.attempt_id, 1048576), empty]), timeout=6)
+        payloads = list(responses)
+        self.assertEqual(len(payloads), 2)
+        self.assertTrue(all(attempt.attempt_id.encode() in p for p in payloads))
+        self.assertEqual(responses.code(), grpc.StatusCode.OK)
+        agent = attempt.peers["java"]
+        agent.send("drop")
+        self.assertEqual(agent.receive(time.monotonic() + 5), "disconnected")
+        attempt._both("stop", "stopped")
+        attempt.stop("cancelled")
+        frames = rows(attempt.work / "java/handler.jsonl")
+        self.assertEqual([x["request_bytes"] for x in frames], ["1048576", str(len(empty))])
+        self.assertEqual(frames[0]["session"], frames[1]["session"])
 
     def websocket_boundaries(self, attempt):
         credentials = attempt.work / "tls"
@@ -343,6 +395,8 @@ class Transport(unittest.TestCase):
         attempt = self.attempt(rate=64, placement="same_host")
         with attempt:
             attempt.prepare()
+            if args.adapter == "T05":
+                return self.grpc_boundaries(attempt)
             if args.adapter in ("T03", "T04"):
                 return self.websocket_boundaries(attempt)
             credentials = attempt.work / "tls"
@@ -403,7 +457,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--cpp", type=Path, required=True)
     parser.add_argument("--jar", type=Path, required=True)
-    parser.add_argument("--adapter", choices=("T01", "T02", "T03", "T04"), default="T01")
+    parser.add_argument("--adapter", choices=("T01", "T02", "T03", "T04", "T05"), default="T01")
     parser.add_argument("--placement", choices=("same_host", "two_hosts"), default="same_host")
     parser.add_argument("--evidence", type=Path, default=os.environ.get("KOHMAR_TRANSPORT_EVIDENCE"))
     args, remaining = parser.parse_known_args()

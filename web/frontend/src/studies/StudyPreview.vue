@@ -51,7 +51,8 @@ onMounted(() => title.value?.focus())
       <span v-for="item in plan.plan.parameters.variants" :key="item.adapter + item.profile">
         {{ item.adapter }} / {{ item.codec }} / {{ item.profile }} ·
         <template v-if="['T03', 'T04'].includes(item.adapter)">WSS · отправка без опроса · одно сообщение</template>
-        <template v-else>HTTPS · {{ item.profile === 'controlled' && plan.plan.parameters.workload.direction === 'java_to_cpp' ? 100 : 2000 }} мс.</template>
+        <template v-else-if="item.adapter === 'T05'">gRPC · HTTP/2 · один двунаправленный поток</template>
+        <template v-else>HTTPS · {{ item.profile === 'poll-v1' ? 2000 : plan.plan.parameters.workload.direction === 'java_to_cpp' ? 100 : 500 }} мс.</template>
       </span>
     </p>
     <table>

@@ -56,6 +56,7 @@ public final class PollServer implements AutoCloseable {
     private final long origin = System.nanoTime();
     private final @Nullable HttpsServer server;
     private final @Nullable WebSocketServer stream;
+    private final @Nullable RpcServer rpc;
     private final Certificate client;
     private final Inputs.Sample sample;
     private final JsonNode run;
@@ -76,7 +77,15 @@ public final class PollServer implements AutoCloseable {
         }
     }
 
-    private static SSLContext context() throws Exception {
+    private record Credentials(KeyManagerFactory keys, TrustManagerFactory trust) {
+        SSLContext context() throws Exception {
+            var tls = SSLContext.getInstance("TLS");
+            tls.init(keys.getKeyManagers(), trust.getTrustManagers(), null);
+            return tls;
+        }
+    }
+
+    private static Credentials credentials() throws Exception {
         char[] password = Files.readString(Path.of("server.ssl.key-store-password")).toCharArray();
         var identity = KeyStore.getInstance("PKCS12");
         try (var input = Files.newInputStream(Path.of("server.p12"))) {
@@ -89,9 +98,7 @@ public final class PollServer implements AutoCloseable {
         trust.setCertificateEntry("issuer", certificate("ca.pem"));
         var managers = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
         managers.init(trust);
-        var context = SSLContext.getInstance("TLS");
-        context.init(keys.getKeyManagers(), managers.getTrustManagers(), null);
-        return context;
+        return new Credentials(keys, managers);
     }
 
     public PollServer(String attempt) throws Exception {
@@ -123,13 +130,19 @@ public final class PollServer implements AutoCloseable {
         observations = new ObservationLog(Path.of("."), 512, 262144);
         source = load.path("direction").asText().equals("java_to_cpp")
                 ? new CommandSource(sample, observations, manifest, run, wire) : null;
-        if (settings.path("protocol").asText().equals("wss")) {
+        var credentials = credentials();
+        rpc = settings.path("protocol").asText().equals("grpc") ? RpcServer.load() : null;
+        if (rpc != null) {
             server = null;
-            stream = new WebSocketServer(context(), address, client, wire.media().equals("application/json") ? 1 : 2, this);
+            stream = null;
+            rpc.start(this, address, client, credentials.keys(), credentials.trust());
+        } else if (settings.path("protocol").asText().equals("wss")) {
+            server = null;
+            stream = new WebSocketServer(credentials.context(), address, client, wire.media().equals("application/json") ? 1 : 2, this);
         } else {
             stream = null;
             server = HttpsServer.create(new InetSocketAddress(address, 0), 1);
-            server.setHttpsConfigurator(new HttpsConfigurator(context()) {
+            server.setHttpsConfigurator(new HttpsConfigurator(credentials.context()) {
                 @Override
                 public void configure(HttpsParameters parameters) {
                     var defaults = getSSLContext().getDefaultSSLParameters();
@@ -150,6 +163,7 @@ public final class PollServer implements AutoCloseable {
     public String adapter() { return wire.adapter(); }
 
     public int port() {
+        if (rpc != null) return rpc.port();
         if (stream != null) return stream.port();
         return java.util.Objects.requireNonNull(server).getAddress().getPort();
     }
@@ -243,6 +257,14 @@ public final class PollServer implements AutoCloseable {
         if (!frame.path("events").isEmpty()) {
             action = fault;
             fault = "none";
+        }
+        if (action.equals("deadline")) {
+            try {
+                Thread.sleep(1750);
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+            }
+            throw new IOException("deadline");
         }
         if (action.equals("slow_reader")) meta.put("read_pause_ms", 750);
         if (action.equals("before")) throw new IOException("before");
@@ -367,6 +389,7 @@ public final class PollServer implements AutoCloseable {
         if (closed) return;
         closed = true;
         if (server != null) server.stop(0);
+        if (rpc != null) rpc.close();
         if (stream != null) stream.close();
         try (frames; observations) {
             if (source != null) source.finish();

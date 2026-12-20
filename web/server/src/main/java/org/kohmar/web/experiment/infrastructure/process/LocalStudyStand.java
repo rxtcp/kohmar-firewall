@@ -40,10 +40,12 @@ class LocalStudyStand implements StudyStand {
     }
 
     @Override public boolean available(Transport transport, boolean nodes) {
-        if (!available() || transport == Transport.GRPC) return false;
+        if (!available()) return false;
         boolean binary = transport.codec().equals("protobuf");
-        if (nodes) return nodesAvailable(binary);
-        var executable = build.resolve(binary ? "benchmark_agent_pb" : "benchmark_agent");
+        boolean grpc = transport == Transport.GRPC;
+        if (grpc && !Files.isRegularFile(root.resolve("contracts/benchmark/v1/codec/service.proto"))) return false;
+        if (nodes) return nodesAvailable(binary, grpc);
+        var executable = build.resolve(grpc ? "benchmark_agent_grpc" : binary ? "benchmark_agent_pb" : "benchmark_agent");
         if (!Files.isExecutable(executable)) return false;
         if (binary && !Files.isRegularFile(root.resolve("contracts/benchmark/v1/codec/transport.proto"))) return false;
         try {
@@ -58,10 +60,10 @@ class LocalStudyStand implements StudyStand {
         }
     }
 
-    private boolean nodesAvailable(boolean binary) {
+    private boolean nodesAvailable(boolean binary, boolean grpc) {
         if (!available() || !Files.exists(build.resolve("nodes/java/control"))
                 || !Files.exists(build.resolve("nodes/cpp/control"))) return false;
-        var builder = new ProcessBuilder("python3", "-B", "tools/interaction_job.py", build.toString(), binary ? "probe-pb" : "probe")
+        var builder = new ProcessBuilder("python3", "-B", "tools/interaction_job.py", build.toString(), grpc ? "probe-grpc" : binary ? "probe-pb" : "probe")
                 .directory(root.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
         builder.environment().clear();
         try {

@@ -133,6 +133,7 @@ def verify_attempt(folder):
     summary = read(folder / "summary.json")
     result = read(folder / "result.json")
     adapters = {"T01": ("json", "application/json", "/device/v1/exchange"),
+                "T05": ("protobuf", "application/grpc+proto", "/kohmar.transport.v1.Exchange/Transfer"),
                 "T04": ("protobuf", "application/x-protobuf", "/benchmark/v1/stream"),
                 "T03": ("json", "application/json", "/benchmark/v1/stream"),
                 "T02": ("protobuf", "application/x-protobuf", "/benchmark/v1/protobuf")}
@@ -140,7 +141,9 @@ def verify_attempt(folder):
     require(adapter in adapters and adapter == choice["adapter"] == summary["adapter"], "adapter")
     codec, media, route = adapters[adapter]
     require(choice["codec"] == codec, "codec")
-    if adapter in ("T02", "T04"):
+    if adapter == "T05":
+        require((folder / "service.proto").read_bytes() == (REFERENCE["ROOT"] / "codec/service.proto").read_bytes(), "service")
+    if adapter in ("T02", "T04", "T05"):
         for name in ("messages.proto", "transport.proto"):
             require((folder / name).read_bytes() == (REFERENCE["ROOT"] / "codec" / name).read_bytes(), "schema")
     require(summary["profile"] == choice["profile"] and request == plan["parameters"], "profile")
@@ -175,13 +178,15 @@ def verify_attempt(folder):
     report = calculate(sends, receipts, rate, size, seconds, request["timing"]["drain_s"])
     polls = rows(folder / "polls.jsonl")
     handlers = rows(folder / "handler.jsonl")
-    stream = adapter in ("T03", "T04")
+    grpc = adapter == "T05"
+    stream = adapter in ("T03", "T04", "T05")
+    protocol = "grpc" if grpc else "wss" if stream else "https"
     require(len(polls) == len(handlers) == summary["messages" if stream else "http_requests"] > 0, "frames")
     if stream:
-        require(summary["protocol"] == "wss" and summary["poll_ms"] == 0, "stream profile")
+        require(summary["protocol"] == protocol and summary["poll_ms"] == 0, "stream profile")
         require(summary["stream_closed"] and not summary["stream_errors"], "stream close")
     settings = plan["settings"]["transport"]
-    require(settings["security"] in ("mtls", "mtls12") and settings["protocol"] == ("wss" if stream else "https") and settings["ack"] == "handler"
+    require(settings["security"] in ("mtls", "mtls12") and settings["protocol"] == protocol and settings["ack"] == "handler"
             and settings["poll_ms"] == summary["poll_ms"], "settings")
     addresses = {"client": "127.0.0.1", "server": "127.0.0.1"}
     if request["placement"] == "two_hosts":
@@ -215,7 +220,13 @@ def verify_attempt(folder):
         require(all(poll[k] == handler[k] for k in ("client", "server", "client_port", "server_port", "snapshot",
                                                    "cipher", "tls", "http", "request_bytes", "response_bytes")), "path")
         require(all(poll[k] == v for k, v in addresses.items()) and poll["tls"] in ("TLSv1.2", "TLSv1.3"), "TLS")
-        if stream:
+        if grpc:
+            require(poll["http"] == "HTTP/2" and poll["session"] == handler["session"] == 1
+                    and poll["library_retries"] == 0
+                    and poll["peer"] == "ipv4:" + addresses["server"] + ":" + str(handler["server_port"]), "RPC")
+            if i + 1 == len(polls) and report["acknowledged"] == report["planned"]:
+                require(poll["half_closed"] and poll["rpc_status"] == 0, "half-close")
+        elif stream:
             require(poll["http"] == "WebSocket/13" and handler["session"] == 1 and handler["fragments"] == 2
                     and poll["upgrade"] == handler["upgrade"] == 101 and poll["opcode"] == handler["opcode"] == (2 if adapter == "T04" else 1)
                     and poll["request_frame_bytes"] == handler["request_frame_bytes"]
@@ -235,7 +246,7 @@ def verify_attempt(folder):
     return report
 
 
-def format_pairs(folders):
+def format_pairs(folders, *, transports=False):
     groups = {}
     seen = set()
     for folder in folders:
@@ -254,6 +265,15 @@ def format_pairs(folders):
         if plan["parameters"]["placement"] == "two_hosts":
             nodes = read(folder / "result.json")["agents"]
             conditions["nodes"] = {role: entry["node"]["before"]["network"] for role, entry in nodes.items()}
+        settings = plan["settings"]["transport"].copy()
+        if transports:
+            require(variant["codec"] == "protobuf" and settings["security"] == "mtls"
+                    and settings["compression"] == "off" and settings["connection"] == "reuse"
+                    and report["planned"] == report["acknowledged"] and report["duplicates"] == "0", "control")
+            require(settings["poll_ms"] == (500 if config["adapter"] == "T02" else 0), "period")
+            # Only these declared transport differences may vary. Keep every other factor in the key.
+            for field in ("protocol", "method", "initial_poll", "missed_tick", "poll_ms", "batch_limit"):
+                del plan["settings"]["transport"][field]
         key = digest([plan, run["inputs_sha256"], run["schedule_sha256"], config["repeat"], conditions])
         group = groups.setdefault(key, {})
         adapter = config["adapter"]
@@ -267,11 +287,29 @@ def format_pairs(folders):
                               p95_ns=int(report["scheduledRtt"]["p95"]),
                               body_bytes=sum(int(p["request_bytes"]) + int(p["response_bytes"]) for p in polls),
                               messages=len(polls), frames=len(polls) * 3 if stream else None,
+                              settings=settings, planned=report["planned"], acknowledged=report["acknowledged"],
+                              rtt_count=report["rtt"]["count"], errors=report["errors"], timeouts=report["timeouts"],
                               retransmissions=int(report["transmissions"]) - int(report["submitted"]),
                               overflow=int(report["unsent"]))
-        group[adapter][envelope] = sum(int(p["request_" + envelope]) + int(p["response_" + envelope]) for p in polls)
+        if adapter == "T05":
+            # 5-byte gRPC message prefix. HTTP/2 headers, flow-control frames and TLS are excluded.
+            group[adapter]["grpc_message_bytes"] = group[adapter]["body_bytes"] + 10 * len(polls)
+        else:
+            group[adapter][envelope] = sum(int(p["request_" + envelope]) + int(p["response_" + envelope]) for p in polls)
     output = []
     for key, group in groups.items():
+        if transports:
+            require(group.keys() == {"T02", "T04", "T05"}, "unmatched transport or conditions")
+            base = group["T02"]
+            changes = {}
+            for adapter in ("T04", "T05"):
+                changes[adapter] = {
+                    metric: dict(delta=group[adapter][metric] - base[metric],
+                                 ratio=group[adapter][metric] / base[metric] if base[metric] else None)
+                    for metric in ("p95_ns", "body_bytes")
+                }
+            output.append(dict(control=key, observations=group, changes=changes))
+            continue
         stream = "T03" in group
         pair = ("T03", "T04") if stream else ("T01", "T02")
         require(group.keys() == set(pair), "unmatched format or conditions")
@@ -286,10 +324,12 @@ def format_pairs(folders):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folders", type=Path, nargs="+")
-    parser.add_argument("--format-pairs", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--format-pairs", action="store_true")
+    mode.add_argument("--transports", action="store_true")
     args = parser.parse_args()
-    if args.format_pairs:
-        print(json.dumps(format_pairs(args.folders), sort_keys=True, indent=2))
+    if args.format_pairs or args.transports:
+        print(json.dumps(format_pairs(args.folders, transports=args.transports), sort_keys=True, indent=2))
     else:
         for path in args.folders:
             print(path.name, json.dumps(verify_attempt(path), sort_keys=True))

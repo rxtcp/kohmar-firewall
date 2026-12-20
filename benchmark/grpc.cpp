@@ -1,0 +1,162 @@
+#include "grpc.h"
+#include "wire.h"
+#include "service.grpc.pb.h"
+#include <QFile>
+#include <QHostAddress>
+#include <QJsonDocument>
+#include <grpcpp/grpcpp.h>
+#include <stdexcept>
+
+namespace benchmark {
+namespace {
+namespace rpc = kohmar::transport::v1;
+using namespace std::chrono;
+std::string read(const char *name) {
+  QFile file(name);
+  if (!file.open(QFile::ReadOnly) || file.size() > 4194304)
+    throw std::runtime_error("credential");
+  return file.readAll().toStdString();
+}
+QString elapsed(Clock::time_point start) {
+  return QString::number(duration_cast<nanoseconds>(Clock::now() - start).count());
+}
+} // namespace
+
+struct Grpc::State {
+  std::unique_ptr<rpc::Exchange::Stub> stub;
+  std::unique_ptr<grpc::ClientContext> context;
+  std::unique_ptr<grpc::ClientReaderWriter<rpc::Request, rpc::Reply>> call;
+  std::string endpoint;
+  std::stop_token token;
+  int session{};
+  bool deadline{};
+  bool done{};
+
+  void open(Clock::time_point end) {
+    ++session;
+    context = std::make_unique<grpc::ClientContext>();
+    auto timeout = ceil<milliseconds>(end - Clock::now());
+    if (deadline && session == 1)
+      timeout = std::min(timeout, milliseconds(1500));
+    context->set_deadline(system_clock::now() + timeout);
+    call = stub->Transfer(context.get());
+    done = false;
+  }
+
+  grpc::Status finish() {
+    auto status = call->Finish();
+    call.reset();
+    context.reset();
+    return status;
+  }
+};
+
+Grpc::Grpc(quint16 port, std::stop_token token) : state(std::make_unique<State>()) {
+  state->token = token;
+  auto plan = QJsonDocument::fromJson(QByteArray::fromStdString(read("plan.json"))).object();
+  state->deadline = plan["test_fault"] == "deadline";
+  QString host = "127.0.0.1";
+  if (QFile::exists("node.ip")) {
+    host = QString::fromStdString(read("node.ip"));
+    const QHostAddress address(host);
+    if (address.protocol() != QAbstractSocket::IPv4Protocol || !address.isPrivateUse() ||
+        address.toString() != host)
+      throw std::runtime_error("credential");
+  }
+  state->endpoint = host.toStdString() + ":" + std::to_string(port);
+  grpc::SslCredentialsOptions credentials;
+  credentials.pem_root_certs = read("ca.pem");
+  credentials.pem_private_key = read("device.key");
+  credentials.pem_cert_chain = read("device.pem");
+  grpc::ChannelArguments options;
+  options.SetInt(GRPC_ARG_ENABLE_RETRIES, 0);
+  options.SetInt(GRPC_ARG_ENABLE_HTTP_PROXY, 0);
+  options.SetMaxReceiveMessageSize(1048576);
+  options.SetMaxSendMessageSize(1048576);
+  state->stub = rpc::Exchange::NewStub(
+      grpc::CreateCustomChannel("ipv4:" + state->endpoint, grpc::SslCredentials(credentials), options));
+}
+
+Grpc::~Grpc() {
+  if (state->call) {
+    state->context->TryCancel();
+    state->finish();
+  }
+}
+
+HttpResult Grpc::post(const QByteArray &body, Clock::time_point end, bool last) {
+  const auto started = Clock::now();
+  auto &s = *state;
+  const bool reused = bool(s.call);
+  HttpResult result{{{"reused", reused},
+                     {"request_bytes", QString::number(body.size())},
+                     {"route", wire::route},
+                     {"media", wire::media},
+                     {"compression", "off"},
+                     {"half_closed", last},
+                     {"library_retries", 0}},
+                    {},
+                    {}};
+  auto &trace = result.trace;
+  rpc::Request request;
+  if (!request.ParseFromArray(body.constData(), int(body.size())))
+    throw std::runtime_error("input");
+  if (!reused)
+    s.open(end);
+  trace.insert("session", s.session);
+  rpc::Reply response;
+  bool received = false;
+  {
+    std::stop_callback cancel(s.token, [&] { s.context->TryCancel(); });
+    if (s.call->Write(request)) {
+      if (last)
+        s.done = s.call->WritesDone();
+      received = s.call->Read(&response);
+    }
+  }
+  result.received = Clock::now();
+  trace.insert("response_ns", elapsed(started));
+  if (!received) {
+    const auto status = s.finish();
+    trace.insert("rpc_status", int(status.error_code()));
+    return result;
+  }
+  const auto auth = s.context->auth_context();
+  const auto peer = s.context->peer();
+  if (!auth || !auth->IsPeerAuthenticated() || peer != "ipv4:" + s.endpoint)
+    throw std::runtime_error("credential");
+  trace.insert("peer", QString::fromStdString(peer));
+  trace.insert("http", "HTTP/2");
+  const auto &headers = s.context->GetServerInitialMetadata();
+  for (auto key : {"client", "server", "client_port", "server_port", "cipher", "tls"}) {
+    const auto header = "x-benchmark-" + QByteArray(key).replace('_', '-');
+    auto found = headers.find(grpc::string_ref(header.constData(), size_t(header.size())));
+    if (found == headers.end())
+      throw std::runtime_error("credential");
+    auto value = QString::fromLatin1(found->second.data(), qsizetype(found->second.size()));
+    trace.insert(key, header.endsWith("-port") ? QJsonValue(value.toInt()) : QJsonValue(value));
+  }
+  if (!reused)
+    trace.insert("setup_and_first_reply_ns", elapsed(started));
+  auto raw = QByteArray::fromStdString(response.SerializeAsString());
+  trace.insert("response_bytes", QString::number(raw.size()));
+  auto doc = wire::decode(raw);
+  trace.insert("decode_ns", elapsed(result.received));
+  if (!doc.isEmpty())
+    result.reply = doc;
+  if (last) {
+    auto status = s.finish();
+    trace.insert("rpc_status", int(status.error_code()));
+    s.done = s.done && status.ok();
+  }
+  return result;
+}
+
+bool Grpc::closeStream() {
+  if (!state->call)
+    return state->done;
+  if (!state->call->WritesDone())
+    return false;
+  return state->finish().ok();
+}
+} // namespace benchmark

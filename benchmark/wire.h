@@ -3,7 +3,12 @@
 #include <QJsonObject>
 
 namespace benchmark::wire {
-#ifdef KOHMAR_WIRE_PROTO
+#ifdef KOHMAR_GRPC
+constexpr auto adapter = "T05";
+constexpr auto stream = "T05";
+constexpr auto route = "/kohmar.transport.v1.Exchange/Transfer";
+constexpr auto media = "application/grpc+proto";
+#elif defined(KOHMAR_WIRE_PROTO)
 constexpr auto adapter = "T02";
 constexpr auto stream = "T04";
 constexpr int opcode = 2;

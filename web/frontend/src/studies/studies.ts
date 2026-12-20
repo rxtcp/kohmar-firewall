@@ -45,7 +45,7 @@ export type CodecReport = {
 }
 type Metrics = { revision: string, dirty: boolean, builds: { java: string, cpp: string } } & (
   { level: 'codec', report: CodecReport } | { level: 'transport',
-  poll_ms: number, skipped_ticks: number, http_errors: number, report: {
+  poll_ms: number, queue_peak?: number, skipped_ticks: number, http_errors: number, report: {
     planned: string, submitted: string, acknowledged: string, delivered: string, unsent: string, unconfirmed: string,
     duplicates: string, missing: string, errors: string, rtt: { p50: string | null, p95: string | null, p99: string | null }
   } })

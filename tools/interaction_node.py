@@ -6,11 +6,13 @@ import os
 import platform
 import re
 import select
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 from interaction.nodes import authenticate, inputs, receive, send
@@ -27,6 +29,11 @@ def passport(role, binary):
         agents["T02"] = agents["T01"]
     if "T02" in agents:
         agents["T04"] = agents["T02"]
+    grpc = Path("/agent/benchmark_agent_grpc")
+    if role == "cpp" and grpc.is_file():
+        agents["T05"] = hashlib.sha256(grpc.read_bytes()).hexdigest()
+    if role == "java" and next(Path("/agent/agent-libs").glob("grpc-stub-*.jar"), None):
+        agents["T05"] = agents["T01"]
     return dict(role=role, stand="local-test", version=1, agents=agents,
                 ip=socket.gethostbyname(socket.gethostname()), network=os.readlink("/proc/self/ns/net"),
                 host=socket.gethostname(), kernel=platform.release(), cpu=sorted(os.sched_getaffinity(0)),
@@ -54,6 +61,8 @@ def execute(channel, job, directory, role, binary, receipt):
     if adapter not in job["node"]["agents"] or adapter != plan["adapter"]:
         raise Failure("node_adapter")
     native = Path("/agent/benchmark_agent_pb") if adapter in ("T02", "T04") else binary
+    if adapter == "T05":
+        native = Path("/agent/benchmark_agent_grpc")
     command = [str(native)] if role == "cpp" else ["/jdk/bin/java", *JAVA_FLAGS, "-jar", str(binary)]
     command = ["/usr/bin/prlimit", "--as=1073741824", "--core=0", "--nofile=64", f"--cpu={lease}",
                "--fsize=268435456", "--", *command, *identity, str(lease)]
@@ -143,8 +152,10 @@ def main(role):
     path = Path("/control/control")
     path.unlink(missing_ok=True)
     seen = {}
-    with socket.socket(socket.AF_UNIX) as listener:
+    with socket.socket(socket.AF_UNIX) as listener, ExitStack() as cleanup:
         listener.bind(str(path))
+        cleanup.callback(path.unlink, missing_ok=True)
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
         listener.listen(2)
         while True:
             channel, _ = listener.accept()

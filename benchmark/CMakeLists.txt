@@ -37,3 +37,27 @@ if(KOHMAR_BUILD_PROTOBUF)
     target_include_directories(benchmark_codec_pb PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
     target_link_libraries(benchmark_codec_pb PRIVATE benchmark_contract protobuf::libprotobuf)
 endif()
+
+option(KOHMAR_BUILD_GRPC "Enable the optional gRPC benchmark agent" OFF)
+if(KOHMAR_BUILD_GRPC)
+    if(NOT KOHMAR_BUILD_BENCHMARK OR NOT KOHMAR_BUILD_PROTOBUF)
+        message(FATAL_ERROR "gRPC requires the benchmark and Protobuf targets")
+    endif()
+    find_package(gRPC 1.78.0 EXACT CONFIG REQUIRED)
+    add_executable(benchmark_agent_grpc agent.cpp grpc.cpp proto_wire.cpp poll.cpp codec/protobuf.cpp
+        ../ADS/daemon/device_protocol.cpp)
+    protobuf_generate(TARGET benchmark_agent_grpc LANGUAGE cpp APPEND_PATH
+        PROTOS "${codec_contract}/messages.proto" "${codec_contract}/transport.proto" "${codec_contract}/service.proto")
+    protobuf_generate(TARGET benchmark_agent_grpc LANGUAGE grpc APPEND_PATH
+        PROTOS "${codec_contract}/service.proto" GENERATE_EXTENSIONS .grpc.pb.h .grpc.pb.cc
+        PLUGIN "protoc-gen-grpc=$<TARGET_FILE:gRPC::grpc_cpp_plugin>")
+    set_target_properties(benchmark_agent_grpc PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+    target_compile_definitions(benchmark_agent_grpc PRIVATE KOHMAR_WIRE_PROTO KOHMAR_GRPC)
+    # Agents run with an empty library search environment. Include transitive SDK dependencies.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_options(benchmark_agent_grpc PRIVATE "LINKER:--disable-new-dtags")
+    endif()
+    target_include_directories(benchmark_agent_grpc PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_link_libraries(benchmark_agent_grpc PRIVATE benchmark_contract Qt6::Core Qt6::Network
+        Threads::Threads protobuf::libprotobuf gRPC::grpc++)
+endif()

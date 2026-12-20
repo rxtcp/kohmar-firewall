@@ -3,6 +3,9 @@
 #include "../ADS/daemon/device_protocol.h"
 #include "contract.h"
 #include "https.h"
+#ifdef KOHMAR_GRPC
+#include "grpc.h"
+#endif
 #include "wire.h"
 
 #include <QCryptographicHash>
@@ -343,10 +346,14 @@ bool matchesReceipts(const QJsonArray &events, const QJsonArray &receipts) {
 void execute(std::stop_token token, const QString &attempt, quint16 port, std::atomic<quint64> &counts) {
   Workload load(settings(attempt));
   const auto &plan = load.plan;
+#ifdef KOHMAR_GRPC
+  Grpc connection(port, token);
+#else
   Https connection(port, plan.transport);
   std::optional<Https> second;
   if (plan.transport["connection"] == "two")
     second.emplace(port, plan.transport);
+#endif
   const auto start = Clock::now();
   const auto origin = start + plan.warmup;
   const auto end = origin + plan.duration + plan.drain;
@@ -392,7 +399,17 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
       throw std::runtime_error("body_limit");
     const auto sent = Clock::now();
     load.sent(events, frameId, body.size(), ns(sent - origin));
+#ifdef KOHMAR_GRPC
+    const bool last = confirmed + quint64(reverse ? results.size() : events.size()) == quint64(plan.count);
+    auto response = connection.post(body, end, last);
+    response.trace.insert("confirmed_before", QString::number(confirmed));
+    response.trace.insert(
+        "pending_id", reverse
+                          ? results.first().toObject()["command_id"].toString()
+                          : events.first().toObject()["benchmark"].toObject()["correlation_id"].toString());
+#else
     auto response = (second && frameId % 2 == 0 ? *second : connection).post(body, end);
+#endif
     auto &trace = response.trace;
     trace.insert("uncompressed_bytes", QString::number(encoded.size()));
     trace.insert("snapshot", QString::number(frameId));
@@ -435,10 +452,13 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
           if (command["benchmark"] != control || command["send_index"].toInt(-1) != 0 ||
               command["command_id"] != "235cd369-ec49-4ec6-90df-067bcc63d392")
             throw std::runtime_error("command_type");
-          if (!commands) ++commands;
-          results.append(QJsonObject{{"command_id", command["command_id"]}, {"status", "applied"},
+          if (!commands)
+            ++commands;
+          results.append(QJsonObject{{"command_id", command["command_id"]},
+                                     {"status", "applied"},
                                      {"correlation_id", control["correlation_id"]},
-                                     {"content_sha256", control["content_sha256"]}, {"send_index", 0}});
+                                     {"content_sha256", control["content_sha256"]},
+                                     {"send_index", 0}});
         }
       }
     } else {

@@ -85,7 +85,11 @@ public class StudyEnvironment {
 
     public Map<String, String> transport(List<String> variants) {
         var proof = describe();
-        if (variants.contains("T02") || variants.contains("T04")) {
+        if (variants.contains("T05")) {
+            proof.put("T05_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "benchmark_agent_grpc")));
+            proof.put("service_sha256", hash(root.resolve("contracts/benchmark/v1/codec/service.proto")));
+        }
+        if (variants.contains("T02") || variants.contains("T04") || variants.contains("T05")) {
             proof.put("T02_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "benchmark_agent_pb")));
             for (var name : List.of("messages", "transport"))
                 proof.put(name + "_sha256", hash(root.resolve("contracts/benchmark/v1/codec/" + name + ".proto")));

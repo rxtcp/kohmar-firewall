@@ -19,13 +19,13 @@ public final class ProtoPollWire implements PollWire {
     private ProtoPollWire(String id) { this.id = id; }
 
     @Override public PollWire forAdapter(String adapter) {
-        if (!adapter.equals("T02") && !adapter.equals("T04")) throw new IllegalArgumentException("adapter");
+        if (!adapter.equals("T02") && !adapter.equals("T04") && !adapter.equals("T05")) throw new IllegalArgumentException("adapter");
         return new ProtoPollWire(adapter);
     }
 
     @Override public String adapter() { return id; }
-    @Override public String route() { return id.equals("T04") ? "/benchmark/v1/stream" : "/benchmark/v1/protobuf"; }
-    @Override public String media() { return "application/x-protobuf"; }
+    @Override public String route() { return id.equals("T05") ? "/kohmar.transport.v1.Exchange/Transfer" : id.equals("T04") ? "/benchmark/v1/stream" : "/benchmark/v1/protobuf"; }
+    @Override public String media() { return id.equals("T05") ? "application/grpc+proto" : "application/x-protobuf"; }
     @Override public int size(ObjectNode message) { return ProtoCodec.build(message).getSerializedSize(); }
 
     private static void require(boolean valid) {

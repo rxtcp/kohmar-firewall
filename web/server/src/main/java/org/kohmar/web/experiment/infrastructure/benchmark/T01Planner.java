@@ -78,9 +78,9 @@ final class T01Planner {
             Transport.require(choice.path("adapter").asText(), choice.path("codec").asText(), choice.path("profile").asText());
         }
         boolean commands = request.path("workload").path("direction").asText().equals("java_to_cpp");
-        if (commands && request.path("variants").size() == 1
+        if (request.path("variants").size() == 1
                 && request.path("variants").path(0).path("profile").asText().equals("controlled"))
-            ((ObjectNode) profile.path("transport")).put("poll_ms", 100);
+            ((ObjectNode) profile.path("transport")).put("poll_ms", commands ? 100 : 500);
         var matrix = matrix(request, profile);
         var normalized = json.createObjectNode().put("schema_version", 1);
         normalized.set("parameters", Manifest.defaults(request));
@@ -95,15 +95,15 @@ final class T01Planner {
         var schedules = json.createArrayNode();
         for (var variant : matrix.variants()) {
             var settings = profile.deepCopy();
-            if (commands && !variant.transport().equals("poll-v1"))
-                ((ObjectNode) settings.path("transport")).put("poll_ms", 100);
-            if (variant.transport().equals("T03") || variant.transport().equals("T04")) {
-                ((ObjectNode) settings.path("transport")).put("protocol", "wss").put("method", "stream")
+            if (!variant.transport().equals("poll-v1"))
+                ((ObjectNode) settings.path("transport")).put("poll_ms", commands ? 100 : 500);
+            if (java.util.Set.of("T03", "T04", "T05").contains(variant.transport())) {
+                ((ObjectNode) settings.path("transport")).put("protocol", variant.transport().equals("T05") ? "grpc" : "wss").put("method", "stream")
                         .put("poll_ms", 0).put("batch_limit", 1).put("initial_poll", "none").put("missed_tick", "none");
                 if (request.path("variants").size() == 1) normalized.set("settings", settings);
                 else normalized.withObjectProperty("transports").set(variant.transport(), settings.path("transport"));
             }
-            if (commands && request.path("variants").size() > 1)
+            if (request.path("variants").size() > 1)
                 normalized.withObjectProperty("periods_ms").put(variant.transport(), settings.path("transport").path("poll_ms").asInt());
             var manifest = contract.create(single(request, variant), settings);
             inputs.add(manifest.path("inputs_sha256"));

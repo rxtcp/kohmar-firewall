@@ -47,6 +47,7 @@ async function save(file: { id: string, name: string }) {
           <CodecResult v-if="attempt.metrics.level === 'codec'" :report="attempt.metrics.report" />
           <template v-else>
             <p><template v-if="attempt.metrics.poll_ms">Период {{ attempt.metrics.poll_ms }} мс · HTTPS</template>
+              <template v-else-if="run.parameters.variants[0].adapter === 'T05'">gRPC · HTTP/2</template>
               <template v-else>WSS · без опроса</template> с mTLS · {{ run.parameters.variants[0].codec }}.</p>
             <dl class="facts">
               <div><dt>Запланировано</dt><dd>{{ count(attempt.metrics.report.planned) }}</dd></div>
@@ -55,9 +56,12 @@ async function save(file: { id: string, name: string }) {
               <div><dt>Подтверждено</dt><dd>{{ count(attempt.metrics.report.acknowledged) }}</dd></div>
               <div><dt>Отказы очереди</dt><dd>{{ count(attempt.metrics.report.unsent) }}</dd></div>
               <div><dt>Повторы</dt><dd>{{ count(attempt.metrics.report.duplicates) }}</dd></div>
+              <div v-if="attempt.metrics.queue_peak != null"><dt>Максимум очереди</dt><dd>{{ attempt.metrics.queue_peak }} / 512</dd></div>
               <div><dt>Медиана RTT, нс</dt><dd>{{ count(attempt.metrics.report.rtt.p50 ?? undefined) }}</dd></div>
               <div><dt>p95 RTT, нс</dt><dd>{{ count(attempt.metrics.report.rtt.p95 ?? undefined) }}</dd></div>
             </dl>
+            <p>RTT по прикладным ответам · {{ count(attempt.metrics.report.acknowledged) }} наблюдений.
+              Короткая серия служит для проверки доставки. Ошибок {{ count(attempt.metrics.report.errors) }}.</p>
             <p v-if="attempt.metrics.report.planned !== attempt.metrics.report.acknowledged || attempt.metrics.skipped_ticks"
                class="error">Есть пропуски. Пропущено периодов опроса {{ attempt.metrics.skipped_ticks }}.
               Без подтверждения {{ attempt.metrics.report.unconfirmed }}. Отказы очереди учтены отдельно.</p>

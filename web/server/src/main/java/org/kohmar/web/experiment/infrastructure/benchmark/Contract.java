@@ -135,7 +135,7 @@ public final class Contract {
 
     private static void semantic(ObjectNode value, String path) {
         if (value.has("adapter") && value.path("adapter").asText().startsWith("T")) {
-            boolean binary = java.util.Set.of("T02", "T04").contains(value.path("adapter").asText());
+            boolean binary = java.util.Set.of("T02", "T04", "T05").contains(value.path("adapter").asText());
             if (!value.path("codec").asText().equals(binary ? "protobuf" : "json"))
                 throw new IllegalArgumentException("choice " + path + "/codec");
             if (!value.path("adapter").asText().equals("T01") && !value.path("profile").asText().equals("controlled"))

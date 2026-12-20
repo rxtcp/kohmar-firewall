@@ -91,6 +91,8 @@ async function preview() {
             </option>
             <option value="T01+T02" :disabled="!installed(['T01', 'T02'])">T01 и T02 · сравнить JSON и Protobuf</option>
             <option value="T03+T04" :disabled="!installed(['T03', 'T04'])">T03 и T04 · сравнить JSON и Protobuf по WSS</option>
+            <option value="T02+T04+T05" :disabled="!installed(['T02', 'T04', 'T05'])">T02, T04, T05 · три транспорта Protobuf</option>
+            <option value="T01+T02+T03+T04+T05" :disabled="!installed(['T01', 'T02', 'T03', 'T04', 'T05'])">Сравнить все пять вариантов</option>
           </select>
         </label>
         <label>Размещение

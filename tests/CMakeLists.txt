@@ -351,3 +351,10 @@ if(KOHMAR_BUILD_PROTOBUF)
         --cpp "$<TARGET_FILE:benchmark_codec_pb>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar" --codec K02)
     set_tests_properties(test_benchmark_codec_protobuf PROPERTIES LABELS integration TIMEOUT 300)
 endif()
+
+if(KOHMAR_BUILD_GRPC)
+    add_test(NAME test_benchmark_grpc
+        COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_transport_agents.py"
+        --cpp "$<TARGET_FILE:benchmark_agent_grpc>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar" --adapter T05)
+    set_tests_properties(test_benchmark_grpc PROPERTIES LABELS integration TIMEOUT 600)
+endif()

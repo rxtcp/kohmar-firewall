@@ -137,6 +137,8 @@ class DiskStudyFiles implements StudyFiles {
             if (!codec && manifest.path("request").path("variants").path(0).path("codec").asText().equals("protobuf")) {
                 files.add(describe(attempt, folder, "messages.proto"));
                 files.add(describe(attempt, folder, "transport.proto"));
+                if (manifest.path("request").path("variants").path(0).path("adapter").asText().equals("T05"))
+                    files.add(describe(attempt, folder, "service.proto"));
             }
             for (String name : codec ? CODEC_FILES : METRICS) files.add(describe(attempt, folder, name));
             for (String role : List.of("cpp", "java")) blocks(attempt, folder, role, files);

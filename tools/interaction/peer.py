@@ -141,7 +141,7 @@ class Peer(ProcessGroup):
         if not greeting.startswith(head):
             raise Failure("handshake")
         self.port, self.resolution = map(int, greeting[len(head):].split())
-        listener = "java" if capability in ("T01", "T02", "T03", "T04") else "cpp"
+        listener = "java" if capability in ("T01", "T02", "T03", "T04", "T05") else "cpp"
         if self.resolution <= 0 or not (0 <= self.port <= 65535) or (self.port > 0) != (self.role == listener):
             raise Failure("capability")
 

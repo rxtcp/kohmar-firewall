@@ -109,6 +109,34 @@ if (protobufSdk.isPresent()) {
     def schema = file('../../contracts/benchmark/v1/codec/messages.proto')
     def transportSchema = new File(schema.parentFile, 'transport.proto')
     def generated = layout.buildDirectory.dir('generated/sources/agentProto')
+    def grpcSdk = providers.environmentVariable('KOHMAR_GRPC_SDK')
+    if (grpcSdk.isPresent()) {
+        dependencyManagement {
+            imports { mavenBom 'io.grpc:grpc-bom:1.78.0' }
+        }
+        def plugin = new File(grpcSdk.get(), 'protoc-gen-grpc-java')
+        def service = new File(schema.parentFile, 'service.proto')
+        def stubs = layout.buildDirectory.dir('generated/sources/agentGrpc')
+        def rpc = tasks.register('generateAgentGrpc', Exec) {
+            inputs.files(schema, transportSchema, service, plugin, new File(sdk, 'bin/protoc'))
+            outputs.dir(stubs)
+            doFirst { stubs.get().asFile.mkdirs() }
+            commandLine new File(sdk, 'bin/protoc'), "--proto_path=${schema.parent}",
+                    "--plugin=protoc-gen-grpc-java=${plugin}", "--grpc-java_out=${stubs.get().asFile}",
+                    "--java_out=${stubs.get().asFile}", service
+        }
+        sourceSets.agent.java.srcDir('src/grpcAgent/java')
+        sourceSets.agent.resources.srcDir('src/grpcAgent/resources')
+        dependencies {
+            agentImplementation 'io.grpc:grpc-netty-shaded:1.78.0'
+            agentImplementation('io.grpc:grpc-protobuf:1.78.0') {
+                exclude group: 'com.google.protobuf', module: 'protobuf-java'
+            }
+            agentImplementation 'io.grpc:grpc-stub:1.78.0'
+            agentCompileOnly 'javax.annotation:javax.annotation-api:1.3.2'
+        }
+        tasks.named('compileAgentJava') { source(rpc) }
+    }
     def generate = tasks.register('generateAgentProto', Exec) {
         inputs.files(schema, transportSchema, new File(sdk, 'bin/protoc'))
         outputs.dir(generated)
@@ -116,6 +144,7 @@ if (protobufSdk.isPresent()) {
         commandLine new File(sdk, 'bin/protoc'), "--proto_path=${schema.parent}",
                 "--java_out=${generated.get().asFile}", schema, transportSchema
     }
+    if (grpcSdk.isPresent()) generate.configure { dependsOn tasks.named('generateAgentGrpc') }
     sourceSets.agent.java.srcDir('src/protoAgent/java')
     sourceSets.agent.resources.srcDir('src/protoAgent/resources')
     dependencies {

@@ -870,3 +870,125 @@ python3 tests/test_transport_agents.py --adapter T04 --placement two_hosts \
 В `java/index.json` сохраняются доступные счётчики выделенных байтов и суммарного
 времени сборок мусора за время жизни сервера. Это данные JVM за серию, включая
 прогрев. Для C++ сохраняются наблюдаемые CPU и RSS, счётчика аллокаций нет.
+
+### T05 и сравнение трёх транспортов
+
+[Сервис Exchange](../contracts/benchmark/v1/codec/service.proto) использует типы
+`Request` и `Reply` T02 и T04. Один двунаправленный вызов
+`/kohmar.transport.v1.Exchange/Transfer` работает через HTTP/2 с mTLS.
+Java использует grpc-netty-shaded и TLS из JDK, требует клиентский сертификат,
+разрешает один одновременный вызов на соединение и задаёт окно 65 535 байт.
+Автоматический запрос сообщений отключён. Сервер запрашивает по одному сообщению
+после обработки предыдущего. Предел сообщения 1 МиБ, сжатие выключено.
+C++ отключает прокси и повторы gRPC, проверяет адрес и аутентификацию.
+Клиент видит адрес сервера через `peer()`. Шифр, версию TLS и порт клиента
+он получает из начальных метаданных сервера. Это одно наблюдение JSSE.
+
+Для Linux x86-64 с Qt 6, JDK 25, RapidJSON 1.1, Ninja, Docker и Chromium
+установите gRPC C++ и Java 1.78.0 (Apache-2.0) вместе с Protobuf 33.5.
+Ниже приведён вариант с micromamba. Сборки Abseil и RE2 должны быть совместимы
+с libgrpc. Утилита grpcio нужна только для независимой проверки границ.
+Gradle получает зависимости Java по BOM gRPC и генерирует сервис вместе с типами.
+Для базовой сборки без SDK снимите обе переменные SDK и используйте отдельные
+каталоги сборки. T01 и T03 должны оставаться доступными.
+
+```sh
+mkdir -p build/interaction-evidence/09
+run=$(mktemp -d "$PWD/build/interaction-evidence/09/complete.XXXXXX")
+sdk="$PWD/build/interaction-sdk-grpc"
+micromamba create -y -p "$sdk" -c conda-forge --override-channels \
+  libprotobuf=6.33.5=h2b00c02_0 libabseil=20260107.0=cxx17_h7b12aa8_0 \
+  libgrpc=1.78.0=h1d1128b_1 c-ares=1.34.6 libre2-11=2025.11.05=h0dc7533_1 re2=2025.11.05=h5301d42_1
+mkdir -p "$sdk/share/java/protobuf"
+maven=https://repo.maven.apache.org/maven2
+curl -fLsS "$maven/com/google/protobuf/protobuf-java/4.33.5/protobuf-java-4.33.5.jar" \
+  -o "$sdk/share/java/protobuf/protobuf-java.jar"
+curl -fLsS "$maven/io/grpc/protoc-gen-grpc-java/1.78.0/protoc-gen-grpc-java-1.78.0-linux-x86_64.exe" \
+  -o "$sdk/protoc-gen-grpc-java"
+(cd "$sdk" && sha256sum -c - <<'SUMS'
+cb9e00d6e3d4b1305f3fdc147490ce347bfe8c05dc821a433b23b2ff28749bb1  share/java/protobuf/protobuf-java.jar
+c02dd4d757b6794072a1675c2a9f232631b64c3d53c1ec19effb0504859a82ff  protoc-gen-grpc-java
+SUMS
+)
+chmod +x "$sdk/protoc-gen-grpc-java"
+python3 -m venv "$run/../venv-grpc"
+. "$run/../venv-grpc/bin/activate"
+python3 -m pip install grpcio==1.78.0
+export KOHMAR_PROTOBUF_SDK="$sdk" KOHMAR_GRPC_SDK="$sdk"
+export KOHMAR_TEST_CODECS=1 KOHMAR_TEST_PROTOBUF=1 KOHMAR_TEST_GRPC=1
+b="$PWD/build/interaction-release"
+jar="$PWD/web/server/build/libs/benchmark-agent.jar"
+export KOHMAR_TEST_INTERACTION_BUILD="$b" KOHMAR_TEST_ADS_EVAL="$b/ads_eval"
+export KOHMAR_TEST_DEVICE_LINK="$b/tests/test_device_link"
+export KOHMAR_T01_EVIDENCE="$run/t01" KOHMAR_CODEC_EVIDENCE="$run/codecs"
+export KOHMAR_TRANSPORT_EVIDENCE="$run/transport"
+cmake -S ADS -B "$b" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$sdk" \
+  -DKOHMAR_BUILD_BENCHMARK=ON -DKOHMAR_BUILD_CODECS=ON -DKOHMAR_BUILD_PROTOBUF=ON \
+  -DKOHMAR_BUILD_GRPC=ON -DBUILD_TESTING=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake --build "$b"
+(cd web/server && ./gradlew --no-daemon generateAgentProto agentJar check bootJar)
+ctest --test-dir "$b" -N
+ctest --test-dir "$b" --no-tests=error --output-on-failure
+python3 tools/check_cxx_standard.py --compile-commands "$b/compile_commands.json"
+python3 tools/check_interaction.py contracts/benchmark/v1/metrics
+```
+
+В полном CTest тест `test_benchmark_grpc` проверяет в том числе отсутствие
+сертификата, превышение лимита, повреждённое сообщение, неизвестную версию,
+два ответа после полузакрытия, истечение срока, повтор и перегрузку.
+Для отдельного прогона укажите новый каталог `KOHMAR_TRANSPORT_EVIDENCE`
+и фильтр `-R '^test_benchmark_grpc$'`. При разрыве смотрите `rpc_status`,
+`session`, `confirmed_before` и `pending_id`. Повтор приложения в новом потоке
+сохраняет логический ID. Закрытие записи и успешный статус вызова сами по себе
+не подтверждают доставку. В длине кадра gRPC учтено пять байтов префикса
+на сообщение. Заголовки HTTP/2, управляющие кадры и TLS исключены.
+
+Поднимите два узла на одноразовом стенде из раздела
+[сетевых проверок](#сетевые-проверки-агентов). Для полной серии браузера
+также нужны зависимости и переменные из раздела проверок веб-интерфейса.
+Запускайте проверки последовательно, без параллельной сборки на тех же ядрах.
+
+```sh
+plugin="$(qtpaths6 --plugin-dir)/tls/libqopensslbackend.so"
+python3 tools/interaction_nodes.py start --build "$b" --plugin "$plugin"
+trap 'python3 tools/interaction_nodes.py stop' EXIT
+python3 tools/interaction_job.py "$b" probe-grpc
+python3 tests/test_transport_agents.py --adapter T05 --placement two_hosts \
+  --cpp "$b/benchmark_agent" --jar "$jar" --evidence "$run/nodes-t05" \
+  Transport.test_delivery Transport.test_one_effect_after_lost_reply \
+  Transport.test_data_stop_keeps_control Transport.test_coordinator_loss_is_quarantined_until_proven_stopped
+export KOHMAR_TEST_NODES=1 KOHMAR_UI_EVIDENCE="$run/ui"
+(cd web/frontend && npm ci && npm run build && npm test)
+python3 tools/check_transport.py "$run"/ui/T0?-*/ "$run"/ui/matrix/*/
+python3 tools/interaction_nodes.py stop
+trap - EXIT
+for protocol in https wss transports; do
+  python3 tools/compare_poll.py --build "$b" --protocol "$protocol" --output "$run/$protocol"
+  mode=--format-pairs
+  if [ "$protocol" = transports ]; then mode=--transports; fi
+  python3 tools/check_transport.py "$mode" "$run/$protocol"/*/ > "$run/$protocol-independent.json"
+done
+```
+
+Сохраните `order.json` до начала анализа. В каждом направлении выполняются
+два повтора с обратным порядком адаптеров. Для телеметрии подаётся 100 событий
+по 256 байт за 10 с, для короткой проверки сравнения — 4 команды за 4 с.
+Отдельные проверки доставки используют 100 команд. В контроле T02 опрашивает
+каждые 500 мс, T04 и T05 используют поток с одним событием в сообщении.
+Отношения и разности считаются внутри каждой тройки относительно T02.
+Серии из разных размещений и уровней подтверждения не объединяются.
+
+| Адаптер | Клиент C++ | Сервер Java | Формат и наблюдаемая граница |
+| --- | --- | --- | --- |
+| T01 | Qt Network 6.8.2, OpenSSL | JDK 25, JSSE, Jackson 3.1.8 | JSON, тело POST и размер HTTP/1.1 |
+| T02 | Qt Network, libprotobuf 6.33.5 | JSSE, protobuf-java 4.33.5 | Protobuf, та же граница HTTP/1.1 |
+| T03 | QSslSocket | JSSE, Jackson | JSON, текстовое сообщение WSS и кадры |
+| T04 | QSslSocket, libprotobuf | JSSE, protobuf-java | Protobuf, бинарное сообщение WSS и кадры |
+| T05 | gRPC C++ 1.78.0, libprotobuf | gRPC Java 1.78.0, Netty, JSSE, protobuf-java | Protobuf, сообщение gRPC с префиксом |
+
+Во всех пяти случаях подтверждение формирует обработчик. Для теста исчезновения
+зависимости Playwright создаёт отдельную папку с копиями агентов, поочерёдно
+убирает каждый необходимый клиент после проверки плана и обращается к API старта.
+Ожидаются HTTP 503 и сохранение черновика. Если исчез только клиент gRPC, в форме
+должен остаться доступным T04. Фильтр для отдельного запуска —
+`npm test -- interaction-study.spec.ts -g 'transport start rechecks'` из `web/frontend`.

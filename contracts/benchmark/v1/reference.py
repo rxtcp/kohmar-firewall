@@ -97,6 +97,10 @@ def generate():
     case("request", request | {"variants": [stream_binary, stream]})
     case("request", reverse | {"variants": [stream_binary | {"codec": "json"}]}, "choice /variants/0/codec")
     case("request", reverse | {"variants": [stream_binary | {"profile": "poll-v1"}]}, "choice /variants/0/profile")
+    rpc = binary | {"adapter": "T05"}
+    case("request", request | {"variants": [rpc, binary, stream_binary]})
+    case("request", reverse | {"variants": [rpc | {"codec": "json"}]}, "choice /variants/0/codec")
+    case("request", reverse | {"variants": [rpc | {"profile": "poll-v1"}]}, "choice /variants/0/profile")
     case("request", reverse)
     case("request", reverse | {"placement": "two_hosts"})
     case("request", request | {"placement": "two_hosts"})

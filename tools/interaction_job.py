@@ -85,9 +85,9 @@ def cancelled():
 
 def main():
     build, output = map(Path, sys.argv[1:])
-    if output in (Path("probe"), Path("probe-pb")):
+    if output in (Path("probe"), Path("probe-pb"), Path("probe-grpc")):
         from interaction.nodes import probe
-        binary = "benchmark_agent_pb" if output == Path("probe-pb") else "benchmark_agent"
+        binary = {"probe-pb": "benchmark_agent_pb", "probe-grpc": "benchmark_agent_grpc"}.get(str(output), "benchmark_agent")
         probe(build / binary, ROOT / "web/server/build/libs/benchmark-agent.jar")
         return 0
     job = json.loads(sys.stdin.buffer.readline(4194305))

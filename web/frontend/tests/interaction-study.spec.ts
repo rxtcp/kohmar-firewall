@@ -1,7 +1,7 @@
 import type { CodecReport } from '../src/studies/studies'
 import { expect, test, type APIRequestContext, type Browser, type Page } from '@playwright/test'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 
@@ -22,8 +22,9 @@ async function shot(page: Page, name: string) {
   if (evidence) await page.screenshot({ path: resolve(evidence, name + '.png'), fullPage: true })
 }
 
-async function fixture(browser: Browser, agents: boolean) {
+async function fixture(browser: Browser, agents: boolean, isolated = false) {
   const dir = mkdtempSync(resolve(tmpdir(), 'kohmar-ui-'))
+  const directory = isolated ? resolve(dir, 'agents') : build
   const context = await browser.newContext({ baseURL, ignoreHTTPSErrors: true })
   let server: ChildProcess
   async function stop() {
@@ -42,7 +43,7 @@ async function fixture(browser: Browser, agents: boolean) {
         ...process.env, KOHMAR_WEB_FIXTURE_DIR: dir, KOHMAR_WEB_FIXTURE_PORT: '9444',
         KOHMAR_INTERACTION_USERS: 'fixture', KOHMAR_INTERACTION_ROOT: resolve('../..'),
         KOHMAR_INTERACTION_CPU_PROFILE: narrow ? 'single' : 'local',
-        KOHMAR_TEST_NO_DEVICES: '1', KOHMAR_INTERACTION_BUILD: agents ? build : '',
+        KOHMAR_TEST_NO_DEVICES: '1', KOHMAR_INTERACTION_BUILD: agents ? directory : '',
       } })
     } finally { closeSync(fd) }
     await expect.poll(async () => (await context.request.get('/api/session', { timeout: 1500 }).catch(() => undefined))?.status(),
@@ -60,7 +61,14 @@ async function fixture(browser: Browser, agents: boolean) {
     const fields = readFileSync('/proc/' + server.pid + '/stat', 'utf8').split(') ')[1].split(' ')
     return Number(fields[11]) + Number(fields[12])
   }
-  try { await start() } catch (error) { await close(); throw error }
+  try {
+    if (isolated && build && directory) {
+      mkdirSync(directory)
+      for (const name of ['benchmark_agent', 'benchmark_agent_pb', 'benchmark_agent_grpc'])
+        copyFileSync(resolve(build, name), resolve(directory, name))
+    }
+    await start()
+  } catch (error) { await close(); throw error }
   return { context, stop, start, cpu, close, dir }
 }
 
@@ -588,7 +596,7 @@ if (process.env.KOHMAR_TEST_PROTOBUF) test('paired formats use the same source w
   } finally { await host.close() }
 })
 
-const transports = process.env.KOHMAR_TEST_PROTOBUF ? ['T01', 'T02', 'T03', 'T04'] : ['T01', 'T03']
+const transports = process.env.KOHMAR_TEST_GRPC ? ['T01', 'T02', 'T03', 'T04', 'T05'] : process.env.KOHMAR_TEST_PROTOBUF ? ['T01', 'T02', 'T03', 'T04'] : ['T01', 'T03']
 const placements = process.env.KOHMAR_TEST_NODES ? ['same_host', 'two_hosts'] : ['same_host']
 for (const adapter of build ? transports : []) for (const placement of placements) {
   test(adapter + ' transport commands, replay and cancellation ' + placement, async ({ browser }) => {
@@ -614,7 +622,7 @@ for (const adapter of build ? transports : []) for (const placement of placement
       await complete(page)
       const attempts = async (id: string) => (await (await host.context.request.get(root + '/studies/' + id + '/runs')).json())[0].attempts
       const [accepted] = await attempts(first)
-      expect(accepted.metrics).toMatchObject({ adapter, direction: 'java_to_cpp', poll_ms: ['T03', 'T04'].includes(adapter) ? 0 : 100, commands: 8,
+      expect(accepted.metrics).toMatchObject({ adapter, direction: 'java_to_cpp', poll_ms: ['T03', 'T04', 'T05'].includes(adapter) ? 0 : 100, commands: 8,
         report: { planned: '8', delivered: '8', acknowledged: '8', duplicates: '0' } })
       await expect(page.getByText('Подтверждено', { exact: true }).locator('..').locator('dd')).toHaveText('8')
       await page.setViewportSize({ width: 360, height: 900 })
@@ -695,5 +703,83 @@ for (const [protocol, selection] of [['HTTPS', 'T01+T02'], ['WSS', 'T03+T04']]) 
     }
     await shot(page, protocol.toLowerCase() + '-pair')
     save(protocol.toLowerCase() + '-pair', runs)
+  } finally { await host.close() }
+})
+
+if (build && process.env.KOHMAR_TEST_GRPC) test('all five transports share logical inputs and application delivery', async ({ browser }) => {
+  test.setTimeout(240000)
+  const host = await fixture(browser, true)
+  try {
+    const page = await host.context.newPage()
+    page.setDefaultTimeout(20000)
+    await open(page)
+    await shortPlan(page)
+    await page.getByLabel('Адаптер').selectOption('T01+T02+T03+T04+T05')
+    await page.getByLabel('Прогрев, с', { exact: true }).fill('2')
+    const id = await launch(page)
+    const api = host.context.request
+    const url = root + '/studies/' + id
+    await expect.poll(async () => (await (await api.get(url)).json()).status,
+      { timeout: 175000, intervals: [1000] }).toMatch(/^(complete|failed|interrupted)$/)
+    const runs = await (await api.get(url + '/runs')).json()
+    save('all-transports', runs)
+    expect(runs).toHaveLength(5)
+    const selected = []
+    for (const run of runs) {
+      const accepted = run.attempts.filter((a: { selected: boolean }) => a.selected)
+      expect(accepted, JSON.stringify(run.attempts)).toHaveLength(1)
+      const attempt = accepted[0]
+      expect(attempt.metrics.report).toMatchObject({ planned: '20', delivered: '20', acknowledged: '20', duplicates: '0' })
+      expect(attempt.metrics.ack).toBe('handler')
+      selected.push(attempt.metrics)
+      await saveAttempt(api, url, attempt.files, evidence && resolve(evidence, 'matrix', attempt.metrics.adapter))
+    }
+    expect(selected.map(m => m.adapter).sort()).toEqual(['T01', 'T02', 'T03', 'T04', 'T05'])
+    expect(new Set(selected.map(m => m.inputs_sha256)).size).toBe(1)
+    await shot(page, 'all-transports')
+  } finally { await host.close() }
+})
+
+if (build && process.env.KOHMAR_TEST_GRPC) test('transport start rechecks executable availability after preview', async ({ browser }) => {
+  test.setTimeout(150000)
+  const host = await fixture(browser, true, true)
+  try {
+    const api = host.context.request
+    const session = await (await api.get('/api/session')).json()
+    const headers = { [session.csrf_header]: session.csrf }
+    const { example, variants } = await (await api.get(root + '/capabilities')).json()
+    const results = []
+    for (const adapter of transports) {
+      const item = variants.find((v: { adapter: string }) => v.adapter === adapter)
+      expect(item.available).toBe(true)
+      const data = { ...example, variants: [{ adapter, codec: item.codec, profile: 'controlled' }] }
+      const preview = await (await api.post(root + '/preview', { data, headers })).json()
+      expect(preview.available).toBe(true)
+      const draft = await (await api.post(root + '/studies', { data,
+        headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() } })).json()
+      const name = adapter === 'T05' ? 'benchmark_agent_grpc' : item.codec === 'protobuf' ? 'benchmark_agent_pb' : 'benchmark_agent'
+      const file = resolve(host.dir, 'agents', name)
+      renameSync(file, file + '.disabled')
+      try {
+        const response = await api.post(root + '/studies/' + draft.id + '/start', { headers: {
+          ...headers, 'Idempotency-Key': crypto.randomUUID(), 'If-Match': String(draft.version), 'X-Plan-SHA256': preview.plan_sha256,
+        } })
+        const rejection = await response.json()
+        expect(rejection).toMatchObject({ reason: 'unavailable', field: 'stand_profile' })
+        expect(response.status()).toBe(503)
+        const study = await (await api.get(root + '/studies/' + draft.id)).json()
+        expect(study.status).toBe('draft')
+        results.push({ adapter, id: draft.id, status: response.status(), reason: rejection.reason, plan: preview.plan_sha256 })
+        if (adapter === 'T05') {
+          const page = await host.context.newPage()
+          await open(page)
+          const choices = page.getByLabel('Адаптер')
+          await expect(choices.locator('option[value="T05"]')).toHaveJSProperty('disabled', true)
+          await expect(choices.locator('option[value="T04"]')).toHaveJSProperty('disabled', false)
+          await shot(page, 'missing-grpc')
+        }
+      } finally { renameSync(file + '.disabled', file) }
+    }
+    save('missing-executables', results)
   } finally { await host.close() }
 })

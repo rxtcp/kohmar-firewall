@@ -59,7 +59,7 @@ def connect(root, role, artifact, adapter):
 
 def probe(cpp, jar):
     nodes = {}
-    adapter = "T02" if cpp.name == "benchmark_agent_pb" else "T01"
+    adapter = {"benchmark_agent_pb": "T02", "benchmark_agent_grpc": "T05"}.get(cpp.name, "T01")
     for role, artifact in (("cpp", cpp), ("java", jar)):
         channel, nodes[role] = connect(cpp.parent / "nodes", role, artifact, adapter)
         with channel:

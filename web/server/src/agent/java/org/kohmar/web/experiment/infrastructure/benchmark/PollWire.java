@@ -16,6 +16,7 @@ public interface PollWire {
     int size(ObjectNode message);
 
     static PollWire load(String adapter) {
+        if (adapter.equals("T05")) RpcServer.load();
         if (adapter.equals("T01") || adapter.equals("T03")) return new JsonPollWire(adapter);
         return ServiceLoader.load(PollWire.class).stream().map(ServiceLoader.Provider::get)
                 .findFirst().orElseThrow().forAdapter(adapter);

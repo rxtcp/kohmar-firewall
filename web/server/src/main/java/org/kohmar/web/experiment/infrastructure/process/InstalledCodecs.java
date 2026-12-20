@@ -45,7 +45,7 @@ final class InstalledCodecs {
         builder.environment().clear();
         var process = builder.start();
         try {
-            return process.waitFor(3, TimeUnit.SECONDS) && process.exitValue() == 0;
+            return process.waitFor(6, TimeUnit.SECONDS) && process.exitValue() == 0;
         } finally {
             if (process.isAlive()) process.destroyForcibly();
         }

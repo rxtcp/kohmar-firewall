@@ -27,8 +27,10 @@ final class Manifest {
         var transport = plan.path("settings").path("transport");
         int interval = transport.path("poll_ms").asInt();
         var profile = request.path("variants").path(0).path("profile").asText();
-        boolean stream = java.util.Set.of("T03", "T04").contains(request.path("variants").path(0).path("adapter").asText());
-        if (!transport.path("protocol").asText().equals(stream ? "wss" : "https")
+        String adapter = request.path("variants").path(0).path("adapter").asText();
+        boolean stream = java.util.Set.of("T03", "T04", "T05").contains(adapter);
+        String protocol = adapter.equals("T05") ? "grpc" : stream ? "wss" : "https";
+        if (!transport.path("protocol").asText().equals(protocol)
                 || !transport.path("method").asText().equals(stream ? "stream" : "POST")
                 || transport.path("batch_limit").asInt() != (stream ? 1 : 64)
                 || !transport.path("initial_poll").asText().equals(stream ? "none" : "immediate")

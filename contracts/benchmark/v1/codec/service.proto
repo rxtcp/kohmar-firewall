@@ -1,0 +1,11 @@
+syntax = "proto3";
+
+package kohmar.transport.v1;
+option java_package = "org.kohmar.agent.proto";
+option java_outer_classname = "TransportService";
+
+import "transport.proto";
+
+service Exchange {
+  rpc Transfer(stream Request) returns (stream Reply);
+}

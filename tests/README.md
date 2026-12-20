@@ -992,3 +992,29 @@ done
 Ожидаются HTTP 503 и сохранение черновика. Если исчез только клиент gRPC, в форме
 должен остаться доступным T04. Фильтр для отдельного запуска —
 `npm test -- interaction-study.spec.ts -g 'transport start rechecks'` из `web/frontend`.
+
+### T06 и локальный UDS
+
+Используйте [сборку K02](#дополнительная-сборка-k02) с обоими агентами и Java 25.
+На Linux тест `test_benchmark_uds` регистрируется при
+`KOHMAR_BUILD_BENCHMARK=ON` и `KOHMAR_BUILD_PROTOBUF=ON`. Тест сверяет 100 событий
+и 100 команд, проверяет границы фрейма и отмену, повторяет запуск с новым поколением
+и проверяет отказ независимого пересчёта после подмены строк с обновлённым хешем.
+
+```sh
+b="$PWD/build/interaction-release"
+mkdir -p build/interaction-evidence/10
+run=$(mktemp -d "$PWD/build/interaction-evidence/10/uds.XXXXXX")
+export KOHMAR_UDS_EVIDENCE="$run/agents"
+ctest --test-dir "$b" -R '^test_benchmark_uds$' --no-tests=error --output-on-failure
+python3 tools/compare_poll.py --build "$b" --protocol local-ipc --output "$run/control"
+python3 tools/check_transport.py --local-ipc "$run"/control/*/
+export KOHMAR_TEST_INTERACTION_BUILD="$b" KOHMAR_TEST_UDS=1 KOHMAR_UI_EVIDENCE="$run/browser"
+(cd web/frontend && npm test -- interaction-study.spec.ts -g 'T06 transport commands')
+python3 tools/check_transport.py "$run/browser/T06-same_host"
+```
+
+Каждый прогон использует собственные процессы, рабочий каталог и сокет. После
+остановки проверяются поле `clean` и отсутствие каталога `work`. Playwright
+останавливает временную PostgreSQL. Каталог `run` содержит первичные материалы
+проверки и может быть удалён после архивации.

@@ -22,6 +22,10 @@ if(KOHMAR_BUILD_PROTOBUF)
     if(KOHMAR_BUILD_BENCHMARK)
         add_executable(benchmark_agent_pb agent.cpp https.cpp websocket.cpp proto_wire.cpp poll.cpp codec/protobuf.cpp
             ../ADS/daemon/device_protocol.cpp)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            target_sources(benchmark_agent_pb PRIVATE local_socket.cpp)
+            target_compile_definitions(benchmark_agent_pb PRIVATE KOHMAR_UDS)
+        endif()
         protobuf_generate(TARGET benchmark_agent_pb LANGUAGE cpp APPEND_PATH
             PROTOS "${codec_contract}/messages.proto" "${codec_contract}/transport.proto")
         set_target_properties(benchmark_agent_pb PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")

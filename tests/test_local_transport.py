@@ -1,0 +1,143 @@
+"""Run the T06 wire and lifecycle checks against an isolated pair of agents."""
+
+import argparse
+from contextlib import suppress
+import hashlib
+import json
+import os
+import shutil
+import socket
+import stat
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from test_transport_agents import protobuf_request
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from check_transport import verify_attempt  # noqa: E402
+from interaction.t01 import PollAttempt, read, rows  # noqa: E402
+
+
+def frame(body):
+    return struct.pack(">I", len(body)) + body
+
+
+class UnixTransport(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+
+    def attempt(self, **options):
+        defaults = dict(adapter="T06", seconds=1, rate=4, warmup=2, drain=4, cooldown=0)
+        return PollAttempt(self.directory, args.cpp, args.jar, **(defaults | options))
+
+    def keep(self, attempt):
+        self.assertFalse(attempt.quarantined())
+        self.assertFalse(attempt.work.exists())
+        if args.evidence:
+            shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
+
+    def test_both_directions_confirm_all_messages_and_reject_changed_evidence(self):
+        for direction, rate in (("cpp_to_java", 10), ("java_to_cpp", 2)):
+            attempt = self.attempt(direction=direction, rate=rate, seconds=100 // rate)
+            result = attempt.execute()
+            self.keep(attempt)
+            self.assertEqual(result["status"], "complete", result)
+            report = verify_attempt(attempt.path)
+            self.assertEqual([report[k] for k in ("planned", "submitted", "delivered", "acknowledged")], ["100"] * 4)
+            self.assertEqual(report["duplicates"], "0")
+            self.assertEqual(report["reordered"], "0")
+            receiver = "java" if direction == "cpp_to_java" else "cpp"
+            self.reject_changed_evidence(attempt.path, receiver)
+
+    def reject_changed_evidence(self, folder, receiver):
+        for mutation in ("generation", "ack_level", "payload_sha256"):
+            altered = self.directory / (folder.name + "-" + mutation)
+            shutil.copytree(folder, altered)
+            self.addCleanup(shutil.rmtree, altered, ignore_errors=True)
+            role = receiver if mutation != "ack_level" else "cpp" if receiver == "java" else "java"
+            directory = altered / role
+            index = read(directory, "index.json")
+            block = directory / index["blocks"][0]["name"]
+            records = rows(block)
+            records[0][mutation] = {"generation": 2, "ack_level": "local", "payload_sha256": "0" * 64}[mutation]
+            content = b"".join((json.dumps(row) + "\n").encode() for row in records)
+            block.write_bytes(content)
+            index["blocks"][0].update(bytes=len(content), sha256=hashlib.sha256(content).hexdigest())
+            (directory / "index.json").write_text(json.dumps(index))
+            with self.assertRaises(ValueError):
+                verify_attempt(altered)
+            shutil.rmtree(altered)
+
+    def test_read_boundaries_and_next_session(self):
+        attempt = self.attempt()
+        with attempt:
+            attempt.prepare()
+            path = attempt.work / "ipc.sock"
+            self.assertTrue(stat.S_ISSOCK(path.stat().st_mode))
+            self.assertEqual(path.stat().st_uid, os.geteuid())
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+            def connect():
+                peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                peer.settimeout(5)
+                peer.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1024)
+                peer.connect(str(path))
+                return peer
+
+            def response(stream):
+                (size,) = struct.unpack(">I", stream.read(4))
+                self.assertIn(size, range(1, 1048577))
+                self.assertEqual(len(stream.read(size)), size)
+
+            good = frame(protobuf_request(attempt.attempt_id))
+            for incomplete in (good[:3], good[:-1]):
+                with connect() as peer:
+                    peer.sendall(incomplete)
+                    peer.shutdown(socket.SHUT_WR)
+                    self.assertEqual(peer.recv(1), b"")
+            for invalid in (b"\0" * 4, struct.pack(">I", 1048577),
+                            frame(protobuf_request(attempt.attempt_id, version=2))):
+                with connect() as peer, suppress(BrokenPipeError, ConnectionResetError):
+                    peer.sendall(invalid)
+                    self.assertEqual(peer.recv(1), b"")
+
+            with connect() as peer, peer.makefile("rb") as stream:
+                for index in range(4):
+                    peer.sendall(good[index:index + 1])
+                peer.sendall(good[4:] + good)
+                response(stream)
+                response(stream)
+                peer.sendall(frame(protobuf_request(attempt.attempt_id, 1048576)))
+                response(stream)
+            attempt._both("stop", "stopped")
+            attempt.stop("ok")
+        self.keep(attempt)
+        result = read(attempt.path, "result.json")
+        self.assertEqual(result["status"], "complete", result)
+        repeated = self.attempt(generation=2)
+        result = repeated.execute()
+        self.keep(repeated)
+        self.assertEqual(result["status"], "complete", result)
+        self.assertEqual(result["generation"], 2)
+        self.assertEqual(verify_attempt(repeated.path)["acknowledged"], "4")
+
+    def test_cancel_while_agents_active_keeps_no_work_files(self):
+        attempt = self.attempt()
+        result = attempt.execute(lambda: attempt.phase == "warming_up")
+        self.keep(attempt)
+        self.assertEqual(result["status"], "cancelled", result)
+        self.assertFalse((attempt.path / "report.json").is_file())
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cpp", type=Path, required=True)
+    parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--evidence", type=Path, default=os.environ.get("KOHMAR_UDS_EVIDENCE"))
+    args, tests = parser.parse_known_args()
+    unittest.main(argv=[sys.argv[0], *tests], verbosity=2)

@@ -109,7 +109,7 @@ class StudyApi {
                 boolean installed = stand.available(transport, false);
                 boolean nodes = installed && stand.available(transport, true);
                 var entry = variants.addObject().put("adapter", transport.value()).put("codec", transport.codec())
-                        .put("protocol", transport.protocol()).put("security", "mtls").put("ack", "handler")
+                        .put("protocol", transport.protocol()).put("security", transport.local() ? "same_uid" : "mtls").put("ack", "handler")
                         .put("client", "cpp").put("server", "java").put("level", "transport")
                         .put("available", installed && available).put("nodes", installed && nodes)
                         .put("reason", !installed ? "adapter_not_installed" : available ? "ok" : "agents_unavailable");

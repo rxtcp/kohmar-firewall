@@ -6,6 +6,9 @@
 #ifdef KOHMAR_GRPC
 #include "grpc.h"
 #endif
+#ifdef KOHMAR_UDS
+#include "local_socket.h"
+#endif
 #include "wire.h"
 
 #include <QCryptographicHash>
@@ -144,6 +147,12 @@ Settings settings(const QString &attempt) {
                        {"direction", load["direction"]},
                        {"duplicate", false},
                        {"out_of_order", false}};
+  if (transport["protocol"] == "uds") {
+    const auto generation = config["generation"].toInt();
+    if (generation < 1 || generation > 999999999)
+      throw std::runtime_error("manifest");
+    identity.insert("generation", generation);
+  }
   return {identity,
           attempt,
           load["rate_per_second"].toArray().first().toInt(),
@@ -241,6 +250,8 @@ public:
     row.insert("correlation_id", key);
     row.insert("send_index", send);
     row.insert("payload_bytes", plan.size);
+    if (row.contains("generation"))
+      row.insert("payload_sha256", message["content_sha256"]);
     row.insert("received_ns", QString::number(received));
     row.insert("ack_level", "handler");
     row.insert("outcome", "ok");
@@ -268,6 +279,8 @@ public:
       base.insert("sequence", QString::number(i + 1));
       base.insert("correlation_id", inputs[i]["correlation_id"]);
       base.insert("payload_bytes", plan.size);
+      if (base.contains("generation"))
+        base.insert("payload_sha256", inputs[i]["content_sha256"]);
       base.insert("scheduled_ns", QString::number(record.due));
       base.insert("deadline_ns", QString::number(ns(plan.duration + plan.drain)));
       base.insert("send_index", 0);
@@ -349,10 +362,17 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
 #ifdef KOHMAR_GRPC
   Grpc connection(port, token);
 #else
-  Https connection(port, plan.transport);
+  std::optional<Https> connection;
   std::optional<Https> second;
-  if (plan.transport["connection"] == "two")
-    second.emplace(port, plan.transport);
+  const bool local = plan.transport["protocol"] == "uds";
+#ifdef KOHMAR_UDS
+  LocalSocket uds(token);
+#endif
+  if (!local) {
+    connection.emplace(port, plan.transport);
+    if (plan.transport["connection"] == "two")
+      second.emplace(port, plan.transport);
+  }
 #endif
   const auto start = Clock::now();
   const auto origin = start + plan.warmup;
@@ -398,7 +418,6 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
     if (body.size() > device::maxBodyBytes)
       throw std::runtime_error("body_limit");
     const auto sent = Clock::now();
-    load.sent(events, frameId, body.size(), ns(sent - origin));
 #ifdef KOHMAR_GRPC
     const bool last = confirmed + quint64(reverse ? results.size() : events.size()) == quint64(plan.count);
     auto response = connection.post(body, end, last);
@@ -408,9 +427,29 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
                           ? results.first().toObject()["command_id"].toString()
                           : events.first().toObject()["benchmark"].toObject()["correlation_id"].toString());
 #else
-    auto response = (second && frameId % 2 == 0 ? *second : connection).post(body, end);
+    const auto post = [&] {
+#ifdef KOHMAR_UDS
+      if (local)
+        return uds.post(body, end);
+#endif
+      return (second && frameId % 2 == 0 ? *second : *connection).post(body, end);
+    };
+    auto response = post();
 #endif
     auto &trace = response.trace;
+    if (!plan.identity.contains("generation") || trace["published"].toBool())
+      load.sent(events, frameId, body.size(), ns(sent - origin));
+    if (plan.identity.contains("generation")) {
+      trace.insert("generation", plan.identity["generation"]);
+      trace.insert("attempt_id", plan.attempt);
+      if (!events.isEmpty()) {
+        const auto item = events.first().toObject();
+        const auto content = item["benchmark"].toObject();
+        trace.insert("event_id", content["correlation_id"]);
+        trace.insert("event_send_index", item["send_index"]);
+        trace.insert("event_sha256", content["content_sha256"]);
+      }
+    }
     trace.insert("uncompressed_bytes", QString::number(encoded.size()));
     trace.insert("snapshot", QString::number(frameId));
     trace.insert("events", events.size());
@@ -479,7 +518,14 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
       due += plan.interval;
     }
   }
-  const bool closed = stream && connection.closeStream();
+  const bool closed = stream &&
+#ifdef KOHMAR_UDS
+                      (local ? uds.closeStream() : connection->closeStream());
+#elif defined(KOHMAR_GRPC)
+                      connection.closeStream();
+#else
+                      connection->closeStream();
+#endif
   if (!wait(token, end + plan.cooldown))
     return;
   if (reverse)
@@ -500,14 +546,19 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
 }
 } // namespace
 
-Poll::Poll(QString attempt) : attempt(std::move(attempt)) {}
+Poll::Poll(QString attempt, bool local) : attempt(std::move(attempt)), local(local) {}
 
 QByteArray Poll::apply(const QByteArray &command, const QByteArray &parameter) {
-  if (command == "link" && !port) {
-    port = parameter.split(':').first().toUShort();
-    return port ? "ready" : "reject";
+  if (command == "link" && !linked) {
+    const auto parts = parameter.split(':');
+    if (parts.size() != 2)
+      return "reject";
+    bool valid = false;
+    port = parts.first().toUShort(&valid);
+    linked = valid && (local ? port == 0 : port > 0);
+    return linked ? "ready" : "reject";
   }
-  if (command == "start" && port && progress == Progress::Idle) {
+  if (command == "start" && linked && progress == Progress::Idle) {
     progress = Progress::Running;
     worker = std::jthread([this](std::stop_token token) {
       try {

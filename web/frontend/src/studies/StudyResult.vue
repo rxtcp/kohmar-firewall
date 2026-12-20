@@ -46,7 +46,8 @@ async function save(file: { id: string, name: string }) {
         <template v-if="attempt.metrics">
           <CodecResult v-if="attempt.metrics.level === 'codec'" :report="attempt.metrics.report" />
           <template v-else>
-            <p><template v-if="attempt.metrics.poll_ms">Период {{ attempt.metrics.poll_ms }} мс · HTTPS</template>
+            <p v-if="run.parameters.variants[0].adapter === 'T06'">UDS · Protobuf · локальные полномочия</p>
+            <p v-else><template v-if="attempt.metrics.poll_ms">Период {{ attempt.metrics.poll_ms }} мс · HTTPS</template>
               <template v-else-if="run.parameters.variants[0].adapter === 'T05'">gRPC · HTTP/2</template>
               <template v-else>WSS · без опроса</template> с mTLS · {{ run.parameters.variants[0].codec }}.</p>
             <dl class="facts">
@@ -65,7 +66,7 @@ async function save(file: { id: string, name: string }) {
             <p v-if="attempt.metrics.report.planned !== attempt.metrics.report.acknowledged || attempt.metrics.skipped_ticks"
                class="error">Есть пропуски. Пропущено периодов опроса {{ attempt.metrics.skipped_ticks }}.
               Без подтверждения {{ attempt.metrics.report.unconfirmed }}. Отказы очереди учтены отдельно.</p>
-            <p>Ответ тестового обработчика, часы отправителя. RTT включает ожидание опроса.</p>
+            <p>Ответ тестового обработчика, часы отправителя.<template v-if="attempt.metrics.poll_ms"> RTT включает ожидание опроса.</template></p>
           </template>
           <details>
             <summary>Версии агентов и окружение</summary>

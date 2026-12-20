@@ -101,6 +101,17 @@ def generate():
     case("request", request | {"variants": [rpc, binary, stream_binary]})
     case("request", reverse | {"variants": [rpc | {"codec": "json"}]}, "choice /variants/0/codec")
     case("request", reverse | {"variants": [rpc | {"profile": "poll-v1"}]}, "choice /variants/0/profile")
+    uds = binary | {"adapter": "T06", "profile": "local"}
+    case("request", request | {"variants": [uds]})
+    case("request", reverse | {"variants": [uds, stream_binary]})
+    case("request", request | {"placement": "two_hosts", "variants": [uds]}, "combination /placement")
+    case("request", request | {"variants": [uds | {"profile": "controlled"}]}, "choice /variants/0/profile")
+    local_profile = profile | {"transport": {k: v for k, v in profile["transport"].items() if k != "certificate_profile"}}
+    local_profile["transport"].update(protocol="uds", security="same_uid", method="stream", poll_ms=0,
+                                      batch_limit=1, initial_poll="none", missed_tick="none")
+    local = plan | {"parameters": request | {"variants": [uds]}, "settings": local_profile}
+    case("plan", local)
+    case("plan", local | {"settings": profile}, "combination /settings/transport")
     case("request", reverse)
     case("request", reverse | {"placement": "two_hosts"})
     case("request", request | {"placement": "two_hosts"})

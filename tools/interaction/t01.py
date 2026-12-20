@@ -40,15 +40,15 @@ class PollAttempt(LocalAttempt):
     def __init__(self, base, cpp, jar, profile="poll-v1", period=2000, *, repeat=0, rate=10, seconds=10,
                  warmup=2, drain=6, cooldown=1, command=False, direction="cpp_to_java", placement="same_host",
                  manifest=None, generation=1, fault="none", adapter="T01", controls=None):
-        if profile not in ("poll-v1", "controlled") or period not in (100, 500, 2000):
+        if profile not in ("poll-v1", "controlled", "local") or period not in (100, 500, 2000):
             raise ValueError("profile")
         if profile == "poll-v1" and period != 2000:
             raise ValueError("period")
         if manifest is not None:
             adapter = manifest["request"]["variants"][0]["adapter"]
-        if adapter not in ("T01", "T02", "T03", "T04", "T05"):
+        if adapter not in ("T01", "T02", "T03", "T04", "T05", "T06"):
             raise ValueError("adapter")
-        if adapter in ("T02", "T04", "T05"):
+        if adapter in ("T02", "T04", "T05", "T06"):
             cpp = cpp.with_name("benchmark_agent_grpc" if adapter == "T05" else "benchmark_agent_pb")
         super().__init__(base, cpp.resolve(), jar.resolve(), lease_s=120, generation=generation)
         if manifest is None:
@@ -57,19 +57,25 @@ class PollAttempt(LocalAttempt):
                 request = read(CONTRACT, "request.json")
                 settings = read(CONTRACT, "profile.json")
                 request["placement"] = placement
+                if adapter == "T06":
+                    profile = "local"
                 request["variants"][0].update(adapter=adapter, profile=profile,
-                                              codec="protobuf" if adapter in ("T02", "T04", "T05") else "json")
+                                              codec="protobuf" if adapter in ("T02", "T04", "T05", "T06") else "json")
                 request["timing"].update(warmup_s=warmup, measure_s=seconds, drain_s=drain, cooldown_s=cooldown)
                 request["workload"]["rate_per_second"] = [rate]
                 if direction == "java_to_cpp":
                     request["workload"]["corpus"] = "command"
                 request["workload"]["direction"] = direction
                 settings["transport"]["poll_ms"] = period
-                if adapter in ("T03", "T04", "T05"):
-                    settings["transport"].update(protocol="grpc" if adapter == "T05" else "wss", method="stream", poll_ms=0, batch_limit=1,
+                if adapter in ("T03", "T04", "T05", "T06"):
+                    protocol = {"T05": "grpc", "T06": "uds"}.get(adapter, "wss")
+                    settings["transport"].update(protocol=protocol, method="stream", poll_ms=0, batch_limit=1,
                                                  initial_poll="none", missed_tick="none")
+                if adapter == "T06":
+                    settings["transport"]["security"] = "same_uid"
+                    del settings["transport"]["certificate_profile"]
                 if controls:
-                    if adapter in ("T03", "T04", "T05") or profile != "controlled" or set(controls) - {"compression", "connection", "security"}:
+                    if adapter in ("T03", "T04", "T05", "T06") or profile != "controlled" or set(controls) - {"compression", "connection", "security"}:
                         raise ValueError("controls")
                     settings["transport"].update(controls)
                 store(directory, "profile.json", settings)
@@ -84,6 +90,10 @@ class PollAttempt(LocalAttempt):
         self.path = base / self.attempt_id
         self.work = self.path / "work"
         self.plan = dict(adapter=adapter, manifest=manifest, repeat=repeat, command=command, lease_s=self.lease)
+        if adapter == "T06":
+            self.plan["generation"] = generation
+            if manifest["request"]["placement"] != "same_host":
+                raise ValueError("placement")
         if fault not in ("none", "before", "after", "slow", "slow_reader", "deadline"):
             raise ValueError("fault")
         if fault != "none":
@@ -94,6 +104,8 @@ class PollAttempt(LocalAttempt):
     def _provision(self, role, directory):
         super()._provision(role, directory)
         shutil.copy(CONTRACT / "schema.json", directory)
+        if self.plan["adapter"] == "T06":
+            return
         credentials = self.work / "tls"
         names = ["ca.pem", "device.pem"]
         names.extend(["server.p12", "server.ssl.key-store-password"] if role == "java" else ["device.key"])
@@ -101,6 +113,9 @@ class PollAttempt(LocalAttempt):
             shutil.copy(credentials / name, directory)
 
     def prepare(self, cancelled=lambda: False):
+        if self.plan["adapter"] == "T06":
+            super().prepare(cancelled)
+            return
         credentials = self.work / "tls"
         credentials.mkdir(mode=0o700)
         (credentials / "server.ssl.key-store-password").write_text(secrets.token_hex(18))
@@ -122,7 +137,7 @@ class PollAttempt(LocalAttempt):
         for role, name in (("cpp", "sender.json"), ("cpp", "polls.jsonl"), ("java", "handler.jsonl")):
             shutil.copy(self.work / role / name, self.path)
         shutil.copy(CONTRACT / "schema.json", self.path)
-        if self.plan["adapter"] in ("T02", "T04", "T05"):
+        if self.plan["adapter"] in ("T02", "T04", "T05", "T06"):
             for name in ("messages.proto", "transport.proto"):
                 shutil.copy(CONTRACT / "codec" / name, self.path)
         if self.plan["adapter"] == "T05":
@@ -139,7 +154,11 @@ class PollAttempt(LocalAttempt):
         direction = manifest["request"]["workload"]["direction"]
         if direction == "java_to_cpp":
             sender.update(read(self.work / "java", "commands.json"))
-        fields = ("request_bytes", "response_bytes", "http", "snapshot", "client", "server", "client_port", "server_port", "cipher", "tls", "media", "route", "compression", "uncompressed_bytes")
+        local = settings["protocol"] == "uds"
+        fields = ("request_bytes", "response_bytes", "snapshot", "uncompressed_bytes")
+        fields += (("request_frame_bytes", "response_frame_bytes", "protocol", "attempt_id", "generation", "session")
+                   if local else ("http", "client", "server", "client_port", "server_port", "cipher", "tls",
+                                  "media", "route", "compression"))
         by_id = {h["snapshot"]: h for h in handlers}
         matched = len(polls) == len(by_id) == len(handlers) and all(
             all(p.get(k) == by_id.get(p["snapshot"], {}).get(k) for k in fields) for p in polls)
@@ -158,8 +177,12 @@ class PollAttempt(LocalAttempt):
                        request_bytes=str(sum(int(p.get("request_bytes", "0")) for p in polls)),
                        response_bytes=str(sum(int(p.get("response_bytes", "0")) for p in polls)),
                        plan_sha256=manifest["plan_sha256"], synthetic_handler=True)
-        if settings["protocol"] in ("wss", "grpc"):
+        if settings["protocol"] in ("wss", "grpc", "uds"):
             summary.update(protocol=settings["protocol"], messages=summary.pop("http_requests"), stream_errors=summary.pop("http_errors"))
+        if local:
+            summary.update(kind="agents-uds", security="same_uid",
+                           request_frame_bytes=str(sum(int(p.get("request_frame_bytes", "0")) for p in polls)),
+                           response_frame_bytes=str(sum(int(p.get("response_frame_bytes", "0")) for p in polls)))
         store(self.path, "summary.json", summary)
         if not matched or not report["valid"] or sender["http_errors"] or run["inputs_sha256"] != sender["inputs_sha256"]:
             raise Failure("mismatch")

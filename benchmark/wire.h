@@ -22,7 +22,13 @@ constexpr auto route = "/device/v1/exchange";
 constexpr auto media = "application/json";
 #endif
 
-inline bool supports(const QByteArray &id) { return !id.isEmpty() && (id == adapter || id == stream); }
+inline bool supports(const QByteArray &id) {
+#ifdef KOHMAR_UDS
+  if (id == "T06")
+    return true;
+#endif
+  return !id.isEmpty() && (id == adapter || id == stream);
+}
 QByteArray encode(const QJsonObject &request);
 QJsonObject decode(const QByteArray &response);
 qsizetype encodedSize(const QJsonObject &logical);

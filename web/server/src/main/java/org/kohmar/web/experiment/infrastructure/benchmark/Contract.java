@@ -135,15 +135,21 @@ public final class Contract {
 
     private static void semantic(ObjectNode value, String path) {
         if (value.has("adapter") && value.path("adapter").asText().startsWith("T")) {
-            boolean binary = java.util.Set.of("T02", "T04", "T05").contains(value.path("adapter").asText());
+            String adapter = value.path("adapter").asText();
+            boolean local = adapter.equals("T06");
+            boolean binary = java.util.Set.of("T02", "T04", "T05", "T06").contains(adapter);
             if (!value.path("codec").asText().equals(binary ? "protobuf" : "json"))
                 throw new IllegalArgumentException("choice " + path + "/codec");
-            if (!value.path("adapter").asText().equals("T01") && !value.path("profile").asText().equals("controlled"))
+            String profile = value.path("profile").asText();
+            if (local ? !profile.equals("local") : profile.equals("local") || !adapter.equals("T01") && !profile.equals("controlled"))
                 throw new IllegalArgumentException("choice " + path + "/profile");
         }
         if (value.has("parameters")) Manifest.validatePlan(value, path);
         if (value.has("runs")) Manifest.validate(value, path);
         if (value.has("variants") && !value.path("level").asText().equals("codec")) {
+            if (!value.path("placement").asText().equals("same_host") && value.path("variants").valueStream()
+                    .anyMatch(variant -> variant.path("adapter").asText().equals("T06")))
+                throw new IllegalArgumentException("combination " + path + "/placement");
             int count = value.path("variants").size();
             var load = value.path("workload");
             if (load.path("direction").asText().equals("java_to_cpp") && !load.path("corpus").asText().equals("command"))

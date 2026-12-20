@@ -345,6 +345,12 @@ if(KOHMAR_BUILD_PROTOBUF)
             COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_transport_agents.py"
             --cpp "$<TARGET_FILE:benchmark_agent_pb>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar" --adapter T04)
         set_tests_properties(test_benchmark_wss_protobuf PROPERTIES LABELS integration TIMEOUT 600)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            add_test(NAME test_benchmark_uds
+                COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_local_transport.py"
+                --cpp "$<TARGET_FILE:benchmark_agent_pb>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar")
+            set_tests_properties(test_benchmark_uds PROPERTIES LABELS integration TIMEOUT 600)
+        endif()
     endif()
     add_test(NAME test_benchmark_codec_protobuf
         COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_benchmark_codecs.py"

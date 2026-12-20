@@ -7,7 +7,6 @@ import java.util.concurrent.TimeUnit;
 import org.jspecify.annotations.Nullable;
 import org.kohmar.web.experiment.infrastructure.benchmark.CodecTool;
 import org.kohmar.web.experiment.infrastructure.benchmark.PollServer;
-import org.kohmar.web.experiment.infrastructure.benchmark.PollWire;
 
 public final class Agent {
     private final String prefix;
@@ -123,7 +122,7 @@ public final class Agent {
 
     public static void main(String[] args) throws Exception {
         if (args.length == 2 && args[0].equals("probe")) {
-            PollWire.load(args[1]).size(new tools.jackson.databind.ObjectMapper().createObjectNode());
+            PollServer.probe(args[1]);
             return;
         }
         if (args.length == 3 && args[0].equals("codec")) {
@@ -138,7 +137,7 @@ public final class Agent {
         watch(lease);
         String prefix = "1 " + args[0] + " " + args[1] + " " + args[2] + " ";
         try (var echo = new Echo();
-             var poll = Files.exists(Path.of("server.p12")) ? new PollServer(args[0]) : null;
+             var poll = Files.exists(Path.of("schema.json")) ? new PollServer(args[0], Integer.parseInt(args[1])) : null;
              var input = new java.io.BufferedReader(new java.io.InputStreamReader(
                      System.in, java.nio.charset.StandardCharsets.US_ASCII))) {
             var agent = new Agent(prefix, echo, poll);

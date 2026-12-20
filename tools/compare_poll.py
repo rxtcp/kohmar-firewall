@@ -16,6 +16,10 @@ def main(build, output, placement, protocol):
     pair = ("T03", "T04") if protocol == "wss" else ("T01", "T02")
     if protocol == "transports":
         pair = ("T02", "T04", "T05")
+    if protocol == "local-ipc":
+        if placement != "same_host":
+            raise ValueError("local IPC requires same_host")
+        pair = ("T04", "T06")
     for repeat, order in enumerate((pair, pair[::-1])):
         for direction in ("cpp_to_java", "java_to_cpp"):
             for adapter in order:
@@ -31,7 +35,7 @@ def main(build, output, placement, protocol):
         result = attempt.execute()
         if result["status"] != "complete" or not result["clean"]:
             raise RuntimeError(attempt.attempt_id + " " + result["reason"])
-    report = format_pairs([attempt.path for attempt in attempts], transports=protocol == "transports")
+    report = format_pairs([attempt.path for attempt in attempts], transports=protocol == "transports", local_ipc=protocol == "local-ipc")
     store(output, "comparison.json", report)
     print(json.dumps(report, indent=2))
 
@@ -41,6 +45,6 @@ if __name__ == "__main__":
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--placement", choices=("same_host", "two_hosts"), default="same_host")
-    parser.add_argument("--protocol", choices=("https", "wss", "transports"), default="https")
+    parser.add_argument("--protocol", choices=("https", "wss", "transports", "local-ipc"), default="https")
     args = parser.parse_args()
     main(args.build.resolve(), args.output.resolve(), args.placement, args.protocol)

@@ -137,11 +137,11 @@ private:
 class Control {
 public:
   Control(QByteArray identity, QString attempt) : prefix(std::move(identity)) {
-    if (QFile::exists("device.key")) {
+    if (QFile::exists("schema.json")) {
       QFile file("plan.json");
       if (file.open(QFile::ReadOnly))
         adapter = QJsonDocument::fromJson(file.readAll()).object()["adapter"].toString().toLatin1();
-      poll.emplace(std::move(attempt));
+      poll.emplace(std::move(attempt), adapter == "T06");
     }
   }
 
@@ -227,7 +227,9 @@ private:
 int main(int argc, char **argv) {
   QCoreApplication app(argc, argv);
   if (argc == 3 && QByteArray(argv[1]) == "probe")
-    return benchmark::wire::supports(argv[2]) && QSslSocket::supportsSsl() ? 0 : 1;
+    return benchmark::wire::supports(argv[2]) && (QByteArray(argv[2]) == "T06" || QSslSocket::supportsSsl())
+               ? 0
+               : 1;
   if (argc != 5)
     return 1;
   const auto lease = QByteArray(argv[4]).toUInt();

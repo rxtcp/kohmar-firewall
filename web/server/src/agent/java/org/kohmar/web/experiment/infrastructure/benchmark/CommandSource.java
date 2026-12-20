@@ -29,7 +29,7 @@ final class CommandSource {
     private int completed;
     private @Nullable ObjectNode lastResult;
 
-    CommandSource(Inputs.Sample sample, ObservationLog observations, JsonNode manifest, JsonNode run, PollWire wire) {
+    CommandSource(Inputs.Sample sample, ObservationLog observations, JsonNode manifest, JsonNode run, PollWire wire, int generation) {
         this.wire = wire;
         this.sample = sample;
         this.observations = observations;
@@ -44,6 +44,7 @@ final class CommandSource {
                 .put("payload_bytes", sample.size()).put("deadline_ns", Long.toString(deadline))
                 .put("send_index", 0).put("ack_level", "none").put("content_verified", false)
                 .put("duplicate", false).put("out_of_order", false);
+        if (generation != 0) identity.put("generation", generation);
         producer = Thread.ofPlatform().daemon().name("command-source").unstarted(this::produce);
     }
 
@@ -132,6 +133,7 @@ final class CommandSource {
         maxWait = Math.max(maxWait, wait);
         trace.put("issued_ns", Long.toString(now)).put("wait_ns", Long.toString(wait))
                 .put("command_id", key).put("send_index", issued);
+        if (identity.has("generation")) row.put("payload_sha256", message.path("content_sha256").asText());
         row.put("send_index", issued++).put("batch_id", frame.path("snapshot_sequence").asText())
                 .put("batch_count", 1).put("encoded_bytes", Integer.toString(wire.size(message)))
                 .put("framed_bytes", Integer.toString(wire.encode(reply).length));

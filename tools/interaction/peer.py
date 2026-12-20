@@ -66,7 +66,7 @@ def resources(peers, work):
 
 
 class ProcessGroup:
-    def __init__(self, role, artifact, java, directory, arguments, lease):
+    def __init__(self, role, artifact, java, directory, arguments, lease, *, private=False):
         binary = [str(artifact)] if role == "cpp" else [java, *JAVA_FLAGS, "-jar", str(artifact)]
         cpus = ",".join(map(str, sorted(os.sched_getaffinity(0))[:2]))
         limit = 1024 if role == "java" or (directory / "device.key").is_file() else 384
@@ -78,6 +78,7 @@ class ProcessGroup:
                    "--nofile=64", "--core=0", f"--cpu={lease}", "--fsize=268435456", "--",
                    *binary, *arguments]
         self.process = subprocess.Popen(command, start_new_session=True, cwd=directory, bufsize=0,
+                                        umask=0o077 if private else -1,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None if diagnostic else subprocess.DEVNULL,
                                         env={"LANG": "C", "MALLOC_ARENA_MAX": "2", "PATH": "/usr/bin:/bin"})
         self.pid = self.process.pid
@@ -102,8 +103,8 @@ class ProcessGroup:
 
 
 class Peer(ProcessGroup):
-    def __init__(self, role, artifact, java, directory, identity, lease, idle):
-        super().__init__(role, artifact, java, directory, [*identity, str(lease)], lease)
+    def __init__(self, role, artifact, java, directory, identity, lease, idle, *, private=False):
+        super().__init__(role, artifact, java, directory, [*identity, str(lease)], lease, private=private)
         self.initialize(role, identity, idle)
 
     def initialize(self, role, identity, idle):
@@ -141,8 +142,9 @@ class Peer(ProcessGroup):
         if not greeting.startswith(head):
             raise Failure("handshake")
         self.port, self.resolution = map(int, greeting[len(head):].split())
-        listener = "java" if capability in ("T01", "T02", "T03", "T04", "T05") else "cpp"
-        if self.resolution <= 0 or not (0 <= self.port <= 65535) or (self.port > 0) != (self.role == listener):
+        listener = "cpp" if capability == "echo" else "java"
+        expects_port = capability != "T06" and self.role == listener
+        if self.resolution <= 0 or not (0 <= self.port <= 65535) or (self.port > 0) != expects_port:
             raise Failure("capability")
 
     def _write(self, request):

@@ -28,8 +28,11 @@ final class Manifest {
         int interval = transport.path("poll_ms").asInt();
         var profile = request.path("variants").path(0).path("profile").asText();
         String adapter = request.path("variants").path(0).path("adapter").asText();
-        boolean stream = java.util.Set.of("T03", "T04", "T05").contains(adapter);
-        String protocol = adapter.equals("T05") ? "grpc" : stream ? "wss" : "https";
+        boolean local = adapter.equals("T06");
+        boolean stream = local || java.util.Set.of("T03", "T04", "T05").contains(adapter);
+        String protocol = local ? "uds" : adapter.equals("T05") ? "grpc" : stream ? "wss" : "https";
+        if (transport.has("certificate_profile") == local || transport.path("security").asText().equals("same_uid") != local)
+            throw new IllegalArgumentException("combination " + path + "/settings/transport");
         if (!transport.path("protocol").asText().equals(protocol)
                 || !transport.path("method").asText().equals(stream ? "stream" : "POST")
                 || transport.path("batch_limit").asInt() != (stream ? 1 : 64)
@@ -39,7 +42,7 @@ final class Manifest {
             throw new IllegalArgumentException("combination " + path + "/settings/transport");
         if (!stream && interval != 2000 && (!profile.equals("controlled") || (interval != 100 && interval != 500)))
             throw new IllegalArgumentException("combination " + path + "/settings/transport/poll_ms");
-        if ((stream || profile.equals("poll-v1")) && (!transport.path("security").asText().equals("mtls")
+        if ((stream || profile.equals("poll-v1")) && (!transport.path("security").asText().equals(local ? "same_uid" : "mtls")
                 || !transport.path("connection").asText().equals("reuse")
                 || !transport.path("compression").asText().equals("off")))
             throw new IllegalArgumentException("combination " + path + "/settings/transport");

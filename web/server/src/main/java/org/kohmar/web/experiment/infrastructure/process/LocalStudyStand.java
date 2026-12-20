@@ -44,7 +44,7 @@ class LocalStudyStand implements StudyStand {
         boolean binary = transport.codec().equals("protobuf");
         boolean grpc = transport == Transport.GRPC;
         if (grpc && !Files.isRegularFile(root.resolve("contracts/benchmark/v1/codec/service.proto"))) return false;
-        if (nodes) return nodesAvailable(binary, grpc);
+        if (nodes) return !transport.local() && nodesAvailable(binary, grpc);
         var executable = build.resolve(grpc ? "benchmark_agent_grpc" : binary ? "benchmark_agent_pb" : "benchmark_agent");
         if (!Files.isExecutable(executable)) return false;
         if (binary && !Files.isRegularFile(root.resolve("contracts/benchmark/v1/codec/transport.proto"))) return false;

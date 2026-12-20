@@ -811,6 +811,359 @@
       "stand_profile": "local-test",
       "variants": [
         {
+          "adapter": "T06",
+          "codec": "protobuf",
+          "profile": "local"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke"
+    }
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T06",
+          "codec": "protobuf",
+          "profile": "local"
+        },
+        {
+          "adapter": "T04",
+          "codec": "protobuf",
+          "profile": "controlled"
+        }
+      ],
+      "workload": {
+        "corpus": "command",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "java_to_cpp",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke"
+    }
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "two_hosts",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T06",
+          "codec": "protobuf",
+          "profile": "local"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke"
+    },
+    "error": "combination /placement"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T06",
+          "codec": "protobuf",
+          "profile": "controlled"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke"
+    },
+    "error": "choice /variants/0/profile"
+  },
+  {
+    "kind": "plan",
+    "value": {
+      "schema_version": 1,
+      "parameters": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T06",
+            "codec": "protobuf",
+            "profile": "local"
+          }
+        ],
+        "workload": {
+          "corpus": "alert",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "fault_profile": "none",
+        "resource_profile": "smoke"
+      },
+      "settings": {
+        "schema_version": 1,
+        "id": "local-test",
+        "resource_profile": "smoke",
+        "transport": {
+          "protocol": "uds",
+          "security": "same_uid",
+          "method": "stream",
+          "client": "cpp",
+          "compression": "off",
+          "poll_ms": 0,
+          "transfer_timeout_ms": 5000,
+          "queue_capacity": 512,
+          "batch_limit": 1,
+          "in_flight": 1,
+          "body_limit": 1048576,
+          "connection": "reuse",
+          "initial_poll": "none",
+          "missed_tick": "none",
+          "retry": "same_id",
+          "ack": "handler"
+        },
+        "build": {
+          "java": 25,
+          "cxx": 23,
+          "qt": 6,
+          "mode": "Release",
+          "sanitizer": "off"
+        },
+        "quotas": {
+          "cpu_cores": 2,
+          "memory_mib": 512,
+          "disk_mib": 512,
+          "processes": 8,
+          "open_files": 128,
+          "startup_s": 30,
+          "idle_s": 15,
+          "stop_s": 5,
+          "deadline_s": 120,
+          "max_runs": 2000,
+          "max_messages": 100000
+        }
+      }
+    }
+  },
+  {
+    "kind": "plan",
+    "value": {
+      "schema_version": 1,
+      "parameters": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T06",
+            "codec": "protobuf",
+            "profile": "local"
+          }
+        ],
+        "workload": {
+          "corpus": "alert",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "fault_profile": "none",
+        "resource_profile": "smoke"
+      },
+      "settings": {
+        "schema_version": 1,
+        "id": "local-test",
+        "resource_profile": "smoke",
+        "transport": {
+          "protocol": "https",
+          "security": "mtls",
+          "method": "POST",
+          "client": "cpp",
+          "compression": "off",
+          "poll_ms": 2000,
+          "transfer_timeout_ms": 5000,
+          "queue_capacity": 512,
+          "batch_limit": 64,
+          "in_flight": 1,
+          "body_limit": 1048576,
+          "connection": "reuse",
+          "initial_poll": "immediate",
+          "missed_tick": "skip",
+          "retry": "same_id",
+          "ack": "handler",
+          "certificate_profile": "fixture"
+        },
+        "build": {
+          "java": 25,
+          "cxx": 23,
+          "qt": 6,
+          "mode": "Release",
+          "sanitizer": "off"
+        },
+        "quotas": {
+          "cpu_cores": 2,
+          "memory_mib": 512,
+          "disk_mib": 512,
+          "processes": 8,
+          "open_files": 128,
+          "startup_s": 30,
+          "idle_s": 15,
+          "stop_s": 5,
+          "deadline_s": 120,
+          "max_runs": 2000,
+          "max_messages": 100000
+        }
+      }
+    },
+    "error": "combination /settings/transport"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
           "adapter": "T01",
           "codec": "json",
           "profile": "poll-v1"

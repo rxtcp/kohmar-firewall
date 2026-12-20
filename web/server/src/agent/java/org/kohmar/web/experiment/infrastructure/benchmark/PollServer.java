@@ -57,7 +57,9 @@ public final class PollServer implements AutoCloseable {
     private final @Nullable HttpsServer server;
     private final @Nullable WebSocketServer stream;
     private final @Nullable RpcServer rpc;
-    private final Certificate client;
+    private final @Nullable Certificate client;
+    private final @Nullable UnixSocketServer unix;
+    private final int generation;
     private final Inputs.Sample sample;
     private final JsonNode run;
     private final String study;
@@ -101,7 +103,12 @@ public final class PollServer implements AutoCloseable {
         return new Credentials(keys, managers);
     }
 
-    public PollServer(String attempt) throws Exception {
+    public static void probe(String adapter) throws IOException {
+        if (adapter.equals("T06")) UnixSocketServer.probe();
+        PollWire.load(adapter).size(JSON.createObjectNode());
+    }
+
+    public PollServer(String attempt, int generation) throws Exception {
         this.attempt = attempt;
         var contract = new Contract(Files.readAllBytes(Path.of("schema.json")));
         var plan = JSON.readTree(Path.of("plan.json"));
@@ -119,7 +126,10 @@ public final class PollServer implements AutoCloseable {
                 load.path("corpus").asText(), load.path("payload_bytes").path(0).asInt(),
                 Integer.parseInt(run.path("count").asText()), load.path("rate_per_second").path(0).asInt());
         if (!sample.inputsHash().equals(run.path("inputs_sha256").asText())) throw new IOException("input_hash");
-        client = certificate("device.pem");
+        boolean local = wire.adapter().equals("T06");
+        this.generation = local ? generation : 0;
+        if (local && plan.path("generation").asInt() != generation) throw new IOException("generation");
+        client = local ? null : certificate("device.pem");
         boolean remote = manifest.path("request").path("placement").asText().equals("two_hosts");
         if (remote != Files.exists(Path.of("node.ip"))) throw new IOException("placement");
         String address = remote ? Files.readString(Path.of("node.ip")) : "127.0.0.1";
@@ -129,16 +139,24 @@ public final class PollServer implements AutoCloseable {
         frames = Files.newBufferedWriter(Path.of("handler.jsonl"));
         observations = new ObservationLog(Path.of("."), 512, 262144);
         source = load.path("direction").asText().equals("java_to_cpp")
-                ? new CommandSource(sample, observations, manifest, run, wire) : null;
-        var credentials = credentials();
+                ? new CommandSource(sample, observations, manifest, run, wire, this.generation) : null;
         rpc = settings.path("protocol").asText().equals("grpc") ? RpcServer.load() : null;
+        if (local) {
+            server = null;
+            stream = null;
+            unix = new UnixSocketServer(this, attempt, generation);
+            return;
+        }
+        unix = null;
+        var credentials = credentials();
+        var certificate = java.util.Objects.requireNonNull(client);
         if (rpc != null) {
             server = null;
             stream = null;
-            rpc.start(this, address, client, credentials.keys(), credentials.trust());
+            rpc.start(this, address, certificate, credentials.keys(), credentials.trust());
         } else if (settings.path("protocol").asText().equals("wss")) {
             server = null;
-            stream = new WebSocketServer(credentials.context(), address, client, wire.media().equals("application/json") ? 1 : 2, this);
+            stream = new WebSocketServer(credentials.context(), address, certificate, wire.media().equals("application/json") ? 1 : 2, this);
         } else {
             stream = null;
             server = HttpsServer.create(new InetSocketAddress(address, 0), 1);
@@ -163,6 +181,7 @@ public final class PollServer implements AutoCloseable {
     public String adapter() { return wire.adapter(); }
 
     public int port() {
+        if (unix != null) return 0;
         if (rpc != null) return rpc.port();
         if (stream != null) return stream.port();
         return java.util.Objects.requireNonNull(server).getAddress().getPort();
@@ -195,6 +214,7 @@ public final class PollServer implements AutoCloseable {
                 .put("received_ns", Long.toString(received)).put("payload_bytes", sample.size()).put("outcome", "ok")
                 .put("ack_level", "handler").put("duplicate", !seen.add(phase + sequence))
                 .put("out_of_order", false).put("content_verified", true);
+        if (generation != 0) row.put("generation", generation).put("payload_sha256", message.path("content_sha256").asText());
         row.put("handled_ns", Long.toString(System.nanoTime() - origin));
         observations.offer(JSON.writeValueAsBytes(row));
     }
@@ -279,6 +299,12 @@ public final class PollServer implements AutoCloseable {
         var reply = acknowledge(frame, received, meta);
         if (action.equals("after")) throw new IOException("after");
         var bytes = wire.encode(reply);
+        if (generation != 0 && frame.path("events").size() == 1) {
+            var event = frame.path("events").path(0);
+            meta.put("event_id", event.path("benchmark").path("correlation_id").asText())
+                    .put("event_sha256", event.path("benchmark").path("content_sha256").asText())
+                    .put("event_send_index", event.path("send_index").asInt());
+        }
         meta.put("request_bytes", Integer.toString(raw.length)).put("uncompressed_bytes", Integer.toString(raw.length))
                 .put("response_bytes", Integer.toString(bytes.length)).put("decode_ns", Long.toString(decoded - received))
                 .put("handle_ns", Long.toString(System.nanoTime() - origin - decoded))
@@ -305,7 +331,7 @@ public final class PollServer implements AutoCloseable {
 
     private void handle(HttpsExchange exchange) throws IOException {
         try (exchange) {
-            if (!client.equals(exchange.getSSLSession().getPeerCertificates()[0])
+            if (!java.util.Objects.requireNonNull(client).equals(exchange.getSSLSession().getPeerCertificates()[0])
                     || !exchange.getRequestMethod().equals("POST")
                     || !exchange.getRequestURI().toString().equals(wire.route())) {
                 exchange.sendResponseHeaders(403, -1);
@@ -391,11 +417,13 @@ public final class PollServer implements AutoCloseable {
         if (server != null) server.stop(0);
         if (rpc != null) rpc.close();
         if (stream != null) stream.close();
+        if (unix != null) unix.close();
         try (frames; observations) {
             if (source != null) source.finish();
             frames.flush();
         }
         var index = JSON.createObjectNode().put("missing", Long.toString(observations.missing()));
+        if (unix != null) index.set("ipc_errors", JSON.valueToTree(unix.errors()));
         index.set("blocks", JSON.valueToTree(observations.blocks()));
         var runtime = index.putObject("runtime").put("scope", "server_lifetime");
         long bytes = allocated();

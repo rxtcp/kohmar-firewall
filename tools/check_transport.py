@@ -117,6 +117,46 @@ def calculate(sends, receipts, rate, size, seconds, drain):
                 oneWay=distribution([]), oneWayReason="incompatible_clocks" if delivered else "no_pairs")
 
 
+def verify_uds(polls, handlers, summary, result, settings, reverse):
+    require(settings["security"] == "same_uid" and settings["protocol"] == summary["protocol"] == "uds"
+            and settings["ack"] == summary["ack"] == "handler" and "certificate_profile" not in settings, "UDS profile")
+    pids = result["processes"]
+    require(pids.keys() == {"cpp", "java"} and min(pids.values()) > 0 and pids["cpp"] != pids["java"], "process isolation")
+    require(len(polls) == len(handlers) == summary["messages"] > 0 and summary["stream_closed"]
+            and not summary["stream_errors"], "UDS completion")
+    required = dict(poll_ms=0, in_flight=1, batch_limit=1, body_limit=1048576, compression="off",
+                    method="stream", connection="reuse")
+    require(all(settings[key] == value for key, value in required.items()), "UDS settings")
+    expected = dict(protocol="uds", attempt_id=result["attempt_id"], generation=result["generation"], session=1)
+    order = []
+    last = 0
+    lengths = ("request_bytes", "response_bytes", "request_frame_bytes", "response_frame_bytes")
+    for i, (poll, handler) in enumerate(zip(polls, handlers, strict=True), 1):
+        require(all(poll.get(k) == handler.get(k) == v for k, v in expected.items()), "UDS provenance")
+        require(all(k not in poll and k not in handler for k in ("http", "tls", "cipher", "client_port", "server_port")),
+                "UDS metadata")
+        require(poll["snapshot"] == handler["snapshot"] == str(i) and int(poll["sent_ns"]) >= last
+                and poll["published"] and poll["acknowledged"], "UDS publication")
+        last = int(poll["finished_ns"])
+        require(last >= int(poll["sent_ns"]), "UDS time")
+        require(all(poll[k] == handler[k] for k in lengths)
+                and all(0 < int(poll[role + "_bytes"]) <= settings["body_limit"] and
+                        int(poll[role + "_frame_bytes"]) == int(poll[role + "_bytes"]) + 4
+                        for role in ("request", "response")), "UDS frame length")
+        if reverse:
+            require(poll.get("result_id") == handler.get("result_id") and poll.get("command_id") == handler.get("command_id"),
+                    "UDS command trace")
+            if "command_id" in poll:
+                order.append((poll["command_id"], handler["send_index"]))
+        elif poll["events"]:
+            fields = ("event_id", "event_sha256", "event_send_index")
+            require(poll["events"] == 1 and all(poll[k] == handler[k] for k in fields), "UDS event trace")
+            order.append((poll["event_id"], poll["event_send_index"]))
+    for k in lengths:
+        require(sum(int(row[k]) for row in polls) == int(summary[k]), k)
+    return order
+
+
 def verify_attempt(folder):
     config = read(folder / "plan.json")
     manifest = config["manifest"]
@@ -137,13 +177,15 @@ def verify_attempt(folder):
                 "T04": ("protobuf", "application/x-protobuf", "/benchmark/v1/stream"),
                 "T03": ("json", "application/json", "/benchmark/v1/stream"),
                 "T02": ("protobuf", "application/x-protobuf", "/benchmark/v1/protobuf")}
+    adapters["T06"] = ("protobuf", None, None)
     adapter = config["adapter"]
+    local = adapter == "T06"
     require(adapter in adapters and adapter == choice["adapter"] == summary["adapter"], "adapter")
     codec, media, route = adapters[adapter]
     require(choice["codec"] == codec, "codec")
     if adapter == "T05":
         require((folder / "service.proto").read_bytes() == (REFERENCE["ROOT"] / "codec/service.proto").read_bytes(), "service")
-    if adapter in ("T02", "T04", "T05"):
+    if adapter in ("T02", "T04", "T05", "T06"):
         for name in ("messages.proto", "transport.proto"):
             require((folder / name).read_bytes() == (REFERENCE["ROOT"] / "codec" / name).read_bytes(), "schema")
     require(summary["profile"] == choice["profile"] and request == plan["parameters"], "profile")
@@ -164,20 +206,40 @@ def verify_attempt(folder):
     require(run["count"] == str(count) and run["repeat_index"] == repeat, "count")
     require(digest([str(i * 10**9 // rate) for i in range(count)]) == run["schedule_sha256"], "schedule hash")
     expected = hashlib.sha256()
+    expected_content = {}
     for i in range(count):
         obj = REFERENCE["message"](int(load["seed"]), repeat, i, load["corpus"], size)
         expected.update(encode(obj) + b"\n")
+        expected_content[obj["correlation_id"]] = obj["content_sha256"]
     require(run["inputs_sha256"] == expected.hexdigest() == summary["inputs_sha256"], "inputs")
     reverse = load["direction"] == "java_to_cpp"
     require(load["direction"] == summary["direction"], "direction")
     identity = {k: run[k] for k in ("attempt_id", "variant_id", "run_id")}
     identity.update(schema_version=1, study_id=manifest["study_id"], source_id="1", stream_id="main",
                     operation=load["corpus"], direction=load["direction"], payload_bytes=size)
+    if local:
+        require(request["placement"] == "same_host" and choice["profile"] == "local"
+                and config["generation"] == result["generation"], "UDS placement or generation")
+        identity["generation"] = result["generation"]
     sends = journal(folder, identity, "java" if reverse else "cpp", "sender")
     receipts = journal(folder, identity, "cpp" if reverse else "java", "receiver")
     report = calculate(sends, receipts, rate, size, seconds, request["timing"]["drain_s"])
     polls = rows(folder / "polls.jsonl")
     handlers = rows(folder / "handler.jsonl")
+    if local:
+        order = verify_uds(polls, handlers, summary, result, plan["settings"]["transport"], reverse)
+        observed = [(row["correlation_id"], row["send_index"]) for row in receipts]
+        sequences = [int(key.split("-")[1]) for key, _ in order]
+        require(order == observed and sequences == sorted(set(sequences)), "UDS delivery order")
+        require(all(row.get("payload_sha256") == expected_content[row["correlation_id"]] and row["ack_level"] == "handler"
+                    for row in receipts)
+                and all(row.get("payload_sha256") == expected_content[row["correlation_id"]]
+                        for row in sends if "batch_id" in row)
+                and all(row["event_sha256"] == expected_content[row["event_id"]] for row in polls if "event_id" in row),
+                "UDS content")
+        verify(report, read(folder / "report.json"), "report")
+        verify(report, summary["report"], "summary")
+        return report
     grpc = adapter == "T05"
     stream = adapter in ("T03", "T04", "T05")
     protocol = "grpc" if grpc else "wss" if stream else "https"
@@ -246,7 +308,7 @@ def verify_attempt(folder):
     return report
 
 
-def format_pairs(folders, *, transports=False):
+def format_pairs(folders, *, transports=False, local_ipc=False):
     groups = {}
     seen = set()
     for folder in folders:
@@ -259,13 +321,21 @@ def format_pairs(folders, *, transports=False):
         seen.add(run["attempt_id"])
         plan = manifest["plan"]
         variant, = plan["parameters"].pop("variants")
-        require(variant["profile"] == "controlled", "control profile")
+        profile = "local" if local_ipc and config["adapter"] == "T06" else "controlled"
+        require(variant["profile"] == profile, "control profile")
         environment = read(folder / "before.json")
         conditions = {name: environment[name] for name in ("source_sha256", "kernel", "cpu", "affinity", "cgroup", "jvm")}
         if plan["parameters"]["placement"] == "two_hosts":
             nodes = read(folder / "result.json")["agents"]
             conditions["nodes"] = {role: entry["node"]["before"]["network"] for role, entry in nodes.items()}
         settings = plan["settings"]["transport"].copy()
+        if local_ipc:
+            require(config["adapter"] in ("T04", "T06") and variant["codec"] == "protobuf"
+                    and plan["parameters"]["placement"] == "same_host" and settings["ack"] == "handler"
+                    and settings["poll_ms"] == 0 and settings["compression"] == "off"
+                    and report["planned"] == report["acknowledged"] and report["duplicates"] == "0", "local IPC control")
+            for name in ("protocol", "security", "certificate_profile"):
+                plan["settings"]["transport"].pop(name, None)
         if transports:
             require(variant["codec"] == "protobuf" and settings["security"] == "mtls"
                     and settings["compression"] == "off" and settings["connection"] == "reuse"
@@ -280,13 +350,13 @@ def format_pairs(folders, *, transports=False):
         require(adapter not in group, "ambiguous pair")
         polls = rows(folder / "polls.jsonl")
         stream = adapter in ("T03", "T04")
-        envelope = "frame_bytes" if stream else "http_bytes"
+        envelope = "frame_bytes" if stream or adapter == "T06" else "http_bytes"
         group[adapter] = dict(attempt=run["attempt_id"], repeat=config["repeat"],
                               direction=manifest["request"]["workload"]["direction"],
                               inputs=run["inputs_sha256"], schedule=run["schedule_sha256"],
                               p95_ns=int(report["scheduledRtt"]["p95"]),
                               body_bytes=sum(int(p["request_bytes"]) + int(p["response_bytes"]) for p in polls),
-                              messages=len(polls), frames=len(polls) * 3 if stream else None,
+                              messages=len(polls), frames=len(polls) * 3 if stream else len(polls) * 2 if adapter == "T06" else None,
                               settings=settings, planned=report["planned"], acknowledged=report["acknowledged"],
                               rtt_count=report["rtt"]["count"], errors=report["errors"], timeouts=report["timeouts"],
                               retransmissions=int(report["transmissions"]) - int(report["submitted"]),
@@ -310,8 +380,8 @@ def format_pairs(folders, *, transports=False):
                 }
             output.append(dict(control=key, observations=group, changes=changes))
             continue
-        stream = "T03" in group
-        pair = ("T03", "T04") if stream else ("T01", "T02")
+        stream = "T03" in group or local_ipc
+        pair = ("T04", "T06") if local_ipc else ("T03", "T04") if stream else ("T01", "T02")
         require(group.keys() == set(pair), "unmatched format or conditions")
         left, right = (group[id_] for id_ in pair)
         changes = {metric: dict(delta=right[metric]-left[metric],
@@ -327,9 +397,11 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--format-pairs", action="store_true")
     mode.add_argument("--transports", action="store_true")
+    mode.add_argument("--local-ipc", action="store_true")
     args = parser.parse_args()
-    if args.format_pairs or args.transports:
-        print(json.dumps(format_pairs(args.folders, transports=args.transports), sort_keys=True, indent=2))
+    if args.format_pairs or args.transports or args.local_ipc:
+        report = format_pairs(args.folders, transports=args.transports, local_ipc=args.local_ipc)
+        print(json.dumps(report, sort_keys=True, indent=2))
     else:
         for path in args.folders:
             print(path.name, json.dumps(verify_attempt(path), sort_keys=True))

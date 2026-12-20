@@ -15,11 +15,13 @@ const commands = computed(() => draft.value.workload.direction === 'java_to_cpp'
 const selected = computed(() => props.capabilities.variants?.filter(item => selection.value.split('+').includes(item.adapter)) ?? [])
 const nodes = computed(() => selected.value.length > 0 && selected.value.every(item => item.nodes))
 const single = computed(() => selection.value === 'T01')
+const ipc = computed(() => selected.value.some(item => item.protocol === 'uds'))
 function installed(ids: string[]) {
   return ids.every(id => props.capabilities.variants?.some(item => item.adapter === id && item.available))
 }
 watch(selection, () => {
-  if (!single.value) profile.value = 'controlled'
+  if (!single.value) profile.value = selection.value === 'T06' ? 'local' : 'controlled'
+  if (ipc.value) draft.value.placement = 'same_host'
 })
 const form = ref<HTMLFormElement>()
 const busy = ref(false)
@@ -52,9 +54,11 @@ async function preview() {
     request.workload.payload_bytes = numbers(sizes.value, 'payload_bytes')
     request.workload.rate_per_second = numbers(rates.value, 'rate_per_second')
     request.workload.devices = numbers(devices.value, 'devices')
-    request.variants = selected.value.flatMap(item =>
-      (profile.value === 'both' ? item.profiles : [profile.value])
-        .map(value => ({ adapter: item.adapter, codec: item.codec, profile: value })))
+    request.variants = selected.value.flatMap(item => {
+      const profiles = profile.value === 'both' ? item.profiles
+        : [item.profiles.includes(profile.value) ? profile.value : item.profiles[0]]
+      return profiles.map(value => ({ adapter: item.adapter, codec: item.codec, profile: value }))
+    })
     const result = await api<Preview>(root + '/preview', json(request))
     emit('checked', request, result)
   } catch (reason) {
@@ -74,9 +78,8 @@ async function preview() {
   <form ref="form" @submit.prevent="preview">
     <div class="scenario">
       <strong>Транспорт · local-test</strong>
-      <p>C++ открывает соединение с Java с mTLS. Тестовый обработчик проверяет содержимое.
-        Правила Firewall не меняются.</p>
-      <p v-if="!nodes">Два узла недоступны. Проверьте запуск обоих исполнителей и версии агентов.</p>
+      <p v-if="ipc">Два процесса на одном хосте. UDS использует закрытый каталог попытки и проверяет локальные полномочия.</p>
+      <p v-else-if="!nodes">Два узла недоступны. Проверьте запуск обоих исполнителей и версии агентов.</p>
     </div>
     <p id="study-lists">Для матрицы введите размеры, скорости и число устройств через запятую в каждом поле.
       Стенд поддерживает одно имитируемое устройство. Другие значения будут исключены.</p>
@@ -90,6 +93,7 @@ async function preview() {
               {{ item.reason === 'adapter_not_installed' ? '· не установлен' : '' }}
             </option>
             <option value="T01+T02" :disabled="!installed(['T01', 'T02'])">T01 и T02 · сравнить JSON и Protobuf</option>
+            <option value="T04+T06" :disabled="!installed(['T04', 'T06'])">T04 и T06 · WSS и UDS</option>
             <option value="T03+T04" :disabled="!installed(['T03', 'T04'])">T03 и T04 · сравнить JSON и Protobuf по WSS</option>
             <option value="T02+T04+T05" :disabled="!installed(['T02', 'T04', 'T05'])">T02, T04, T05 · три транспорта Protobuf</option>
             <option value="T01+T02+T03+T04+T05" :disabled="!installed(['T01', 'T02', 'T03', 'T04', 'T05'])">Сравнить все пять вариантов</option>
@@ -97,8 +101,8 @@ async function preview() {
         </label>
         <label>Размещение
           <select v-model="draft.placement">
-            <option value="same_host">Один хост</option>
-            <option value="two_hosts" :disabled="!nodes">Два изолированных узла</option>
+            <option value="same_host">{{ ipc ? 'Два процесса на одном хосте' : 'Один хост' }}</option>
+            <option v-if="!ipc" value="two_hosts" :disabled="!nodes">Два изолированных узла</option>
           </select>
         </label>
         <label>Направление
@@ -110,7 +114,8 @@ async function preview() {
         <label>Профиль обмена
           <select v-model="profile">
             <option v-if="single" value="poll-v1">poll-v1 · штатный опрос</option>
-            <option value="controlled">controlled · управляемый</option>
+            <option v-if="selection === 'T06'" value="local">local · локальный IPC</option>
+            <option v-else value="controlled">controlled · управляемый</option>
             <option v-if="single" value="both">Оба профиля · парное сравнение</option>
           </select>
         </label>
@@ -141,7 +146,9 @@ async function preview() {
       </div>
       <p v-if="error" id="study-error" class="error" role="alert">{{ error }}</p>
     </fieldset>
-    <p v-if="commands">Одна команда за опрос. Результат возвращается при следующем опросе.
+    <p v-if="ipc">Один запрос в обработке. Предел тела Protobuf 1 МиБ и 4 байта на префикс длины.
+      Результат подтверждает обработчик. Суммарная длительность фаз до 80 с на прогон.</p>
+    <p v-else-if="commands">Одна команда за опрос. Результат возвращается при следующем опросе.
       Период poll-v1 составляет 2 с, controlled для команд — 100 мс. Учитывайте время возврата последнего результата.</p>
     <p v-else>Период опроса 2 с, до 64 событий в пачке. При скорости выше 32 событий/с очередь может расти.
       Стенд принимает тревоги от 128 до 7 600 байт. Суммарная длительность фаз до 80 с на прогон.</p>

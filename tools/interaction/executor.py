@@ -93,7 +93,7 @@ class LocalAttempt:
         (self.path / "lease").touch(exist_ok=False)
         (self.path / "plan.json").write_bytes(self.encoded)
         store(self.path, "before.json", snapshot(self, "before"))
-        self.work.mkdir()
+        self.work.mkdir(mode=0o700)
         self.phase = "preparing"
         self.deadline = time.monotonic() + self.lease
         return self
@@ -113,11 +113,12 @@ class LocalAttempt:
                 self.peers[role] = NodePeer(role, artifact, directory, identity, self.lease, self.idle,
                                             self.cpp.parent / "nodes", self.nodes)
             else:
-                self.peers[role] = Peer(role, artifact, self.java, directory, identity, self.lease, self.idle)
+                self.peers[role] = Peer(role, artifact, self.java, directory, identity, self.lease, self.idle,
+                                        private=self.plan["adapter"] == "T06")
         for peer in self.peers.values():
             peer.cancelled = cancelled
             peer.ready(until, self.plan["adapter"])
-        listener = "java" if self.plan["adapter"] in ("T01", "T02", "T03", "T04", "T05") else "cpp"
+        listener = "cpp" if self.plan["adapter"] == "echo" else "java"
         self._both("link", "ready", f"{self.peers[listener].port}:{self.nonce}")
         self.phase = "ready"
 

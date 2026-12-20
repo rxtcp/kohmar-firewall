@@ -106,7 +106,7 @@ def snapshot(run, side):
             "available_kib": read("memory", lambda: int(text("/proc/meminfo").split("MemAvailable:")[1].split()[0]))},
         "network": {"transport": "tcp", "placement": "two_hosts", "nodes": getattr(run, "nodes", {})}
         if run.plan.get("manifest", {}).get("request", {}).get("placement") == "two_hosts"
-        else None if run.cpp.name.startswith("benchmark_codec") else {
+        else None if run.cpp.name.startswith("benchmark_codec") or run.plan.get("adapter") == "T06" else {
             "transport": "tcp", "interface": "lo", "mtu": read("mtu", lambda: int(text("/sys/class/net/lo/mtu")))},
         "issues": issues,
     }

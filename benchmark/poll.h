@@ -8,7 +8,7 @@
 namespace benchmark {
 class Poll {
 public:
-  explicit Poll(QString attempt);
+  explicit Poll(QString attempt, bool local);
   QByteArray apply(const QByteArray &command, const QByteArray &parameter);
 
 private:
@@ -16,6 +16,8 @@ private:
   QString attempt;
   QByteArray fault{"internal"};
   quint16 port{};
+  bool local;
+  bool linked{};
   std::atomic<Progress> progress{Progress::Idle};
   std::atomic<quint64> counts{};
   std::jthread worker;

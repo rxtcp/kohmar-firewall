@@ -72,7 +72,7 @@ async function preview() {
   <form ref="form" @submit.prevent="preview">
     <div class="scenario">
       <strong>Транспорт · local-test</strong>
-      <p>C++ открывает соединение с Java по HTTPS с mTLS. Тестовый обработчик проверяет содержимое.
+      <p>C++ открывает соединение с Java с mTLS. Тестовый обработчик проверяет содержимое.
         Правила Firewall не меняются.</p>
       <p v-if="!nodes">Два узла недоступны. Проверьте запуск обоих исполнителей и версии агентов.</p>
     </div>

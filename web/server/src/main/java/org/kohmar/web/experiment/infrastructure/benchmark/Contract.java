@@ -138,7 +138,7 @@ public final class Contract {
             boolean binary = value.path("adapter").asText().equals("T02");
             if (!value.path("codec").asText().equals(binary ? "protobuf" : "json"))
                 throw new IllegalArgumentException("choice " + path + "/codec");
-            if (binary && !value.path("profile").asText().equals("controlled"))
+            if (!value.path("adapter").asText().equals("T01") && !value.path("profile").asText().equals("controlled"))
                 throw new IllegalArgumentException("choice " + path + "/profile");
         }
         if (value.has("parameters")) Manifest.validatePlan(value, path);

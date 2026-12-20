@@ -153,7 +153,18 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
   const auto transport = plan["settings"].toObject()["transport"].toObject();
   const auto interval = transport["poll_ms"].toInt();
   const auto profile = params["variants"].toArray().first().toObject()["profile"].toString();
-  if (interval != 2000 && (profile != "controlled" || (interval != 100 && interval != 500)))
+  const bool stream = params["variants"].toArray().first().toObject()["adapter"] == "T03";
+  if (stream) {
+    if (transport["protocol"] != "wss" || transport["method"] != "stream" || interval != 0 ||
+        transport["batch_limit"].toInt() != 1 || transport["initial_poll"] != "none" ||
+        transport["missed_tick"] != "none" || transport["security"] != "mtls" ||
+        transport["compression"] != "off" || transport["connection"] != "reuse")
+      return "combination " + path + "/settings/transport";
+  } else if (transport["protocol"] != "https" || transport["method"] != "POST" ||
+             transport["batch_limit"].toInt() != 64 || transport["initial_poll"] != "immediate" ||
+             transport["missed_tick"] != "skip")
+    return "combination " + path + "/settings/transport";
+  if (!stream && interval != 2000 && (profile != "controlled" || (interval != 100 && interval != 500)))
     return "combination " + path + "/settings/transport/poll_ms";
   if (profile == "poll-v1" && (transport["security"] != "mtls" || transport["connection"] != "reuse" ||
                                transport["compression"] != "off"))
@@ -237,7 +248,7 @@ QString semantic(const QJsonObject &object, const QString &path) {
     const bool binary = object["adapter"] == "T02";
     if (object["codec"] != (binary ? "protobuf" : "json"))
       return "choice " + path + "/codec";
-    if (binary && object["profile"] != "controlled")
+    if (object["adapter"] != "T01" && object["profile"] != "controlled")
       return "choice " + path + "/profile";
   }
   if (object.contains("variants")) {

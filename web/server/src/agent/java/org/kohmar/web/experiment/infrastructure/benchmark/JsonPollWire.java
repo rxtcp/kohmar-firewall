@@ -6,8 +6,12 @@ import tools.jackson.databind.node.ObjectNode;
 final class JsonPollWire implements PollWire {
     private static final ObjectMapper JSON = new ObjectMapper();
 
-    @Override public String adapter() { return "T01"; }
-    @Override public String route() { return "/device/v1/exchange"; }
+    private final String id;
+
+    JsonPollWire(String id) { this.id = id; }
+
+    @Override public String adapter() { return id; }
+    @Override public String route() { return id.equals("T03") ? "/benchmark/v1/stream" : "/device/v1/exchange"; }
     @Override public String media() { return "application/json"; }
     @Override public ObjectNode decode(byte[] input) { return Contract.parse(input); }
     @Override public byte[] encode(ObjectNode reply) { return JSON.writeValueAsBytes(reply); }

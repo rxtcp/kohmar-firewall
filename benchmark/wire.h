@@ -5,14 +5,19 @@
 namespace benchmark::wire {
 #ifdef KOHMAR_WIRE_PROTO
 constexpr auto adapter = "T02";
+constexpr auto stream = "";
+constexpr int opcode = 2;
 constexpr auto route = "/benchmark/v1/protobuf";
 constexpr auto media = "application/x-protobuf";
 #else
 constexpr auto adapter = "T01";
+constexpr auto stream = "T03";
+constexpr int opcode = 1;
 constexpr auto route = "/device/v1/exchange";
 constexpr auto media = "application/json";
 #endif
 
+inline bool supports(const QByteArray &id) { return !id.isEmpty() && (id == adapter || id == stream); }
 QByteArray encode(const QJsonObject &request);
 QJsonObject decode(const QByteArray &response);
 qsizetype encodedSize(const QJsonObject &logical);

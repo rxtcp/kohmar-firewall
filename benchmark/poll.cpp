@@ -118,7 +118,8 @@ Settings settings(const QString &attempt) {
   if (run["attempt_id"].toString() != attempt)
     throw std::runtime_error("attempt");
   const auto request = manifest->value("request").toObject();
-  if (request["variants"].toArray().first().toObject()["adapter"] != wire::adapter)
+  if (request["variants"].toArray().first().toObject()["adapter"] != config["adapter"] ||
+      !wire::supports(config["adapter"].toString().toLatin1()))
     throw std::runtime_error("manifest");
   const auto load = request["workload"].toObject();
   if ((request["placement"] == "two_hosts") != QFile::exists("node.ip"))
@@ -187,6 +188,8 @@ public:
   QJsonArray batch() {
     std::scoped_lock lock(mutex);
     auto events = queue.batch();
+    if (plan.interval.count() == 0 && !events.isEmpty())
+      events = QJsonArray{events.first()};
     for (qsizetype i = 0; i < events.size(); ++i) {
       auto event = events[i].toObject();
       event.insert("send_index", qint64(record(event).sends.size()));
@@ -348,6 +351,7 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
   int commands = 0;
   int errors = 0;
   quint64 confirmed = 0;
+  const bool stream = plan.interval.count() == 0;
   auto due = start;
   while (due < end && wait(token, due)) {
     const auto now = Clock::now();
@@ -356,6 +360,10 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
         (now >= origin + plan.duration && confirmed == quint64(plan.count) && results.isEmpty()))
       break;
     const auto events = frameId == 0 ? QJsonArray{} : load.batch();
+    if (stream && frameId && !reverse && events.isEmpty() && results.isEmpty()) {
+      due = now + milliseconds(1);
+      continue;
+    }
     const auto expected =
         events.isEmpty() ? QStringLiteral("0") : events.last().toObject()["sequence"].toString();
     auto frame = device::exchange("lab", plan.attempt,
@@ -421,12 +429,19 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
     // One snapshot per exchange. Both values are bounded by the manifest's message limit.
     counts.store((confirmed << 32) | load.dropped().toUInt(), std::memory_order_relaxed);
     traces.append(canonical(trace) + '\n');
+    if (stream) {
+      if (confirmed == quint64(plan.count) && results.isEmpty())
+        break;
+      due = Clock::now() + (acknowledged ? milliseconds(0) : milliseconds(100));
+      continue;
+    }
     due += plan.interval;
     while (due < Clock::now() && due < end) {
       ++skipped;
       due += plan.interval;
     }
   }
+  const bool closed = stream && connection.closeStream();
   if (!wait(token, end + plan.cooldown))
     return;
   if (reverse)
@@ -439,6 +454,7 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
   write("sender.json", canonical(QJsonObject{{"inputs_sha256", plan.inputsHash},
                                              {"skipped_ticks", skipped},
                                              {"http_errors", errors},
+                                             {"stream_closed", closed},
                                              {"commands", commands},
                                              {"dropped", load.dropped()},
                                              {"wait_max_ns", QString::number(load.waitMaximum())}}));

@@ -588,7 +588,7 @@ if (process.env.KOHMAR_TEST_PROTOBUF) test('paired formats use the same source w
   } finally { await host.close() }
 })
 
-const transports = process.env.KOHMAR_TEST_PROTOBUF ? ['T01', 'T02'] : ['T01']
+const transports = process.env.KOHMAR_TEST_PROTOBUF ? ['T01', 'T02', 'T03'] : ['T01', 'T03']
 const placements = process.env.KOHMAR_TEST_NODES ? ['same_host', 'two_hosts'] : ['same_host']
 for (const adapter of build ? transports : []) for (const placement of placements) {
   test(adapter + ' transport commands, replay and cancellation ' + placement, async ({ browser }) => {
@@ -614,7 +614,7 @@ for (const adapter of build ? transports : []) for (const placement of placement
       await complete(page)
       const attempts = async (id: string) => (await (await host.context.request.get(root + '/studies/' + id + '/runs')).json())[0].attempts
       const [accepted] = await attempts(first)
-      expect(accepted.metrics).toMatchObject({ adapter, direction: 'java_to_cpp', poll_ms: 100, commands: 8,
+      expect(accepted.metrics).toMatchObject({ adapter, direction: 'java_to_cpp', poll_ms: adapter === 'T03' ? 0 : 100, commands: 8,
         report: { planned: '8', delivered: '8', acknowledged: '8', duplicates: '0' } })
       await expect(page.getByText('Подтверждено', { exact: true }).locator('..').locator('dd')).toHaveText('8')
       await page.setViewportSize({ width: 360, height: 900 })

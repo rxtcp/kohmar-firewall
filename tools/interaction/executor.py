@@ -117,7 +117,7 @@ class LocalAttempt:
         for peer in self.peers.values():
             peer.cancelled = cancelled
             peer.ready(until, self.plan["adapter"])
-        listener = "java" if self.plan["adapter"] in ("T01", "T02") else "cpp"
+        listener = "java" if self.plan["adapter"] in ("T01", "T02", "T03") else "cpp"
         self._both("link", "ready", f"{self.peers[listener].port}:{self.nonce}")
         self.phase = "ready"
 

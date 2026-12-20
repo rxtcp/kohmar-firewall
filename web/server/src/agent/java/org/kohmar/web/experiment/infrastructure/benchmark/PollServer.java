@@ -33,7 +33,8 @@ public final class PollServer implements AutoCloseable {
     private final boolean compressed;
     private final PollWire wire;
     private final long origin = System.nanoTime();
-    private final HttpsServer server;
+    private final @Nullable HttpsServer server;
+    private final @Nullable WebSocketServer stream;
     private final Certificate client;
     private final Inputs.Sample sample;
     private final JsonNode run;
@@ -97,22 +98,28 @@ public final class PollServer implements AutoCloseable {
         var settings = manifest.path("plan").path("settings").path("transport");
         compressed = settings.path("compression").asText().equals("deflate_request");
         boolean tls12 = settings.path("security").asText().equals("mtls12");
-        server = HttpsServer.create(new InetSocketAddress(address, 0), 1);
-        server.setHttpsConfigurator(new HttpsConfigurator(context()) {
-            @Override
-            public void configure(HttpsParameters parameters) {
-                var defaults = getSSLContext().getDefaultSSLParameters();
-                if (tls12) defaults.setProtocols(new String[]{"TLSv1.2"});
-                defaults.setNeedClientAuth(true);
-                parameters.setSSLParameters(defaults);
-            }
-        });
         frames = Files.newBufferedWriter(Path.of("handler.jsonl"));
         observations = new ObservationLog(Path.of("."), 512, 262144);
         source = load.path("direction").asText().equals("java_to_cpp")
                 ? new CommandSource(sample, observations, manifest, run, wire) : null;
-        server.createContext(wire.route(), exchange -> handle((HttpsExchange) exchange));
-        server.start();
+        if (settings.path("protocol").asText().equals("wss")) {
+            server = null;
+            stream = new WebSocketServer(context(), address, client, wire.media().equals("application/json") ? 1 : 2, this);
+        } else {
+            stream = null;
+            server = HttpsServer.create(new InetSocketAddress(address, 0), 1);
+            server.setHttpsConfigurator(new HttpsConfigurator(context()) {
+                @Override
+                public void configure(HttpsParameters parameters) {
+                    var defaults = getSSLContext().getDefaultSSLParameters();
+                    if (tls12) defaults.setProtocols(new String[]{"TLSv1.2"});
+                    defaults.setNeedClientAuth(true);
+                    parameters.setSSLParameters(defaults);
+                }
+            });
+            server.createContext(wire.route(), exchange -> handle((HttpsExchange) exchange));
+            server.start();
+        }
     }
 
     public void start() {
@@ -122,7 +129,8 @@ public final class PollServer implements AutoCloseable {
     public String adapter() { return wire.adapter(); }
 
     public int port() {
-        return server.getAddress().getPort();
+        if (stream != null) return stream.port();
+        return java.util.Objects.requireNonNull(server).getAddress().getPort();
     }
 
     public boolean failed() {
@@ -190,6 +198,51 @@ public final class PollServer implements AutoCloseable {
         }
         if (applied) reply.set("result_ack", frame.path("results"));
         return reply;
+    }
+
+    ObjectNode streamMetadata(javax.net.ssl.SSLSocket socket, int session, int opcode, int bytes,
+                              int fragments, int controls) {
+        return JSON.createObjectNode().put("session", session).put("upgrade", 101).put("opcode", opcode)
+                .put("fragments", fragments).put("controls", controls).put("request_frame_bytes", Integer.toString(bytes))
+                .put("http", "WebSocket/13").put("media", wire.media()).put("route", wire.route()).put("compression", "off")
+                .put("server", socket.getLocalAddress().getHostAddress()).put("client", socket.getInetAddress().getHostAddress())
+                .put("server_port", socket.getLocalPort()).put("client_port", socket.getPort())
+                .put("tls", socket.getSession().getProtocol()).put("cipher", socket.getSession().getCipherSuite());
+    }
+
+    byte[] streamMessage(byte[] raw, ObjectNode meta) throws IOException {
+        long received = System.nanoTime() - origin;
+        var frame = wire.decode(raw);
+        long decoded = System.nanoTime() - origin;
+        if (frame.path("events").size() > 1 || frame.path("results").size() > 1) throw new IOException("batch_limit");
+        String action = "none";
+        if (!frame.path("events").isEmpty()) {
+            action = fault;
+            fault = "none";
+        }
+        if (action.equals("before")) throw new IOException("before");
+        if (action.equals("slow")) {
+            try {
+                Thread.sleep(350);
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+                throw new IOException(stopped);
+            }
+        }
+        var reply = acknowledge(frame, received, meta);
+        if (action.equals("after")) throw new IOException("after");
+        var bytes = wire.encode(reply);
+        meta.put("request_bytes", Integer.toString(raw.length)).put("uncompressed_bytes", Integer.toString(raw.length))
+                .put("response_bytes", Integer.toString(bytes.length)).put("decode_ns", Long.toString(decoded - received))
+                .put("handle_ns", Long.toString(System.nanoTime() - origin - decoded))
+                .put("commands", reply.path("commands").size()).put("applied", applied)
+                .put("snapshot", frame.path("snapshot_sequence").asText());
+        return bytes;
+    }
+
+    void record(ObjectNode meta) throws IOException {
+        frames.write(meta.toString());
+        frames.newLine();
     }
 
     private void handle(HttpsExchange exchange) throws IOException {
@@ -267,8 +320,7 @@ public final class PollServer implements AutoCloseable {
                     .put("tls", exchange.getSSLSession().getProtocol()).put("decode_ns", Long.toString(decoded - received))
                     .put("handle_ns", Long.toString(ready - decoded)).put("commands", reply.path("commands").size())
                     .put("applied", applied).put("snapshot", frame.path("snapshot_sequence").asText());
-            frames.write(meta.toString());
-            frames.newLine();
+            record(meta);
         } catch (RuntimeException | IOException problem) {
             failed = true;
         }
@@ -278,7 +330,8 @@ public final class PollServer implements AutoCloseable {
     public void close() throws IOException {
         if (closed) return;
         closed = true;
-        server.stop(0);
+        if (server != null) server.stop(0);
+        if (stream != null) stream.close();
         try (frames; observations) {
             if (source != null) source.finish();
             frames.flush();

@@ -785,3 +785,42 @@ done
 Сжатие может увеличить короткий пустой запрос. Для `poll-v1` эти настройки
 недопустимы. В обоих профилях после конца подачи при отсутствии незавершённых
 операций агент ожидает конец интервала без новых пустых опросов.
+
+### T03 и постоянный канал WSS
+
+Собрать `benchmark_agent` и `agentJar` по инструкциям для T01. Отдельный сетевой SDK
+не требуется. Используются QSslSocket из Qt Network и SSLServerSocket из JDK.
+На двух узлах заново развернуть собранные файлы по разделу сетевых проверок.
+Профиль controlled задаёт один канал mTLS без сжатия, одно сообщение в работе,
+один объект до 1 МиБ, очередь из 512 элементов и подтверждение обработчика.
+Сервер принимает обновление HTTP/1.1 до WebSocket 13 только на `/benchmark/v1/stream`.
+Клиент проверяет ответ 101 и Sec-WebSocket-Accept, передаёт маскированные кадры.
+Расширения WebSocket и внешние серверы в этом тестовом профиле не используются.
+
+Начальная служебная посылка устанавливает сеанс. Для команд Java ожидает пробуждения
+от генератора, передаёт команду и получает результат через тот же канал. План не
+задаёт период опроса. Для телеметрии C++ отправляет одно событие за раз. При потере
+ответа ожидает 100 мс, затем открывает новый сеанс с тем же логическим ID. В журналах
+`polls.jsonl` и `handler.jsonl` хранятся пары сообщений, тип и размеры кадров до TLS.
+Управляющие кадры не считаются прикладными подтверждениями. Время в разных процессах
+не вычитается. Часы RTT принадлежат инициатору операции.
+
+Из корня с новым каталогом `run` и работающими узлами выполнить
+
+```sh
+export KOHMAR_TEST_INTERACTION_BUILD="$PWD/build/interaction-release"
+export KOHMAR_TRANSPORT_EVIDENCE="$run/stream"
+ctest --test-dir "$KOHMAR_TEST_INTERACTION_BUILD" -R '^test_benchmark_wss$' --no-tests=error --output-on-failure
+python3 tests/test_transport_agents.py --adapter T03 --placement two_hosts \
+  --cpp "$KOHMAR_TEST_INTERACTION_BUILD/benchmark_agent" --jar web/server/build/libs/benchmark-agent.jar \
+  --evidence "$run/stream-nodes" Transport.test_delivery Transport.test_one_effect_after_lost_reply \
+  Transport.test_data_stop_keeps_control
+export KOHMAR_TEST_NODES=1 KOHMAR_UI_EVIDENCE="$run/wss-ui"
+(cd web/frontend && npm test -- interaction-study.spec.ts -g 'T03 transport commands')
+python3 tools/check_transport.py "$run/wss-ui/T03-same_host" "$run/wss-ui/T03-two_hosts"
+```
+
+В проверке границ отдельный клиент разделяет UTF-8 внутри символа, отправляет ping
+между фрагментами и прерывает незавершённое сообщение. Неверный тип, версия, усечение
+и превышение лимита завершают сеанс без прикладного ответа. Исправный обмен в новом
+сеансе обязателен. Полный код штатного завершения — 1000.

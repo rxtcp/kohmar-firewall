@@ -46,7 +46,7 @@ class PollAttempt(LocalAttempt):
             raise ValueError("period")
         if manifest is not None:
             adapter = manifest["request"]["variants"][0]["adapter"]
-        if adapter not in ("T01", "T02"):
+        if adapter not in ("T01", "T02", "T03"):
             raise ValueError("adapter")
         if adapter == "T02":
             cpp = cpp.with_name("benchmark_agent_pb")
@@ -65,8 +65,11 @@ class PollAttempt(LocalAttempt):
                     request["workload"]["corpus"] = "command"
                 request["workload"]["direction"] = direction
                 settings["transport"]["poll_ms"] = period
+                if adapter == "T03":
+                    settings["transport"].update(protocol="wss", method="stream", poll_ms=0, batch_limit=1,
+                                                 initial_poll="none", missed_tick="none")
                 if controls:
-                    if profile != "controlled" or set(controls) - {"compression", "connection", "security"}:
+                    if adapter == "T03" or profile != "controlled" or set(controls) - {"compression", "connection", "security"}:
                         raise ValueError("controls")
                     settings["transport"].update(controls)
                 store(directory, "profile.json", settings)
@@ -153,6 +156,8 @@ class PollAttempt(LocalAttempt):
                        request_bytes=str(sum(int(p.get("request_bytes", "0")) for p in polls)),
                        response_bytes=str(sum(int(p.get("response_bytes", "0")) for p in polls)),
                        plan_sha256=manifest["plan_sha256"], synthetic_handler=True)
+        if settings["protocol"] == "wss":
+            summary.update(protocol="wss", messages=summary.pop("http_requests"), stream_errors=summary.pop("http_errors"))
         store(self.path, "summary.json", summary)
         if not matched or not report["valid"] or sender["http_errors"] or run["inputs_sha256"] != sender["inputs_sha256"]:
             raise Failure("mismatch")

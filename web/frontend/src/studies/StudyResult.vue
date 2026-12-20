@@ -46,7 +46,8 @@ async function save(file: { id: string, name: string }) {
         <template v-if="attempt.metrics">
           <CodecResult v-if="attempt.metrics.level === 'codec'" :report="attempt.metrics.report" />
           <template v-else>
-            <p>Период {{ attempt.metrics.poll_ms }} мс · HTTPS с mTLS · {{ run.parameters.variants[0].codec }}.</p>
+            <p><template v-if="attempt.metrics.poll_ms">Период {{ attempt.metrics.poll_ms }} мс · HTTPS</template>
+              <template v-else>WSS · без опроса</template> с mTLS · {{ run.parameters.variants[0].codec }}.</p>
             <dl class="facts">
               <div><dt>Запланировано</dt><dd>{{ count(attempt.metrics.report.planned) }}</dd></div>
               <div><dt>Принято в очередь</dt><dd>{{ count(attempt.metrics.report.submitted) }}</dd></div>

@@ -27,9 +27,17 @@ final class Manifest {
         var transport = plan.path("settings").path("transport");
         int interval = transport.path("poll_ms").asInt();
         var profile = request.path("variants").path(0).path("profile").asText();
-        if (interval != 2000 && (!profile.equals("controlled") || (interval != 100 && interval != 500)))
+        boolean stream = request.path("variants").path(0).path("adapter").asText().equals("T03");
+        if (!transport.path("protocol").asText().equals(stream ? "wss" : "https")
+                || !transport.path("method").asText().equals(stream ? "stream" : "POST")
+                || transport.path("batch_limit").asInt() != (stream ? 1 : 64)
+                || !transport.path("initial_poll").asText().equals(stream ? "none" : "immediate")
+                || !transport.path("missed_tick").asText().equals(stream ? "none" : "skip")
+                || (stream && interval != 0))
+            throw new IllegalArgumentException("combination " + path + "/settings/transport");
+        if (!stream && interval != 2000 && (!profile.equals("controlled") || (interval != 100 && interval != 500)))
             throw new IllegalArgumentException("combination " + path + "/settings/transport/poll_ms");
-        if (profile.equals("poll-v1") && (!transport.path("security").asText().equals("mtls")
+        if ((stream || profile.equals("poll-v1")) && (!transport.path("security").asText().equals("mtls")
                 || !transport.path("connection").asText().equals("reuse")
                 || !transport.path("compression").asText().equals("off")))
             throw new IllegalArgumentException("combination " + path + "/settings/transport");

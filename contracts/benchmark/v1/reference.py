@@ -88,6 +88,11 @@ def generate():
     case("request", reverse | {"variants": [*request["variants"], binary]})
     case("request", request | {"variants": [binary | {"codec": "json"}]}, "choice /variants/0/codec")
     case("request", request | {"variants": [binary | {"profile": "poll-v1"}]}, "choice /variants/0/profile")
+    stream = {"adapter": "T03", "codec": "json", "profile": "controlled"}
+    case("request", request | {"variants": [stream]})
+    case("request", reverse | {"variants": [binary, stream]})
+    case("request", reverse | {"variants": [stream | {"codec": "protobuf"}]}, "choice /variants/0/codec")
+    case("request", reverse | {"variants": [stream | {"profile": "poll-v1"}]}, "choice /variants/0/profile")
     case("request", reverse)
     case("request", reverse | {"placement": "two_hosts"})
     case("request", request | {"placement": "two_hosts"})

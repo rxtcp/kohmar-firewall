@@ -1,4 +1,5 @@
 #include "https.h"
+#include "websocket.h"
 #include "wire.h"
 #include "../ADS/daemon/device_protocol.h"
 #include <QFile>
@@ -43,7 +44,8 @@ QByteArray credential(const QString &name) {
 } // namespace
 
 Https::Https(quint16 port, const QJsonObject &transport)
-    : port(port), compressed(transport["compression"] == "deflate_request") {
+    : port(port), compressed(transport["compression"] == "deflate_request"),
+      stream(transport["protocol"] == "wss") {
   QSslConfiguration config = QSslConfiguration::defaultConfiguration();
   config.setProtocol(transport["security"] == "mtls12" ? QSsl::TlsV1_2 : QSsl::TlsV1_2OrLater);
   config.setPeerVerifyMode(QSslSocket::VerifyPeer);
@@ -112,6 +114,8 @@ QByteArray Https::readBody(QJsonObject &trace, Clock::time_point end) {
   return {};
 }
 
+bool Https::closeStream() { return socket.isEncrypted() && websocket::close(socket); }
+
 HttpResult Https::post(const QByteArray &body, Clock::time_point end) {
   const auto started = Clock::now();
   end = std::min(end, started + std::chrono::seconds(5));
@@ -138,17 +142,26 @@ HttpResult Https::post(const QByteArray &body, Clock::time_point end) {
   trace.insert("tls", socket.sessionCipher().protocolString());
   trace.insert("compression", compressed ? "deflate_request" : "off");
   trace.insert("media", wire::media);
-  trace.insert("route", wire::route);
-  const auto request = QByteArray("POST ") + wire::route + " HTTP/1.1\r\nHost: " + host.toLatin1() + ":" +
-                       QByteArray::number(port) + (compressed ? "\r\nContent-Encoding: deflate" : "") +
-                       "\r\nConnection: keep-alive\r\nContent-Type: " + QByteArray(wire::media) +
-                       "\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body;
-  trace.insert("request_http_bytes", QString::number(request.size()));
-  if (socket.write(request) != request.size()) {
-    socket.abort();
-    return result;
+  trace.insert("route", stream ? "/benchmark/v1/stream" : wire::route);
+  QByteArray raw;
+  if (stream) {
+    const auto hostPort = host.toLatin1() + ":" + QByteArray::number(port);
+    if (reused || websocket::upgrade(socket, hostPort, end)) {
+      trace.insert("upgrade", 101);
+      raw = websocket::exchange(socket, body, trace, end);
+    }
+  } else {
+    const auto request = QByteArray("POST ") + wire::route + " HTTP/1.1\r\nHost: " + host.toLatin1() + ":" +
+                         QByteArray::number(port) + (compressed ? "\r\nContent-Encoding: deflate" : "") +
+                         "\r\nConnection: keep-alive\r\nContent-Type: " + QByteArray(wire::media) +
+                         "\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body;
+    trace.insert("request_http_bytes", QString::number(request.size()));
+    if (socket.write(request) != request.size()) {
+      socket.abort();
+      return result;
+    }
+    raw = readBody(trace, end);
   }
-  const auto raw = readBody(trace, end);
   result.received = Clock::now();
   trace.insert("response_ns", elapsed(started));
   const auto doc = wire::decode(raw);

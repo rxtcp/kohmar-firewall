@@ -25,6 +25,7 @@ final class CommandSource {
     private long maxWait;
     private int dropped;
     private int issued;
+    private int completed;
     private @Nullable ObjectNode lastResult;
 
     CommandSource(Inputs.Sample sample, ObservationLog observations, JsonNode manifest, JsonNode run, PollWire wire) {
@@ -70,6 +71,7 @@ final class CommandSource {
             publish(row.put("outcome", "rejected").put("reason_code", "overflow"));
         } else {
             queue.add(row.put("submitted_ns", Long.toString(System.nanoTime() - origin)));
+            notifyAll();
         }
     }
 
@@ -91,6 +93,7 @@ final class CommandSource {
         publish(queue.remove().put("ack_received_ns", Long.toString(System.nanoTime() - origin))
                 .put("outcome", "ok").put("ack_level", "handler").put("content_verified", true));
         issued = 0;
+        completed++;
     }
 
     synchronized void exchange(JsonNode frame, ObjectNode reply, ObjectNode trace) throws IOException {
@@ -101,6 +104,17 @@ final class CommandSource {
             reply.set("result_ack", results);
             trace.put("result_id", result.path("correlation_id").asText())
                     .put("result_ns", Long.toString(System.nanoTime() - origin));
+        }
+        // The producer initiates the next WebSocket command as soon as its scheduled ID is ready.
+        if (trace.has("session")) {
+            while (queue.isEmpty() && completed + dropped < sample.count()) {
+                try {
+                    wait();
+                } catch (InterruptedException stopped) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(stopped);
+                }
+            }
         }
         trace.put("queued", queue.size());
         if (queue.isEmpty()) return;

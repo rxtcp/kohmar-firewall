@@ -17,6 +17,7 @@ struct HttpResult {
 class Https {
 public:
   Https(quint16 port, const QJsonObject &transport);
+  bool closeStream();
   HttpResult post(const QByteArray &body, Clock::time_point end);
 
 private:
@@ -24,6 +25,7 @@ private:
   QSslSocket socket;
   quint16 port;
   bool compressed;
+  bool stream;
   QString host{"127.0.0.1"};
 };
 } // namespace benchmark

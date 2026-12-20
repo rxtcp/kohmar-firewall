@@ -5,6 +5,7 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QFile>
+#include <QJsonDocument>
 #include <QRegularExpression>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -136,15 +137,19 @@ private:
 class Control {
 public:
   Control(QByteArray identity, QString attempt) : prefix(std::move(identity)) {
-    if (QFile::exists("device.key"))
+    if (QFile::exists("device.key")) {
+      QFile file("plan.json");
+      if (file.open(QFile::ReadOnly))
+        adapter = QJsonDocument::fromJson(file.readAll()).object()["adapter"].toString().toLatin1();
       poll.emplace(std::move(attempt));
+    }
   }
 
   int run() {
-    if (!poll && !echo.listen())
+    if (poll ? !benchmark::wire::supports(adapter) : !echo.listen())
       return 2;
-    std::cout << prefix.constData() << "0 cpp 1 " << (poll ? benchmark::wire::adapter : "echo") << ' '
-              << getpid() << ' ' << (poll ? 0 : echo.port()) << ' ' << resolution() << std::endl;
+    std::cout << prefix.constData() << "0 cpp 1 " << (poll ? adapter.constData() : "echo") << ' ' << getpid()
+              << ' ' << (poll ? 0 : echo.port()) << ' ' << resolution() << std::endl;
     std::array<char, 514> line{};
     while (state != "stopped" && std::cin.getline(line.data(), line.size()))
       std::cout << respond(line.data()).constData() << std::endl;
@@ -214,6 +219,7 @@ private:
   QByteArray reply;
   QByteArray state{"prepared"};
   Echo echo;
+  QByteArray adapter;
   std::optional<benchmark::Poll> poll;
 };
 } // namespace
@@ -221,7 +227,7 @@ private:
 int main(int argc, char **argv) {
   QCoreApplication app(argc, argv);
   if (argc == 3 && QByteArray(argv[1]) == "probe")
-    return QByteArray(argv[2]) == benchmark::wire::adapter && QSslSocket::supportsSsl() ? 0 : 1;
+    return benchmark::wire::supports(argv[2]) && QSslSocket::supportsSsl() ? 0 : 1;
   if (argc != 5)
     return 1;
   const auto lease = QByteArray(argv[4]).toUInt();

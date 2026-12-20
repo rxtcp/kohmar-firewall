@@ -1,6 +1,8 @@
 """Network acceptance with the private benchmark certificates and agents only."""
 
 import argparse
+import base64
+import socket
 import http.client
 import json
 import os
@@ -51,6 +53,10 @@ class Transport(unittest.TestCase):
             shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
 
     def test_controls_have_unique_verified_variant_ids(self):
+        if args.adapter == "T03":
+            with self.assertRaises((ValueError, Failure)):
+                self.attempt(controls={"connection": "two"})
+            return
         variants = set()
         inputs = set()
         for change in ({}, {"security": "mtls12"}, {"connection": "two"}, {"compression": "deflate_request"}):
@@ -89,6 +95,21 @@ class Transport(unittest.TestCase):
             report = verify_attempt(attempt.path)
             self.assertEqual([report[k] for k in ("planned", "submitted", "delivered", "acknowledged")], ["100"] * 4)
             self.assertEqual(report["duplicates"], "0")
+            if args.adapter == "T03":
+                self.assertEqual(result["status"], "complete")
+                self.assertEqual(len(rows(attempt.path / "handler.jsonl")), 101)
+                self.reject_changed_frame(attempt.path)
+
+    def reject_changed_frame(self, folder):
+        with tempfile.TemporaryDirectory() as copy:
+            altered = Path(copy) / "copy"
+            shutil.copytree(folder, altered)
+            path = altered / "handler.jsonl"
+            lines = rows(path)
+            lines[-1]["opcode"] = 3 - lines[-1]["opcode"]
+            path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+            with self.assertRaisesRegex(ValueError, "websocket"):
+                verify_attempt(altered)
 
     def test_one_effect_after_lost_reply(self):
         for fault in ("before", "after", "slow"):
@@ -104,7 +125,7 @@ class Transport(unittest.TestCase):
                 if fault == "slow":
                     self.assertTrue(any(int(t.get("response_ns", 0)) > 300000000 for t in ticks if t["events"]))
                 else:
-                    self.assertEqual(summary["http_errors"], 1)
+                    self.assertEqual(summary.get("http_errors", summary.get("stream_errors")), 1)
                     self.assertEqual(summary["report"]["transmissions"], "4")
                     self.assertEqual(sum(not t["reused"] for t in ticks), 2)
                 self.assertEqual(result["reason"], "ok" if fault == "slow" else "mismatch")
@@ -164,10 +185,115 @@ class Transport(unittest.TestCase):
         self.keep(attempt)
         self.assertEqual(read(attempt.path, "result.json")["reason"], "cancelled")
 
-    def test_https_boundaries_and_client_authentication(self):
+    def websocket_boundaries(self, attempt):
+        credentials = attempt.work / "tls"
+        port = attempt.peers["java"].port
+        binary = args.adapter == "T04"
+        opcode = 2 if binary else 1
+
+        def connect(authenticated=True):
+            tls = ssl.create_default_context(cafile=str(credentials / "ca.pem"))
+            if authenticated:
+                tls.load_cert_chain(credentials / "device.pem", credentials / "device.key")
+            sock = tls.wrap_socket(socket.socket(), server_hostname="127.0.0.1")
+            self.addCleanup(sock.close)
+            sock.settimeout(4)
+            sock.connect(("127.0.0.1", port))
+            key = base64.b64encode(os.urandom(16))
+            sock.sendall(b"GET /benchmark/v1/stream HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n"
+                         b"Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " + key + b"\r\n\r\n")
+            header = b""
+            while not header.endswith(b"\r\n\r\n"):
+                part = sock.recv(1)
+                if not part:
+                    raise EOFError()
+                header += part
+            self.assertTrue(header.startswith(b"HTTP/1.1 101 "))
+            return sock
+
+        def frame(body, kind=opcode, final=True):
+            n = len(body)
+            length = bytes([128 + n]) if n < 126 else (bytes([254]) + n.to_bytes(2) if n < 65536
+                                                       else bytes([255]) + n.to_bytes(8))
+            mask = os.urandom(4)
+            return bytes([kind | (128 if final else 0)]) + length + mask + bytes(
+                x ^ mask[i % 4] for i, x in enumerate(body))
+
+        def get(sock, kind=opcode):
+            def exact(size):
+                data = bytearray()
+                while len(data) < size:
+                    chunk = sock.recv(size - len(data))
+                    if not chunk:
+                        raise EOFError()
+                    data.extend(chunk)
+                return bytes(data)
+            code, length = exact(2)
+            self.assertEqual(code, 128 | kind)
+            if length in (126, 127):
+                length = int.from_bytes(exact(2 if length == 126 else 8))
+            self.assertLessEqual(length, 1048576)
+            return exact(length)
+
+        with self.assertRaises((ssl.SSLError, ConnectionResetError, EOFError)):
+            connect(False)
+        header = dict(version=1, boot_id=attempt.attempt_id, device_id="lab", snapshot_sequence="1",
+                      captured_at="Москва", events=[], results=[])
+        empty = protobuf_request(attempt.attempt_id) if binary else json.dumps(header, ensure_ascii=False).encode()
+        limit = protobuf_request(attempt.attempt_id, 1048576) if binary else empty.ljust(1048576)
+        bad = protobuf_request(attempt.attempt_id, version=2) if binary else json.dumps(header | {"version": 2}).encode()
+        for value in (frame(empty, 3 - opcode), frame(empty[:-1]), frame(bad),
+                      frame(limit, final=False) + frame(b"x", 0)):
+            with connect() as sock:
+                with self.assertRaises((ConnectionResetError, EOFError, BrokenPipeError)):
+                    sock.sendall(value)
+                    get(sock)
+        cut = len(empty) // 2 if binary else empty.index("М".encode()) + 1
+        with connect() as sock:
+            sock.sendall(frame(empty[:cut], final=False) + frame(b"x", 9))
+            self.assertEqual(get(sock, 10), b"x")
+        with connect() as sock:
+            sock.sendall(frame(empty[:cut], final=False) + frame(b"y", 9) + frame(empty[cut:], 0))
+            self.assertEqual(get(sock, 10), b"y")
+            self.assertTrue(get(sock))
+            sock.sendall(frame(limit) + frame(empty))
+            self.assertTrue(get(sock))
+            self.assertTrue(get(sock))
+            sock.sendall(frame(b"\x03\xe8", 8))
+            self.assertEqual(get(sock, 8), b"\x03\xe8")
+        agent = attempt.peers["java"]
+        agent.send("drop")
+        self.assertEqual(agent.receive(time.monotonic() + 4), "disconnected")
+        attempt._both("stop", "stopped")
+        attempt.stop("cancelled")
+        frames = rows(attempt.work / "java/handler.jsonl")
+        self.assertEqual(len(frames), 3)
+        self.assertEqual([f["fragments"] for f in frames], [2, 1, 1])
+        self.assertEqual(frames[0]["controls"], 1)
+        self.assertEqual(frames[1]["request_bytes"], "1048576")
+
+    def test_stream_overload_and_return_path(self):
+        if args.adapter in ("T01", "T02"):
+            return self.check_command_capacity()
+        attempt = self.attempt(command=True, rate=1000, fault="slow")
+        result = attempt.execute()
+        self.keep(attempt)
+        summary = read(attempt.path, "summary.json")
+        self.assertEqual(result["status"], "complete")
+        self.assertEqual(summary["commands"], 1)
+        self.assertGreater(int(summary["dropped"]), 0)
+        self.assertEqual(summary["report"]["unsent"], summary["dropped"])
+
+    def check_command_capacity(self):
+        with self.assertRaises(Failure):
+            self.attempt(direction="java_to_cpp", rate=100, seconds=10)
+
+    def test_boundaries_and_client_authentication(self):
         attempt = self.attempt(rate=64, placement="same_host")
         with attempt:
             attempt.prepare()
+            if args.adapter == "T03":
+                return self.websocket_boundaries(attempt)
             credentials = attempt.work / "tls"
             port = attempt.peers["java"].port
 
@@ -226,7 +352,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--cpp", type=Path, required=True)
     parser.add_argument("--jar", type=Path, required=True)
-    parser.add_argument("--adapter", choices=("T01", "T02"), default="T01")
+    parser.add_argument("--adapter", choices=("T01", "T02", "T03"), default="T01")
     parser.add_argument("--placement", choices=("same_host", "two_hosts"), default="same_host")
     parser.add_argument("--evidence", type=Path, default=os.environ.get("KOHMAR_TRANSPORT_EVIDENCE"))
     args, remaining = parser.parse_known_args()

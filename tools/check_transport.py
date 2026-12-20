@@ -133,6 +133,7 @@ def verify_attempt(folder):
     summary = read(folder / "summary.json")
     result = read(folder / "result.json")
     adapters = {"T01": ("json", "application/json", "/device/v1/exchange"),
+                "T03": ("json", "application/json", "/benchmark/v1/stream"),
                 "T02": ("protobuf", "application/x-protobuf", "/benchmark/v1/protobuf")}
     adapter = config["adapter"]
     require(adapter in adapters and adapter == choice["adapter"] == summary["adapter"], "adapter")
@@ -173,9 +174,13 @@ def verify_attempt(folder):
     report = calculate(sends, receipts, rate, size, seconds, request["timing"]["drain_s"])
     polls = rows(folder / "polls.jsonl")
     handlers = rows(folder / "handler.jsonl")
-    require(len(polls) == len(handlers) == summary["http_requests"] > 0, "frames")
+    stream = adapter == "T03"
+    require(len(polls) == len(handlers) == summary["messages" if stream else "http_requests"] > 0, "frames")
+    if stream:
+        require(summary["protocol"] == "wss" and summary["poll_ms"] == 0, "stream profile")
+        require(summary["stream_closed"] and not summary["stream_errors"], "stream close")
     settings = plan["settings"]["transport"]
-    require(settings["security"] in ("mtls", "mtls12") and settings["protocol"] == "https" and settings["ack"] == "handler"
+    require(settings["security"] in ("mtls", "mtls12") and settings["protocol"] == ("wss" if stream else "https") and settings["ack"] == "handler"
             and settings["poll_ms"] == summary["poll_ms"], "settings")
     addresses = {"client": "127.0.0.1", "server": "127.0.0.1"}
     if request["placement"] == "two_hosts":
@@ -184,6 +189,13 @@ def verify_attempt(folder):
             require(node["clean"] and node["before"] == node["after"], "node cleanup")
             addresses[key] = node["before"]["ip"]
         require(addresses["client"] != addresses["server"], "node separation")
+    if stream:
+        expected = dict(connection="reuse", security="mtls", compression="off", method="stream", batch_limit=1,
+                        initial_poll="none", missed_tick="none")
+        require(all(settings[key] == value for key, value in expected.items()), "stream settings")
+    else:
+        require(settings["poll_ms"] in (100, 500, 2000) and settings["batch_limit"] == 64
+                and settings["method"] == "POST", "HTTP settings")
     sessions = {(row["client_port"], row["server_port"]) for row in polls}
     require(len(sessions) == (2 if settings["connection"] == "two" else 1), "connections")
     last = -1
@@ -202,6 +214,16 @@ def verify_attempt(folder):
         require(all(poll[k] == handler[k] for k in ("client", "server", "client_port", "server_port", "snapshot",
                                                    "cipher", "tls", "http", "request_bytes", "response_bytes")), "path")
         require(all(poll[k] == v for k, v in addresses.items()) and poll["tls"] in ("TLSv1.2", "TLSv1.3"), "TLS")
+        if stream:
+            require(poll["http"] == "WebSocket/13" and handler["session"] == 1 and handler["fragments"] == 2
+                    and poll["upgrade"] == handler["upgrade"] == 101 and poll["opcode"] == handler["opcode"] == 1
+                    and poll["request_frame_bytes"] == handler["request_frame_bytes"]
+                    and poll["response_frame_bytes"] == handler["response_frame_bytes"], "websocket")
+        else:
+            require(poll["http"] == "HTTP/1.1" and int(poll["request_http_bytes"]) > int(poll["request_bytes"])
+                    and int(poll["response_http_bytes"]) > int(poll["response_bytes"]), "HTTP envelope")
+        require(poll["acknowledged"] and int(poll["finished_ns"]) >= int(poll["sent_ns"])
+                and 0 <= poll["events"] <= settings["batch_limit"], "exchange")
         if reverse:
             require(poll.get("result_id") == handler.get("result_id") and poll.get("command_id") == handler.get("command_id"),
                     "command trace")

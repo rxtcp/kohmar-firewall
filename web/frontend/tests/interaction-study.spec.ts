@@ -22,7 +22,7 @@ async function shot(page: Page, name: string) {
   if (evidence) await page.screenshot({ path: resolve(evidence, name + '.png'), fullPage: true })
 }
 
-async function fixture(browser: Browser, agents: boolean, isolated = false) {
+async function fixture(browser: Browser, agents: boolean, isolated = false, withDevice = false) {
   const dir = mkdtempSync(resolve(tmpdir(), 'kohmar-ui-'))
   const directory = isolated ? resolve(dir, 'agents') : build
   const context = await browser.newContext({ baseURL, ignoreHTTPSErrors: true })
@@ -43,12 +43,12 @@ async function fixture(browser: Browser, agents: boolean, isolated = false) {
         ...process.env, KOHMAR_WEB_FIXTURE_DIR: dir, KOHMAR_WEB_FIXTURE_PORT: '9444',
         KOHMAR_INTERACTION_USERS: 'fixture', KOHMAR_INTERACTION_ROOT: resolve('../..'),
         KOHMAR_INTERACTION_CPU_PROFILE: narrow ? 'single' : 'local',
-        KOHMAR_TEST_NO_DEVICES: '1', KOHMAR_INTERACTION_BUILD: agents ? directory : '',
+        KOHMAR_TEST_NO_DEVICES: withDevice ? '' : '1', KOHMAR_INTERACTION_BUILD: agents ? directory : '',
       } })
     } finally { closeSync(fd) }
     await expect.poll(async () => (await context.request.get('/api/session', { timeout: 1500 }).catch(() => undefined))?.status(),
       { timeout: 65000, intervals: [300, 800, 1200] }).toBe(200)
-    expect((await (await context.request.get('/api/session')).json()).devices).toEqual([])
+    expect((await (await context.request.get('/api/session')).json()).devices).toHaveLength(withDevice ? 1 : 0)
   }
   async function close() {
     try { await context.close() }
@@ -69,7 +69,7 @@ async function fixture(browser: Browser, agents: boolean, isolated = false) {
     }
     await start()
   } catch (error) { await close(); throw error }
-  return { context, stop, start, cpu, close, dir }
+  return { context, stop, start, cpu, close, dir, pid: () => server.pid }
 }
 
 async function open(page: Page) {
@@ -799,7 +799,9 @@ if (build && process.env.KOHMAR_TEST_GRPC) test('transport start rechecks execut
   } finally { await host.close() }
 })
 
-if (build && process.env.KOHMAR_TEST_NATIVE) test('T08 JNI uses only the agent JVM and publishes call metrics', async ({ browser }) => {
+for (const adapter of build ? [
+  ...(process.env.KOHMAR_TEST_NATIVE ? ['T08'] : []), ...(process.env.KOHMAR_TEST_FFM ? ['T09'] : []),
+] : []) test(adapter + ' uses only the agent JVM and publishes call metrics', async ({ browser }) => {
   test.setTimeout(220000)
   const host = await fixture(browser, true)
   try {
@@ -808,7 +810,7 @@ if (build && process.env.KOHMAR_TEST_NATIVE) test('T08 JNI uses only the agent J
     await open(page)
     await expect(page.getByLabel('Повторы', { exact: true })).toBeVisible({ timeout: 40000 })
     await shortPlan(page)
-    await page.getByLabel('Адаптер').selectOption('T08')
+    await page.getByLabel('Адаптер').selectOption(adapter)
     await expect(page.getByLabel('Размещение')).toHaveValue('in_process')
     await expect(page.getByLabel('Размещение').locator('option')).toHaveCount(1)
     await page.getByLabel('Прогрев, с', { exact: true }).fill('3')
@@ -817,7 +819,7 @@ if (build && process.env.KOHMAR_TEST_NATIVE) test('T08 JNI uses only the agent J
     const { example } = await (await api.get(root + '/capabilities')).json()
     const rejected = await api.post(root + '/preview', {
       headers: { [session.csrf_header]: session.csrf },
-      data: { ...example, placement: 'two_hosts', variants: [{ adapter: 'T08', codec: 'bytes', profile: 'local' }] },
+      data: { ...example, placement: 'two_hosts', variants: [{ adapter, codec: 'bytes', profile: 'local' }] },
     })
     expect(rejected.status()).toBe(400)
     expect(await rejected.json()).toMatchObject({ field: 'placement' })
@@ -830,10 +832,10 @@ if (build && process.env.KOHMAR_TEST_NATIVE) test('T08 JNI uses only the agent J
     await expect(page.getByText('Медиана RTT, нс')).toHaveCount(0)
     await expect(page.getByText('Медиана вызова, нс')).toHaveCount(4)
     await page.setViewportSize({ width: 1280, height: 900 })
-    await shot(page, 'T08-1280')
+    await shot(page, adapter + '-1280')
     await page.setViewportSize({ width: 360, height: 900 })
-    await shot(page, 'T08-360')
-    await saveAttempt(api, url, accepted.files, evidence && resolve(evidence, 'T08'))
+    await shot(page, adapter + '-360')
+    await saveAttempt(api, url, accepted.files, evidence && resolve(evidence, adapter))
     await page.getByRole('button', { name: 'Воспроизвести', exact: true }).press('Enter')
     await expect(page.getByText('Проверенные условия совпадают')).toBeVisible({ timeout: 20000 })
     await page.getByRole('button', { name: 'Запустить исследование' }).press('Enter')
@@ -852,4 +854,93 @@ if (build && process.env.KOHMAR_TEST_NATIVE) test('T08 JNI uses only the agent J
     await page.getByRole('button', { name: 'Подтвердить остановку' }).press('Enter')
     await expect(page.locator('#study-card').locator('..').getByText('Отменено')).toBeVisible({ timeout: 25000 })
   } finally { await host.close() }
+})
+
+const adsDaemon = process.env.KOHMAR_TEST_NATIVE_ADSD
+if (build && adsDaemon && process.env.KOHMAR_TEST_NATIVE_ISOLATION)
+test('native fixture crashes preserve the web service, other studies and adsd', async ({ browser }) => {
+  test.setTimeout(270000)
+  const host = await fixture(browser, true, false, true)
+  const events: unknown[] = []
+  const daemonLog = resolve(host.dir, 'adsd.log')
+  const fd = openSync(daemonLog, 'w')
+  const daemon = spawn(adsDaemon, ['--device-config', resolve(host.dir, 'device.json')], {
+    cwd: host.dir, stdio: ['ignore', fd, fd], env: {
+      ...process.env, XDG_DATA_HOME: resolve(host.dir, 'adsd-data'), DISPLAY: '', WAYLAND_DISPLAY: '',
+    },
+  })
+  closeSync(fd)
+  try {
+    const api = host.context.request
+    await expect.poll(() => readFileSync(daemonLog, 'utf8'), { timeout: 20000 }).toContain('adsd started')
+    await expect.poll(async () => {
+      const response = await api.get('/api/devices/lab')
+      return response.ok() && (await response.json()).online
+    }, { timeout: 45000 }).toBe(true)
+    const page = await host.context.newPage()
+    page.setDefaultTimeout(25000)
+    await open(page)
+    await expect(page.getByLabel('Повторы', { exact: true })).toBeVisible({ timeout: 40000 })
+    await shortPlan(page)
+    await page.getByLabel('Прогрев, с', { exact: true }).fill('10')
+    const acceptedId = await launch(page)
+    await complete(page)
+    const baseline = await (await api.get(root + '/studies/' + acceptedId)).json()
+    const baselineRuns = await (await api.get(root + '/studies/' + acceptedId + '/runs')).json()
+    const accepted = baselineRuns[0].attempts.find((item: { selected: boolean }) => item.selected)
+    expect(accepted).toBeDefined()
+    for (const adapter of ['T08', 'T09']) {
+      await page.getByRole('button', { name: 'Воспроизвести', exact: true }).press('Enter')
+      await expect(page.getByText('Проверенные условия совпадают')).toBeVisible({ timeout: 20000 })
+      await page.getByRole('button', { name: 'Запустить исследование' }).press('Enter')
+      await expect(page.getByRole('heading', { name: 'Исследование', exact: true })).toBeVisible()
+      const active = new URL(page.url()).searchParams.get('study')
+      await expect.poll(async () => (await (await api.get(root + '/studies/' + active)).json()).phase,
+        { timeout: 25000, intervals: [150] }).toBe('warming_up')
+      events.push({ adapter, action: 'before', at: Date.now(), web: host.pid(), adsd: daemon.pid, accepted: acceptedId,
+        active, plan_sha256: baseline.plan_sha256, inputs_sha256: accepted.metrics.inputs_sha256 })
+      const fixtureArgs = ['../../tests/test_native_calls.py', '--adapter', adapter, '--cpp', resolve(build, 'benchmark_agent'),
+        '--jar', resolve('../server/build/libs/benchmark-agent.jar')]
+      if (evidence) fixtureArgs.push('--evidence', resolve(evidence, adapter))
+      fixtureArgs.push('NativeCalls.test_wrong_version_and_crash_release_the_agent_then_next_attempt_passes')
+      const probe = spawn('python3', fixtureArgs, { stdio: ['ignore', 'ignore', 'pipe'] })
+      let output = ''
+      probe.stderr?.on('data', bytes => { output += String(bytes) })
+      const ended = new Promise<number | null>((resolve, reject) => {
+        probe.once('error', reject)
+        probe.once('exit', resolve)
+      })
+      try {
+        while (probe.exitCode === null && probe.signalCode === null) {
+          const [session, saved, device, current] = await Promise.all([
+            api.get('/api/session'), api.get(root + '/studies/' + acceptedId),
+            api.get('/api/devices/lab'), api.get(root + '/studies/' + active),
+          ])
+          expect(session.ok() && saved.ok() && device.ok() && current.ok()).toBe(true)
+          const other = await current.json()
+          expect(await saved.json()).toMatchObject({ status: 'complete', plan_sha256: baseline.plan_sha256 })
+          expect((await device.json()).online).toBe(true)
+          expect(daemon.exitCode).toBeNull()
+          events.push({ adapter, action: 'observed', at: Date.now(), adsd: daemon.pid, web: host.pid(), phase: other.phase })
+          await new Promise(resolve => setTimeout(resolve, 150))
+        }
+        expect(await ended, output).toBe(0)
+      } finally {
+        if (probe.exitCode === null && probe.signalCode === null) {
+          probe.kill()
+          await ended
+        }
+      }
+      await complete(page)
+      events.push({ adapter, action: 'after', at: Date.now(), web: host.pid(), adsd: daemon.pid })
+    }
+  } finally {
+    try {
+      if (daemon.exitCode === null && daemon.signalCode === null) {
+        await new Promise<void>(resolve => { daemon.once('exit', () => resolve()); daemon.kill() })
+      }
+      events.push({ action: 'cleanup', adsd_exit: daemon.exitCode })
+      save('native-isolation', events)
+    } finally { await host.close() }
+  }
 })

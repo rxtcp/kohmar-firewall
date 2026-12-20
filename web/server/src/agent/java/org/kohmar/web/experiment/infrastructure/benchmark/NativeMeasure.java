@@ -8,7 +8,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HexFormat;
 import java.util.concurrent.TimeUnit;
-import org.kohmar.agent.NativeJni;
 import org.kohmar.web.experiment.infrastructure.filesystem.ObservationLog;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -18,6 +17,8 @@ public final class NativeMeasure implements AutoCloseable {
     private static final int ABI = 1;
     private static final int BATCH = 4;
     private final Inputs.Sample sample;
+    private final NativeCalls calls;
+    private final String adapter;
     private final String attempt;
     private final int generation;
     private final long warmup;
@@ -29,20 +30,27 @@ public final class NativeMeasure implements AutoCloseable {
     private final String fault;
     private volatile String phase = "ready";
     private volatile int completed;
+    private boolean closed;
 
-    public static void probe(Path library) throws IOException {
-        NativeJni.load(library);
-        if (NativeJni.abi() != ABI) throw new IOException("native_abi");
+    public static void probe(String adapter, Path library) throws IOException {
+        try (var calls = NativeCalls.open(adapter, library)) {
+            check(calls);
+        }
+    }
+
+    private static void check(NativeCalls calls) throws IOException {
+        if (calls.abi() != ABI) throw new IOException("native_abi");
+        if (calls instanceof ForeignCalls foreign) foreign.verifyClosedSegment();
         var direct = ByteBuffer.allocateDirect(16).order(ByteOrder.LITTLE_ENDIAN);
         direct.put(0, (byte) 0xff).put(1, (byte) 1);
         var out = ByteBuffer.allocateDirect(16).order(ByteOrder.LITTLE_ENDIAN);
-        if (NativeJni.empty(ABI) != 0 || NativeJni.empty(ABI + 1) != 1
-                || NativeJni.array(ABI, new byte[]{-1, 1}, 0, 2, out, 0) != 0 || out.getLong(0) != 256
-                || NativeJni.buffer(ABI, direct, 0, 2, 1, out, 8) != 0 || out.getLong(8) != 256
-                || NativeJni.array(ABI, new byte[0], 0, 0, out, 0) != 0 || out.getLong(0) != 0
-                || NativeJni.buffer(ABI, direct, 15, 2, 1, out, 0) != 2
-                || NativeJni.array(ABI, new byte[0], 0, 0, out, 9) != 3
-                || NativeJni.array(ABI + 1, new byte[0], 0, 0, out, 0) != 1)
+        if (calls.empty(ABI) != 0 || calls.empty(ABI + 1) != 1
+                || calls.array(ABI, new byte[]{-1, 1}, 0, 2, out, 0) != 0 || out.getLong(0) != 256
+                || calls.buffer(ABI, direct, 0, 2, 1, out, 8) != 0 || out.getLong(8) != 256
+                || calls.array(ABI, new byte[0], 0, 0, out, 0) != 0 || out.getLong(0) != 0
+                || calls.buffer(ABI, direct, 15, 2, 1, out, 0) != 2
+                || calls.array(ABI, new byte[0], 0, 0, out, 9) != 3
+                || calls.array(ABI + 1, new byte[0], 0, 0, out, 0) != 1)
             throw new IOException("native_vector");
     }
 
@@ -53,8 +61,9 @@ public final class NativeMeasure implements AutoCloseable {
         var manifest = contract.read("manifest", Contract.canonical(config.path("manifest")));
         var request = manifest.path("request");
         var run = manifest.path("runs").path(config.path("repeat").asInt(-1));
+        adapter = request.path("variants").path(0).path("adapter").asText();
         if (!attempt.equals(run.path("attempt_id").asText()) || generation != config.path("generation").asInt()
-                || !request.path("variants").path(0).path("adapter").asText().equals("T08"))
+                || !adapter.equals(config.path("adapter").asText()))
             throw new IOException("native_identity");
         var load = request.path("workload");
         var timing = request.path("timing");
@@ -67,9 +76,17 @@ public final class NativeMeasure implements AutoCloseable {
         cooldown = TimeUnit.SECONDS.toNanos(timing.path("cooldown_s").asLong());
         direct = ByteBuffer.allocateDirect(Math.max(1, BATCH * sample.size()));
         fault = config.path("test_fault").asText("none");
-        probe(library);
+        calls = NativeCalls.open(adapter, library);
+        try {
+            check(calls);
+        } catch (IOException | RuntimeException failure) {
+            calls.close();
+            throw failure;
+        }
         worker = Thread.ofPlatform().daemon().name("benchmark-native").unstarted(this::run);
     }
+
+    public String adapter() { return adapter; }
 
     public String apply(String verb, String parameter) throws IOException {
         return switch (verb) {
@@ -120,18 +137,18 @@ public final class NativeMeasure implements AutoCloseable {
     private void one(ObservationLog log, int index, byte[] bytes) throws IOException {
         long cpuBegin = cpu();
         long begin = System.nanoTime();
-        int status = NativeJni.empty(ABI);
+        int status = calls.empty(ABI);
         row(log, "empty", index, 1, 0, 0, begin, cpuBegin, status, 0);
         cpuBegin = cpu();
         begin = System.nanoTime();
-        status = NativeJni.array(ABI, bytes, 0, bytes.length, result, 0);
+        status = calls.array(ABI, bytes, 0, bytes.length, result, 0);
         row(log, "array", index, 1, bytes.length, 0, begin, cpuBegin, status, bytes.length);
         long prep = System.nanoTime();
         direct.put(0, bytes);
         prep = System.nanoTime() - prep;
         cpuBegin = cpu();
         begin = System.nanoTime();
-        status = NativeJni.buffer(ABI, direct, 0, bytes.length, 1, result, 0);
+        status = calls.buffer(ABI, direct, 0, bytes.length, 1, result, 0);
         row(log, "buffer", index, 1, bytes.length, prep, begin, cpuBegin, status, 0);
     }
 
@@ -141,7 +158,7 @@ public final class NativeMeasure implements AutoCloseable {
         prep = System.nanoTime() - prep;
         long cpuBegin = cpu();
         long begin = System.nanoTime();
-        int status = NativeJni.buffer(ABI, direct, 0, sample.size(), count, result, 0);
+        int status = calls.buffer(ABI, direct, 0, sample.size(), count, result, 0);
         row(log, "batch", start, count, sample.size(), prep, begin, cpuBegin, status, 0);
     }
 
@@ -157,15 +174,15 @@ public final class NativeMeasure implements AutoCloseable {
         try (log) {
             byte[] first = input(0);
             while (System.nanoTime() < origin && !Thread.currentThread().isInterrupted()) {
-                NativeJni.empty(ABI);
-                NativeJni.array(ABI, first, 0, first.length, result, 0);
-                NativeJni.buffer(ABI, direct, 0, first.length, 1, result, 0);
+                calls.empty(ABI);
+                calls.array(ABI, first, 0, first.length, result, 0);
+                calls.buffer(ABI, direct, 0, first.length, 1, result, 0);
                 TimeUnit.MILLISECONDS.sleep(1);
             }
             phase = "measuring";
             if (fault.equals("crash")) {
                 TimeUnit.MILLISECONDS.sleep(500);
-                NativeJni.crashFixture();
+                calls.crashFixture();
             }
             for (int i = 0; i < sample.count(); i++) {
                 TimeUnit.NANOSECONDS.sleep(origin + i * 1_000_000_000L / sample.rate() - System.nanoTime());
@@ -203,6 +220,7 @@ public final class NativeMeasure implements AutoCloseable {
     }
 
     @Override public void close() throws IOException {
+        if (closed) return;
         worker.interrupt();
         try {
             worker.join(1000);
@@ -211,5 +229,7 @@ public final class NativeMeasure implements AutoCloseable {
             throw new IOException("interrupted", stopped);
         }
         if (worker.isAlive()) throw new IOException("native_running");
+        calls.close();
+        closed = true;
     }
 }

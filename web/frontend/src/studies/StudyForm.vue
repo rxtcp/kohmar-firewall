@@ -101,6 +101,7 @@ async function preview() {
               {{ item.reason === 'adapter_not_installed' ? '· не установлен' : '' }}
             </option>
             <option value="T01+T02" :disabled="!installed(['T01', 'T02'])">T01 и T02 · сравнить JSON и Protobuf</option>
+            <option value="T08+T09" :disabled="!installed(['T08', 'T09'])">T08 и T09 · JNI и FFM</option>
             <option value="T04+T06+T07" :disabled="!installed(['T04', 'T06', 'T07'])">T04, T06 и T07 · WSS и локальный IPC</option>
             <option value="T04+T06" :disabled="!installed(['T04', 'T06'])">T04 и T06 · WSS и UDS</option>
             <option value="T03+T04" :disabled="!installed(['T03', 'T04'])">T03 и T04 · сравнить JSON и Protobuf по WSS</option>

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -28,11 +29,11 @@ class NativeCalls(unittest.TestCase):
         with tempfile.TemporaryDirectory() as path:
             source = Path(path)
             request = read(CONTRACT, "request.json")
-            request.update(variants=[dict(adapter="T08", codec="bytes", profile="local")], placement="in_process", repetitions=1)
+            request.update(variants=[dict(adapter=args.adapter, codec="bytes", profile="local")], placement="in_process", repetitions=1)
             request["workload"].update(direction="java_native", corpus="bytes", rate_per_second=[count])
             request["timing"].update(warmup_s=1, measure_s=1, drain_s=2, cooldown_s=0)
             settings = read(CONTRACT, "profile.json")
-            settings["transport"].update(protocol="jni", method="call", client="java", security="agent_process", ack="local",
+            settings["transport"].update(protocol="jni" if args.adapter == "T08" else "ffm", method="call", client="java", security="agent_process", ack="local",
                                          poll_ms=0, batch_limit=4, initial_poll="none", missed_tick="none", native_abi=1)
             del settings["transport"]["certificate_profile"]
             shutil.copy(CONTRACT / "schema.json", source)
@@ -48,6 +49,15 @@ class NativeCalls(unittest.TestCase):
         self.assertFalse(attempt.quarantined())
         if args.evidence:
             shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
+
+    def test_probe_with_denied_native_access(self):
+        if args.adapter != "T09":
+            return
+        outcome = subprocess.run([shutil.which("java"), "--illegal-native-access=deny", "-jar", str(args.jar),
+                                  "probe", args.adapter, str(args.cpp.with_name("libbenchmark_native.so"))],
+                                 capture_output=True, check=False, timeout=20)
+        self.assertNotEqual(outcome.returncode, 0)
+        self.assertIn(b"IllegalCallerException", outcome.stderr)
 
     def test_c_abi_uses_little_endian_and_returns_typed_failures(self):
         library = c.CDLL(str(args.cpp.with_name("libbenchmark_native.so")))
@@ -94,6 +104,7 @@ class NativeCalls(unittest.TestCase):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--adapter", choices=("T08", "T09"), default="T08")
     parser.add_argument("--cpp", type=lambda value: Path(value).resolve(), required=True)
     parser.add_argument("--jar", type=lambda value: Path(value).resolve(), required=True)
     parser.add_argument("--evidence", type=Path, default=os.environ.get("KOHMAR_NATIVE_EVIDENCE"))

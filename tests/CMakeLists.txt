@@ -379,5 +379,8 @@ if(TARGET benchmark_native)
     add_test(NAME test_benchmark_native_calls
         COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_native_calls.py"
         --cpp "$<TARGET_FILE:benchmark_agent>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar")
-    set_tests_properties(test_benchmark_native_calls PROPERTIES LABELS integration TIMEOUT 300)
+    add_test(NAME test_benchmark_ffm_calls
+        COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_native_calls.py"
+        --adapter T09 --cpp "$<TARGET_FILE:benchmark_agent>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar")
+    set_tests_properties(test_benchmark_native_calls test_benchmark_ffm_calls PROPERTIES LABELS integration TIMEOUT 300)
 endif()

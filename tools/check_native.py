@@ -35,6 +35,7 @@ def analyze(folder, plan, plan_hash):
     elements = dict.fromkeys(MODES, 0)
     prep = {mode: [] for mode in MODES}
     cpu = {mode: [] for mode in MODES}
+    order = []
     for number, block in enumerate(index["blocks"]):
         require(block["name"] == f"block-{number}.jsonl", "block order")
         raw = (folder / "java" / block["name"]).read_bytes()
@@ -55,6 +56,7 @@ def analyze(folder, plan, plan_hash):
             require(row["copied_bytes"] == (size if mode == "array" else 0), "copy accounting")
             for key in ("duration_ns", "preparation_ns", "thread_cpu_ns"):
                 require(key not in row or re.fullmatch(r"0|[1-9][0-9]*", row[key]), "duration")
+            order.append((mode, position))
             positions[mode] += length
             copy_bytes[mode] += row["copied_bytes"]
             elements[mode] += length
@@ -63,6 +65,12 @@ def analyze(folder, plan, plan_hash):
             if "thread_cpu_ns" in row:
                 cpu[mode].append(int(row["thread_cpu_ns"]))
     require(all(value == count for value in positions.values()), "call balance")
+    expected_order = []
+    for position in range(count):
+        expected_order.extend((mode, position) for mode in MODES[:3])
+        if (position + 1) % 4 == 0 or position + 1 == count:
+            expected_order.append(("batch", position - position % 4))
+    require(order == expected_order, "operation order")
     report = dict(valid=True, ackLevel="local", planned=str(count), acknowledged=str(count), errors="0",
                   operations={mode: dict(transitions=len(measured[mode]), elements=elements[mode], copy_bytes=copy_bytes[mode],
                                          ns_per_element=sum(measured[mode]) / elements[mode],
@@ -78,7 +86,11 @@ def verify_attempt(folder):
     summary = read(folder / "summary.json")
     manifest = plan["manifest"]
     run = manifest["runs"][plan["repeat"]]
-    require(plan["adapter"] == summary["adapter"] == manifest["request"]["variants"][0]["adapter"]
+    settings = manifest["plan"]["settings"]["transport"]
+    require(plan["adapter"] in ("T08", "T09") and
+            plan["adapter"] == summary["adapter"] == manifest["request"]["variants"][0]["adapter"]
+            and settings["ack"] == "local" and settings["native_abi"] == plan["abi"]
+            and settings["protocol"] == ("jni" if plan["adapter"] == "T08" else "ffm")
             and manifest["request"]["placement"] == "in_process" and manifest["request"]["workload"]["direction"] == "java_native"
             and summary["ack"] == "local" and plan["abi"] == 1, "native boundary")
     require(result["clean"] and result["status"] == "complete" and result["attempt_id"] == run["attempt_id"]
@@ -100,8 +112,53 @@ def verify_attempt(folder):
     return report
 
 
+def pairs(folders):
+    groups = {}
+    seen = set()
+    for path in folders:
+        report = verify_attempt(path)
+        plan = read(path / "plan.json")
+        manifest = plan["manifest"]
+        run = manifest["runs"][plan["repeat"]]
+        proof = read(path / "before.json")
+        require(run["attempt_id"] not in seen, "duplicate attempt")
+        seen.add(run["attempt_id"])
+        conditions = {key: proof[key] for key in ("kernel", "architecture", "cpu", "affinity", "jvm")
+                      if key in proof}
+        conditions["jdk"] = proof["artifacts"]["jdk"]
+        params = manifest["plan"]["parameters"].copy()
+        params.pop("variants")
+        settings = manifest["plan"]["settings"]["transport"].copy()
+        settings.pop("protocol")
+        key = digest([run["inputs_sha256"], run["schedule_sha256"], plan["repeat"], plan["library_sha256"],
+                      params, settings, conditions])
+        group = groups.setdefault(key, {})
+        adapter = plan["adapter"]
+        require(adapter not in group, "ambiguous pair")
+        group[adapter] = dict(attempt=run["attempt_id"], repeat=plan["repeat"], ack=report["ackLevel"],
+                              library=plan["library_sha256"], operations=report["operations"])
+    results = []
+    for key, group in groups.items():
+        require(group.keys() == {"T08", "T09"}, "unmatched conditions")
+        differences = {}
+        for mode in MODES:
+            left, right = (group[adapter]["operations"][mode] for adapter in ("T08", "T09"))
+            require(all(left[factor] == right[factor] for factor in ("transitions", "elements", "copy_bytes")),
+                    "call comparison modes")
+            differences[mode] = dict(p50_ns=int(right["duration"]["p50"]) - int(left["duration"]["p50"]),
+                                     ns_per_element=right["ns_per_element"] - left["ns_per_element"])
+        results.append(dict(conditions=key, observations=group, differences=differences))
+    require(len(results) == 2 and {r["observations"]["T08"]["repeat"] for r in results} == {0, 1}, "two repeats")
+    return dict(pairs=len(results), results=results)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folders", type=Path, nargs="+")
-    for path in parser.parse_args().folders:
-        print(path.name, json.dumps(verify_attempt(path), sort_keys=True))
+    parser.add_argument("--pairs", action="store_true")
+    args = parser.parse_args()
+    if args.pairs:
+        print(json.dumps(pairs(args.folders), sort_keys=True, indent=2))
+    else:
+        for path in args.folders:
+            print(path.name, json.dumps(verify_attempt(path), sort_keys=True))

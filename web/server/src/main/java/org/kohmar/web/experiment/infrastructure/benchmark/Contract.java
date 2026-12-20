@@ -136,7 +136,7 @@ public final class Contract {
     private static void semantic(ObjectNode value, String path) {
         if (value.has("adapter") && value.path("adapter").asText().startsWith("T")) {
             String adapter = value.path("adapter").asText();
-            boolean nativeCall = adapter.equals("T08");
+            boolean nativeCall = adapter.equals("T08") || adapter.equals("T09");
             boolean local = nativeCall || adapter.equals("T06") || adapter.equals("T07");
             boolean binary = java.util.Set.of("T02", "T04", "T05", "T06", "T07").contains(adapter);
             if (!value.path("codec").asText().equals(nativeCall ? "bytes" : binary ? "protobuf" : "json"))
@@ -154,7 +154,7 @@ public final class Contract {
             int count = value.path("variants").size();
             var load = value.path("workload");
             for (var variant : value.path("variants")) {
-                boolean nativeCall = variant.path("adapter").asText().equals("T08");
+                boolean nativeCall = java.util.Set.of("T08", "T09").contains(variant.path("adapter").asText());
                 if (value.path("placement").asText().equals("in_process") != nativeCall)
                     throw new IllegalArgumentException("combination " + path + "/placement");
                 if (load.path("direction").asText().equals("java_native") != nativeCall

@@ -1065,3 +1065,31 @@ python3 tools/check_native.py "$run/browser/T08"
 Тест проверяет типизированные ошибки ABI и короткого буфера, отдельное завершение
 JVM и следующую попытку. После очистки проверяются завершение группы и отсутствие
 рабочего каталога. Дампы отключены.
+
+### T09 и FFM
+
+Используйте ту же [сборку с нативной библиотекой](#t08-и-jni).
+Проверки включают запрет доступа в JVM, закрытый сегмент, несовместимый ABI
+и отдельную фикстуру, завершающую JVM. Для парного контроля выполняются
+два повтора T08 и T09 с изменением порядка. Пересчёт сверяет хеши библиотеки,
+JDK, входов и расписания, количество переходов, размеры пакетов и копии.
+
+```sh
+b="$PWD/build/interaction-release"
+mkdir -p build/interaction-evidence/10
+run=$(mktemp -d "$PWD/build/interaction-evidence/10/ffm.XXXXXX")
+export KOHMAR_NATIVE_EVIDENCE="$run/agents"
+ctest --test-dir "$b" -R '^test_benchmark_(native_calls|ffm_calls)$' --no-tests=error --output-on-failure
+python3 tools/compare_native.py --build "$b" --output "$run/pairs"
+python3 tools/check_native.py --pairs "$run"/pairs/*/
+export KOHMAR_TEST_INTERACTION_BUILD="$b" KOHMAR_TEST_FFM=1 KOHMAR_UI_EVIDENCE="$run/browser"
+export KOHMAR_TEST_NATIVE_ISOLATION=1 KOHMAR_TEST_NATIVE_ADSD="$b/adsd"
+(cd web/frontend && npm test -- interaction-study.spec.ts -g 'T09 uses only|native fixture crashes')
+python3 tools/check_native.py "$run/browser/T09"
+```
+
+Для изоляции Playwright использует временную PostgreSQL, отдельный веб-процесс
+и обычный `adsd` с тестовым сертификатом. Устройство отвечает через API.
+При аварии одноразовой JVM проверяются другой принятый прогон, новое
+исполнение через веб и тот же процесс `adsd`. После каждого сбоя тест
+запускает следующую попытку с рабочей библиотекой.

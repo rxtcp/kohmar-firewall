@@ -242,7 +242,7 @@ class LocalAttempt:
         record = {"status": status, "reason": self.reason, "attempt_id": self.attempt_id,
                   "generation": self.generation, "plan": self.plan_hash, "last_phase": self.phase, "clean": clean,
                   "processes": {} if self.nodes else {k: peer.pid for k, peer in self.peers.items()}, "agents": self.agents}
-        if self.plan["adapter"] == "T08":
+        if self.plan["adapter"] in ("T08", "T09"):
             record["agent_exit"] = {role: peer.process.returncode for role, peer in self.peers.items()}
         store(self.path, "events.json", self.events)
         store(self.path, "result.json", record)

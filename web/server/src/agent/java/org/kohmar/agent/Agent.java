@@ -137,8 +137,8 @@ public final class Agent {
             PollServer.probeMapped(Path.of(args[2]));
             return;
         }
-        if (args.length == 3 && args[0].equals("probe") && args[1].equals("T08")) {
-            NativeMeasure.probe(Path.of(args[2]));
+        if (args.length == 3 && args[0].equals("probe") && (args[1].equals("T08") || args[1].equals("T09"))) {
+            NativeMeasure.probe(args[1], Path.of(args[2]));
             return;
         }
         if (args.length == 3 && args[0].equals("codec")) {
@@ -159,7 +159,7 @@ public final class Agent {
              var input = new java.io.BufferedReader(new java.io.InputStreamReader(
                      System.in, java.nio.charset.StandardCharsets.US_ASCII))) {
             var agent = new Agent(prefix, echo, poll, nativeMeasure);
-            String capability = nativeMeasure != null ? "T08" : poll == null ? "echo" : poll.adapter();
+            String capability = nativeMeasure != null ? nativeMeasure.adapter() : poll == null ? "echo" : poll.adapter();
             int port = poll == null ? 0 : poll.port();
             System.out.println(prefix + "0 java 1 " + capability + " " + ProcessHandle.current().pid()
                     + " " + port + " " + resolution());

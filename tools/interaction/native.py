@@ -17,7 +17,7 @@ class NativeAttempt(LocalAttempt):
         run = manifest["runs"][repeat]
         super().__init__(base, cpp.resolve(), jar.resolve(), attempt_id=run["attempt_id"], generation=generation, lease_s=120)
         adapter = manifest["request"]["variants"][0]["adapter"]
-        if adapter != "T08" or manifest["request"]["placement"] != "in_process":
+        if adapter not in ("T08", "T09") or manifest["request"]["placement"] != "in_process":
             raise ValueError("native_placement")
         if fixture not in (None, "wrong_abi", "crash_fixture"):
             raise ValueError("fixture")

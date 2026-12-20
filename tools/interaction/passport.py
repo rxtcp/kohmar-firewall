@@ -90,7 +90,7 @@ def snapshot(run, side):
                  "jvm": java_root / "lib/server/libjvm.so"}
     if run.plan.get("adapter") == "T07":
         artifacts["ring"] = run.ring_library
-    if run.plan.get("adapter") == "T08":
+    if run.plan.get("adapter") in ("T08", "T09"):
         artifacts.pop("cpp")
         artifacts["native"] = run.library
     return {
@@ -113,7 +113,7 @@ def snapshot(run, side):
                     "ring_abi": 1, "native_access": True}} if run.plan.get("adapter") == "T07" else {}),
         "network": {"transport": "tcp", "placement": "two_hosts", "nodes": getattr(run, "nodes", {})}
         if run.plan.get("manifest", {}).get("request", {}).get("placement") == "two_hosts"
-        else None if run.cpp.name.startswith("benchmark_codec") or run.plan.get("adapter") in ("T06", "T07", "T08") else {
+        else None if run.cpp.name.startswith("benchmark_codec") or run.plan.get("adapter") in ("T06", "T07", "T08", "T09") else {
             "transport": "tcp", "interface": "lo", "mtu": read("mtu", lambda: int(text("/sys/class/net/lo/mtu")))},
         "issues": issues,
     }

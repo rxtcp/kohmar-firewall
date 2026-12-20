@@ -153,8 +153,8 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
   const auto transport = plan["settings"].toObject()["transport"].toObject();
   const auto interval = transport["poll_ms"].toInt();
   const auto profile = params["variants"].toArray().first().toObject()["profile"].toString();
-  const auto adapter = params["variants"].toArray().first().toObject()["adapter"];
-  const bool native = adapter == "T08";
+  const auto adapter = params["variants"].toArray().first().toObject().value("adapter");
+  const bool native = adapter == "T08" || adapter == "T09";
   const bool mmap = adapter == "T07";
   const bool local = mmap || adapter == "T06";
   const bool stream = local || adapter == "T03" || adapter == "T04" || adapter == "T05";
@@ -169,8 +169,8 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
                : (transport["security"] != "mtls" && transport["security"] != "mtls12")))
     return "combination " + path + "/settings/transport";
   if (native) {
-    if (transport["protocol"] != "jni" || transport["method"] != "call" || interval != 0 ||
-        transport["batch_limit"].toInt() != 4 || transport["initial_poll"] != "none" ||
+    if (transport["protocol"] != (adapter == "T08" ? "jni" : "ffm") || transport["method"] != "call" ||
+        interval != 0 || transport["batch_limit"].toInt() != 4 || transport["initial_poll"] != "none" ||
         transport["missed_tick"] != "none" || transport["compression"] != "off" ||
         transport["connection"] != "reuse")
       return "combination " + path + "/settings/transport";
@@ -269,9 +269,12 @@ QString semantic(const QJsonObject &object, const QString &path) {
     const bool binary = object["adapter"] == "T02" || object["adapter"] == "T04" ||
                         object["adapter"] == "T05" || object["adapter"] == "T06" ||
                         object["adapter"] == "T07";
-    if (object["codec"] != (object["adapter"] == "T08" ? "bytes" : binary ? "protobuf" : "json"))
+    if (object["codec"] != ((object["adapter"] == "T08" || object["adapter"] == "T09") ? "bytes"
+                            : binary                                                   ? "protobuf"
+                                                                                       : "json"))
       return "choice " + path + "/codec";
-    if (object["adapter"] == "T06" || object["adapter"] == "T07" || object["adapter"] == "T08"
+    if (object["adapter"] == "T06" || object["adapter"] == "T07" || object["adapter"] == "T08" ||
+                object["adapter"] == "T09"
             ? object["profile"] != "local"
             : object["profile"] == "local" ||
                   (object["adapter"] != "T01" && object["profile"] != "controlled"))
@@ -283,7 +286,8 @@ QString semantic(const QJsonObject &object, const QString &path) {
       return "choice " + path + "/workload/direction";
     const auto variants = object["variants"].toArray();
     for (const auto &variant : variants) {
-      const bool native = variant.toObject()["adapter"] == "T08";
+      const auto adapter = variant.toObject().value("adapter");
+      const bool native = adapter == "T08" || adapter == "T09";
       if ((object["placement"] == "in_process") != native)
         return "combination " + path + "/placement";
       if ((workload["direction"] == "java_native") != native || (native && workload["corpus"] != "bytes"))

@@ -128,6 +128,12 @@ def generate():
     case("request", native_request)
     case("request", native_request | {"placement": "two_hosts"}, "combination /placement")
     case("plan", local | {"parameters": native_request, "settings": native_profile})
+    ffm = jni | {"adapter": "T09"}
+    ffm_request = native_request | {"variants": [ffm]}
+    case("request", native_request | {"variants": [jni, ffm]})
+    case("request", ffm_request | {"placement": "same_host"}, "combination /placement")
+    case("plan", local | {"parameters": ffm_request, "settings": native_profile | {
+        "transport": native_profile["transport"] | {"protocol": "ffm"}}})
     case("request", reverse)
     case("request", reverse | {"placement": "two_hosts"})
     case("request", request | {"placement": "two_hosts"})

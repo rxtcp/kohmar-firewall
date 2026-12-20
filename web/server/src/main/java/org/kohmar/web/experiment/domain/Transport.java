@@ -11,7 +11,8 @@ public enum Transport implements ValuedEnum<String> {
     GRPC("T05", "grpc", CodecFormat.PROTOBUF, List.of("controlled")),
     UDS("T06", "uds", CodecFormat.PROTOBUF, List.of("local")),
     MMAP("T07", "mmap", CodecFormat.PROTOBUF, List.of("local")),
-    JNI("T08", "jni", "bytes", List.of("local"));
+    JNI("T08", "jni", "bytes", List.of("local")),
+    FFM("T09", "ffm", "bytes", List.of("local"));
 
     private final String id;
     private final String protocol;
@@ -35,7 +36,7 @@ public enum Transport implements ValuedEnum<String> {
     public List<String> profiles() { return profiles; }
     public boolean local() { return this == UDS || this == MMAP || nativeCall(); }
 
-    public boolean nativeCall() { return this == JNI; }
+    public boolean nativeCall() { return this == JNI || this == FFM; }
 
     public static Transport require(String id, String codec, String profile) {
         return ValuedEnum.fromValue(Transport.class, id)

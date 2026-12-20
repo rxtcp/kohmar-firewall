@@ -157,6 +157,28 @@ class LocalTransport(unittest.TestCase):
         self.assertEqual(result["status"], "complete", result)
         self.assertEqual(verify_attempt(restarted.path)["duplicates"], "0")
 
+    def test_slow_reader_exposes_sender_queue_pressure(self):
+        attempt = self.attempt(rate=1000, fault="slow_reader", drain=12)
+        result = attempt.execute()
+        self.keep(attempt)
+        self.assertEqual(result["status"], "complete", result)
+        report = verify_attempt(attempt.path)
+        summary = read(attempt.path, "summary.json")
+        self.assertEqual(summary["queue_peak"], 512)
+        self.assertTrue(any(row.get("read_pause_ms") == 750 for row in rows(attempt.path / "handler.jsonl")))
+        self.assertGreater(int(report["unsent"]), 0)
+        self.assertEqual(report["unsent"], summary["dropped"])
+        self.assertEqual(report["submitted"], report["acknowledged"])
+
+    def test_expired_reply_is_not_acknowledged(self):
+        attempt = self.attempt(fault="deadline", drain=0)
+        result = attempt.execute()
+        self.keep(attempt)
+        self.assertEqual(result["status"], "failed", result)
+        report = read(attempt.path, "report.json")
+        self.assertEqual(report["acknowledged"], "0")
+        self.assertTrue(any(row.get("reason") == "timeout" for row in rows(attempt.path / "polls.jsonl")))
+
     def test_cancel_while_agents_active_keeps_no_work_files(self):
         attempt = self.attempt()
         result = attempt.execute(lambda: attempt.phase == "warming_up")

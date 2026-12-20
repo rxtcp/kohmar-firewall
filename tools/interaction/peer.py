@@ -84,11 +84,13 @@ class ProcessGroup:
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None if diagnostic else subprocess.DEVNULL,
                                         env={"LANG": "C", "MALLOC_ARENA_MAX": "2", "PATH": "/usr/bin:/bin"})
         self.pid = self.process.pid
+        # The native agent joins the call thread and closes its journal before exiting.
+        self.grace = 1.2 if native_access else 0.1
 
     def close(self):
         # The child is session leader. A reaped leader alone does not prove that the group is gone.
         self.process.stdin.close()
-        for sig, timeout in ((None, 0.1), (signal.SIGTERM, 0.2), (signal.SIGKILL, 1.0)):
+        for sig, timeout in ((None, self.grace), (signal.SIGTERM, 0.2), (signal.SIGKILL, 1.0)):
             if sig:
                 try:
                     os.killpg(self.pid, sig)

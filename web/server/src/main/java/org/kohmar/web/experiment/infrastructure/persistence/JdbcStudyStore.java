@@ -207,7 +207,7 @@ class JdbcStudyStore implements StudyStore {
 
     @Override public Optional<Work> lease() {
         return db.query("""
-                SELECT s.owner,s.id,a.id AS attempt,r.repeat_index,l.generation,a.phase,a.attempt_no,
+                SELECT s.owner,s.id,a.id AS attempt,r.repeat_index,l.generation,a.phase,a.attempt_no,p.proof::text AS proof,
                      l.expires_at <= clock_timestamp() AS expired,
                      jsonb_set(coalesce(v.manifest,p.manifest)::jsonb,
                          ARRAY['runs',r.repeat_index::text,'attempt_id'],to_jsonb(a.id)) AS manifest
@@ -217,7 +217,7 @@ class JdbcStudyStore implements StudyStore {
                 JOIN interaction_variant v ON v.study_id=s.id AND v.variant_id=r.variant_id WHERE l.stand='local-test'
                 """, (r, i) -> new Work(key(r, i), new AttemptId(r.getObject("attempt", UUID.class)),
                 r.getString("manifest"),r.getInt("repeat_index"),r.getLong("generation"),
-                ValuedEnum.fromValue(Phase.class, r.getString("phase")).orElseThrow(),r.getInt("attempt_no"),r.getBoolean("expired"))).stream().findFirst();
+                ValuedEnum.fromValue(Phase.class, r.getString("phase")).orElseThrow(),r.getInt("attempt_no"),r.getBoolean("expired"),r.getString("proof"))).stream().findFirst();
     }
 
     @Override public Work claim(JobKey key) {

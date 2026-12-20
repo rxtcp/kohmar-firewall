@@ -25,7 +25,7 @@ class NativeCalls(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name)
 
-    def attempt(self, *, count=100, fixture=None, generation=1, check_jni=False):
+    def attempt(self, *, count=100, fixture=None, generation=1, check_jni=False, proof=None):
         with tempfile.TemporaryDirectory() as path:
             source = Path(path)
             request = read(CONTRACT, "request.json")
@@ -41,7 +41,7 @@ class NativeCalls(unittest.TestCase):
             store(source, "request.json", request)
             study_tool(shutil.which("java"), args.jar, source, "prepare")
             manifest = read(source, "manifest.json")
-        return NativeAttempt(self.directory, args.cpp, args.jar, manifest, 0, generation, fixture=fixture, check_jni=check_jni)
+        return NativeAttempt(self.directory, args.cpp, args.jar, manifest, 0, generation, fixture=fixture, check_jni=check_jni, proof=proof)
 
     def check_clean(self, attempt, result):
         self.assertTrue(result["clean"], result)
@@ -74,6 +74,28 @@ class NativeCalls(unittest.TestCase):
         self.assertEqual(out.raw[:8], b"\0\x02" + b"\0" * 6)
         self.assertEqual(library.kohmar_call_sum(1, None, 0, 1, out, 8), 0)
         self.assertEqual(out.raw[:8], b"\0" * 8)
+
+    def test_changed_build_is_rejected_before_starting_agent(self):
+        from interaction.passport import digest
+
+        proof = dict(java_sha256=digest(args.jar), native_sha256="0" * 64)
+        attempt = self.attempt(count=4, proof=proof)
+        result = attempt.execute()
+        self.check_clean(attempt, result)
+        self.assertEqual(result["reason"], "build_changed")
+        self.assertEqual(result["processes"], {})
+        self.assertFalse(result["complete"])
+
+    def test_cancel_preserves_incomplete_index_after_stopping_agent(self):
+        attempt = self.attempt()
+        result = attempt.execute(lambda: attempt.phase == "measuring")
+        self.check_clean(attempt, result)
+        self.assertEqual(result["status"], "cancelled", result)
+        self.assertFalse(result["complete"])
+        index = read(attempt.path / "java", "index.json")
+        self.assertFalse(index["complete"])
+        self.assertLess(index["completed"], 100)
+        self.assertFalse((attempt.path / "report.json").exists())
 
     def test_all_modes_repeat_in_a_new_jvm(self):
         for generation in (1, 2):

@@ -210,6 +210,27 @@ class LocalAttempt:
         self._both("stop", "stopped")
         self.stop("ok")
 
+    def preserve_incomplete(self, roles):
+        for role in roles:
+            source = self.work / role
+            index = source / "index.json"
+            if not index.is_file() or index.is_symlink():
+                continue
+            destination = self.path / role
+            if destination.exists():
+                continue
+            staging = self.path / (role + ".partial")
+            try:
+                staging.mkdir(mode=0o700)
+                shutil.copyfile(index, staging / "index.json")
+                for block in source.glob("block-*.jsonl"):
+                    if block.is_file() and not block.is_symlink():
+                        shutil.copyfile(block, staging / block.name)
+                staging.rename(destination)
+            except OSError:
+                shutil.rmtree(staging, ignore_errors=True)
+                self.agents.setdefault(role, {})["partial_error"] = "artifact_write_failed"
+
     def cleanup_channel(self):
         return True
 
@@ -242,6 +263,8 @@ class LocalAttempt:
         record = {"status": status, "reason": self.reason, "attempt_id": self.attempt_id,
                   "generation": self.generation, "plan": self.plan_hash, "last_phase": self.phase, "clean": clean,
                   "processes": {} if self.nodes else {k: peer.pid for k, peer in self.peers.items()}, "agents": self.agents}
+        if self.plan["adapter"] in ("T06", "T07", "T08", "T09"):
+            record["complete"] = self.reason == "ok"
         if self.plan["adapter"] in ("T08", "T09"):
             record["agent_exit"] = {role: peer.process.returncode for role, peer in self.peers.items()}
         store(self.path, "events.json", self.events)

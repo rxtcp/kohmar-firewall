@@ -81,7 +81,7 @@ public record Study(JobKey key, Status status, long version, String request, Str
         public long bytes() { return matrix.bytes(); }
     }
     public record Work(JobKey key, AttemptId attempt, String manifest, int repeat, long generation, Phase phase,
-                       int number, boolean expired) {}
+                       int number, boolean expired, String proof) {}
     public static final int MAX_ATTEMPTS = 2;
 
     public record Artifact(FileId id, AttemptId attempt, String name, long size, String sha256, String state) {

@@ -859,7 +859,7 @@ for (const adapter of build ? [
 const adsDaemon = process.env.KOHMAR_TEST_NATIVE_ADSD
 if (build && adsDaemon && process.env.KOHMAR_TEST_NATIVE_ISOLATION)
 test('native fixture crashes preserve the web service, other studies and adsd', async ({ browser }) => {
-  test.setTimeout(270000)
+  test.setTimeout(360000)
   const host = await fixture(browser, true, false, true)
   const events: unknown[] = []
   const daemonLog = resolve(host.dir, 'adsd.log')
@@ -882,6 +882,7 @@ test('native fixture crashes preserve the web service, other studies and adsd', 
     await open(page)
     await expect(page.getByLabel('Повторы', { exact: true })).toBeVisible({ timeout: 40000 })
     await shortPlan(page)
+    await page.getByLabel('Адаптер').selectOption('T08')
     await page.getByLabel('Прогрев, с', { exact: true }).fill('10')
     const acceptedId = await launch(page)
     await complete(page)
@@ -893,7 +894,7 @@ test('native fixture crashes preserve the web service, other studies and adsd', 
       await page.getByRole('button', { name: 'Воспроизвести', exact: true }).press('Enter')
       await expect(page.getByText('Проверенные условия совпадают')).toBeVisible({ timeout: 20000 })
       await page.getByRole('button', { name: 'Запустить исследование' }).press('Enter')
-      await expect(page.getByRole('heading', { name: 'Исследование', exact: true })).toBeVisible()
+      await expect(page.getByRole('heading', { name: 'Исследование', exact: true })).toBeVisible({ timeout: 30000 })
       const active = new URL(page.url()).searchParams.get('study')
       await expect.poll(async () => (await (await api.get(root + '/studies/' + active)).json()).phase,
         { timeout: 25000, intervals: [150] }).toBe('warming_up')
@@ -903,7 +904,9 @@ test('native fixture crashes preserve the web service, other studies and adsd', 
         '--jar', resolve('../server/build/libs/benchmark-agent.jar')]
       if (evidence) fixtureArgs.push('--evidence', resolve(evidence, adapter))
       fixtureArgs.push('NativeCalls.test_wrong_version_and_crash_release_the_agent_then_next_attempt_passes')
-      const probe = spawn('python3', fixtureArgs, { stdio: ['ignore', 'ignore', 'pipe'] })
+      const cpus = execFileSync('python3', ['-c',
+        'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[-2:])))'], { encoding: 'utf8' }).trim()
+      const probe = spawn('taskset', ['-c', cpus, 'python3', ...fixtureArgs], { stdio: ['ignore', 'ignore', 'pipe'] })
       let output = ''
       probe.stderr?.on('data', bytes => { output += String(bytes) })
       const ended = new Promise<number | null>((resolve, reject) => {

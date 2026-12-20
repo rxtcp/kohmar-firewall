@@ -9,7 +9,7 @@ import shlex
 import subprocess
 from pathlib import Path
 
-from .peer import JAVA_FLAGS
+from .peer import JAVA_FLAGS, Failure
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -20,6 +20,16 @@ def digest(path):
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             hash_value.update(chunk)
     return hash_value.hexdigest()
+
+
+def verify_build(proof, **artifacts):
+    if proof is None:
+        return
+    try:
+        if any(proof.get(key) != digest(path) for key, path in artifacts.items()):
+            raise Failure("build_changed")
+    except OSError as missing:
+        raise Failure("build_unavailable") from missing
 
 
 def command(*argv):

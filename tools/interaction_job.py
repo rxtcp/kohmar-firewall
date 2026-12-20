@@ -99,10 +99,10 @@ def main():
         attempt = CodecAttempt(output, build / EXECUTABLES[adapter], jar, manifest, job["ordinal"], job["generation"])
     elif manifest["request"]["variants"][0]["adapter"] in ("T08", "T09"):
         attempt = NativeAttempt(output, build / "benchmark_agent", jar, manifest, job["ordinal"], job["generation"],
-                                notify=lambda phase: print(phase, flush=True))
+                                notify=lambda phase: print(phase, flush=True), proof=job.get("proof"))
     else:
         attempt = ManagedAttempt(output, build / "benchmark_agent", jar, manifest=manifest, repeat=job["ordinal"],
-                                 generation=job["generation"])
+                                 generation=job["generation"], proof=job.get("proof"))
     if attempt.attempt_id != job["attempt"] or cancelled():
         return 2
     result = attempt.execute(cancelled)

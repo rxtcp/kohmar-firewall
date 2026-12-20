@@ -131,7 +131,8 @@ class LocalStudyStand implements StudyStand {
         var process = builder.start();
         try (var input = process.getOutputStream(); var output = process.inputReader()) {
             String job = "{\"attempt\":\"" + work.attempt().value() + "\",\"ordinal\":" + work.repeat()
-                    + ",\"generation\":" + work.generation() + ",\"manifest\":" + work.manifest() + "}\n";
+                    + ",\"generation\":" + work.generation() + ",\"manifest\":" + work.manifest()
+                    + ",\"proof\":" + work.proof() + "}\n";
             input.write(job.getBytes(StandardCharsets.UTF_8));
             input.flush();
             long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);

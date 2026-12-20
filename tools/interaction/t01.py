@@ -13,7 +13,7 @@ from pathlib import Path
 from lab_credentials import issue_certificates
 
 from .executor import LocalAttempt, store
-from .passport import ROOT, digest
+from .passport import ROOT, digest, verify_build
 from .peer import JAVA_FLAGS, Failure, resources
 
 CONTRACT = ROOT / "contracts/benchmark/v1"
@@ -39,7 +39,7 @@ def rows(path):
 class PollAttempt(LocalAttempt):
     def __init__(self, base, cpp, jar, profile="poll-v1", period=2000, *, repeat=0, rate=10, seconds=10,
                  warmup=2, drain=6, cooldown=1, command=False, direction="cpp_to_java", placement="same_host",
-                 manifest=None, generation=1, fault="none", adapter="T01", controls=None):
+                 manifest=None, generation=1, fault="none", adapter="T01", controls=None, proof=None):
         if profile not in ("poll-v1", "controlled", "local") or period not in (100, 500, 2000):
             raise ValueError("profile")
         if profile == "poll-v1" and period != 2000:
@@ -96,9 +96,10 @@ class PollAttempt(LocalAttempt):
             self.plan["generation"] = generation
             if manifest["request"]["placement"] != "same_host":
                 raise ValueError("placement")
+        self.proof = proof
         self.ring_library = self.cpp.with_name("libbenchmark_ipc_ring.so")
         if adapter == "T07":
-            self.plan["ring_sha256"] = digest(self.ring_library)
+            self.plan["ring_sha256"] = digest(self.ring_library) if proof is None else proof.get("ring_sha256")
         if fault not in ("none", "before", "after", "slow", "slow_reader", "deadline"):
             raise ValueError("fault")
         if fault != "none":
@@ -119,10 +120,17 @@ class PollAttempt(LocalAttempt):
 
     def prepare(self, cancelled=lambda: False):
         if self.plan["adapter"] in ("T06", "T07"):
-            if self.plan["adapter"] == "T07":
+            adapter = self.plan["adapter"]
+            verify_build(self.proof, java_sha256=self.jar, **{adapter + "_sha256": self.cpp})
+            if adapter == "T07":
                 target = self.work / "ipc-ring.so"
-                shutil.copyfile(self.ring_library, target)
-                if digest(target) != self.plan["ring_sha256"] or not self.ring("create"):
+                try:
+                    shutil.copyfile(self.ring_library, target)
+                except OSError as missing:
+                    raise Failure("build_unavailable") from missing
+                if digest(target) != self.plan["ring_sha256"]:
+                    raise Failure("build_changed")
+                if not self.ring("create"):
                     raise Failure("ring_create")
             super().prepare(cancelled)
             return
@@ -145,6 +153,8 @@ class PollAttempt(LocalAttempt):
             return False
 
     def cleanup_channel(self):
+        if self.reason != "ok" and self.plan["adapter"] in ("T06", "T07"):
+            self.preserve_incomplete(("cpp", "java"))
         return self.plan["adapter"] != "T07" or not (self.work / "ipc.ring").exists() or self.ring("destroy")
 
     def _collect(self):

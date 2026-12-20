@@ -93,11 +93,11 @@ class DiskStudyFiles implements StudyFiles {
         return new Artifact(FileId.generate(), attempt, name, data.length, hash(data), "intent");
     }
 
-    private void blocks(AttemptId attempt, Path folder, String role, List<Artifact> files) throws IOException {
+    private void blocks(AttemptId attempt, Path folder, String role, List<Artifact> files, boolean full) throws IOException {
         String name = role + "/index.json";
         var index = json.readTree(bytes(folder, name));
         files.add(describe(attempt, folder, name));
-        if (!index.path("missing").asText().equals("0") || !index.path("blocks").isArray())
+        if (full && !index.path("missing").asText().equals("0") || !index.path("blocks").isArray())
             throw new IOException("incomplete_journal");
         int position = 0;
         for (var block : index.path("blocks")) {
@@ -128,6 +128,12 @@ class DiskStudyFiles implements StudyFiles {
             for (JsonNode pid : outcome.path("processes").values())
                 if (ProcessHandle.of(pid.asLong()).isPresent()) throw new IOException("live_agent");
             if (!outcome.path("status").asText().equals("complete")) {
+                if (outcome.has("complete") && !outcome.path("complete").asBoolean()) {
+                    for (String role : List.of("cpp", "java")) {
+                        if (Files.isRegularFile(folder.resolve(role + "/index.json"), LinkOption.NOFOLLOW_LINKS))
+                            blocks(attempt, folder, role, files, false);
+                    }
+                }
                 String reason = outcome.path("reason").asText();
                 return new Outcome(reason.matches("[a-z_0-9]{1,80}") ? reason : "agent_failed", null, files);
             }
@@ -143,7 +149,7 @@ class DiskStudyFiles implements StudyFiles {
             boolean nativeCall = manifest.path("request").path("placement").asText().equals("in_process");
             for (String name : nativeCall ? List.of("report.json", "summary.json") : codec ? CODEC_FILES : METRICS)
                 files.add(describe(attempt, folder, name));
-            for (String role : nativeCall ? List.of("java") : List.of("cpp", "java")) blocks(attempt, folder, role, files);
+            for (String role : nativeCall ? List.of("java") : List.of("cpp", "java")) blocks(attempt, folder, role, files, true);
             var summary = json.readTree(bytes(folder, "summary.json"));
             if (!summary.path("plan_sha256").equals(manifest.path("plan_sha256"))
                     || !summary.path("inputs_sha256").equals(manifest.path("runs").path(work.repeat()).path("inputs_sha256"))

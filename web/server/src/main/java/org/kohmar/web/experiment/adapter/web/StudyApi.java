@@ -20,6 +20,7 @@ import org.kohmar.web.experiment.domain.Study.Phase;
 import org.kohmar.web.experiment.domain.Study.Rejected;
 import org.kohmar.web.experiment.domain.Study.RunId;
 import org.kohmar.web.experiment.domain.StudyQuota;
+import org.kohmar.web.experiment.domain.Transport;
 import org.kohmar.web.shared.adapter.web.Access;
 import org.kohmar.web.shared.adapter.web.BrowserUser;
 import org.kohmar.web.shared.domain.Identifiers;
@@ -103,8 +104,18 @@ class StudyApi {
                 .add("pause").add("resume").add("reproduce").add("derive");
         if (allowed) {
             result.putArray("stands").add("local-test");
-            result.putArray("variants").addObject().put("adapter", "T01").put("codec", "json")
-                    .putArray("profiles").add("poll-v1").add("controlled");
+            var variants = result.putArray("variants");
+            boolean nodes = stand.nodesAvailable();
+            for (var transport : Transport.values()) {
+                boolean installed = transport == Transport.HTTPS_JSON;
+                var entry = variants.addObject().put("adapter", transport.value()).put("codec", transport.codec())
+                        .put("protocol", transport.protocol()).put("security", "mtls").put("ack", "handler")
+                        .put("client", "cpp").put("server", "java").put("level", "transport")
+                        .put("available", installed && available).put("nodes", installed && nodes)
+                        .put("reason", !installed ? "adapter_not_installed" : available ? "ok" : "agents_unavailable");
+                entry.set("profiles", json.valueToTree(transport.profiles()));
+                entry.putArray("directions").add("cpp_to_java").add("java_to_cpp");
+            }
             result.set("example", json.readTree(planner.example()));
             var codecs = result.putObject("codecs");
             codecs.set("example", json.readTree(planner.codecExample()));

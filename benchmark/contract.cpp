@@ -227,6 +227,8 @@ QString semantic(const QJsonObject &object, const QString &path) {
     return validatePlan(object, path);
   if (object.contains("variants")) {
     const auto workload = object["workload"].toObject();
+    if (workload["direction"] == "java_to_cpp" && workload["corpus"] != "command")
+      return "choice " + path + "/workload/direction";
     auto count = object["variants"].toArray().size();
     for (auto factor : {"payload_bytes", "rate_per_second", "devices"}) {
       auto length = workload[factor].toArray().size();

@@ -28,6 +28,7 @@ public final class Agent {
             case "status" -> { return poll != null && poll.failed() ? "failed" : state; }
             case "stop" -> state = "stopped";
             case "drop" -> {
+                if (poll != null) poll.close();
                 echo.close();
                 state = "disconnected";
             }
@@ -39,6 +40,7 @@ public final class Agent {
             }
             case "start" -> {
                 if (!state.equals("ready")) return "reject";
+                if (poll != null) poll.start();
                 state = "running";
             }
             case "warm", "sample" -> {

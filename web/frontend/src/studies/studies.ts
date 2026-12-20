@@ -20,6 +20,7 @@ export type CodecCatalog = { example: CodecRequest, paired: { available: boolean
   id: string, codec: string, available: boolean, reason: string
 }[] }
 export type Capabilities = { available: boolean, operator: boolean, reason: string, example?: TransportRequest,
+  variants?: { adapter: string, codec: string, protocol: string, profiles: string[], available: boolean, nodes: boolean, reason: string }[],
   codecs?: CodecCatalog }
 export type Variant = { transport: string, rate: number, size: number, devices: number }
 export type Origin = { study: Study, relation: 'derive' | 'reproduce' }
@@ -44,7 +45,7 @@ export type CodecReport = {
 }
 type Metrics = { revision: string, dirty: boolean, builds: { java: string, cpp: string } } & (
   { level: 'codec', report: CodecReport } | { level: 'transport',
-  skipped_ticks: number, http_errors: number, report: {
+  poll_ms: number, skipped_ticks: number, http_errors: number, report: {
     planned: string, submitted: string, acknowledged: string, delivered: string, unsent: string, unconfirmed: string,
     duplicates: string, missing: string, errors: string, rtt: { p50: string | null, p95: string | null, p99: string | null }
   } })

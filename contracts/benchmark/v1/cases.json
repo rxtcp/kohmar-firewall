@@ -196,6 +196,175 @@
         }
       ],
       "workload": {
+        "corpus": "command",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "java_to_cpp",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke"
+    }
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "two_hosts",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "command",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "java_to_cpp",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke"
+    }
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "two_hosts",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke"
+    }
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "external",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke"
+    },
+    "error": "choice /placement"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
         "corpus": "alert",
         "generator_version": 1,
         "seed": "18446744073709551616",

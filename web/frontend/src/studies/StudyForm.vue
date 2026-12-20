@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { api, HttpError, json } from '../api'
 import { explain, root, type Capabilities, type Preview, type TransportRequest } from './studies'
 
@@ -10,6 +10,8 @@ const sizes = ref(draft.value.workload.payload_bytes.join(', '))
 const rates = ref(draft.value.workload.rate_per_second.join(', '))
 const devices = ref(draft.value.workload.devices.join(', '))
 const profile = ref(draft.value.variants.length === 2 ? 'both' : draft.value.variants[0].profile)
+const commands = computed(() => draft.value.workload.direction === 'java_to_cpp')
+const transport = computed(() => props.capabilities.variants?.find(item => item.adapter === draft.value.variants[0].adapter))
 const form = ref<HTMLFormElement>()
 const busy = ref(false)
 const field = ref('')
@@ -37,6 +39,7 @@ async function preview() {
   field.value = ''
   try {
     const request: TransportRequest = JSON.parse(JSON.stringify(draft.value))
+    request.workload.corpus = commands.value ? 'command' : 'alert'
     request.workload.payload_bytes = numbers(sizes.value, 'payload_bytes')
     request.workload.rate_per_second = numbers(rates.value, 'rate_per_second')
     request.workload.devices = numbers(devices.value, 'devices')
@@ -60,14 +63,36 @@ async function preview() {
 <template>
   <form ref="form" @submit.prevent="preview">
     <div class="scenario">
-      <strong>Транспорт · Один хост · local-test</strong>
-      <p>C++ → Java по HTTPS с mTLS. Формат JSON, события тревог. Обработка тестовая. Правила Firewall не меняются.</p>
+      <strong>Транспорт · local-test</strong>
+      <p>C++ открывает соединение с Java по HTTPS с mTLS. Тестовый обработчик проверяет содержимое.
+        Правила Firewall не меняются.</p>
+      <p v-if="!transport?.nodes">Два узла недоступны. Проверьте запуск обоих исполнителей и версии агентов.</p>
     </div>
     <p id="study-lists">Для матрицы введите размеры, скорости и число устройств через запятую в каждом поле.
       Стенд поддерживает одно имитируемое устройство. Другие значения будут исключены.</p>
     <fieldset :disabled="busy || !capabilities.operator">
       <legend>Параметры T01</legend>
       <div class="fields">
+        <label>Адаптер
+          <select v-model="draft.variants[0].adapter">
+            <option v-for="item in capabilities.variants" :key="item.adapter" :value="item.adapter" :disabled="!item.available">
+              {{ item.adapter }} · {{ item.protocol.toUpperCase() }} · {{ item.codec }}
+              {{ item.reason === 'adapter_not_installed' ? '· не установлен' : '' }}
+            </option>
+          </select>
+        </label>
+        <label>Размещение
+          <select v-model="draft.placement">
+            <option value="same_host">Один хост</option>
+            <option value="two_hosts" :disabled="!transport?.nodes">Два изолированных узла</option>
+          </select>
+        </label>
+        <label>Направление
+          <select v-model="draft.workload.direction">
+            <option value="cpp_to_java">C++ → Java · тревоги</option>
+            <option value="java_to_cpp">Java → C++ · команды</option>
+          </select>
+        </label>
         <label>Профиль обмена
           <select v-model="profile">
             <option value="poll-v1">poll-v1 · штатный опрос</option>
@@ -102,10 +127,12 @@ async function preview() {
       </div>
       <p v-if="error" id="study-error" class="error" role="alert">{{ error }}</p>
     </fieldset>
-    <p>Период опроса 2 с, до 64 событий в пачке. При скорости выше 32 событий/с очередь может расти.
+    <p v-if="commands">Одна команда за опрос. Результат возвращается при следующем опросе.
+      Период poll-v1 составляет 2 с, controlled для команд — 100 мс. Учитывайте время возврата последнего результата.</p>
+    <p v-else>Период опроса 2 с, до 64 событий в пачке. При скорости выше 32 событий/с очередь может расти.
       Стенд принимает тревоги от 128 до 7 600 байт. Суммарная длительность фаз до 80 с на прогон.</p>
     <div class="actions">
-      <button class="primary" :disabled="busy || !capabilities.operator || !capabilities.available">
+      <button class="primary" :disabled="busy || !capabilities.operator || !capabilities.available || (draft.placement === 'two_hosts' && !transport?.nodes)">
         {{ busy ? 'Проверка…' : 'Проверить план' }}
       </button>
     </div>

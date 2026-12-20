@@ -117,6 +117,8 @@ Settings settings(const QString &attempt) {
     throw std::runtime_error("attempt");
   const auto request = manifest->value("request").toObject();
   const auto load = request["workload"].toObject();
+  if ((request["placement"] == "two_hosts") != QFile::exists("node.ip"))
+    throw std::runtime_error("credential");
   const auto times = request["timing"].toObject();
   const auto transport = manifest->value("plan").toObject()["settings"].toObject()["transport"].toObject();
   QJsonObject identity{{"schema_version", 1},
@@ -131,7 +133,7 @@ Settings settings(const QString &attempt) {
                        {"clock_id", "cpp-1-steady"},
                        {"phase", "measure"},
                        {"operation", load["corpus"]},
-                       {"direction", "cpp_to_java"},
+                       {"direction", load["direction"]},
                        {"duplicate", false},
                        {"out_of_order", false}};
   return {identity,
@@ -205,6 +207,40 @@ public:
     queue.acknowledge(ack);
   }
 
+  QJsonObject apply(const QJsonObject &command, Clock::time_point start, Blocks &log, int &effects) {
+    const auto received = ns(Clock::now() - start);
+    const auto message = command["benchmark"].toObject();
+    const int index = message["sequence"].toString().toInt() - 1;
+    const auto key = command["command_id"];
+    const int send = command["send_index"].toInt(-1);
+    if (index < 0 || index >= plan.count || send < 0 || message != inputs[index] ||
+        key != message["correlation_id"] || key != message["body"].toObject()["command_id"])
+      throw std::runtime_error("command_type");
+    auto row = plan.identity;
+    row.insert("role", "receiver");
+    row.insert("sequence", message["sequence"]);
+    row.insert("correlation_id", key);
+    row.insert("send_index", send);
+    row.insert("payload_bytes", plan.size);
+    row.insert("received_ns", QString::number(received));
+    row.insert("ack_level", "handler");
+    row.insert("outcome", "ok");
+    row.insert("content_verified", true);
+    auto &effect = submissions[index].submitted;
+    row.insert("duplicate", effect.has_value());
+    if (!effect) {
+      effect = received;
+      ++effects;
+    }
+    row.insert("handled_ns", QString::number(ns(Clock::now() - start)));
+    log.append(row);
+    return {{"command_id", key},
+            {"correlation_id", key},
+            {"status", "applied"},
+            {"content_sha256", message["content_sha256"]},
+            {"send_index", send}};
+  }
+
   void publish() const {
     Blocks blocks;
     for (int i = 0; i < plan.count; ++i) {
@@ -270,6 +306,21 @@ private:
   device::Events queue;
 };
 
+bool matchesReceipts(const QJsonArray &events, const QJsonArray &receipts) {
+  if (events.size() != receipts.size())
+    return false;
+  for (qsizetype i = 0; i < events.size(); ++i) {
+    const auto entry = events[i].toObject();
+    const auto message = entry["benchmark"].toObject();
+    const auto receipt = receipts[i].toObject();
+    if (receipt["correlation_id"] != message["correlation_id"] ||
+        receipt["content_sha256"] != message["content_sha256"] ||
+        receipt["send_index"] != entry["send_index"])
+      return false;
+  }
+  return true;
+}
+
 void execute(std::stop_token token, const QString &attempt, quint16 port, std::atomic<quint64> &counts) {
   Workload load(settings(attempt));
   Https connection(port);
@@ -277,7 +328,11 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
   const auto start = Clock::now();
   const auto origin = start + plan.warmup;
   const auto end = origin + plan.duration + plan.drain;
-  std::jthread producer([&](std::stop_token stop) { load.produce(stop, origin); });
+  const bool reverse = plan.identity["direction"] == "java_to_cpp";
+  Blocks log;
+  std::jthread producer;
+  if (!reverse)
+    producer = std::jthread([&](std::stop_token stop) { load.produce(stop, origin); });
   QByteArray traces;
   QJsonArray results;
   int frameId = 0;
@@ -306,6 +361,9 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
     auto &trace = response.trace;
     trace.insert("snapshot", QString::number(frameId));
     trace.insert("events", events.size());
+    trace.insert("results", results.size());
+    if (!results.isEmpty())
+      trace.insert("result_id", results.first().toObject()["command_id"]);
     trace.insert("poll_ns", QString::number(ns(now - start)));
     trace.insert("sent_ns", QString::number(ns(sent - start)));
     trace.insert("finished_ns", QString::number(ns(Clock::now() - start)));
@@ -315,19 +373,28 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
     const bool acknowledged = reply && (*reply)["version"].toInt() == device::protocolVersion &&
                               (*reply)["boot_id"].toString() == plan.attempt &&
                               (*reply)["ack_sequence"].toString() == expected &&
+                              matchesReceipts(events, (*reply)["receipts"].toArray()) &&
                               (*reply)["commands"].isArray() && (*reply)["commands"].toArray().size() <= 1;
     trace.insert("acknowledged", acknowledged);
     if (acknowledged) {
       load.confirm(events, expected, ns(Clock::now() - origin));
       confirmed += events.size();
       trace.insert("ack_ns", QString::number(ns(Clock::now() - sent)));
-      if ((*reply)["result_ack"].toArray() == results)
+      if ((*reply)["result_ack"].toArray() == results) {
+        if (reverse)
+          confirmed += results.size();
         results = {};
+      }
       for (const auto &item : (*reply)["commands"].toArray()) {
         auto command = item.toObject();
         if (command["device_id"] != "lab" || command["type"] != "policy_sync")
           throw std::runtime_error("command_type");
-        if (results.isEmpty()) {
+        if (reverse) {
+          if (!results.isEmpty())
+            throw std::runtime_error("command_type");
+          results.append(load.apply(command, start, log, commands));
+          trace.insert("command_id", command["command_id"]);
+        } else if (results.isEmpty()) {
           ++commands;
           results.append(QJsonObject{
               {"command_id", command["command_id"]}, {"status", "applied"}, {"detail", "synthetic_handler"}});
@@ -347,8 +414,12 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
   }
   if (!wait(token, end + plan.cooldown))
     return;
-  producer.join();
-  load.publish();
+  if (reverse)
+    log.finish();
+  else {
+    producer.join();
+    load.publish();
+  }
   write("polls.jsonl", traces);
   write("sender.json", canonical(QJsonObject{{"inputs_sha256", plan.inputsHash},
                                              {"skipped_ticks", skipped},
@@ -387,6 +458,10 @@ QByteArray Poll::apply(const QByteArray &command, const QByteArray &parameter) {
       }
     });
     return "running";
+  }
+  if (command == "drop" && progress == Progress::Running) {
+    worker.request_stop();
+    return "disconnected";
   }
   if (command == "progress") {
     const auto sample = counts.load(std::memory_order_relaxed);

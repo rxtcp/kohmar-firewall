@@ -6,7 +6,7 @@ import type { Preview, Origin, Request } from './studies'
 const props = defineProps<{ plan: Preview, busy: boolean, origin?: Origin }>()
 const codec = computed(() => props.plan.plan.parameters.level === 'codec')
 const names: Record<string, string> = {
-  seed: 'Seed данных', order_seed: 'Seed порядка', repetitions: 'Повторы', variants: 'Профили',
+  direction: 'Направление', placement: 'Размещение', seed: 'Seed данных', order_seed: 'Seed порядка', repetitions: 'Повторы', variants: 'Профили',
   rate_per_second: 'Скорость, событий/с', devices: 'Число устройств', payload_bytes: 'Размер, байт',
   warmup_s: 'Прогрев, с', measure_s: 'Измерение, с', drain_s: 'Ожидание, с', cooldown_s: 'Пауза, с',
   generator_version: 'Версия генератора', scheduler_version: 'Версия планировщика',
@@ -17,7 +17,7 @@ const names: Record<string, string> = {
   order_sha256: 'Порядок', java_sha256: 'Агент Java', cpp_sha256: 'Агент C++', kernel: 'Ядро',
 }
 function parameters(request: Request, proof?: Record<string, string>) {
-  const entries = { ...request.workload, ...(request.level === 'transport' ? request.timing : {}), repetitions: request.repetitions,
+  const entries = { placement: request.placement, ...request.workload, ...(request.level === 'transport' ? request.timing : {}), repetitions: request.repetitions,
     order_seed: request.order_seed, variants: request.variants.map(item => item.adapter + '/' + item.profile), ...proof }
   return Object.fromEntries(Object.entries(entries).map(([key, value]) =>
     [key, Array.isArray(value) ? value.join(', ') : String(value)]))
@@ -41,9 +41,17 @@ onMounted(() => title.value?.focus())
 <template>
   <section class="scenario" aria-label="Предварительный план">
     <h3 ref="title" tabindex="-1">План проверен</h3>
-    <p>{{ plan.available ? 'Агенты готовы' : 'Агенты недоступны' }} · один хост
+    <p>{{ plan.available ? 'Агенты готовы' : 'Агенты недоступны' }} · {{ plan.plan.parameters.placement === 'two_hosts' ? 'два изолированных узла' : 'один хост' }}
       <template v-if="codec"> · 2 процесса подготовки и 2 измерителя · без сети</template>
       <template v-else> · 2 процесса · 1 имитируемое устройство</template>
+    </p>
+    <p v-if="plan.plan.parameters.level === 'transport'">
+      {{ plan.plan.parameters.workload.direction === 'java_to_cpp' ? 'Java → C++ · команды' : 'C++ → Java · телеметрия' }} ·
+      HTTPS с mTLS · одно соединение · подтверждение тестового обработчика · без сжатия.
+      <span v-for="item in plan.plan.parameters.variants" :key="item.profile">
+        {{ item.adapter }} / {{ item.codec }} / {{ item.profile }} ·
+        {{ item.profile === 'controlled' && plan.plan.parameters.workload.direction === 'java_to_cpp' ? 100 : 2000 }} мс.
+      </span>
     </p>
     <table>
       <caption>Расчёт последовательного запуска</caption>

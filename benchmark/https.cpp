@@ -1,7 +1,10 @@
 #include "https.h"
 #include "../ADS/daemon/device_protocol.h"
 #include <QFile>
+#include <QHostAddress>
 #include <QJsonDocument>
+#include <QNetworkProxy>
+#include <QSslCipher>
 #include <QSslKey>
 #include <QSslConfiguration>
 #include <algorithm>
@@ -33,8 +36,16 @@ Https::Https(quint16 port) : port(port) {
   config.setCaCertificates(QSslCertificate::fromData(credential("ca.pem")));
   config.setLocalCertificateChain(QSslCertificate::fromData(credential("device.pem")));
   config.setPrivateKey(QSslKey(credential("device.key"), QSsl::Rsa));
+  socket.setProxy(QNetworkProxy::NoProxy);
   socket.setSslConfiguration(config);
-  socket.setPeerVerifyName("127.0.0.1");
+  if (QFile::exists("node.ip")) {
+    host = QString::fromLatin1(credential("node.ip"));
+    const QHostAddress address(host);
+    if (address.protocol() != QAbstractSocket::IPv4Protocol || !address.isPrivateUse() ||
+        address.toString() != host)
+      throw std::runtime_error("credential");
+  }
+  socket.setPeerVerifyName(host);
   socket.setReadBufferSize(device::maxBodyBytes + 16384);
 }
 
@@ -89,7 +100,7 @@ HttpResult Https::post(const QByteArray &body, Clock::time_point end) {
   auto &trace = result.trace;
   if (!reused) {
     socket.abort();
-    socket.connectToHost("127.0.0.1", port);
+    socket.connectToHost(host, port);
     if (!socket.waitForConnected(remaining(end)))
       return result;
     trace.insert("tcp_ns", elapsed(started));
@@ -99,7 +110,13 @@ HttpResult Https::post(const QByteArray &body, Clock::time_point end) {
       return result;
     trace.insert("tls_ns", elapsed(tls));
   }
-  const auto request = QByteArray("POST /device/v1/exchange HTTP/1.1\r\nHost: 127.0.0.1:") +
+  trace.insert("client", socket.localAddress().toString());
+  trace.insert("server", socket.peerAddress().toString());
+  trace.insert("client_port", socket.localPort());
+  trace.insert("server_port", socket.peerPort());
+  trace.insert("cipher", socket.sessionCipher().name());
+  trace.insert("tls", socket.sessionCipher().protocolString());
+  const auto request = QByteArray("POST /device/v1/exchange HTTP/1.1\r\nHost: ") + host.toLatin1() + ":" +
                        QByteArray::number(port) +
                        "\r\nConnection: keep-alive\r\nContent-Type: application/json\r\nContent-Length: " +
                        QByteArray::number(body.size()) + "\r\n\r\n" + body;

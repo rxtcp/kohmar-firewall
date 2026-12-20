@@ -14,6 +14,7 @@ import org.kohmar.web.experiment.domain.Study.Work;
 public interface StudyStand {
     boolean available();
     boolean available(CodecFormat format);
+    default boolean nodesAvailable() { return false; }
 
     default boolean available(Preview preview) {
         if (preview.level() != Level.CODEC) return available();

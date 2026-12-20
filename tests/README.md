@@ -667,3 +667,63 @@ KOHMAR_CODEC_EVIDENCE="$codec_evidence" ctest --test-dir build/interaction-relea
 `KOHMAR_PROTOBUF_SDK`, `KOHMAR_TEST_PROTOBUF` и `KOHMAR_TEST_INTERACTION_BUILD`
 из примера K02. Тест убирает `protobuf-java.jar` из временной копии установки,
 проверяет доступность K01, затем возвращает библиотеку и проверяет K02.
+
+## Сетевые проверки агентов
+
+Для T01 нужны Linux, Python 3.12+, OpenSSL, Qt Network с модулем OpenSSL, C++23
+и JDK 25. Используются [локальные агенты](#локальные-агенты) и отдельный JAR.
+В проверенном профиле Qt 6.8.2 (LGPL-3.0), OpenSSL 3 (Apache-2.0), Jackson 3.1.8
+(Apache-2.0), сервер HTTPS из модуля jdk.httpserver. Проверяйте условия лицензии
+своей поставки JDK. Новых SDK для T01 нет. Из корня репозитория выполните
+
+```sh
+export KOHMAR_TEST_INTERACTION_BUILD="$PWD/build/interaction-release"
+b="$KOHMAR_TEST_INTERACTION_BUILD"
+jar="$PWD/web/server/build/libs/benchmark-agent.jar"
+mkdir -p build/interaction-evidence/09
+run=$(mktemp -d "$PWD/build/interaction-evidence/09/transport.XXXXXX")
+export KOHMAR_TRANSPORT_EVIDENCE="$run/transport" KOHMAR_T01_EVIDENCE="$run/t01"
+cmake -S ADS -B "$b" -G Ninja -DKOHMAR_BUILD_BENCHMARK=ON -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build "$b" --target benchmark_agent test_benchmark_contract
+(cd web/server && ./gradlew --no-daemon agentJar bootJar)
+ctest --test-dir "$b" -R '^test_benchmark_(contract|t01|transport)$' --no-tests=error --output-on-failure
+```
+
+Два узла устанавливает владелец одноразового стенда с Docker. Нужны привязки каталогов
+с тем же UID, поддержка Unix-сокетов и отдельная внутренняя сеть. На стенде допускается
+одна пара контейнеров kohmar-java и kohmar-cpp. После пересборки обновите оба узла.
+Веб-процессу нужны права на два частных сокета. Доступ к Docker ему не требуется.
+Для установленного Qt путь к модулю можно получить из qtpaths6. В собственной сборке
+укажите абсолютный путь к соответствующему libqopensslbackend.so.
+
+```sh
+plugin="$(qtpaths6 --plugin-dir)/tls/libqopensslbackend.so"
+python3 tools/interaction_nodes.py start --build "$b" --plugin "$plugin"
+python3 -B tools/interaction_job.py "$b" probe
+python3 -B tests/test_transport_agents.py --cpp "$b/benchmark_agent" --jar "$jar" \
+  --placement two_hosts --evidence "$run/nodes" Transport.test_delivery \
+  Transport.test_one_effect_after_lost_reply Transport.test_data_stop_keeps_control
+export KOHMAR_TEST_NODES=1 KOHMAR_UI_EVIDENCE="$run/browser"
+(cd web/frontend && npm ci && npm run build && npm test -- interaction-study.spec.ts -g 'transport commands')
+python3 tools/check_transport.py "$run/browser/T01-same_host" "$run/browser/T01-two_hosts"
+python3 tools/interaction_nodes.py stop
+```
+
+Узлы разделяют физическую машину. В каждом изолированы пространство сети, PID,
+каталог временных файлов и ключи. Для управления используется отдельный Unix-сокет
+с проверкой UID обоими участниками. Исполнитель принимает только свою роль, одно
+задание за раз, сверяет версию, артефакт, назначение, ID, поколение и хеш плана.
+Измеряемый трафик идёт через внутреннюю сеть с проверкой адреса сервера по SAN.
+Лимиты внутри узла включают два разрешённых CPU, 64 дескриптора, срок жизни агента,
+tmpfs 256 МиБ, контроль числа процессов и RSS группы каждые 100 мс. Дополнительно
+запрашиваются лимиты Docker. В rootless Docker без делегирования cgroup они могут
+не применяться. Проверяйте фактические значения перед сравнением. При недоказанной
+очистке маркер аренды остаётся на диске. Перед повторной выдачей проверьте завершение
+агентов и принадлежность попытки. Не удаляйте каталог другой попытки.
+
+В тестах отказов ожидаются HTTP 400 для повреждённого тела и версии, 409 для конфликта
+ID, 413 для превышения 1 МиБ, 415 для неверного типа. Ошибки доверия и идентичности
+дают ноль доставок. Контрольные обрывы перед обработкой и после неё оставляют
+первичные данные с повторными передачами. Эти попытки исключены из чистого сравнения.
+Для независимого расчёта передайте каталоги успешно завершённых попыток программе
+`tools/check_transport.py`. Она проверяет оба индекса и сравнивает отчёты до округления.

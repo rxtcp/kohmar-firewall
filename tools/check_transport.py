@@ -1,0 +1,200 @@
+"""Recompute an accepted polling attempt from downloaded files without either agent or JVM."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import runpy
+
+from check_interaction import distribution, verify
+
+REFERENCE = runpy.run_path(str(Path(__file__).resolve().parents[1] / "contracts/benchmark/v1/reference.py"))
+encode = REFERENCE["encode"]
+digest = REFERENCE["digest"]
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def checksum(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+def rows(path):
+    return [json.loads(line) for line in path.read_bytes().splitlines()]
+
+
+def journal(folder, identity, node, role):
+    directory = folder / node
+    index = read(directory / "index.json")
+    require(index["missing"] == "0", "incomplete journal")
+    records = []
+    for i, block in enumerate(index["blocks"]):
+        name = f"block-{i}.jsonl"
+        require(block["name"] == name, "block order")
+        data = (directory / name).read_bytes()
+        require(len(data) == block["bytes"] and checksum(data) == block["sha256"], "block integrity")
+        lines = data.splitlines()
+        require(len(lines) == block["rows"], "row count")
+        for line in lines:
+            row = json.loads(line)
+            expected = identity | dict(node_id=node, role=role, phase="measure")
+            require(all(row.get(k) == v for k, v in expected.items()), "identity")
+            require(row["correlation_id"] == "1-" + row["sequence"], "correlation")
+            records.append(row)
+    return records
+
+
+def calculate(sends, receipts, rate, size, seconds, drain):
+    first = {}
+    sent = {}
+    transmissions = {}
+    delivered = {}
+    confirmed = {}
+    timeouts = set()
+    frames = {}
+    end = (seconds + drain) * 10**9
+    for row in sends:
+        key = int(row["sequence"])
+        index = row["send_index"]
+        require(index == 0 if key not in first else index > 0, "send order")
+        first.setdefault(key, row)
+        require(int(row["scheduled_ns"]) == (key - 1) * 10**9 // rate and int(row["deadline_ns"]) == end, "schedule")
+        if "submitted_ns" not in row:
+            require(row["outcome"] == "rejected" and "ack_received_ns" not in row, "rejection")
+            continue
+        require(int(row["submitted_ns"]) >= int(row["scheduled_ns"]), "negative lag")
+        sent.setdefault(key, row)
+        require((key, index) not in transmissions and (not index or (key, index - 1) in transmissions), "send index")
+        transmissions[key, index] = row
+        if "batch_id" in row:
+            frame = row["batch_id"]
+            require(frames.setdefault(frame, row["framed_bytes"]) == row["framed_bytes"], "batch bytes")
+        if row["outcome"] == "timeout":
+            timeouts.add(key)
+        if "ack_received_ns" in row:
+            require(row["ack_level"] == "handler" and row["content_verified"] and row["outcome"] == "ok", "ack level")
+            require(int(sent[key]["submitted_ns"]) <= int(row["ack_received_ns"]) <= end, "ack interval")
+            confirmed.setdefault(key, row)
+    require(set(first) == set(range(1, seconds * rate + 1)), "planned IDs")
+    for row in receipts:
+        key = int(row["sequence"])
+        require((key, row["send_index"]) in transmissions and row["content_verified"], "unmatched delivery")
+        require(int(row["handled_ns"]) >= int(row["received_ns"]), "negative processing")
+        require(row["duplicate"] == (key in delivered), "multiple effects")
+        delivered.setdefault(key, row)
+    require(confirmed.keys() <= delivered.keys() <= sent.keys() <= first.keys(), "ID balance")
+    p, s, d, a = map(len, (first, sent, delivered, confirmed))
+    window = sum(int(row["ack_received_ns"]) < seconds * 10**9 for row in confirmed.values())
+    start = sum(int(row["submitted_ns"]) < seconds * 10**9 for row in sent.values())
+    counts = dict(planned=p, submitted=s, delivered=d, acknowledged=a, unsent=p-s, notDelivered=s-d,
+                  unconfirmed=d-a, duplicates=len(receipts)-d, transmissions=len(transmissions),
+                  missing=0, conflicts=0, brokerAcks=0, unmatched=s-d, late=0, duringDrain=a-window,
+                  timeouts=len(timeouts), errors=p-a, reordered=sum(r["out_of_order"] for r in receipts),
+                  payloadBytes=size * len(transmissions))
+    report = {key: str(n) for key, n in counts.items()}
+    for name in ("encoded", "framed"):
+        known = transmissions and all(name + "_bytes" in row for row in transmissions.values())
+        volume = frames.values() if name == "framed" else (r.get("encoded_bytes") for r in transmissions.values())
+        report[name + "Bytes"] = str(sum(map(int, volume))) if known else None
+    loss = 100 * (s-d) / s if s else None
+    return dict(report, valid=True, ackLevel="handler", lossReason=None if s else "no_submissions",
+                unmatchedPercent=loss, lossPercent=loss, errorPercent=100 * (p-a) / p,
+                timeoutPercent=100 * len(timeouts) / p, plannedRate=rate * 1.0, submittedRate=start / seconds,
+                usefulRate=window / seconds, plannedBytesPerSecond=p * size / seconds,
+                submittedBytesPerSecond=start * size / seconds, usefulBytesPerSecond=window * size / seconds,
+                drainFraction=(a-window) / a if a else None,
+                generatorLag=distribution(int(r["submitted_ns"]) - int(r["scheduled_ns"]) for r in sent.values()),
+                rtt=distribution(int(r["ack_received_ns"]) - int(sent[k]["submitted_ns"]) for k, r in confirmed.items()),
+                scheduledRtt=distribution(int(r["ack_received_ns"]) - int(r["scheduled_ns"]) for r in confirmed.values()),
+                processing=distribution(int(r["handled_ns"]) - int(r["received_ns"]) for r in delivered.values()),
+                oneWay=distribution([]), oneWayReason="incompatible_clocks" if delivered else "no_pairs")
+
+
+def verify_attempt(folder):
+    config = read(folder / "plan.json")
+    manifest = config["manifest"]
+    repeat = config["repeat"]
+    run = manifest["runs"][repeat]
+    plan = manifest["plan"]
+    request = manifest["request"]
+    load = request["workload"]
+    choice, = request["variants"]
+    rate, = load["rate_per_second"]
+    size, = load["payload_bytes"]
+    seconds = request["timing"]["measure_s"]
+    count = rate * seconds
+    summary = read(folder / "summary.json")
+    result = read(folder / "result.json")
+    require(config["adapter"] == choice["adapter"] == summary["adapter"] == "T01" and choice["codec"] == "json", "adapter")
+    require(summary["profile"] == choice["profile"] and request == plan["parameters"], "profile")
+    require(manifest["plan_sha256"] == digest(plan) == summary["plan_sha256"], "plan hash")
+    variant = json.loads(encode(plan))
+    del variant["parameters"]["repetitions"]
+    require(run["variant_id"] == digest(variant) and run["attempt_id"] == result["attempt_id"], "variant or attempt")
+    require(result["clean"] and result["status"] == "complete", "incomplete")
+    require(result["plan"] == checksum((folder / "plan.json").read_bytes()), "execution hash")
+    for side in ("before", "after"):
+        passport = read(folder / (side + ".json"))
+        require(all(passport[k] == result[k] for k in ("attempt_id", "generation", "plan")), "passport")
+    events = read(folder / "events.json")
+    require([e["command"] for e in events if e["command"] != "status"] == ["link", "start", "drain", "report", "stop"],
+            "control order")
+    require(all(a["sequence"] < b["sequence"] and int(a["time_ns"]) <= int(b["time_ns"])
+                for a, b in zip(events, events[1:])), "control sequence")
+    require(run["count"] == str(count) and run["repeat_index"] == repeat, "count")
+    require(digest([str(i * 10**9 // rate) for i in range(count)]) == run["schedule_sha256"], "schedule hash")
+    expected = hashlib.sha256()
+    for i in range(count):
+        obj = REFERENCE["message"](int(load["seed"]), repeat, i, load["corpus"], size)
+        expected.update(encode(obj) + b"\n")
+    require(run["inputs_sha256"] == expected.hexdigest() == summary["inputs_sha256"], "inputs")
+    reverse = load["direction"] == "java_to_cpp"
+    require(load["direction"] == summary["direction"], "direction")
+    identity = {k: run[k] for k in ("attempt_id", "variant_id", "run_id")}
+    identity.update(schema_version=1, study_id=manifest["study_id"], source_id="1", stream_id="main",
+                    operation=load["corpus"], direction=load["direction"], payload_bytes=size)
+    sends = journal(folder, identity, "java" if reverse else "cpp", "sender")
+    receipts = journal(folder, identity, "cpp" if reverse else "java", "receiver")
+    report = calculate(sends, receipts, rate, size, seconds, request["timing"]["drain_s"])
+    polls = rows(folder / "polls.jsonl")
+    handlers = rows(folder / "handler.jsonl")
+    require(len(polls) == len(handlers) == summary["http_requests"] > 0, "frames")
+    settings = plan["settings"]["transport"]
+    require(settings["security"] == "mtls" and settings["protocol"] == "https" and settings["ack"] == "handler"
+            and settings["poll_ms"] == summary["poll_ms"], "settings")
+    addresses = {"client": "127.0.0.1", "server": "127.0.0.1"}
+    if request["placement"] == "two_hosts":
+        for key, role in (("client", "cpp"), ("server", "java")):
+            node = result["agents"][role]["node"]
+            require(node["clean"] and node["before"] == node["after"], "node cleanup")
+            addresses[key] = node["before"]["ip"]
+        require(addresses["client"] != addresses["server"], "node separation")
+    last = -1
+    for i, (poll, handler) in enumerate(zip(polls, handlers, strict=True)):
+        require(poll["snapshot"] == str(i+1) and int(poll["sent_ns"]) >= last, "overlap")
+        last = int(poll["finished_ns"])
+        require(all(poll[k] == handler[k] for k in ("client", "server", "client_port", "server_port", "snapshot",
+                                                   "cipher", "tls", "http", "request_bytes", "response_bytes")), "path")
+        require(all(poll[k] == v for k, v in addresses.items()) and poll["tls"] in ("TLSv1.2", "TLSv1.3"), "TLS")
+        if reverse:
+            require(poll.get("result_id") == handler.get("result_id") and poll.get("command_id") == handler.get("command_id"),
+                    "command trace")
+    for key in ("request_bytes", "response_bytes"):
+        require(sum(int(row[key]) for row in polls) == int(summary[key]), key)
+    verify(report, read(folder / "report.json"), "report")
+    verify(report, summary["report"], "summary")
+    return report
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folders", type=Path, nargs="+")
+    for path in parser.parse_args().folders:
+        print(path.name, json.dumps(verify_attempt(path), sort_keys=True))

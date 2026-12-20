@@ -1,7 +1,7 @@
 import type { CodecReport } from '../src/studies/studies'
 import { expect, test, type APIRequestContext, type Browser, type Page } from '@playwright/test'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 
@@ -61,7 +61,7 @@ async function fixture(browser: Browser, agents: boolean) {
     return Number(fields[11]) + Number(fields[12])
   }
   try { await start() } catch (error) { await close(); throw error }
-  return { context, stop, start, cpu, close }
+  return { context, stop, start, cpu, close, dir }
 }
 
 async function open(page: Page) {
@@ -587,3 +587,78 @@ if (process.env.KOHMAR_TEST_PROTOBUF) test('paired formats use the same source w
     save('codec-pair', runs)
   } finally { await host.close() }
 })
+
+if (build) for (const placement of process.env.KOHMAR_TEST_NODES ? ['same_host', 'two_hosts'] : ['same_host']) {
+  test('T01 transport commands, replay and cancellation ' + placement, async ({ browser }) => {
+    test.setTimeout(180000)
+    const host = await fixture(browser, true)
+    const requests: string[] = []
+    try {
+      const page = await host.context.newPage()
+      page.setDefaultTimeout(10000)
+      page.on('request', request => {
+        const path = new URL(request.url()).pathname
+        if (path.startsWith(root)) requests.push(request.method() + ' ' + path)
+      })
+      await open(page)
+      await shortPlan(page)
+      await page.getByLabel('Направление').selectOption('java_to_cpp')
+      await page.getByLabel('Размещение').selectOption(placement)
+      await page.getByLabel('Профиль обмена').selectOption('controlled')
+      await page.getByLabel('Скорость, событий/с').fill('4')
+      await page.getByLabel('Прогрев, с', { exact: true }).fill('2')
+      const first = await launch(page)
+      await complete(page)
+      const attempts = async (id: string) => (await (await host.context.request.get(root + '/studies/' + id + '/runs')).json())[0].attempts
+      const [accepted] = await attempts(first)
+      expect(accepted.metrics).toMatchObject({ direction: 'java_to_cpp', poll_ms: 100, commands: 8,
+        report: { planned: '8', delivered: '8', acknowledged: '8', duplicates: '0' } })
+      await expect(page.getByText('Подтверждено', { exact: true }).locator('..').locator('dd')).toHaveText('8')
+      await page.setViewportSize({ width: 360, height: 900 })
+      await shot(page, 'T01-' + placement)
+      await page.getByText(/Первичные данные и отчёты/).press('Enter')
+      for (const file of accepted.files) {
+        expect(file.name).toMatch(/^(?:(?:cpp|java)\/)?[a-z0-9.-]+$/)
+        const [download] = await Promise.all([page.waitForEvent('download'),
+          page.getByRole('button', { name: 'Скачать ' + file.name, exact: true }).press('Enter', { delay: 250 })])
+        const bytes = readFileSync(await download.path())
+        if (file.name === 'report.json') expect(JSON.parse(bytes.toString())).toEqual(accepted.metrics.report)
+        if (evidence) {
+          const destination = resolve(evidence, 'T01-' + placement, file.name)
+          mkdirSync(resolve(destination, '..'), { recursive: true })
+          writeFileSync(destination, bytes)
+        }
+      }
+      async function replay() {
+        await page.getByRole('button', { name: 'Воспроизвести', exact: true }).press('Enter')
+        await expect(page.getByText('Проверенные условия совпадают')).toBeVisible()
+        await page.getByRole('button', { name: 'Запустить исследование' }).press('Enter')
+        await expect(page.getByRole('heading', { name: 'Исследование', exact: true })).toBeVisible()
+        return new URL(page.url()).searchParams.get('study')!
+      }
+      const second = await replay()
+      expect(second).not.toBe(first)
+      await complete(page)
+      const [repeated] = await attempts(second)
+      expect(repeated.metrics.inputs_sha256).toBe(accepted.metrics.inputs_sha256)
+      expect(repeated.metrics.plan_sha256).toBe(accepted.metrics.plan_sha256)
+      const cancelledId = await replay()
+      expect([first, second]).not.toContain(cancelledId)
+      await page.getByRole('button', { name: 'Остановить исследование', exact: true }).press('Enter')
+      await expect.poll(async () => (await (await host.context.request.get(root + '/studies/' + cancelledId)).json()).phase,
+        { timeout: 25000, intervals: [100] }).toBe('warming_up')
+      const [active] = await attempts(cancelledId)
+      const staging = resolve(host.dir, 'data/interaction/staging', active.id)
+      writeFileSync(resolve(staging, 'disconnect'), '', { flag: 'wx' })
+      await expect.poll(() => existsSync(resolve(staging, 'disconnected')), { timeout: 3500 }).toBe(true)
+      expect((await host.context.request.get(root + '/studies/' + cancelledId)).ok()).toBe(true)
+      await page.getByRole('button', { name: 'Подтвердить остановку' }).press('Enter')
+      await expect(page.locator('#study-card').locator('..').getByText('Отменено')).toBeVisible({ timeout: 25000 })
+      const [cancelled] = await attempts(cancelledId)
+      const outcome = cancelled.files.find((file: { name: string }) => file.name === 'result.json')
+      const result = await (await host.context.request.get(root + '/studies/' + cancelledId + '/artifacts/' + outcome.id)).json()
+      expect(result).toMatchObject({ clean: true, status: 'cancelled' })
+      save('T01-' + placement, { requests, first, second, cancelledId, accepted, repeated, cancelled, result })
+    } finally { await host.close() }
+  })
+}

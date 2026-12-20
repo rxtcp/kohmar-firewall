@@ -53,6 +53,8 @@ def inspect(directory):
         for line in lines:
             check(line["attempt_id"] == expected["attempt_id"] and line["run_id"] == expected["run_id"], "scope")
         sides[role] = {r["correlation_id"]: r for r in lines if r["phase"] == "measure"}
+    if plan["manifest"]["request"]["workload"]["direction"] == "java_to_cpp":
+        sides = {"cpp": sides["java"], "java": sides["cpp"]}
     sent = {key for key, r in sides["cpp"].items() if "submitted_ns" in r}
     received = set(sides["java"])
     applied = {key for key, r in sides["cpp"].items() if "ack_received_ns" in r and r["ack_level"] == "handler"}

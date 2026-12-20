@@ -34,7 +34,9 @@ async function save(file: { id: string, name: string }) {
       <p v-if="run.parameters?.level === 'codec'">{{ run.parameters.variants[0].adapter }} · {{ run.parameters.workload.corpus }} ·
         {{ run.parameters.workload.payload_bytes[0] }} байт · повтор {{ run.repeat_index + 1 }}.
         Независимых повторов принято {{ accepted(run) }} из {{ run.parameters.repetitions }}.</p>
-      <p v-else-if="run.parameters">{{ run.parameters.variants[0].profile }} · {{ run.parameters.workload.payload_bytes[0] }} байт ·
+      <p v-else-if="run.parameters">{{ run.parameters.variants[0].adapter }} ·
+        {{ run.parameters.workload.direction === 'java_to_cpp' ? 'Java → C++' : 'C++ → Java' }} ·
+        {{ run.parameters.placement === 'two_hosts' ? 'два узла' : 'один хост' }} · {{ run.parameters.variants[0].profile }} · {{ run.parameters.workload.payload_bytes[0] }} байт ·
         {{ run.parameters.workload.rate_per_second[0] }} событий/с · повтор {{ run.repeat_index + 1 }}</p>
       <p v-if="!run.attempts?.length">Ожидает запуска</p>
       <div class="series" v-for="attempt in run.attempts" :key="attempt.id">
@@ -44,6 +46,7 @@ async function save(file: { id: string, name: string }) {
         <template v-if="attempt.metrics">
           <CodecResult v-if="attempt.metrics.level === 'codec'" :report="attempt.metrics.report" />
           <template v-else>
+            <p>Период {{ attempt.metrics.poll_ms }} мс · HTTPS с mTLS · JSON.</p>
             <dl class="facts">
               <div><dt>Запланировано</dt><dd>{{ count(attempt.metrics.report.planned) }}</dd></div>
               <div><dt>Принято в очередь</dt><dd>{{ count(attempt.metrics.report.submitted) }}</dd></div>

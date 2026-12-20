@@ -1,6 +1,7 @@
 """End-to-end mTLS tests for poll-v1 and controlled T01 profiles."""
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -14,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 from interaction.t01 import PollAttempt  # noqa: E402
+from check_transport import verify_attempt  # noqa: E402
 
 
 class T01(unittest.TestCase):
@@ -67,6 +69,50 @@ class T01(unittest.TestCase):
                 self.assertIsNone(report["oneWay"]["mean"])
                 self.assertGreater(int(summary["wait_max_ns"]), 0)
                 self.assertTrue(any(0 < t["events"] < 64 for t in ticks))
+
+    def test_commands_require_a_correlated_application_result(self):
+        summary, ticks = self.series("controlled", 100, seconds=2, rate=4, warmup=1, drain=2,
+                                     cooldown=0, direction="java_to_cpp")
+        self.assertEqual(summary["commands"], 8)
+        self.assertEqual(summary["report"]["acknowledged"], "8")
+        self.assertEqual(summary["report"]["delivered"], "8")
+        self.assertEqual(summary["report"]["duplicates"], "0")
+        self.assertEqual(sum(t["events"] for t in ticks), 0)
+        self.assertEqual(sum(t["results"] for t in ticks), 8)
+        self.assertGreater(int(summary["wait_max_ns"]), 0)
+
+    def test_recalculation_rejects_modified_downloads(self):
+        self.series("controlled", 100, seconds=1, rate=3, warmup=1, drain=2, cooldown=0, direction="java_to_cpp")
+        original, = list(self.directory.iterdir())
+        self.assertEqual(verify_attempt(original)["acknowledged"], "3")
+        for defect in ("hash", "missing", "correlation", "rtt", "profile"):
+            with self.subTest(defect=defect):
+                copy = shutil.copytree(original, self.directory / defect)
+                if defect in ("hash", "missing", "correlation"):
+                    index = copy / "java/index.json"
+                    data = json.loads(index.read_bytes())
+                    block = copy / "java" / data["blocks"][0]["name"]
+                    rows = block.read_bytes().splitlines(keepends=True)
+                    if defect == "missing":
+                        rows.pop()
+                    else:
+                        rows[0] = rows[0].replace(b'"1-1"', b'"1-9"')
+                    block.write_bytes(b"".join(rows))
+                    if defect != "hash":
+                        data["blocks"][0].update(rows=len(rows), bytes=block.stat().st_size,
+                                                 sha256=hashlib.sha256(block.read_bytes()).hexdigest())
+                        index.write_text(json.dumps(data))
+                elif defect == "rtt":
+                    for name in ("summary.json", "report.json"):
+                        path = copy / name
+                        data = json.loads(path.read_bytes())
+                        data.get("report", data)["rtt"]["p50"] = "0"
+                        path.write_text(json.dumps(data))
+                else:
+                    path = copy / "summary.json"
+                    path.write_text(json.dumps(json.loads(path.read_bytes()) | {"profile": "poll-v1"}))
+                with self.assertRaises(ValueError):
+                    verify_attempt(copy)
 
     def test_controlled_profiles_only_change_period(self):
         hashes = set()

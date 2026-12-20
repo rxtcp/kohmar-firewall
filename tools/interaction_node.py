@@ -1,0 +1,128 @@
+"""Operator-started worker, one fixed role and one agent at a time. No network control listener."""
+
+import hashlib
+import json
+import os
+import platform
+import re
+import select
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from interaction.nodes import authenticate, inputs, receive, send
+from interaction.peer import Failure, JAVA_FLAGS, group, resources
+
+
+def passport(role, binary):
+    return dict(role=role, stand="local-test", version=1, agent=hashlib.sha256(binary.read_bytes()).hexdigest(),
+                ip=socket.gethostbyname(socket.gethostname()), network=os.readlink("/proc/self/ns/net"),
+                host=socket.gethostname(), kernel=platform.release(), cpu=sorted(os.sched_getaffinity(0)),
+                mtu=int(Path("/sys/class/net/eth0/mtu").read_text()), clock=time.get_clock_info("monotonic").resolution,
+                limits=dict(processes=4, rss_mib=256, disk_mib=256, files=64))
+
+
+def execute(channel, job, directory, role, binary):
+    identity = job["identity"]
+    lease = job["lease"]
+    if (not re.fullmatch(r"[a-f0-9-]{36} [1-9]\d{0,8} [a-f0-9]{64}", " ".join(identity))
+            or len(identity) != 3 or not 1 <= lease <= 120
+            or job["server"] != socket.gethostbyname("kohmar-java")):
+        raise Failure("node_identity")
+    for name in inputs(role):
+        (directory / name).write_bytes(receive(channel, 4194304))
+    raw = (directory / "plan.json").read_bytes()
+    plan = json.loads(raw)
+    if (hashlib.sha256(raw).hexdigest() != identity[2] or plan["lease_s"] != lease
+            or plan["manifest"]["request"]["placement"] != "two_hosts"
+            or plan["manifest"]["runs"][plan["repeat"]]["attempt_id"] != identity[0]):
+        raise Failure("node_plan")
+    (directory / "node.ip").write_text(job["server"])
+    command = [str(binary)] if role == "cpp" else ["/jdk/bin/java", *JAVA_FLAGS, "-jar", str(binary)]
+    command = ["/usr/bin/prlimit", "--as=1073741824", "--core=0", "--nofile=64", f"--cpu={lease}",
+               "--fsize=268435456", "--", *command, *identity, str(lease)]
+    channel.settimeout(None)
+    started = time.monotonic()
+    peaks = {}
+    env = {"LANG": "C", "MALLOC_ARENA_MAX": "2", "PATH": "/usr/bin:/bin"}
+    if role == "cpp":
+        env.update(QT_PLUGIN_PATH="/agent", LD_LIBRARY_PATH="/agent")
+    with subprocess.Popen(command, cwd=directory, env=env, stdin=channel, stdout=subprocess.PIPE,
+                          start_new_session=True, bufsize=0) as child:
+        try:
+            send(channel, str(child.pid).encode())
+            # Keep control replies ordered with respect to the final cleanup receipt.
+            while child.poll() is None:
+                if select.select([child.stdout], [], [], 0.1)[0]:
+                    data = child.stdout.read(2048)
+                    if data:
+                        channel.sendall(data)
+                if time.monotonic() - started > lease:
+                    raise Failure("node_lease")
+                if child.poll() is not None:
+                    break
+                sample = resources([child], directory)
+                for key, value in sample.items():
+                    peaks[key] = max(peaks.get(key, 0), value)
+                if sample["rss"] > 256 << 20 or sample["processes"] > 4:
+                    raise Failure("node_quota")
+            channel.sendall(child.stdout.read())
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+    return dict(identity="1 " + " ".join(identity) + " ", exit=child.returncode,
+                clean=not group(child.pid), pid=child.pid, peaks=peaks, after=passport(role, binary))
+
+
+def serve(channel, role, binary, seen):
+    authenticate(channel)
+    channel.settimeout(5)
+    node = passport(role, binary)
+    send(channel, json.dumps(node).encode())
+    raw = receive(channel, 4096)
+    if not raw:
+        return
+    job = json.loads(raw)
+    key = job["identity"][0]
+    if job["node"] != node or key in seen:
+        raise Failure("node_replay")
+    seen.add(key)
+    with tempfile.TemporaryDirectory() as work:
+        directory = Path(work)
+        trailer = execute(channel, job, directory, role, binary)
+        for name in inputs(role):
+            (directory / name).unlink()
+        channel.settimeout(5)
+        send(channel, json.dumps(trailer).encode())
+        for path in directory.iterdir():
+            if path.name != "node.ip" and path.is_file() and not path.is_symlink():
+                send(channel, path.name.encode())
+                send(channel, path.read_bytes())
+        send(channel, b"")
+
+
+def main(role):
+    os.umask(0o077)
+    os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[:2])
+    binary = Path("/agent/benchmark_agent" if role == "cpp" else "/agent/benchmark-agent.jar")
+    path = Path("/control/control")
+    path.unlink(missing_ok=True)
+    seen = set()
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(path))
+        listener.listen(2)
+        while True:
+            channel, _ = listener.accept()
+            with channel:
+                try:
+                    serve(channel, role, binary, seen)
+                except (Failure, OSError, ValueError, KeyError, TypeError, IndexError) as error:
+                    print(type(error).__name__, file=sys.stderr, flush=True)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

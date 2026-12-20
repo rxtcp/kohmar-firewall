@@ -40,6 +40,25 @@ class ManagedAttempt(PollAttempt):
 
     def status(self):
         self.progress()
+        # An operator on the stand can interrupt only this attempt's measured data path.
+        trigger = self.path / "disconnect"
+        if trigger.is_file():
+            trigger.unlink()
+            self.drop_data()
+            if super().status()["java"] != "disconnected":
+                raise Failure("disconnect_unproven")
+            marker = self.path / "disconnected"
+            marker.touch(exist_ok=False)
+            try:
+                until = min(self.deadline, time.monotonic() + self.idle)
+                while time.monotonic() < until:
+                    if cancelled():
+                        raise Failure("cancelled")
+                    super().status()
+                    time.sleep(0.2)
+                raise Failure("data_lost")
+            finally:
+                marker.unlink(missing_ok=True)
         states = super().status()
         now = time.monotonic()
         if now >= getattr(self, "next_sample", 0) or states["cpp"] == "complete":
@@ -66,6 +85,10 @@ def cancelled():
 
 def main():
     build, output = map(Path, sys.argv[1:])
+    if output == Path("probe"):
+        from interaction.nodes import probe
+        probe(build / "benchmark_agent", ROOT / "web/server/build/libs/benchmark-agent.jar")
+        return 0
     job = json.loads(sys.stdin.buffer.readline(4194305))
     manifest = job["manifest"]
     jar = ROOT / "web/server/build/libs/benchmark-agent.jar"

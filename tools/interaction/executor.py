@@ -70,6 +70,7 @@ class LocalAttempt:
         self.idle = idle_s
         self.lease = lease_s
         self.nonce = secrets.token_hex(32)
+        self.nodes = {}
         self.peers = {}
         self.agents = {}
         self.phase = "queued"
@@ -107,7 +108,12 @@ class LocalAttempt:
             directory = self.work / role
             directory.mkdir()
             self._provision(role, directory)
-            self.peers[role] = Peer(role, artifact, self.java, directory, identity, self.lease, self.idle)
+            if self.nodes:
+                from .nodes import NodePeer
+                self.peers[role] = NodePeer(role, artifact, directory, identity, self.lease, self.idle,
+                                            self.cpp.parent / "nodes", self.nodes)
+            else:
+                self.peers[role] = Peer(role, artifact, self.java, directory, identity, self.lease, self.idle)
         for peer in self.peers.values():
             peer.cancelled = cancelled
             peer.ready(until, self.plan["adapter"])
@@ -208,6 +214,9 @@ class LocalAttempt:
         elif kind:
             self.reason = "executor_error"
         clean = all([peer.close() for peer in self.peers.values()])
+        if self.nodes:
+            for role, peer in self.peers.items():
+                self.agents.setdefault(role, {})["node"] = peer.passport
         if self.reason == "ok" and any(peer.process.returncode != 0 for peer in self.peers.values()):
             self.reason = "agent_exit"
         if clean:
@@ -218,7 +227,7 @@ class LocalAttempt:
         status = {"ok": "complete", "cancelled": "cancelled", "interrupted": "interrupted"}.get(self.reason, "failed")
         record = {"status": status, "reason": self.reason, "attempt_id": self.attempt_id,
                   "generation": self.generation, "plan": self.plan_hash, "last_phase": self.phase, "clean": clean,
-                  "processes": {k: peer.pid for k, peer in self.peers.items()}, "agents": self.agents}
+                  "processes": {} if self.nodes else {k: peer.pid for k, peer in self.peers.items()}, "agents": self.agents}
         store(self.path, "events.json", self.events)
         store(self.path, "result.json", record)
         if clean:
@@ -227,6 +236,8 @@ class LocalAttempt:
 
     def reconcile(self):
         record = json.loads((self.path / "result.json").read_bytes())
+        if any("node" in data and not data["node"].get("clean") for data in record["agents"].values()):
+            return False
         if not self.accepts(record) or any(group(pid) for pid in record["processes"].values()):
             return False
         if self.work.is_dir():

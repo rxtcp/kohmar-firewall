@@ -1,5 +1,6 @@
 """Local-only TLS identities and operator registration for the Compose lab."""
 import hashlib
+import ipaddress
 import json
 from pathlib import Path
 import secrets
@@ -11,7 +12,9 @@ import tempfile
 WEB_SECRETS = ("server.p12", "device-ca.pem", "access.json", "server.ssl.key-store-password", "postgres-password")
 
 
-def issue_certificates(directory, clients, days):
+def issue_certificates(directory, clients, days, *, server_ip="127.0.0.1"):
+    server_ip = ipaddress.IPv4Address(server_ip)
+
     def openssl(*arguments):
         subprocess.run(["openssl", *arguments], cwd=directory, check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -27,7 +30,7 @@ def issue_certificates(directory, clients, days):
         (directory / "extensions").write_text(
             "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
             "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\n"
-            f"extendedKeyUsage={usage}\nsubjectAltName=IP:127.0.0.1\n"
+            f"extendedKeyUsage={usage}\nsubjectAltName=IP:{server_ip}\n"
         )
         openssl("x509", "-req", "-in", identity + ".csr", "-CA", "ca.pem", "-CAkey", "ca.key",
                 "-CAcreateserial", "-out", identity + ".pem", "-days", str(days), "-extfile", "extensions")

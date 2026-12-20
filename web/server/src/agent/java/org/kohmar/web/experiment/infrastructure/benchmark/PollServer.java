@@ -17,6 +17,7 @@ import java.util.Set;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
+import org.jspecify.annotations.Nullable;
 import org.kohmar.web.experiment.infrastructure.filesystem.ObservationLog;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -37,6 +38,8 @@ public final class PollServer implements AutoCloseable {
     private final BufferedWriter frames;
     private final Set<String> seen = new HashSet<>();
     private final boolean withCommand;
+    private final @Nullable CommandSource source;
+    private String fault;
     private boolean applied;
     private boolean closed;
     private volatile boolean failed;
@@ -71,6 +74,7 @@ public final class PollServer implements AutoCloseable {
         var plan = JSON.readTree(Path.of("plan.json"));
         var manifest = contract.read("manifest", Contract.canonical(plan.path("manifest")));
         int index = plan.path("repeat").asInt();
+        fault = plan.path("test_fault").asText("none");
         this.withCommand = plan.path("command").asBoolean();
         run = manifest.path("runs").path(index);
         study = manifest.path("study_id").asText();
@@ -81,7 +85,10 @@ public final class PollServer implements AutoCloseable {
                 Integer.parseInt(run.path("count").asText()), load.path("rate_per_second").path(0).asInt());
         if (!sample.inputsHash().equals(run.path("inputs_sha256").asText())) throw new IOException("input_hash");
         client = certificate("device.pem");
-        server = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 1);
+        boolean remote = manifest.path("request").path("placement").asText().equals("two_hosts");
+        if (remote != Files.exists(Path.of("node.ip"))) throw new IOException("placement");
+        String address = remote ? Files.readString(Path.of("node.ip")) : "127.0.0.1";
+        server = HttpsServer.create(new InetSocketAddress(address, 0), 1);
         server.setHttpsConfigurator(new HttpsConfigurator(context()) {
             @Override
             public void configure(HttpsParameters parameters) {
@@ -92,8 +99,14 @@ public final class PollServer implements AutoCloseable {
         });
         frames = Files.newBufferedWriter(Path.of("handler.jsonl"));
         observations = new ObservationLog(Path.of("."), 512, 262144);
+        source = load.path("direction").asText().equals("java_to_cpp")
+                ? new CommandSource(sample, observations, manifest, run) : null;
         server.createContext("/device/v1/exchange", exchange -> handle((HttpsExchange) exchange));
         server.start();
+    }
+
+    public void start() {
+        if (source != null) source.start();
     }
 
     public int port() {
@@ -104,12 +117,19 @@ public final class PollServer implements AutoCloseable {
         return failed;
     }
 
-    private void observe(JsonNode event, long received) throws IOException {
+    private void validate(JsonNode event) throws IOException {
         var message = event.path("benchmark");
         var sequence = message.path("sequence").asText();
         int index = Integer.parseInt(sequence) - 1;
-        if (index < 0 || index >= sample.count() || !sample.at(index).equals(message))
-            throw new IOException("invalid_content");
+        if (!event.path("phase").asText().equals("measure") || !event.path("type").asText().equals(sample.corpus())
+                || !event.path("send_index").isInt() || event.path("send_index").asInt() < 0
+                || index < 0 || index >= sample.count() || !sample.at(index).equals(message))
+            throw new IOException(seen.contains("measure" + sequence) ? "conflict" : "invalid_content");
+    }
+
+    private void observe(JsonNode event, long received) {
+        var message = event.path("benchmark");
+        var sequence = message.path("sequence").asText();
         var phase = event.path("phase").asText();
         var row = JSON.createObjectNode().put("schema_version", 1).put("study_id", study)
                 .put("variant_id", run.path("variant_id").asText()).put("run_id", run.path("run_id").asText())
@@ -124,22 +144,33 @@ public final class PollServer implements AutoCloseable {
         observations.offer(JSON.writeValueAsBytes(row));
     }
 
-    private ObjectNode acknowledge(JsonNode frame, long received) throws IOException {
-        if (frame.path("version").asInt() != 1 || !frame.path("device_id").asText().equals("lab")
+    private ObjectNode acknowledge(JsonNode frame, long received, ObjectNode trace) throws IOException {
+        if (!frame.path("version").isInt() || frame.path("version").asInt() != 1 || !frame.path("device_id").asText().equals("lab")
                 || !frame.path("boot_id").asText().equals(attempt) || !frame.path("events").isArray()
                 || frame.path("events").size() > 64 || !frame.path("results").isArray()
                 || frame.path("results").size() > 64) throw new IOException("protocol");
-        String ack = "0";
-        for (var entry : frame.path("events")) {
-            observe(entry, received);
-            ack = entry.path("sequence").asText();
+        if (source != null) {
+            var answer = JSON.createObjectNode().put("version", 1).put("boot_id", attempt).put("ack_sequence", "0");
+            answer.putArray("commands");
+            source.exchange(frame, answer, trace);
+            return answer;
         }
-        var reply = JSON.createObjectNode().put("version", 1).put("boot_id", attempt).put("ack_sequence", ack);
+        for (var entry : frame.path("events")) validate(entry);
+        var reply = JSON.createObjectNode().put("version", 1).put("boot_id", attempt).put("ack_sequence", "0");
+        var receipts = reply.putArray("receipts");
         var commands = reply.putArray("commands");
         for (var result : frame.path("results")) {
             if (!withCommand || !COMMAND.equals(result.path("command_id").asText())
                     || !result.path("status").asText().equals("applied")) throw new IOException("command");
             applied = true;
+        }
+        for (var entry : frame.path("events")) {
+            observe(entry, received);
+            reply.put("ack_sequence", entry.path("sequence").asText());
+            var message = entry.path("benchmark");
+            receipts.addObject().put("correlation_id", message.path("correlation_id").asText())
+                    .put("content_sha256", message.path("content_sha256").asText())
+                    .put("send_index", entry.path("send_index").asInt());
         }
         if (withCommand && !applied) {
             var command = commands.addObject().put("command_id", COMMAND).put("device_id", "lab").put("type", "policy_sync");
@@ -157,22 +188,54 @@ public final class PollServer implements AutoCloseable {
                 exchange.sendResponseHeaders(403, -1);
                 return;
             }
+            if (!"application/json".equals(exchange.getRequestHeaders().getFirst("Content-Type"))) {
+                exchange.sendResponseHeaders(415, -1);
+                return;
+            }
             byte[] raw = exchange.getRequestBody().readNBytes(LIMIT + 1);
             long received = System.nanoTime() - origin;
             if (raw.length > LIMIT) {
                 exchange.sendResponseHeaders(413, -1);
                 return;
             }
-            var frame = JSON.readTree(raw);
-            long decoded = System.nanoTime() - origin;
-            var reply = acknowledge(frame, received);
+            ObjectNode frame;
+            ObjectNode reply;
+            long decoded;
+            var meta = JSON.createObjectNode();
+            try {
+                frame = Contract.parse(raw);
+                decoded = System.nanoTime() - origin;
+                String action = "none";
+                if (!frame.path("events").isEmpty()) {
+                    action = fault;
+                    fault = "none";
+                }
+                if (action.equals("before")) return;
+                if (action.equals("slow")) {
+                    try {
+                        Thread.sleep(350);
+                    } catch (InterruptedException stopped) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+                reply = acknowledge(frame, received, meta);
+                if (action.equals("after")) return;
+            } catch (IllegalArgumentException | IOException invalid) {
+                exchange.sendResponseHeaders("conflict".equals(invalid.getMessage()) ? 409 : 400, -1);
+                return;
+            }
             var bytes = JSON.writeValueAsBytes(reply);
             long ready = System.nanoTime() - origin;
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, bytes.length);
             exchange.getResponseBody().write(bytes);
-            var meta = JSON.createObjectNode().put("request_bytes", Integer.toString(raw.length))
+            meta.put("request_bytes", Integer.toString(raw.length))
                     .put("response_bytes", Integer.toString(bytes.length)).put("http", exchange.getProtocol())
+                    .put("server", exchange.getLocalAddress().getAddress().getHostAddress())
+                    .put("client", exchange.getRemoteAddress().getAddress().getHostAddress())
+                    .put("server_port", exchange.getLocalAddress().getPort()).put("client_port", exchange.getRemoteAddress().getPort())
+                    .put("cipher", exchange.getSSLSession().getCipherSuite())
                     .put("tls", exchange.getSSLSession().getProtocol()).put("decode_ns", Long.toString(decoded - received))
                     .put("handle_ns", Long.toString(ready - decoded)).put("commands", reply.path("commands").size())
                     .put("applied", applied).put("snapshot", frame.path("snapshot_sequence").asText());
@@ -189,6 +252,7 @@ public final class PollServer implements AutoCloseable {
         closed = true;
         server.stop(0);
         try (frames; observations) {
+            if (source != null) source.finish();
             frames.flush();
         }
         var index = JSON.createObjectNode().put("missing", Long.toString(observations.missing()));

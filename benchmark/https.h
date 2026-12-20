@@ -23,5 +23,6 @@ private:
   QByteArray readBody(QJsonObject &trace, Clock::time_point end);
   QSslSocket socket;
   quint16 port;
+  QString host{"127.0.0.1"};
 };
 } // namespace benchmark

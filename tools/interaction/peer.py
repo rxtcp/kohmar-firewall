@@ -98,6 +98,9 @@ class ProcessGroup:
 class Peer(ProcessGroup):
     def __init__(self, role, artifact, java, directory, identity, lease, idle):
         super().__init__(role, artifact, java, directory, [*identity, str(lease)], lease)
+        self.initialize(role, identity, idle)
+
+    def initialize(self, role, identity, idle):
         self.role = role
         self.idle = idle
         self.prefix = "1 " + " ".join(identity) + " "

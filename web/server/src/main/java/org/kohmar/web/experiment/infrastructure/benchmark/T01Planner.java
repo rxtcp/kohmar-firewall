@@ -13,6 +13,7 @@ import org.kohmar.web.experiment.domain.StudyMatrix.Limits;
 import org.kohmar.web.experiment.domain.StudyMatrix.Schedule;
 import org.kohmar.web.experiment.domain.StudyMatrix.Variant;
 import org.kohmar.web.experiment.domain.StudyQuota;
+import org.kohmar.web.experiment.domain.Transport;
 import org.kohmar.web.experiment.infrastructure.filesystem.StudyEnvironment;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -68,6 +69,13 @@ final class T01Planner {
     }
 
     Preview resolve(Contract contract, ObjectNode request, ObjectNode profile) {
+        for (var choice : request.path("variants")) {
+            Transport.require(choice.path("adapter").asText(), choice.path("codec").asText(), choice.path("profile").asText());
+        }
+        boolean commands = request.path("workload").path("direction").asText().equals("java_to_cpp");
+        if (commands && request.path("variants").size() == 1
+                && request.path("variants").path(0).path("profile").asText().equals("controlled"))
+            ((ObjectNode) profile.path("transport")).put("poll_ms", 100);
         var matrix = matrix(request, profile);
         var normalized = json.createObjectNode().put("schema_version", 1);
         normalized.set("parameters", Manifest.defaults(request));
@@ -81,7 +89,12 @@ final class T01Planner {
         var inputs = json.createArrayNode();
         var schedules = json.createArrayNode();
         for (var variant : matrix.variants()) {
-            var manifest = contract.create(single(request, variant), profile);
+            var settings = profile.deepCopy();
+            if (commands && variant.transport().equals("controlled"))
+                ((ObjectNode) settings.path("transport")).put("poll_ms", 100);
+            if (commands && request.path("variants").size() > 1)
+                normalized.withObjectProperty("periods_ms").put(variant.transport(), settings.path("transport").path("poll_ms").asInt());
+            var manifest = contract.create(single(request, variant), settings);
             inputs.add(manifest.path("inputs_sha256"));
             schedules.add(manifest.path("schedule_sha256"));
             units.add(new Unit(manifest.path("runs").path(0).path("variant_id").asText(),

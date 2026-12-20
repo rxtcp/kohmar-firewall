@@ -10,7 +10,10 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.kohmar.web.experiment.application.StudyStand;
 import org.kohmar.web.experiment.domain.CodecFormat;
+import org.kohmar.web.experiment.domain.Study.Level;
 import org.kohmar.web.experiment.domain.Study.Phase;
+import org.kohmar.web.experiment.domain.Study.Preview;
+import tools.jackson.databind.ObjectMapper;
 import org.kohmar.web.experiment.domain.Study.Work;
 import org.kohmar.web.shared.domain.ValuedEnum;
 import org.springframework.beans.factory.annotation.Value;
@@ -33,6 +36,33 @@ class LocalStudyStand implements StudyStand {
 
     @Override public boolean available(CodecFormat format) {
         return available() && codecs.available(format);
+    }
+
+    @Override public boolean nodesAvailable() {
+        if (!available() || !Files.exists(build.resolve("nodes/java/control"))
+                || !Files.exists(build.resolve("nodes/cpp/control"))) return false;
+        var builder = new ProcessBuilder("python3", "-B", "tools/interaction_job.py", build.toString(), "probe")
+                .directory(root.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
+        builder.environment().clear();
+        try {
+            var process = builder.start();
+            try {
+                return process.waitFor(4, TimeUnit.SECONDS) && process.exitValue() == 0;
+            } finally {
+                if (process.isAlive()) process.destroyForcibly();
+            }
+        } catch (IOException unavailable) {
+            return false;
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    @Override public boolean available(Preview preview) {
+        if (preview.level() == Level.TRANSPORT && new ObjectMapper().readTree(preview.request())
+                .path("placement").asText().equals("two_hosts")) return nodesAvailable();
+        return StudyStand.super.available(preview);
     }
 
     @Override public boolean available() {

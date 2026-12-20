@@ -25,7 +25,7 @@ public final class Contract {
         this.schema = parse(schema);
     }
 
-    private static ObjectNode parse(byte[] bytes) {
+    static ObjectNode parse(byte[] bytes) {
         if (bytes.length > 4194304) throw new IllegalArgumentException("syntax /");
         try {
             String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
@@ -139,6 +139,8 @@ public final class Contract {
         if (value.has("variants") && !value.path("level").asText().equals("codec")) {
             int count = value.path("variants").size();
             var load = value.path("workload");
+            if (load.path("direction").asText().equals("java_to_cpp") && !load.path("corpus").asText().equals("command"))
+                throw new IllegalArgumentException("choice " + path + "/workload/direction");
             for (String key : new String[]{"payload_bytes", "rate_per_second", "devices"}) {
                 int length = load.path(key).size();
                 if (count > 2000 / length) throw new IllegalArgumentException("capacity " + path + "/workload/" + key);

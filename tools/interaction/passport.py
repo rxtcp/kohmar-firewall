@@ -104,7 +104,9 @@ def snapshot(run, side):
         "numa": read("numa", lambda: text("/sys/devices/system/node/online")), "cgroup": read("cgroup", cgroups),
         "virtualization": read("virtualization", vm), "background": {"loadavg": os.getloadavg(),
             "available_kib": read("memory", lambda: int(text("/proc/meminfo").split("MemAvailable:")[1].split()[0]))},
-        "network": None if run.cpp.name.startswith("benchmark_codec") else {
+        "network": {"transport": "tcp", "placement": "two_hosts", "nodes": getattr(run, "nodes", {})}
+        if run.plan.get("manifest", {}).get("request", {}).get("placement") == "two_hosts"
+        else None if run.cpp.name.startswith("benchmark_codec") else {
             "transport": "tcp", "interface": "lo", "mtu": read("mtu", lambda: int(text("/sys/class/net/lo/mtu")))},
         "issues": issues,
     }

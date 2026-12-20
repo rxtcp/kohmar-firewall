@@ -82,6 +82,11 @@ def generate():
     case("request", request | {"timing": request["timing"] | {"drain_s": -1}}, "range /timing/drain_s")
     case("request", request | {"variants": [{"adapter": "T01", "codec": "protobuf", "profile": "poll-v1"}]},
          "choice /variants/0/codec")
+    reverse = request | {"workload": request["workload"] | {"direction": "java_to_cpp", "corpus": "command"}}
+    case("request", reverse)
+    case("request", reverse | {"placement": "two_hosts"})
+    case("request", request | {"placement": "two_hosts"})
+    case("request", request | {"placement": "external"}, "choice /placement")
     for field, value, reason in [
         ("seed", str(MASK + 1), "u64"), ("seed", "01", "u64"), ("seed", 42, "u64"),
         ("devices", [], "length"), ("direction", "java_to_cpp", "choice"),

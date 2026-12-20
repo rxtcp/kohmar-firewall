@@ -318,6 +318,10 @@ if(KOHMAR_BUILD_BENCHMARK)
         COMMAND Python3::Interpreter "${REPOSITORY}/tests/test_t01_agents.py"
         --cpp "$<TARGET_FILE:benchmark_agent>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar")
     set_tests_properties(test_benchmark_t01 PROPERTIES LABELS integration TIMEOUT 600)
+    add_test(NAME test_benchmark_transport
+        COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_transport_agents.py"
+        --cpp "$<TARGET_FILE:benchmark_agent>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar")
+    set_tests_properties(test_benchmark_transport PROPERTIES LABELS integration TIMEOUT 600)
 endif()
 
 if(KOHMAR_BUILD_CODECS)

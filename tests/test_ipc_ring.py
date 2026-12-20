@@ -1,6 +1,7 @@
 """Exercise the mmap ABI from separate processes with synthetic frames."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 import ctypes as c
 import mmap
 import multiprocessing
@@ -75,6 +76,14 @@ def prepare_slot_without_publishing(path, ready):
         signal.pause()
 
 
+def attach_without_reading(library, path, ready):
+    ring = Ring(library)
+    if ring.attach(path, 1, 1) != 0:
+        raise RuntimeError("attach")
+    ready.set()
+    signal.pause()
+
+
 class RingAbi(unittest.TestCase):
     def test_unpublished_slot_stays_invisible_after_producer_exit(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -100,6 +109,37 @@ class RingAbi(unittest.TestCase):
                 ring.close()
                 self.assertEqual(ring.lib.kohmar_ring_destroy(path, 1), 0)
 
+    def test_consumer_exit_does_not_release_full_queue(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.fsencode(Path(folder) / "ring")
+            ring = Ring(args.library)
+            self.assertEqual(ring.lib.kohmar_ring_create(path, 1), 0)
+            self.assertEqual(ring.attach(path, 1, 0), 0)
+            context = multiprocessing.get_context("spawn")
+            ready = context.Event()
+            consumer = context.Process(target=attach_without_reading, args=(args.library, path, ready))
+            consumer.start()
+            try:
+                self.assertTrue(ready.wait(4))
+                for index in range(8):
+                    self.assertEqual(ring.send(payload(index)), (0, index + 1))
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pending = pool.submit(ring.send, payload(8), 1000)
+                    with self.assertRaises(TimeoutError):
+                        pending.result(timeout=0.1)
+                    consumer.kill()
+                    consumer.join(4)
+                    self.assertEqual(consumer.exitcode, -signal.SIGKILL)
+                    self.assertEqual(pending.result(), (1, 0))
+                self.assertEqual(ring.lib.kohmar_ring_peak(ring.handle), 8)
+            finally:
+                if consumer.is_alive():
+                    consumer.kill()
+                    consumer.join()
+                consumer.close()
+                ring.close()
+                self.assertEqual(ring.lib.kohmar_ring_destroy(path, 1), 0)
+            self.assertFalse(Path(os.fsdecode(path)).exists())
 
     def test_wrap_full_and_recreate(self):
         with tempfile.TemporaryDirectory() as folder:

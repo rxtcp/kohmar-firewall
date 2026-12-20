@@ -1000,6 +1000,8 @@ done
 `KOHMAR_BUILD_BENCHMARK=ON` и `KOHMAR_BUILD_PROTOBUF=ON`. Тест сверяет 100 событий
 и 100 команд, проверяет границы фрейма и отмену, повторяет запуск с новым поколением
 и проверяет отказ независимого пересчёта после подмены строк с обновлённым хешем.
+Отдельные случаи подтверждают сохранение занятого пути и повтор того же ID
+при потере ответа до и после обработки.
 
 ```sh
 b="$PWD/build/interaction-release"
@@ -1024,8 +1026,9 @@ python3 tools/check_transport.py "$run/browser/T06-same_host"
 В Linux x86-64 на glibc включите дополнительные цели [сборки K02](#дополнительная-сборка-k02).
 CMake добавит `libbenchmark_ipc_ring.so`. Сборка JAR требует JDK 25. Нативный
 тест проверяет два поколения, заполнение, тайм-аут и двусторонний порядок
-через несколько оборотов. Интеграционный тест сверяет 100 сообщений каждого
-направления, отмену и независимый пересчёт. Отдельное поколение хранится
+через несколько оборотов. Отдельные процессы останавливаются до публикации
+слота и при заполненной очереди с ожидающим производителем. Интеграционный
+тест сверяет 100 сообщений каждого направления, отмену и независимый пересчёт. Отдельное поколение хранится
 в собственном файле, который исчезает после остановки процессов.
 
 ```sh
@@ -1093,3 +1096,36 @@ python3 tools/check_native.py "$run/browser/T09"
 При аварии одноразовой JVM проверяются другой принятый прогон, новое
 исполнение через веб и тот же процесс `adsd`. После каждого сбоя тест
 запускает следующую попытку с рабочей библиотекой.
+
+### Общая браузерная проверка этапа 10
+
+Для проверки всех вариантов соберите оба агента Protobuf и gRPC, библиотеку
+для JNI и FFM, `ads_eval`, `adsd` и тестовое устройство. Запустите два
+изолированных узла и сохраните список обнаруженных сценариев и полный отчёт.
+
+```sh
+b="$PWD/build/interaction-release"
+mkdir -p build/interaction-evidence/10
+run=$(mktemp -d "$PWD/build/interaction-evidence/10/web.XXXXXX")
+export KOHMAR_TEST_INTERACTION_BUILD="$b" KOHMAR_UI_EVIDENCE="$run/downloads"
+export KOHMAR_TEST_PROTOBUF=1 KOHMAR_TEST_GRPC=1 KOHMAR_TEST_CODECS=1 KOHMAR_TEST_NODES=1
+export KOHMAR_TEST_UDS=1 KOHMAR_TEST_MMAP=1 KOHMAR_TEST_NATIVE=1 KOHMAR_TEST_FFM=1
+export KOHMAR_TEST_NATIVE_ISOLATION=1 KOHMAR_TEST_NATIVE_ADSD="$b/adsd"
+export KOHMAR_TEST_ADS_EVAL="$b/ads_eval" KOHMAR_TEST_DEVICE_LINK="$b/tests/test_device_link"
+(
+  set -e
+  trap 'python3 tools/interaction_nodes.py stop --build "$b"' EXIT
+  python3 tools/interaction_nodes.py start --build "$b"
+  (
+    cd web/frontend
+    npm ci
+    npm run build
+    node_modules/.bin/playwright test --list > "$run/found.log"
+    PLAYWRIGHT_JSON_OUTPUT_FILE="$run/browser.json" npm test -- --reporter=line,json
+  )
+)
+```
+
+При отдельном повторе для матриц укажите фильтр `-g 'local comparisons'`.
+PostgreSQL останавливается после прогона. Сценарии сохраняют в `run` только
+снимки интерфейса, разрешённые к загрузке файлы и ответы с результатами.

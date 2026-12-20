@@ -81,7 +81,7 @@ class ProcessGroup:
                    *binary, *arguments]
         self.process = subprocess.Popen(command, start_new_session=True, cwd=directory, bufsize=0,
                                         umask=0o077 if private else -1,
-                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None if diagnostic else subprocess.DEVNULL,
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None if diagnostic or check_jni else subprocess.DEVNULL,
                                         env={"LANG": "C", "MALLOC_ARENA_MAX": "2", "PATH": "/usr/bin:/bin"})
         self.pid = self.process.pid
         # The native agent joins the call thread and closes its journal before exiting.

@@ -18,6 +18,7 @@ from test_transport_agents import protobuf_request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from check_transport import verify_attempt  # noqa: E402
+from interaction.peer import Failure  # noqa: E402
 from interaction.t01 import PollAttempt, read, rows  # noqa: E402
 
 
@@ -125,6 +126,36 @@ class LocalTransport(unittest.TestCase):
         self.assertEqual(result["status"], "complete", result)
         self.assertEqual(result["generation"], 2)
         self.assertEqual(verify_attempt(repeated.path)["acknowledged"], "4")
+
+    def test_busy_socket_path_preserves_existing_entry(self):
+        attempt = self.attempt()
+        with attempt:
+            owner = attempt.work / "ipc.sock"
+            owner.write_bytes(b"occupied")
+            with self.assertRaises(Failure):
+                attempt.prepare()
+            self.assertEqual(owner.read_bytes(), b"occupied")
+            self.assertFalse(stat.S_ISSOCK(owner.stat().st_mode))
+            attempt.stop("socket_occupied")
+        self.keep(attempt)
+
+    def test_lost_reply_preserves_id_and_prevents_duplicate_effect(self):
+        for fault in ("before", "after"):
+            attempt = self.attempt(fault=fault, drain=6)
+            result = attempt.execute()
+            self.keep(attempt)
+            self.assertEqual(result["status"], "failed", result)
+            summary = read(attempt.path, "summary.json")
+            self.assertEqual(summary["report"]["acknowledged"], "4")
+            self.assertEqual(summary["report"]["duplicates"], "1" if fault == "after" else "0")
+            first = [row for row in rows(attempt.path / "polls.jsonl") if row.get("event_id") == "1-1"]
+            self.assertEqual([row["event_send_index"] for row in first], [0, 1])
+            self.assertEqual(len({row["event_sha256"] for row in first}), 1)
+        restarted = self.attempt(generation=2)
+        result = restarted.execute()
+        self.keep(restarted)
+        self.assertEqual(result["status"], "complete", result)
+        self.assertEqual(verify_attempt(restarted.path)["duplicates"], "0")
 
     def test_cancel_while_agents_active_keeps_no_work_files(self):
         attempt = self.attempt()

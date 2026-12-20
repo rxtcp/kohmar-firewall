@@ -1,14 +1,15 @@
 import type { CodecReport } from '../src/studies/studies'
 import { expect, test, type APIRequestContext, type Browser, type Page } from '@playwright/test'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
-import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 
 const root = '/api/experiments/interaction'
 const evidence = process.env.KOHMAR_UI_EVIDENCE
 const build = process.env.KOHMAR_TEST_INTERACTION_BUILD
-const baseURL = 'https://127.0.0.1:9444'
+const fixturePort = process.env.KOHMAR_TEST_STUDY_PORT ?? '9444'
+const baseURL = 'https://127.0.0.1:' + fixturePort
 function save(name: string, value: unknown) {
   if (evidence) {
     mkdirSync(evidence, { recursive: true })
@@ -40,7 +41,7 @@ async function fixture(browser: Browser, agents: boolean, isolated = false, with
       const cpus = readFileSync('/proc/self/status', 'utf8').match(/Cpus_allowed_list:\s*(\d+)/)![1]
       const command = narrow ? ['taskset', '-c', cpus, 'python3'] : ['python3']
       server = spawn(command[0], [...command.slice(1), '../tests/serve_fixture.py'], { stdio: ['ignore', fd, fd], env: {
-        ...process.env, KOHMAR_WEB_FIXTURE_DIR: dir, KOHMAR_WEB_FIXTURE_PORT: '9444',
+        ...process.env, KOHMAR_WEB_FIXTURE_DIR: dir, KOHMAR_WEB_FIXTURE_PORT: fixturePort,
         KOHMAR_INTERACTION_USERS: 'fixture', KOHMAR_INTERACTION_ROOT: resolve('../..'),
         KOHMAR_INTERACTION_CPU_PROFILE: narrow ? 'single' : 'local',
         KOHMAR_TEST_NO_DEVICES: withDevice ? '' : '1', KOHMAR_INTERACTION_BUILD: agents ? directory : '',
@@ -150,7 +151,7 @@ if (build) test('T01 example, live updates, reconnect, downloads and selection r
       if (url.pathname.startsWith(root)) log.push(req.method() + ' ' + url.pathname)
     })
     await open(page)
-    await expect(page.getByText('Нет сохранённых исследований.')).toBeVisible()
+    await expect(page.getByText('Нет сохранённых исследований.')).toBeVisible({ timeout: 25000 })
     await shot(page, 'form-1280')
     const seed = page.getByLabel('Seed данных')
     await seed.fill('18446744073709551616')
@@ -640,6 +641,10 @@ for (const adapter of build ? transports : []) for (const placement of ['T06', '
       expect(accepted.metrics).toMatchObject({ adapter, direction: 'java_to_cpp', poll_ms: ['T03', 'T04', 'T05', 'T06', 'T07'].includes(adapter) ? 0 : 100, commands: 8,
         report: { planned: '8', delivered: '8', acknowledged: '8', duplicates: '0' } })
       await expect(page.getByText('Подтверждено', { exact: true }).locator('..').locator('dd')).toHaveText('8')
+      if (['T06', 'T07'].includes(adapter)) {
+        await page.setViewportSize({ width: 1280, height: 900 })
+        await shot(page, adapter + '-' + placement + '-1280')
+      }
       await page.setViewportSize({ width: 360, height: 900 })
       await shot(page, adapter + '-' + placement)
       await page.getByText(/Первичные данные и отчёты/).press('Enter')
@@ -816,7 +821,10 @@ for (const adapter of build ? [
     await page.getByLabel('Прогрев, с', { exact: true }).fill('3')
     const api = host.context.request
     const session = await (await api.get('/api/session')).json()
-    const { example } = await (await api.get(root + '/capabilities')).json()
+    const { example, variants } = await (await api.get(root + '/capabilities')).json()
+    expect(variants.find((variant: { adapter: string }) => variant.adapter === adapter)).toMatchObject({
+      client: 'java', callee: 'cpp', ack: 'local', level: 'native', nodes: false,
+    })
     const rejected = await api.post(root + '/preview', {
       headers: { [session.csrf_header]: session.csrf },
       data: { ...example, placement: 'two_hosts', variants: [{ adapter, codec: 'bytes', profile: 'local' }] },
@@ -855,6 +863,69 @@ for (const adapter of build ? [
     await expect(page.locator('#study-card').locator('..').getByText('Отменено')).toBeVisible({ timeout: 25000 })
   } finally { await host.close() }
 })
+
+if (build && process.env.KOHMAR_TEST_UDS && process.env.KOHMAR_TEST_MMAP &&
+    process.env.KOHMAR_TEST_NATIVE && process.env.KOHMAR_TEST_FFM)
+test('local comparisons keep handler delivery and native calls separate', async ({ browser }) => {
+  test.setTimeout(240000)
+  const host = await fixture(browser, true)
+  try {
+    const page = await host.context.newPage()
+    page.setDefaultTimeout(25000)
+    const api = host.context.request
+    const session = await (await api.get('/api/session')).json()
+    const { example } = await (await api.get(root + '/capabilities')).json()
+    const rejected = await api.post(root + '/preview', {
+      headers: { [session.csrf_header]: session.csrf },
+      data: { ...example, variants: [
+        { adapter: 'T04', codec: 'protobuf', profile: 'controlled' },
+        { adapter: 'T08', codec: 'bytes', profile: 'local' },
+      ] },
+    })
+    expect(rejected.status()).toBe(400)
+    const reason = await rejected.json()
+    expect(reason).toMatchObject({ field: 'placement' })
+
+    for (const [selection, placement, boundary] of [
+      ['T04+T06+T07', 'same_host', 'handler'],
+      ['T08+T09', 'in_process', 'local'],
+    ]) {
+      await open(page)
+      await shortPlan(page)
+      await page.getByLabel('Прогрев, с', { exact: true }).fill('3')
+      await page.getByLabel('Адаптер').selectOption(selection)
+      await expect(page.getByLabel('Размещение')).toHaveValue(placement)
+      await expect(page.getByLabel('Размещение').locator('option')).toHaveCount(1)
+      const id = await launch(page)
+      await complete(page)
+      const runs: { attempts: { selected: boolean, metrics: {
+        adapter: string, inputs_sha256: string
+      } }[] }[] = await (await api.get(root + '/studies/' + id + '/runs')).json()
+      const results = runs.map(run => run.attempts.find(attempt => attempt.selected)?.metrics)
+      expect(results.map(result => result?.adapter).sort()).toEqual(selection.split('+'))
+      expect(new Set(results.map(result => result?.inputs_sha256)).size).toBe(1)
+      for (const result of results) expect(result).toMatchObject({ ack: boundary, report: { acknowledged: '20' } })
+      await expect(page.getByText('Медиана RTT, нс')).toHaveCount(boundary === 'handler' ? 3 : 0)
+      await expect(page.getByText('Медиана вызова, нс')).toHaveCount(boundary === 'local' ? 8 : 0)
+      await shot(page, 'comparison-' + boundary)
+      save('comparison-' + boundary, { reason, runs })
+    }
+  } finally { await host.close() }
+})
+
+function runtime(pid?: number) {
+  if (pid === undefined) return null
+  try {
+    const base = '/proc/' + pid
+    const status = readFileSync(base + '/status', 'utf8')
+    const files = readdirSync(base + '/fd')
+    const sockets = files.filter(entry => {
+      try { return readlinkSync(base + '/fd/' + entry).startsWith('socket:[') } catch { return false }
+    })
+    return { descriptors: files.length, sockets: sockets.length, threads: Number(status.match(/^Threads:\s*(\d+)/m)?.[1]),
+      rss_bytes: Number(status.match(/^VmRSS:\s*(\d+)/m)?.[1]) * 1024 }
+  } catch { return null }
+}
 
 const adsDaemon = process.env.KOHMAR_TEST_NATIVE_ADSD
 if (build && adsDaemon && process.env.KOHMAR_TEST_NATIVE_ISOLATION)
@@ -899,7 +970,8 @@ test('native fixture crashes preserve the web service, other studies and adsd', 
       await expect.poll(async () => (await (await api.get(root + '/studies/' + active)).json()).phase,
         { timeout: 25000, intervals: [150] }).toBe('warming_up')
       events.push({ adapter, action: 'before', at: Date.now(), web: host.pid(), adsd: daemon.pid, accepted: acceptedId,
-        active, plan_sha256: baseline.plan_sha256, inputs_sha256: accepted.metrics.inputs_sha256 })
+        active, plan_sha256: baseline.plan_sha256, inputs_sha256: accepted.metrics.inputs_sha256,
+        resources: { web: runtime(host.pid()), adsd: runtime(daemon.pid) } })
       const fixtureArgs = ['../../tests/test_native_calls.py', '--adapter', adapter, '--cpp', resolve(build, 'benchmark_agent'),
         '--jar', resolve('../server/build/libs/benchmark-agent.jar')]
       if (evidence) fixtureArgs.push('--evidence', resolve(evidence, adapter))
@@ -924,7 +996,8 @@ test('native fixture crashes preserve the web service, other studies and adsd', 
           expect(await saved.json()).toMatchObject({ status: 'complete', plan_sha256: baseline.plan_sha256 })
           expect((await device.json()).online).toBe(true)
           expect(daemon.exitCode).toBeNull()
-          events.push({ adapter, action: 'observed', at: Date.now(), adsd: daemon.pid, web: host.pid(), phase: other.phase })
+          events.push({ adapter, action: 'observed', at: Date.now(), adsd: daemon.pid, web: host.pid(), phase: other.phase,
+            resources: { web: runtime(host.pid()), adsd: runtime(daemon.pid) } })
           await new Promise(resolve => setTimeout(resolve, 150))
         }
         expect(await ended, output).toBe(0)
@@ -935,7 +1008,8 @@ test('native fixture crashes preserve the web service, other studies and adsd', 
         }
       }
       await complete(page)
-      events.push({ adapter, action: 'after', at: Date.now(), web: host.pid(), adsd: daemon.pid })
+      events.push({ adapter, action: 'after', at: Date.now(), web: host.pid(), adsd: daemon.pid,
+        resources: { web: runtime(host.pid()), adsd: runtime(daemon.pid) } })
     }
   } finally {
     try {

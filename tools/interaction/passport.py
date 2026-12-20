@@ -103,6 +103,11 @@ def snapshot(run, side):
     if run.plan.get("adapter") in ("T08", "T09"):
         artifacts.pop("cpp")
         artifacts["native"] = run.library
+    jvm_flags = list(JAVA_FLAGS)
+    if run.plan.get("adapter") in ("T07", "T08", "T09"):
+        jvm_flags.append("--enable-native-access=ALL-UNNAMED")
+    if getattr(run, "check_jni", False):
+        jvm_flags.append("-Xcheck:jni")
     return {
         "attempt_id": run.attempt_id, "generation": run.generation, "plan": run.plan_hash, "snapshot": side,
         "revision": revision, "source_sha256": read("sources", sources), "dirty": dirty,
@@ -111,7 +116,7 @@ def snapshot(run, side):
         "dependencies": libraries_by_name, "images": [], "compiler": native.get("compiler"),
         "flags": native.get("flags"), "compile_sha256": native.get("command_sha256"),
         "java": read("jdk", lambda: command(run.java, "--version").splitlines()),
-        "jvm": JAVA_FLAGS, "gc": "Serial", "coordinator": platform.python_version(),
+        "jvm": jvm_flags, "gc": "Serial", "coordinator": platform.python_version(),
         "qt": read("qt", lambda: next(lib for lib in libraries_by_name if lib.startswith("libQt6Core."))),
         "kernel": platform.release(), "os": read("os", lambda: platform.freedesktop_os_release()["PRETTY_NAME"]),
         "cpu": read("cpu", cpu), "cores": os.cpu_count(), "affinity": sorted(os.sched_getaffinity(0))[:2],

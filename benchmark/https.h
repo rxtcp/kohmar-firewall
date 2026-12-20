@@ -16,13 +16,14 @@ struct HttpResult {
 
 class Https {
 public:
-  explicit Https(quint16 port);
+  Https(quint16 port, const QJsonObject &transport);
   HttpResult post(const QByteArray &body, Clock::time_point end);
 
 private:
   QByteArray readBody(QJsonObject &trace, Clock::time_point end);
   QSslSocket socket;
   quint16 port;
+  bool compressed;
   QString host{"127.0.0.1"};
 };
 } // namespace benchmark

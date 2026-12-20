@@ -10,6 +10,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.kohmar.web.experiment.application.StudyStand;
 import org.kohmar.web.experiment.domain.CodecFormat;
+import org.kohmar.web.experiment.domain.Transport;
 import org.kohmar.web.experiment.domain.Study.Level;
 import org.kohmar.web.experiment.domain.Study.Phase;
 import org.kohmar.web.experiment.domain.Study.Preview;
@@ -38,10 +39,29 @@ class LocalStudyStand implements StudyStand {
         return available() && codecs.available(format);
     }
 
-    @Override public boolean nodesAvailable() {
+    @Override public boolean available(Transport transport, boolean nodes) {
+        if (!available() || (transport != Transport.HTTPS_JSON && transport != Transport.HTTPS_PROTO)) return false;
+        boolean binary = transport == Transport.HTTPS_PROTO;
+        if (nodes) return nodesAvailable(binary);
+        var executable = build.resolve(binary ? "benchmark_agent_pb" : "benchmark_agent");
+        if (!Files.isExecutable(executable)) return false;
+        if (binary && !Files.isRegularFile(root.resolve("contracts/benchmark/v1/codec/transport.proto"))) return false;
+        try {
+            return InstalledCodecs.probe(executable.toString(), "probe", transport.value())
+                    && InstalledCodecs.probe("java", "-Xmx40m", "-XX:ActiveProcessorCount=2", "-XX:-UsePerfData",
+                    "-jar", root.resolve("web/server/build/libs/benchmark-agent.jar").toString(), "probe", transport.value());
+        } catch (IOException unavailable) {
+            return false;
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private boolean nodesAvailable(boolean binary) {
         if (!available() || !Files.exists(build.resolve("nodes/java/control"))
                 || !Files.exists(build.resolve("nodes/cpp/control"))) return false;
-        var builder = new ProcessBuilder("python3", "-B", "tools/interaction_job.py", build.toString(), "probe")
+        var builder = new ProcessBuilder("python3", "-B", "tools/interaction_job.py", build.toString(), binary ? "probe-pb" : "probe")
                 .directory(root.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
         builder.environment().clear();
         try {
@@ -60,9 +80,12 @@ class LocalStudyStand implements StudyStand {
     }
 
     @Override public boolean available(Preview preview) {
-        if (preview.level() == Level.TRANSPORT && new ObjectMapper().readTree(preview.request())
-                .path("placement").asText().equals("two_hosts")) return nodesAvailable();
-        return StudyStand.super.available(preview);
+        if (preview.level() != Level.TRANSPORT) return StudyStand.super.available(preview);
+        var request = new ObjectMapper().readTree(preview.request());
+        boolean nodes = request.path("placement").asText().equals("two_hosts");
+        return request.path("variants").valueStream().map(choice -> Transport.require(choice.path("adapter").asText(),
+                choice.path("codec").asText(), choice.path("profile").asText())).distinct()
+                .allMatch(adapter -> available(adapter, false) && (!nodes || available(adapter, true)));
     }
 
     @Override public boolean available() {

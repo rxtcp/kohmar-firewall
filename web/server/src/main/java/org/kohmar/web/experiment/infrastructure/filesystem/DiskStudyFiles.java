@@ -134,6 +134,10 @@ class DiskStudyFiles implements StudyFiles {
             boolean codec = manifest.path("request").path("level").asText().equals("codec");
             if (codec && manifest.path("request").path("variants").path(0).path("adapter").asText().equals("K02"))
                 files.add(describe(attempt, folder, "messages.proto"));
+            if (!codec && manifest.path("request").path("variants").path(0).path("adapter").asText().equals("T02")) {
+                files.add(describe(attempt, folder, "messages.proto"));
+                files.add(describe(attempt, folder, "transport.proto"));
+            }
             for (String name : codec ? CODEC_FILES : METRICS) files.add(describe(attempt, folder, name));
             for (String role : List.of("cpp", "java")) blocks(attempt, folder, role, files);
             var summary = json.readTree(bytes(folder, "summary.json"));

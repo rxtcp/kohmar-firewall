@@ -24,15 +24,23 @@ final class Manifest {
                 load.path("devices").path(0).asInt() != 1 || load.path("payload_bytes").size() != 1 ||
                 load.path("rate_per_second").size() != 1)
             throw new IllegalArgumentException("combination " + prefix + "workload");
-        int interval = plan.path("settings").path("transport").path("poll_ms").asInt();
+        var transport = plan.path("settings").path("transport");
+        int interval = transport.path("poll_ms").asInt();
         var profile = request.path("variants").path(0).path("profile").asText();
         if (interval != 2000 && (!profile.equals("controlled") || (interval != 100 && interval != 500)))
             throw new IllegalArgumentException("combination " + path + "/settings/transport/poll_ms");
+        if (profile.equals("poll-v1") && (!transport.path("security").asText().equals("mtls")
+                || !transport.path("connection").asText().equals("reuse")
+                || !transport.path("compression").asText().equals("off")))
+            throw new IllegalArgumentException("combination " + path + "/settings/transport");
         int rate = load.path("rate_per_second").path(0).asInt();
         int size = load.path("payload_bytes").path(0).asInt();
         long count = (long) rate * timing.path("measure_s").asInt();
         long seconds = timing.path("warmup_s").asInt() + timing.path("measure_s").asInt()
                 + timing.path("drain_s").asInt() + timing.path("cooldown_s").asInt();
+        long available = 1000L * (timing.path("measure_s").asLong() + timing.path("drain_s").asLong());
+        if (load.path("direction").asText().equals("java_to_cpp") && count * interval >= available)
+            throw new IllegalArgumentException("capacity " + prefix + "timing");
         if (seconds > limits.path("deadline_s").asInt()) throw new IllegalArgumentException("capacity " + prefix + "timing");
         if (repeats > limits.path("max_runs").asInt() || count * repeats > limits.path("max_messages").asInt()
                 || count * repeats * (size * 2L + 512) > (limits.path("disk_mib").asLong() << 20))

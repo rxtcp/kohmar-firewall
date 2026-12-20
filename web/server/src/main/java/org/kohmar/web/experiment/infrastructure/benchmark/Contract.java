@@ -134,6 +134,13 @@ public final class Contract {
     }
 
     private static void semantic(ObjectNode value, String path) {
+        if (value.has("adapter") && value.path("adapter").asText().startsWith("T")) {
+            boolean binary = value.path("adapter").asText().equals("T02");
+            if (!value.path("codec").asText().equals(binary ? "protobuf" : "json"))
+                throw new IllegalArgumentException("choice " + path + "/codec");
+            if (binary && !value.path("profile").asText().equals("controlled"))
+                throw new IllegalArgumentException("choice " + path + "/profile");
+        }
         if (value.has("parameters")) Manifest.validatePlan(value, path);
         if (value.has("runs")) Manifest.validate(value, path);
         if (value.has("variants") && !value.path("level").asText().equals("codec")) {

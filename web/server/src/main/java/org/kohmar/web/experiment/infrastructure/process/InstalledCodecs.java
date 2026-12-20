@@ -39,7 +39,7 @@ final class InstalledCodecs {
         }
     }
 
-    private static boolean probe(String... command) throws IOException, InterruptedException {
+    static boolean probe(String... command) throws IOException, InterruptedException {
         var builder = new ProcessBuilder(command)
                 .redirectError(ProcessBuilder.Redirect.DISCARD).redirectOutput(ProcessBuilder.Redirect.DISCARD);
         builder.environment().clear();

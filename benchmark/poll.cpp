@@ -3,6 +3,7 @@
 #include "../ADS/daemon/device_protocol.h"
 #include "contract.h"
 #include "https.h"
+#include "wire.h"
 
 #include <QCryptographicHash>
 #include <QFile>
@@ -103,6 +104,7 @@ struct Settings {
   milliseconds interval{};
   seconds warmup{}, duration{}, drain{}, cooldown{};
   QString inputsHash;
+  QJsonObject transport;
 };
 
 Settings settings(const QString &attempt) {
@@ -116,6 +118,8 @@ Settings settings(const QString &attempt) {
   if (run["attempt_id"].toString() != attempt)
     throw std::runtime_error("attempt");
   const auto request = manifest->value("request").toObject();
+  if (request["variants"].toArray().first().toObject()["adapter"] != wire::adapter)
+    throw std::runtime_error("manifest");
   const auto load = request["workload"].toObject();
   if ((request["placement"] == "two_hosts") != QFile::exists("node.ip"))
     throw std::runtime_error("credential");
@@ -149,7 +153,8 @@ Settings settings(const QString &attempt) {
           seconds(times["measure_s"].toInt()),
           seconds(times["drain_s"].toInt()),
           seconds(times["cooldown_s"].toInt()),
-          run["inputs_sha256"].toString()};
+          run["inputs_sha256"].toString(),
+          transport};
 }
 
 class Workload {
@@ -266,7 +271,7 @@ public:
       for (const auto &send : record.sends) {
         auto row = base;
         row.insert("send_index", index++);
-        row.insert("encoded_bytes", QString::number(canonical(inputs[i]).size()));
+        row.insert("encoded_bytes", QString::number(wire::encodedSize(inputs[i])));
         row.insert("framed_bytes", QString::number(send.bytes));
         row.insert("batch_id", QString::number(send.frame));
         row.insert("batch_count", send.batch);
@@ -323,8 +328,11 @@ bool matchesReceipts(const QJsonArray &events, const QJsonArray &receipts) {
 
 void execute(std::stop_token token, const QString &attempt, quint16 port, std::atomic<quint64> &counts) {
   Workload load(settings(attempt));
-  Https connection(port);
   const auto &plan = load.plan;
+  Https connection(port, plan.transport);
+  std::optional<Https> second;
+  if (plan.transport["connection"] == "two")
+    second.emplace(port, plan.transport);
   const auto start = Clock::now();
   const auto origin = start + plan.warmup;
   const auto end = origin + plan.duration + plan.drain;
@@ -343,7 +351,9 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
   auto due = start;
   while (due < end && wait(token, due)) {
     const auto now = Clock::now();
-    if (now >= end)
+    // Drain outstanding work only. An idle tick near the deadline cannot be completed reliably.
+    if (now >= end ||
+        (now >= origin + plan.duration && confirmed == quint64(plan.count) && results.isEmpty()))
       break;
     const auto events = frameId == 0 ? QJsonArray{} : load.batch();
     const auto expected =
@@ -352,13 +362,18 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
                                   {{"dropped_events", load.dropped()}, {"command_journal_available", true}},
                                   events, {"telemetry", "commands"}, results);
     frame.insert("snapshot_sequence", QString::number(++frameId));
-    const auto body = QJsonDocument(frame).toJson(QJsonDocument::Compact);
+    const auto encoded = wire::encode(frame);
+    if (encoded.size() > device::maxBodyBytes)
+      throw std::runtime_error("body_limit");
+    const auto body =
+        plan.transport["compression"] == "deflate_request" ? qCompress(encoded).sliced(4) : encoded;
     if (body.size() > device::maxBodyBytes)
       throw std::runtime_error("body_limit");
     const auto sent = Clock::now();
     load.sent(events, frameId, body.size(), ns(sent - origin));
-    auto response = connection.post(body, end);
+    auto response = (second && frameId % 2 == 0 ? *second : connection).post(body, end);
     auto &trace = response.trace;
+    trace.insert("uncompressed_bytes", QString::number(encoded.size()));
     trace.insert("snapshot", QString::number(frameId));
     trace.insert("events", events.size());
     trace.insert("results", results.size());

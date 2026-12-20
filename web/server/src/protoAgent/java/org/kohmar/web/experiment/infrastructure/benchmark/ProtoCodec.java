@@ -56,7 +56,7 @@ public final class ProtoCodec implements Codec {
         }
     }
 
-    private static ObjectNode extract(Message input) {
+    static ObjectNode extract(Message input) {
         var result = JsonNodeFactory.instance.objectNode();
         for (var entry : input.getAllFields().entrySet()) {
             FieldDescriptor field = entry.getKey();
@@ -82,7 +82,7 @@ public final class ProtoCodec implements Codec {
         return result;
     }
 
-    private static Envelope build(ObjectNode logical) {
+    static Envelope build(ObjectNode logical) {
         var builder = Envelope.newBuilder();
         populate(builder, logical);
         return builder.build();

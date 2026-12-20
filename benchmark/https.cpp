@@ -1,4 +1,5 @@
 #include "https.h"
+#include "wire.h"
 #include "../ADS/daemon/device_protocol.h"
 #include <QFile>
 #include <QHostAddress>
@@ -21,6 +22,18 @@ QString elapsed(Clock::time_point begin) {
   return QString::number(duration_cast<nanoseconds>(Clock::now() - begin).count());
 }
 
+// Qt's OpenSSL backend uses OpenSSL aliases for TLS 1.2. Compare IANA names with JSSE.
+QString cipherName(const QSslCipher &cipher) {
+  const auto name = cipher.name();
+  if (name == "ECDHE-RSA-AES256-GCM-SHA384")
+    return "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384";
+  if (name == "ECDHE-RSA-AES128-GCM-SHA256")
+    return "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256";
+  if (name == "ECDHE-RSA-CHACHA20-POLY1305")
+    return "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256";
+  return name;
+}
+
 QByteArray credential(const QString &name) {
   QFile file(name);
   if (!file.open(QFile::ReadOnly) || file.size() > 65536)
@@ -29,9 +42,10 @@ QByteArray credential(const QString &name) {
 }
 } // namespace
 
-Https::Https(quint16 port) : port(port) {
+Https::Https(quint16 port, const QJsonObject &transport)
+    : port(port), compressed(transport["compression"] == "deflate_request") {
   QSslConfiguration config = QSslConfiguration::defaultConfiguration();
-  config.setProtocol(QSsl::TlsV1_2OrLater);
+  config.setProtocol(transport["security"] == "mtls12" ? QSsl::TlsV1_2 : QSsl::TlsV1_2OrLater);
   config.setPeerVerifyMode(QSslSocket::VerifyPeer);
   config.setCaCertificates(QSslCertificate::fromData(credential("ca.pem")));
   config.setLocalCertificateChain(QSslCertificate::fromData(credential("device.pem")));
@@ -53,6 +67,7 @@ QByteArray Https::readBody(QJsonObject &trace, Clock::time_point end) {
   QByteArray bytes;
   qsizetype start = -1;
   int length = -1;
+  bool media = false;
   while (remaining(end) > 0) {
     if (!socket.bytesAvailable() && !socket.waitForReadyRead(remaining(end)))
       return {};
@@ -66,6 +81,11 @@ QByteArray Https::readBody(QJsonObject &trace, Clock::time_point end) {
       trace.insert("http", "HTTP/1.1");
       for (auto line : bytes.first(boundary).split('\n')) {
         line = line.trimmed().toLower();
+        if (line.startsWith("content-type:")) {
+          if (media || line.sliced(13).trimmed() != wire::media)
+            return {};
+          media = true;
+        }
         if (line.startsWith("transfer-encoding:"))
           return {};
         if (line.startsWith("content-length:")) {
@@ -77,7 +97,7 @@ QByteArray Https::readBody(QJsonObject &trace, Clock::time_point end) {
             return {};
         }
       }
-      if (length < 0)
+      if (length < 0 || !media)
         return {};
       start = boundary + 4;
     }
@@ -114,12 +134,15 @@ HttpResult Https::post(const QByteArray &body, Clock::time_point end) {
   trace.insert("server", socket.peerAddress().toString());
   trace.insert("client_port", socket.localPort());
   trace.insert("server_port", socket.peerPort());
-  trace.insert("cipher", socket.sessionCipher().name());
+  trace.insert("cipher", cipherName(socket.sessionCipher()));
   trace.insert("tls", socket.sessionCipher().protocolString());
-  const auto request = QByteArray("POST /device/v1/exchange HTTP/1.1\r\nHost: ") + host.toLatin1() + ":" +
-                       QByteArray::number(port) +
-                       "\r\nConnection: keep-alive\r\nContent-Type: application/json\r\nContent-Length: " +
-                       QByteArray::number(body.size()) + "\r\n\r\n" + body;
+  trace.insert("compression", compressed ? "deflate_request" : "off");
+  trace.insert("media", wire::media);
+  trace.insert("route", wire::route);
+  const auto request = QByteArray("POST ") + wire::route + " HTTP/1.1\r\nHost: " + host.toLatin1() + ":" +
+                       QByteArray::number(port) + (compressed ? "\r\nContent-Encoding: deflate" : "") +
+                       "\r\nConnection: keep-alive\r\nContent-Type: " + QByteArray(wire::media) +
+                       "\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body;
   trace.insert("request_http_bytes", QString::number(request.size()));
   if (socket.write(request) != request.size()) {
     socket.abort();
@@ -128,10 +151,10 @@ HttpResult Https::post(const QByteArray &body, Clock::time_point end) {
   const auto raw = readBody(trace, end);
   result.received = Clock::now();
   trace.insert("response_ns", elapsed(started));
-  const auto doc = QJsonDocument::fromJson(raw);
+  const auto doc = wire::decode(raw);
   trace.insert("decode_ns", elapsed(result.received));
-  if (doc.isObject())
-    result.reply = doc.object();
+  if (!doc.isEmpty())
+    result.reply = doc;
   else
     socket.abort();
   return result;

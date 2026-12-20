@@ -6,6 +6,7 @@ import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.kohmar.web.experiment.domain.CodecFormat;
+import org.kohmar.web.experiment.domain.Transport;
 import org.kohmar.web.experiment.domain.Study.Level;
 import org.kohmar.web.experiment.domain.Study.Preview;
 import org.kohmar.web.experiment.domain.Study.Phase;
@@ -14,7 +15,9 @@ import org.kohmar.web.experiment.domain.Study.Work;
 public interface StudyStand {
     boolean available();
     boolean available(CodecFormat format);
-    default boolean nodesAvailable() { return false; }
+    default boolean available(Transport transport, boolean nodes) {
+        return !nodes && transport == Transport.HTTPS_JSON && available();
+    }
 
     default boolean available(Preview preview) {
         if (preview.level() != Level.CODEC) return available();

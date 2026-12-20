@@ -105,9 +105,9 @@ class StudyApi {
         if (allowed) {
             result.putArray("stands").add("local-test");
             var variants = result.putArray("variants");
-            boolean nodes = stand.nodesAvailable();
             for (var transport : Transport.values()) {
-                boolean installed = transport == Transport.HTTPS_JSON;
+                boolean installed = stand.available(transport, false);
+                boolean nodes = installed && stand.available(transport, true);
                 var entry = variants.addObject().put("adapter", transport.value()).put("codec", transport.codec())
                         .put("protocol", transport.protocol()).put("security", "mtls").put("ack", "handler")
                         .put("client", "cpp").put("server", "java").put("level", "transport")

@@ -83,6 +83,11 @@ def generate():
     case("request", request | {"variants": [{"adapter": "T01", "codec": "protobuf", "profile": "poll-v1"}]},
          "choice /variants/0/codec")
     reverse = request | {"workload": request["workload"] | {"direction": "java_to_cpp", "corpus": "command"}}
+    binary = {"adapter": "T02", "codec": "protobuf", "profile": "controlled"}
+    case("request", request | {"variants": [binary]})
+    case("request", reverse | {"variants": [*request["variants"], binary]})
+    case("request", request | {"variants": [binary | {"codec": "json"}]}, "choice /variants/0/codec")
+    case("request", request | {"variants": [binary | {"profile": "poll-v1"}]}, "choice /variants/0/profile")
     case("request", reverse)
     case("request", reverse | {"placement": "two_hosts"})
     case("request", request | {"placement": "two_hosts"})
@@ -144,6 +149,10 @@ def generate():
          "required /parameters/fault_profile")
     case("plan", plan | {"settings": profile | {"quotas": profile["quotas"] | {"max_messages": 199}}},
          "capacity /parameters/repetitions")
+    case("plan", plan | {"parameters": reverse}, "capacity /parameters/timing")
+    for option in ({"security": "mtls12"}, {"connection": "two"}, {"compression": "deflate_request"}):
+        settings = profile | {"transport": profile["transport"] | option}
+        case("plan", plan | {"settings": settings}, "combination /settings/transport")
     for period, name, error in ((100, "controlled", None), (500, "controlled", None), (500, "poll-v1", "combination /settings/transport/poll_ms"), (499, "controlled", "combination /settings/transport/poll_ms")):
         selected = request["variants"][0] | {"profile": name}
         settings = profile | {"transport": profile["transport"] | {"poll_ms": period}}

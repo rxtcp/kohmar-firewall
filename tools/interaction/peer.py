@@ -35,14 +35,20 @@ def group(pid):
 
 
 def resources(peers, work):
-    members = [p for peer in peers for p in group(peer.pid)]
+    members = [(peer.pid, p) for peer in peers for p in group(peer.pid)]
     if len(members) > 8:
         raise Failure("process_limit")
     rss = 0
     files = 0
-    for member in members:
+    by_pid = {}
+    for pid, member in members:
         try:
-            rss += int((member / "statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+            resident = int((member / "statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+            rss += resident
+            ticks = (member / "stat").read_text().rsplit(") ", 1)[1].split()
+            sample = by_pid.setdefault(str(pid), dict(rss=0, cpu_ns=0))
+            sample["rss"] += resident
+            sample["cpu_ns"] += (int(ticks[11]) + int(ticks[12])) * 10**9 // os.sysconf("SC_CLK_TCK")
             # Linux 6.2+ reports the open descriptor count even during exec/exit,
             # when enumerating the directory can fail for a short-lived peer.
             descriptors = member / "fd"
@@ -56,7 +62,7 @@ def resources(peers, work):
     size = sum(p.stat().st_size for p in work.rglob("*") if p.is_file())
     if size > 512 * 1024**2:
         raise Failure("disk_limit")
-    return {"rss": rss, "files": files, "processes": len(members), "disk": size}
+    return {"rss": rss, "files": files, "processes": len(members), "disk": size, "groups": by_pid}
 
 
 class ProcessGroup:
@@ -135,7 +141,7 @@ class Peer(ProcessGroup):
         if not greeting.startswith(head):
             raise Failure("handshake")
         self.port, self.resolution = map(int, greeting[len(head):].split())
-        listener = "java" if capability == "T01" else "cpp"
+        listener = "java" if capability in ("T01", "T02") else "cpp"
         if self.resolution <= 0 or not (0 <= self.port <= 65535) or (self.port > 0) != (self.role == listener):
             raise Failure("capability")
 

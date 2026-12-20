@@ -132,7 +132,15 @@ def verify_attempt(folder):
     count = rate * seconds
     summary = read(folder / "summary.json")
     result = read(folder / "result.json")
-    require(config["adapter"] == choice["adapter"] == summary["adapter"] == "T01" and choice["codec"] == "json", "adapter")
+    adapters = {"T01": ("json", "application/json", "/device/v1/exchange"),
+                "T02": ("protobuf", "application/x-protobuf", "/benchmark/v1/protobuf")}
+    adapter = config["adapter"]
+    require(adapter in adapters and adapter == choice["adapter"] == summary["adapter"], "adapter")
+    codec, media, route = adapters[adapter]
+    require(choice["codec"] == codec, "codec")
+    if adapter == "T02":
+        for name in ("messages.proto", "transport.proto"):
+            require((folder / name).read_bytes() == (REFERENCE["ROOT"] / "codec" / name).read_bytes(), "schema")
     require(summary["profile"] == choice["profile"] and request == plan["parameters"], "profile")
     require(manifest["plan_sha256"] == digest(plan) == summary["plan_sha256"], "plan hash")
     variant = json.loads(encode(plan))
@@ -167,7 +175,7 @@ def verify_attempt(folder):
     handlers = rows(folder / "handler.jsonl")
     require(len(polls) == len(handlers) == summary["http_requests"] > 0, "frames")
     settings = plan["settings"]["transport"]
-    require(settings["security"] == "mtls" and settings["protocol"] == "https" and settings["ack"] == "handler"
+    require(settings["security"] in ("mtls", "mtls12") and settings["protocol"] == "https" and settings["ack"] == "handler"
             and settings["poll_ms"] == summary["poll_ms"], "settings")
     addresses = {"client": "127.0.0.1", "server": "127.0.0.1"}
     if request["placement"] == "two_hosts":
@@ -176,8 +184,19 @@ def verify_attempt(folder):
             require(node["clean"] and node["before"] == node["after"], "node cleanup")
             addresses[key] = node["before"]["ip"]
         require(addresses["client"] != addresses["server"], "node separation")
+    sessions = {(row["client_port"], row["server_port"]) for row in polls}
+    require(len(sessions) == (2 if settings["connection"] == "two" else 1), "connections")
     last = -1
     for i, (poll, handler) in enumerate(zip(polls, handlers, strict=True)):
+        require(poll.get("compression", "off") == settings["compression"] == handler.get("compression", "off"), "compression")
+        if "uncompressed_bytes" in poll or "uncompressed_bytes" in handler or settings["compression"] != "off":
+            require(poll["uncompressed_bytes"] == handler["uncompressed_bytes"], "inflated size")
+            if settings["compression"] == "off":
+                require(poll["uncompressed_bytes"] == poll["request_bytes"], "body size")
+        if settings["security"] == "mtls12":
+            require(poll["tls"] == "TLSv1.2", "TLS restriction")
+        if adapter != "T01" or "media" in poll or "media" in handler:
+            require(poll["media"] == handler["media"] == media and poll["route"] == handler["route"] == route, "protocol")
         require(poll["snapshot"] == str(i+1) and int(poll["sent_ns"]) >= last, "overlap")
         last = int(poll["finished_ns"])
         require(all(poll[k] == handler[k] for k in ("client", "server", "client_port", "server_port", "snapshot",
@@ -193,8 +212,54 @@ def verify_attempt(folder):
     return report
 
 
+def format_pairs(folders):
+    groups = {}
+    seen = set()
+    for folder in folders:
+        report = verify_attempt(folder)
+        require(report["valid"] and report["errors"] == "0" and report["ackLevel"] == "handler", "invalid control")
+        config = read(folder / "plan.json")
+        manifest = config["manifest"]
+        run = manifest["runs"][config["repeat"]]
+        require(run["attempt_id"] not in seen, "duplicate attempt")
+        seen.add(run["attempt_id"])
+        plan = manifest["plan"]
+        variant, = plan["parameters"].pop("variants")
+        require(variant["profile"] == "controlled", "control profile")
+        environment = read(folder / "before.json")
+        conditions = {name: environment[name] for name in ("source_sha256", "kernel", "cpu", "affinity", "cgroup", "jvm")}
+        if plan["parameters"]["placement"] == "two_hosts":
+            nodes = read(folder / "result.json")["agents"]
+            conditions["nodes"] = {role: entry["node"]["before"]["network"] for role, entry in nodes.items()}
+        key = digest([plan, run["inputs_sha256"], run["schedule_sha256"], config["repeat"], conditions])
+        group = groups.setdefault(key, {})
+        adapter = config["adapter"]
+        require(adapter not in group, "ambiguous pair")
+        polls = rows(folder / "polls.jsonl")
+        group[adapter] = dict(attempt=run["attempt_id"], repeat=config["repeat"],
+                              direction=manifest["request"]["workload"]["direction"],
+                              inputs=run["inputs_sha256"], schedule=run["schedule_sha256"],
+                              p95_ns=int(report["scheduledRtt"]["p95"]),
+                              body_bytes=sum(int(p["request_bytes"]) + int(p["response_bytes"]) for p in polls),
+                              http_bytes=sum(int(p["request_http_bytes"]) + int(p["response_http_bytes"]) for p in polls))
+    output = []
+    for key, group in groups.items():
+        require(group.keys() == {"T01", "T02"}, "unmatched format or conditions")
+        left, right = group["T01"], group["T02"]
+        changes = {metric: dict(delta=right[metric]-left[metric],
+                                ratio=right[metric]/left[metric] if left[metric] else None)
+                   for metric in ("p95_ns", "body_bytes", "http_bytes")}
+        output.append(dict(control=key, observations=group, changes=changes))
+    return dict(pairs=len(output), results=output)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folders", type=Path, nargs="+")
-    for path in parser.parse_args().folders:
-        print(path.name, json.dumps(verify_attempt(path), sort_keys=True))
+    parser.add_argument("--format-pairs", action="store_true")
+    args = parser.parse_args()
+    if args.format_pairs:
+        print(json.dumps(format_pairs(args.folders), sort_keys=True, indent=2))
+    else:
+        for path in args.folders:
+            print(path.name, json.dumps(verify_attempt(path), sort_keys=True))

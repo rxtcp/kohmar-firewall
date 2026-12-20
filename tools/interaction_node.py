@@ -18,7 +18,13 @@ from interaction.peer import Failure, JAVA_FLAGS, group, resources
 
 
 def passport(role, binary):
-    return dict(role=role, stand="local-test", version=1, agent=hashlib.sha256(binary.read_bytes()).hexdigest(),
+    agents = {"T01": hashlib.sha256(binary.read_bytes()).hexdigest()}
+    alternate = Path("/agent/benchmark_agent_pb")
+    if role == "cpp" and alternate.is_file():
+        agents["T02"] = hashlib.sha256(alternate.read_bytes()).hexdigest()
+    if role == "java" and Path("/agent/agent-libs/protobuf-java.jar").is_file():
+        agents["T02"] = agents["T01"]
+    return dict(role=role, stand="local-test", version=1, agents=agents,
                 ip=socket.gethostbyname(socket.gethostname()), network=os.readlink("/proc/self/ns/net"),
                 host=socket.gethostname(), kernel=platform.release(), cpu=sorted(os.sched_getaffinity(0)),
                 mtu=int(Path("/sys/class/net/eth0/mtu").read_text()), clock=time.get_clock_info("monotonic").resolution,
@@ -41,7 +47,11 @@ def execute(channel, job, directory, role, binary):
             or plan["manifest"]["runs"][plan["repeat"]]["attempt_id"] != identity[0]):
         raise Failure("node_plan")
     (directory / "node.ip").write_text(job["server"])
-    command = [str(binary)] if role == "cpp" else ["/jdk/bin/java", *JAVA_FLAGS, "-jar", str(binary)]
+    adapter = plan["manifest"]["request"]["variants"][0]["adapter"]
+    if adapter not in job["node"]["agents"] or adapter != plan["adapter"]:
+        raise Failure("node_adapter")
+    native = Path("/agent/benchmark_agent_pb") if adapter == "T02" else binary
+    command = [str(native)] if role == "cpp" else ["/jdk/bin/java", *JAVA_FLAGS, "-jar", str(binary)]
     command = ["/usr/bin/prlimit", "--as=1073741824", "--core=0", "--nofile=64", f"--cpu={lease}",
                "--fsize=268435456", "--", *command, *identity, str(lease)]
     channel.settimeout(None)
@@ -65,6 +75,9 @@ def execute(channel, job, directory, role, binary):
                 if child.poll() is not None:
                     break
                 sample = resources([child], directory)
+                details = sample.pop("groups")
+                if str(child.pid) in details:
+                    peaks["cpu_ns"] = details[str(child.pid)]["cpu_ns"]
                 for key, value in sample.items():
                     peaks[key] = max(peaks.get(key, 0), value)
                 if sample["rss"] > 256 << 20 or sample["processes"] > 4:

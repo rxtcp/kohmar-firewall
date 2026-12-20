@@ -14,6 +14,7 @@ import tools.jackson.databind.node.ObjectNode;
 /** One command in flight. A completed result can be acknowledged again without applying another effect. */
 final class CommandSource {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private final PollWire wire;
     private final Inputs.Sample sample;
     private final ObservationLog observations;
     private final ObjectNode identity;
@@ -26,7 +27,8 @@ final class CommandSource {
     private int issued;
     private @Nullable ObjectNode lastResult;
 
-    CommandSource(Inputs.Sample sample, ObservationLog observations, JsonNode manifest, JsonNode run) {
+    CommandSource(Inputs.Sample sample, ObservationLog observations, JsonNode manifest, JsonNode run, PollWire wire) {
+        this.wire = wire;
         this.sample = sample;
         this.observations = observations;
         var timing = manifest.path("request").path("timing");
@@ -115,8 +117,8 @@ final class CommandSource {
         trace.put("issued_ns", Long.toString(now)).put("wait_ns", Long.toString(wait))
                 .put("command_id", key).put("send_index", issued);
         row.put("send_index", issued++).put("batch_id", frame.path("snapshot_sequence").asText())
-                .put("batch_count", 1).put("encoded_bytes", Integer.toString(Contract.canonical(message).length))
-                .put("framed_bytes", Integer.toString(JSON.writeValueAsBytes(reply).length));
+                .put("batch_count", 1).put("encoded_bytes", Integer.toString(wire.size(message)))
+                .put("framed_bytes", Integer.toString(wire.encode(reply).length));
     }
 
     void finish() throws IOException {

@@ -1,0 +1,62 @@
+syntax = "proto3";
+
+package kohmar.transport.v1;
+option java_package = "org.kohmar.agent.proto";
+option java_outer_classname = "TransportFrames";
+
+import "messages.proto";
+
+message Event {
+  optional uint64 sequence = 1;
+  optional uint32 send_index = 2;
+  optional string observed_at = 3;
+  optional string type = 4;
+  optional string phase = 5;
+  kohmar.codec.v1.Envelope benchmark = 6;
+}
+
+message EventBatch {
+  repeated Event events = 1;
+}
+
+message Receipt {
+  optional string correlation_id = 1;
+  optional string content_sha256 = 2;
+  optional uint32 send_index = 3;
+}
+
+message Command {
+  optional string command_id = 1;
+  optional string device_id = 2;
+  optional string type = 3;
+  optional uint32 send_index = 4;
+  kohmar.codec.v1.Envelope benchmark = 5;
+}
+
+message Result {
+  optional string command_id = 1;
+  optional string status = 2;
+  Receipt receipt = 3;
+}
+
+message Request {
+  optional uint32 version = 1;
+  optional string device_id = 2;
+  optional string boot_id = 3;
+  optional uint64 snapshot_sequence = 4;
+  optional string observed_at = 5;
+  optional uint64 dropped_events = 6;
+  optional bool command_journal_available = 7;
+  repeated string capabilities = 8;
+  EventBatch batch = 9;
+  repeated Result results = 10;
+}
+
+message Reply {
+  optional uint32 version = 1;
+  optional string boot_id = 2;
+  optional uint64 ack_sequence = 3;
+  repeated Receipt receipts = 4;
+  repeated Command commands = 5;
+  repeated Result result_ack = 6;
+}

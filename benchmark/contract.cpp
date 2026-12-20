@@ -150,16 +150,24 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
   if (params["variants"].toArray().size() != 1 || load["devices"].toArray() != QJsonArray{1} ||
       load["rate_per_second"].toArray().size() != 1 || load["payload_bytes"].toArray().size() != 1)
     return "combination " + prefix + "workload";
-  const auto interval = plan["settings"].toObject()["transport"].toObject()["poll_ms"].toInt();
+  const auto transport = plan["settings"].toObject()["transport"].toObject();
+  const auto interval = transport["poll_ms"].toInt();
   const auto profile = params["variants"].toArray().first().toObject()["profile"].toString();
   if (interval != 2000 && (profile != "controlled" || (interval != 100 && interval != 500)))
     return "combination " + path + "/settings/transport/poll_ms";
+  if (profile == "poll-v1" && (transport["security"] != "mtls" || transport["connection"] != "reuse" ||
+                               transport["compression"] != "off"))
+    return "combination " + path + "/settings/transport";
   const auto rate = load["rate_per_second"].toArray().first().toInteger();
   const auto size = load["payload_bytes"].toArray().first().toInteger();
   const auto repeats = params["repetitions"].toInteger();
   const auto total = rate * timing["measure_s"].toInteger() * repeats;
   const auto duration = timing["warmup_s"].toInt() + timing["measure_s"].toInt() + timing["drain_s"].toInt() +
                         timing["cooldown_s"].toInt();
+  // At best the first poll carries command 1, and poll N + 1 carries its final result.
+  const auto available = 1000LL * (timing["measure_s"].toInteger() + timing["drain_s"].toInteger());
+  if (load["direction"] == "java_to_cpp" && rate * timing["measure_s"].toInteger() * interval >= available)
+    return "capacity " + prefix + "timing";
   if (duration > limits["deadline_s"].toInt())
     return "capacity " + prefix + "timing";
   if (repeats > limits["max_runs"].toInt() || total > limits["max_messages"].toInt() ||
@@ -225,6 +233,13 @@ QString semantic(const QJsonObject &object, const QString &path) {
     return validateManifest(object, path);
   if (object.contains("parameters"))
     return validatePlan(object, path);
+  if (object.contains("adapter")) {
+    const bool binary = object["adapter"] == "T02";
+    if (object["codec"] != (binary ? "protobuf" : "json"))
+      return "choice " + path + "/codec";
+    if (binary && object["profile"] != "controlled")
+      return "choice " + path + "/profile";
+  }
   if (object.contains("variants")) {
     const auto workload = object["workload"].toObject();
     if (workload["direction"] == "java_to_cpp" && workload["corpus"] != "command")

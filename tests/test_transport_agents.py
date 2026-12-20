@@ -22,6 +22,17 @@ from interaction.peer import Failure  # noqa: E402
 from interaction.t01 import PollAttempt, read, rows  # noqa: E402
 
 
+def protobuf_request(attempt, length=0, version=1):
+    """Independent minimal v1 wire fixture. The timestamp field carries the padding."""
+    def varint(value):
+        return bytes([value]) if value < 128 else bytes([128 | (value & 127)]) + varint(value >> 7)
+
+    prefix = bytes([8, version, 18, 3]) + b"lab" + bytes([26, 36]) + attempt.encode() + bytes([32, 1, 42])
+    suffix = bytes([48, 0, 56, 1, 74, 0])
+    size = length - len(prefix) - len(suffix) - 3 if length else 0
+    return prefix + varint(size) + b"x" * size + suffix
+
+
 class Transport(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -29,7 +40,7 @@ class Transport(unittest.TestCase):
         self.directory = Path(temporary.name)
 
     def attempt(self, **options):
-        params = dict(seconds=1, rate=3, warmup=1, drain=2, cooldown=0, placement=args.placement)
+        params = dict(seconds=1, rate=3, warmup=1, drain=2, cooldown=0, placement=args.placement, adapter=args.adapter)
         return PollAttempt(self.directory, args.cpp, args.jar, "controlled", 100, **(params | options))
 
     def keep(self, attempt):
@@ -38,6 +49,35 @@ class Transport(unittest.TestCase):
         self.assertTrue(read(attempt.path, "result.json")["clean"])
         if args.evidence:
             shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
+
+    def test_controls_have_unique_verified_variant_ids(self):
+        variants = set()
+        inputs = set()
+        for change in ({}, {"security": "mtls12"}, {"connection": "two"}, {"compression": "deflate_request"}):
+            with self.subTest(change=change):
+                attempt = self.attempt(controls=change)
+                result = attempt.execute()
+                self.keep(attempt)
+                self.assertEqual(result["status"], "complete", result)
+                self.assertEqual(verify_attempt(attempt.path)["acknowledged"], "3")
+                run = attempt.plan["manifest"]["runs"][0]
+                variants.add(run["variant_id"])
+                inputs.add(run["inputs_sha256"])
+                ticks = rows(attempt.path / "polls.jsonl")
+                self.assertEqual(len({t["client_port"] for t in ticks}), 2 if "connection" in change else 1)
+                if "security" in change:
+                    self.assertEqual({t["tls"] for t in ticks}, {"TLSv1.2"})
+                if "compression" in change:
+                    # Deflate adds a wrapper. An empty 100-byte Protobuf poll can grow by eight bytes.
+                    handlers = rows(attempt.path / "handler.jsonl")
+                    for tick, handler in zip(ticks, handlers, strict=True):
+                        self.assertEqual(tick["uncompressed_bytes"], handler["uncompressed_bytes"])
+                        self.assertEqual(tick["request_bytes"], handler["request_bytes"])
+                        self.assertEqual(handler["compression"], "deflate_request")
+                        if tick["events"]:
+                            self.assertLess(int(tick["request_bytes"]), int(tick["uncompressed_bytes"]))
+        self.assertEqual(len(variants), 4)
+        self.assertEqual(len(inputs), 1)
 
     def test_delivery(self):
         for direction in ("cpp_to_java", "java_to_cpp"):
@@ -131,13 +171,17 @@ class Transport(unittest.TestCase):
             credentials = attempt.work / "tls"
             port = attempt.peers["java"].port
 
-            def post(body, client=True, trusted=True, media="application/json"):
+            binary = args.adapter == "T02"
+            media_type = "application/x-protobuf" if binary else "application/json"
+            route = "/benchmark/v1/protobuf" if binary else "/device/v1/exchange"
+
+            def post(body, client=True, trusted=True, media=media_type):
                 context = ssl.create_default_context(cafile=str(credentials / "ca.pem") if trusted else None)
                 if client:
                     context.load_cert_chain(credentials / "device.pem", credentials / "device.key")
                 connection = http.client.HTTPSConnection("127.0.0.1", port, context=context, timeout=5)
                 try:
-                    connection.request("POST", "/device/v1/exchange", body, {"Content-Type": media})
+                    connection.request("POST", route, body, {"Content-Type": media})
                     response = connection.getresponse()
                     response.read()
                     return response.status
@@ -145,32 +189,44 @@ class Transport(unittest.TestCase):
                     connection.close()
 
             base = dict(version=1, boot_id=attempt.attempt_id, device_id="lab", snapshot_sequence="1", events=[], results=[])
-            empty = json.dumps(base).encode()
+            empty = protobuf_request(attempt.attempt_id) if binary else json.dumps(base).encode()
             for options in (dict(client=False), dict(trusted=False)):
                 with self.assertRaises((ssl.SSLError, http.client.RemoteDisconnected, ConnectionResetError)):
                     post(empty, **options)
             self.assertEqual(post(empty, media="text/plain"), 415)
-            self.assertEqual(post(empty.ljust(1048577)), 413)
-            self.assertEqual(post(empty.ljust(1048576)), 200)
-            self.assertEqual(post(empty[:-1]), 400)
-            self.assertEqual(post(json.dumps(base | {"version": 2})), 400)
-            events = [dict(benchmark=REFERENCE["message"](42, 0, i, "alert", 256), phase="measure",
-                           sequence=str(i+1), send_index=0, type="alert") for i in range(64)]
-            self.assertEqual(post(json.dumps(base | {"events": events + [events[0]]})), 400)
-            self.assertEqual(post(json.dumps(base | {"events": events})), 200)
-            events[0]["benchmark"]["body"]["label"] = "changed"
-            self.assertEqual(post(json.dumps(base | {"events": events})), 409)
-            self.assertEqual(post(empty), 200)
+            if binary:
+                self.assertEqual(post(protobuf_request(attempt.attempt_id, 1048577)), 413)
+                self.assertEqual(post(protobuf_request(attempt.attempt_id, 1048576)), 200)
+                self.assertEqual(post(empty[:-1]), 400)
+                self.assertEqual(post(empty[:-1] + bytes([127])), 400)
+                self.assertEqual(post(protobuf_request(attempt.attempt_id, version=2)), 400)
+                self.assertEqual(post(empty), 200)
+            else:
+                self.json_boundaries(post, base, empty)
             attempt._both("stop", "stopped")
             attempt.stop("cancelled")
         self.keep(attempt)
         self.assertEqual(read(attempt.path, "result.json")["reason"], "cancelled")
+
+    def json_boundaries(self, post, base, empty):
+        self.assertEqual(post(empty.ljust(1048577)), 413)
+        self.assertEqual(post(empty.ljust(1048576)), 200)
+        self.assertEqual(post(empty[:-1]), 400)
+        self.assertEqual(post(json.dumps(base | {"version": 2})), 400)
+        events = [dict(benchmark=REFERENCE["message"](42, 0, i, "alert", 256), phase="measure",
+                       sequence=str(i+1), send_index=0, type="alert") for i in range(64)]
+        self.assertEqual(post(json.dumps(base | {"events": events + [events[0]]})), 400)
+        self.assertEqual(post(json.dumps(base | {"events": events})), 200)
+        events[0]["benchmark"]["body"]["label"] = "changed"
+        self.assertEqual(post(json.dumps(base | {"events": events})), 409)
+        self.assertEqual(post(empty), 200)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--cpp", type=Path, required=True)
     parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--adapter", choices=("T01", "T02"), default="T01")
     parser.add_argument("--placement", choices=("same_host", "two_hosts"), default="same_host")
     parser.add_argument("--evidence", type=Path, default=os.environ.get("KOHMAR_TRANSPORT_EVIDENCE"))
     args, remaining = parser.parse_known_args()

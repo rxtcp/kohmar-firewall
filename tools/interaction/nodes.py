@@ -38,7 +38,7 @@ def receive(channel, limit):
     return exact(size)
 
 
-def connect(root, role, artifact):
+def connect(root, role, artifact, adapter):
     channel = socket.socket(socket.AF_UNIX)
     try:
         channel.settimeout(3)
@@ -46,7 +46,7 @@ def connect(root, role, artifact):
         authenticate(channel)
         hello = json.loads(receive(channel, 4096))
         if (hello["role"] != role or hello["stand"] != "local-test" or hello["version"] != 1
-                or hello["agent"] != hashlib.sha256(artifact.read_bytes()).hexdigest()):
+                or hello["agents"].get(adapter) != hashlib.sha256(artifact.read_bytes()).hexdigest()):
             raise Failure("node_mismatch")
         address = ipaddress.IPv4Address(hello["ip"])
         if not address.is_private or address.is_loopback or address.is_link_local or address.is_unspecified:
@@ -59,8 +59,9 @@ def connect(root, role, artifact):
 
 def probe(cpp, jar):
     nodes = {}
+    adapter = "T02" if cpp.name == "benchmark_agent_pb" else "T01"
     for role, artifact in (("cpp", cpp), ("java", jar)):
-        channel, nodes[role] = connect(cpp.parent / "nodes", role, artifact)
+        channel, nodes[role] = connect(cpp.parent / "nodes", role, artifact, adapter)
         with channel:
             send(channel, b"")
     if nodes["cpp"]["ip"] == nodes["java"]["ip"] or nodes["cpp"]["network"] == nodes["java"]["network"]:
@@ -74,7 +75,8 @@ class NodePeer(Peer):
     def __init__(self, role, artifact, directory, identity, lease, idle, root, nodes):
         self.initialize(role, identity, idle)
         self.directory = directory
-        self.channel, hello = connect(root, role, artifact)
+        adapter = json.loads((directory / "plan.json").read_bytes())["adapter"]
+        self.channel, hello = connect(root, role, artifact, adapter)
         self.clean = False
         self.finished = False
         self.passport = {"before": hello}

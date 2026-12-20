@@ -48,7 +48,7 @@ onMounted(() => title.value?.focus())
     <p v-if="plan.plan.parameters.level === 'transport'">
       {{ plan.plan.parameters.workload.direction === 'java_to_cpp' ? 'Java → C++ · команды' : 'C++ → Java · телеметрия' }} ·
       HTTPS с mTLS · одно соединение · подтверждение тестового обработчика · без сжатия.
-      <span v-for="item in plan.plan.parameters.variants" :key="item.profile">
+      <span v-for="item in plan.plan.parameters.variants" :key="item.adapter + item.profile">
         {{ item.adapter }} / {{ item.codec }} / {{ item.profile }} ·
         {{ item.profile === 'controlled' && plan.plan.parameters.workload.direction === 'java_to_cpp' ? 100 : 2000 }} мс.
       </span>

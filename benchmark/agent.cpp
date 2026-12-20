@@ -1,4 +1,6 @@
 #include "poll.h"
+#include "wire.h"
+#include <QSslSocket>
 #include <optional>
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -141,8 +143,8 @@ public:
   int run() {
     if (!poll && !echo.listen())
       return 2;
-    std::cout << prefix.constData() << "0 cpp 1 " << (poll ? "T01" : "echo") << ' ' << getpid() << ' '
-              << (poll ? 0 : echo.port()) << ' ' << resolution() << std::endl;
+    std::cout << prefix.constData() << "0 cpp 1 " << (poll ? benchmark::wire::adapter : "echo") << ' '
+              << getpid() << ' ' << (poll ? 0 : echo.port()) << ' ' << resolution() << std::endl;
     std::array<char, 514> line{};
     while (state != "stopped" && std::cin.getline(line.data(), line.size()))
       std::cout << respond(line.data()).constData() << std::endl;
@@ -218,6 +220,8 @@ private:
 
 int main(int argc, char **argv) {
   QCoreApplication app(argc, argv);
+  if (argc == 3 && QByteArray(argv[1]) == "probe")
+    return QByteArray(argv[2]) == benchmark::wire::adapter && QSslSocket::supportsSsl() ? 0 : 1;
   if (argc != 5)
     return 1;
   const auto lease = QByteArray(argv[4]).toUInt();

@@ -9,9 +9,16 @@ const draft = ref<TransportRequest>(JSON.parse(JSON.stringify(props.example)))
 const sizes = ref(draft.value.workload.payload_bytes.join(', '))
 const rates = ref(draft.value.workload.rate_per_second.join(', '))
 const devices = ref(draft.value.workload.devices.join(', '))
-const profile = ref(draft.value.variants.length === 2 ? 'both' : draft.value.variants[0].profile)
+const selection = ref([...new Set(draft.value.variants.map(item => item.adapter))].join('+'))
+const profile = ref(draft.value.variants.filter(item => item.adapter === 'T01').length === 2 ? 'both' : draft.value.variants[0].profile)
 const commands = computed(() => draft.value.workload.direction === 'java_to_cpp')
-const transport = computed(() => props.capabilities.variants?.find(item => item.adapter === draft.value.variants[0].adapter))
+const selected = computed(() => props.capabilities.variants?.filter(item => selection.value.split('+').includes(item.adapter)) ?? [])
+const nodes = computed(() => selected.value.length > 0 && selected.value.every(item => item.nodes))
+const single = computed(() => selection.value === 'T01')
+const paired = computed(() => ['T01', 'T02'].every(id => props.capabilities.variants?.some(item => item.adapter === id && item.available)))
+watch(selection, () => {
+  if (!single.value) profile.value = 'controlled'
+})
 const form = ref<HTMLFormElement>()
 const busy = ref(false)
 const field = ref('')
@@ -20,7 +27,7 @@ const timing = [
   ['warmup_s', 'Прогрев, с'], ['measure_s', 'Измерение, с'],
   ['drain_s', 'Ожидание подтверждений, с'], ['cooldown_s', 'Пауза после прогона, с'],
 ] as const
-watch([draft, sizes, rates, devices, profile], () => {
+watch([draft, sizes, rates, devices, profile, selection], () => {
   error.value = ''
   field.value = ''
   emit('change')
@@ -43,8 +50,9 @@ async function preview() {
     request.workload.payload_bytes = numbers(sizes.value, 'payload_bytes')
     request.workload.rate_per_second = numbers(rates.value, 'rate_per_second')
     request.workload.devices = numbers(devices.value, 'devices')
-    request.variants = (profile.value === 'both' ? ['poll-v1', 'controlled'] : [profile.value])
-      .map(value => ({ ...request.variants[0], profile: value }))
+    request.variants = selected.value.flatMap(item =>
+      (profile.value === 'both' ? item.profiles : [profile.value])
+        .map(value => ({ adapter: item.adapter, codec: item.codec, profile: value })))
     const result = await api<Preview>(root + '/preview', json(request))
     emit('checked', request, result)
   } catch (reason) {
@@ -66,25 +74,26 @@ async function preview() {
       <strong>Транспорт · local-test</strong>
       <p>C++ открывает соединение с Java по HTTPS с mTLS. Тестовый обработчик проверяет содержимое.
         Правила Firewall не меняются.</p>
-      <p v-if="!transport?.nodes">Два узла недоступны. Проверьте запуск обоих исполнителей и версии агентов.</p>
+      <p v-if="!nodes">Два узла недоступны. Проверьте запуск обоих исполнителей и версии агентов.</p>
     </div>
     <p id="study-lists">Для матрицы введите размеры, скорости и число устройств через запятую в каждом поле.
       Стенд поддерживает одно имитируемое устройство. Другие значения будут исключены.</p>
     <fieldset :disabled="busy || !capabilities.operator">
-      <legend>Параметры T01</legend>
+      <legend>Параметры передачи</legend>
       <div class="fields">
         <label>Адаптер
-          <select v-model="draft.variants[0].adapter">
+          <select v-model="selection" aria-label="Адаптер">
             <option v-for="item in capabilities.variants" :key="item.adapter" :value="item.adapter" :disabled="!item.available">
               {{ item.adapter }} · {{ item.protocol.toUpperCase() }} · {{ item.codec }}
               {{ item.reason === 'adapter_not_installed' ? '· не установлен' : '' }}
             </option>
+            <option value="T01+T02" :disabled="!paired">T01 и T02 · сравнить JSON и Protobuf</option>
           </select>
         </label>
         <label>Размещение
           <select v-model="draft.placement">
             <option value="same_host">Один хост</option>
-            <option value="two_hosts" :disabled="!transport?.nodes">Два изолированных узла</option>
+            <option value="two_hosts" :disabled="!nodes">Два изолированных узла</option>
           </select>
         </label>
         <label>Направление
@@ -95,9 +104,9 @@ async function preview() {
         </label>
         <label>Профиль обмена
           <select v-model="profile">
-            <option value="poll-v1">poll-v1 · штатный опрос</option>
+            <option v-if="single" value="poll-v1">poll-v1 · штатный опрос</option>
             <option value="controlled">controlled · управляемый</option>
-            <option value="both">Оба профиля · парное сравнение</option>
+            <option v-if="single" value="both">Оба профиля · парное сравнение</option>
           </select>
         </label>
         <label>Размер события, байт
@@ -132,7 +141,7 @@ async function preview() {
     <p v-else>Период опроса 2 с, до 64 событий в пачке. При скорости выше 32 событий/с очередь может расти.
       Стенд принимает тревоги от 128 до 7 600 байт. Суммарная длительность фаз до 80 с на прогон.</p>
     <div class="actions">
-      <button class="primary" :disabled="busy || !capabilities.operator || !capabilities.available || (draft.placement === 'two_hosts' && !transport?.nodes)">
+      <button class="primary" :disabled="busy || !capabilities.operator || !capabilities.available || (draft.placement === 'two_hosts' && !nodes || !selected.every(item => item.available))">
         {{ busy ? 'Проверка…' : 'Проверить план' }}
       </button>
     </div>

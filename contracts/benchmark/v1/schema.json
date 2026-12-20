@@ -4,7 +4,7 @@
     "variants": [1,64,"variant"], "workload": "workload", "timing": "timing",
     "repetitions": [1,10000], "order_seed": "u64", "fault_profile?": "none", "resource_profile?": "smoke"
   },
-  "variant": {"adapter": "T01", "codec": "json", "profile": "poll-v1|controlled"},
+  "variant": {"adapter": "T01|T02", "codec": "json|protobuf", "profile": "poll-v1|controlled"},
   "workload": {
     "corpus": "corpus", "generator_version": [1,1], "seed": "u64", "direction": "cpp_to_java|java_to_cpp",
     "arrival": "open_loop", "payload_bytes": [1,1024,"size"], "rate_per_second": [1,1024,"rate"],
@@ -18,10 +18,10 @@
     "transport": "https_settings", "build": "toolchain", "quotas": "quotas"
   },
   "https_settings": {
-    "protocol": "https", "security": "mtls", "method": "POST", "client": "cpp", "compression": "off",
+    "protocol": "https", "security": "mtls|mtls12", "method": "POST", "client": "cpp", "compression": "off|deflate_request",
     "poll_ms": [100,2000], "transfer_timeout_ms": [5000,5000], "queue_capacity": [512,512],
     "batch_limit": [64,64], "in_flight": [1,1], "body_limit": [1048576,1048576],
-    "connection": "reuse", "initial_poll": "immediate", "missed_tick": "skip", "retry": "same_id",
+    "connection": "reuse|two", "initial_poll": "immediate", "missed_tick": "skip", "retry": "same_id",
     "ack": "handler", "certificate_profile": "fixture"
   },
   "toolchain": {"java": [25,25], "cxx": [23,23], "qt": [6,6], "mode": "Release", "sanitizer": "off"},

@@ -85,9 +85,10 @@ def cancelled():
 
 def main():
     build, output = map(Path, sys.argv[1:])
-    if output == Path("probe"):
+    if output in (Path("probe"), Path("probe-pb")):
         from interaction.nodes import probe
-        probe(build / "benchmark_agent", ROOT / "web/server/build/libs/benchmark-agent.jar")
+        binary = "benchmark_agent_pb" if output == Path("probe-pb") else "benchmark_agent"
+        probe(build / binary, ROOT / "web/server/build/libs/benchmark-agent.jar")
         return 0
     job = json.loads(sys.stdin.buffer.readline(4194305))
     manifest = job["manifest"]

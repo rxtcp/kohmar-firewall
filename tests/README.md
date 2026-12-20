@@ -727,3 +727,61 @@ ID, 413 для превышения 1 МиБ, 415 для неверного ти
 первичные данные с повторными передачами. Эти попытки исключены из чистого сравнения.
 Для независимого расчёта передайте каталоги успешно завершённых попыток программе
 `tools/check_transport.py`. Она проверяет оба индекса и сравнивает отчёты до округления.
+
+### T02 и парное сравнение с T01
+
+Используйте [SDK для K02](#дополнительная-сборка-k02). В дополнение к
+`messages.proto` генераторы protoc 33.5 обрабатывают
+[transport.proto](../contracts/benchmark/v1/codec/transport.proto). Нативный агент
+`benchmark_agent_pb` использует libprotobuf 6.33.5, агент JVM — protobuf-java 4.33.5
+(BSD-3-Clause). Соберите цели перед запуском узлов. Переменные `b`, `run` и `jar`
+задайте по [инструкции T01](#сетевые-проверки-агентов).
+
+```sh
+cmake -S ADS -B "$b" -DKOHMAR_BUILD_BENCHMARK=ON -DKOHMAR_BUILD_CODECS=ON -DKOHMAR_BUILD_PROTOBUF=ON
+cmake --build "$b" --target benchmark_agent benchmark_agent_pb benchmark_codec benchmark_codec_pb
+(cd web/server && ./gradlew --no-daemon generateAgentProto agentJar check bootJar)
+"$b/benchmark_agent_pb" probe T02
+java -jar "$jar" probe T02
+ctest --test-dir "$b" -R '^test_benchmark_transport_protobuf$' --no-tests=error --output-on-failure
+python3 tools/compare_poll.py --build "$b" --output "$run/pairs"
+python3 tools/check_transport.py --format-pairs "$run"/pairs/*/
+```
+
+После запуска узлов с этими сборками выполните
+
+```sh
+python3 tools/interaction_job.py "$b" probe-pb
+python3 -B tests/test_transport_agents.py --cpp "$b/benchmark_agent_pb" --jar "$jar" \
+  --adapter T02 --placement two_hosts --evidence "$run/nodes-t02" Transport.test_delivery \
+  Transport.test_one_effect_after_lost_reply Transport.test_data_stop_keeps_control
+export KOHMAR_TEST_PROTOBUF=1 KOHMAR_TEST_NODES=1 KOHMAR_UI_EVIDENCE="$run/ui-t02"
+(cd web/frontend && npm test -- interaction-study.spec.ts -g 'T02 transport commands')
+python3 tools/check_transport.py "$run/ui-t02/T02-same_host" "$run/ui-t02/T02-two_hosts"
+```
+
+T02 использует POST /benchmark/v1/protobuf, application/x-protobuf и одно соединение
+HTTP/1.1 с mTLS. Роли, ресурсные пределы, очередь и граница подтверждения совпадают
+с T01 controlled. Повреждение длины, усечение и неизвестная версия дают HTTP 400,
+превышение 1 МиБ — 413, другой тип тела — 415. Серии сравниваются при периоде 500 мс.
+В отчёте разность вычисляется как T02 минус T01, отношение — T02 к T01. Объём HTTP
+включает заголовки и тела в обоих направлениях до шифрования. Двух повторов достаточно
+для проверки группировки. Для эксплуатационных выводов нужна отдельная серия.
+
+Для проверки 09.4 запустить из корня с новым каталогом доказательств.
+
+```sh
+for adapter in T01 T02; do
+  python3 tests/test_transport_agents.py --adapter "$adapter" \
+    --cpp build/interaction-release/benchmark_agent --jar web/server/build/libs/benchmark-agent.jar \
+    --evidence "$run/options-$adapter" Transport.test_controls_have_unique_verified_variant_ids
+done
+```
+
+Контроль использует один и тот же вход, интервал 100 мс и четыре разных `variant_id`.
+После базовой попытки отдельно ограничиваются версии TLS до 1.2, чередуются два
+соединения с одним активным запросом и включается Deflate только для тел запросов.
+Проверяются согласованная версия, порты и фактические длины с обеих сторон.
+Сжатие может увеличить короткий пустой запрос. Для `poll-v1` эти настройки
+недопустимы. В обоих профилях после конца подачи при отсутствии незавершённых
+операций агент ожидает конец интервала без новых пустых опросов.

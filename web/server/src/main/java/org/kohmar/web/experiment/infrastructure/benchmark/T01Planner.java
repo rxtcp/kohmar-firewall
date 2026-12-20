@@ -32,9 +32,14 @@ final class T01Planner {
         return node.valueStream().map(JsonNode::asInt).toList();
     }
 
+    private static String key(JsonNode choice) {
+        String adapter = choice.path("adapter").asText();
+        return adapter.equals("T01") ? choice.path("profile").asText() : adapter;
+    }
+
     private StudyMatrix matrix(ObjectNode request, ObjectNode profile) {
         var load = request.path("workload");
-        var variants = request.path("variants").valueStream().map(n -> n.path("profile").asText()).toList();
+        var variants = request.path("variants").valueStream().map(T01Planner::key).toList();
         var input = new Factors(variants, numbers(load.path("payload_bytes")), numbers(load.path("rate_per_second")),
                 numbers(load.path("devices")));
         var timing = request.path("timing");
@@ -59,7 +64,7 @@ final class T01Planner {
     private static ObjectNode single(ObjectNode request, Variant variant) {
         var parameters = request.deepCopy();
         var selected = request.path("variants").valueStream()
-                .filter(v -> v.path("profile").asText().equals(variant.transport())).findFirst().orElseThrow();
+                .filter(v -> key(v).equals(variant.transport())).findFirst().orElseThrow();
         parameters.putArray("variants").add(selected);
         var load = (ObjectNode) parameters.path("workload");
         load.putArray("payload_bytes").add(variant.size());
@@ -90,7 +95,7 @@ final class T01Planner {
         var schedules = json.createArrayNode();
         for (var variant : matrix.variants()) {
             var settings = profile.deepCopy();
-            if (commands && variant.transport().equals("controlled"))
+            if (commands && !variant.transport().equals("poll-v1"))
                 ((ObjectNode) settings.path("transport")).put("poll_ms", 100);
             if (commands && request.path("variants").size() > 1)
                 normalized.withObjectProperty("periods_ms").put(variant.transport(), settings.path("transport").path("poll_ms").asInt());
@@ -101,7 +106,7 @@ final class T01Planner {
                     manifest.toString(), manifest.path("plan").toString()));
         }
         var digest = Contract.digest(normalized);
-        ObjectNode proof = json.valueToTree(environment.describe());
+        ObjectNode proof = json.valueToTree(environment.transport(matrix.variants().stream().map(Variant::transport).toList()));
         proof.put("plan_sha256", digest).put("profile_sha256", Contract.digest(profile))
                 .put("inputs_sha256", Contract.digest(inputs)).put("schedule_sha256", Contract.digest(schedules))
                 .put("order_sha256", Contract.digest(json.valueToTree(matrix.order())))

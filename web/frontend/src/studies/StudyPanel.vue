@@ -122,7 +122,7 @@ async function reset() {
           <template v-else-if="stand.example">
             <p v-if="origin?.relation === 'derive'">Измените параметры исследования {{ origin.study.id }} и проверьте отличия.</p>
             <div class="actions" v-if="stand.codecs && !origin" role="group" aria-label="Уровень исследования">
-              <button :disabled="busy" :aria-pressed="level === 'transport'" @click="changeLevel('transport')">Передача T01</button>
+              <button :disabled="busy" :aria-pressed="level === 'transport'" @click="changeLevel('transport')">Передача</button>
               <button :disabled="busy" :aria-pressed="level === 'codec'" @click="changeLevel('codec')">Сериализация</button>
             </div>
             <template v-if="origin?.relation !== 'reproduce'">

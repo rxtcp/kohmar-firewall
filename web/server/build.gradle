@@ -107,13 +107,14 @@ def protobufSdk = providers.environmentVariable('KOHMAR_PROTOBUF_SDK')
 if (protobufSdk.isPresent()) {
     def sdk = file(protobufSdk.get())
     def schema = file('../../contracts/benchmark/v1/codec/messages.proto')
+    def transportSchema = new File(schema.parentFile, 'transport.proto')
     def generated = layout.buildDirectory.dir('generated/sources/agentProto')
     def generate = tasks.register('generateAgentProto', Exec) {
-        inputs.files(schema, new File(sdk, 'bin/protoc'))
+        inputs.files(schema, transportSchema, new File(sdk, 'bin/protoc'))
         outputs.dir(generated)
         doFirst { generated.get().asFile.mkdirs() }
         commandLine new File(sdk, 'bin/protoc'), "--proto_path=${schema.parent}",
-                "--java_out=${generated.get().asFile}", schema
+                "--java_out=${generated.get().asFile}", schema, transportSchema
     }
     sourceSets.agent.java.srcDir('src/protoAgent/java')
     sourceSets.agent.resources.srcDir('src/protoAgent/resources')

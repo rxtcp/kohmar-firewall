@@ -39,11 +39,17 @@ def rows(path):
 class PollAttempt(LocalAttempt):
     def __init__(self, base, cpp, jar, profile="poll-v1", period=2000, *, repeat=0, rate=10, seconds=10,
                  warmup=2, drain=6, cooldown=1, command=False, direction="cpp_to_java", placement="same_host",
-                 manifest=None, generation=1, fault="none"):
+                 manifest=None, generation=1, fault="none", adapter="T01", controls=None):
         if profile not in ("poll-v1", "controlled") or period not in (100, 500, 2000):
             raise ValueError("profile")
         if profile == "poll-v1" and period != 2000:
             raise ValueError("period")
+        if manifest is not None:
+            adapter = manifest["request"]["variants"][0]["adapter"]
+        if adapter not in ("T01", "T02"):
+            raise ValueError("adapter")
+        if adapter == "T02":
+            cpp = cpp.with_name("benchmark_agent_pb")
         super().__init__(base, cpp.resolve(), jar.resolve(), lease_s=120, generation=generation)
         if manifest is None:
             with tempfile.TemporaryDirectory() as work:
@@ -51,13 +57,18 @@ class PollAttempt(LocalAttempt):
                 request = read(CONTRACT, "request.json")
                 settings = read(CONTRACT, "profile.json")
                 request["placement"] = placement
-                request["variants"][0]["profile"] = profile
+                request["variants"][0].update(adapter=adapter, profile=profile,
+                                              codec="protobuf" if adapter == "T02" else "json")
                 request["timing"].update(warmup_s=warmup, measure_s=seconds, drain_s=drain, cooldown_s=cooldown)
                 request["workload"]["rate_per_second"] = [rate]
                 if direction == "java_to_cpp":
                     request["workload"]["corpus"] = "command"
                 request["workload"]["direction"] = direction
                 settings["transport"]["poll_ms"] = period
+                if controls:
+                    if profile != "controlled" or set(controls) - {"compression", "connection", "security"}:
+                        raise ValueError("controls")
+                    settings["transport"].update(controls)
                 store(directory, "profile.json", settings)
                 store(directory, "request.json", request)
                 shutil.copy(CONTRACT / "schema.json", directory)
@@ -69,7 +80,7 @@ class PollAttempt(LocalAttempt):
             raise ValueError("identity")
         self.path = base / self.attempt_id
         self.work = self.path / "work"
-        self.plan = dict(adapter="T01", manifest=manifest, repeat=repeat, command=command, lease_s=self.lease)
+        self.plan = dict(adapter=adapter, manifest=manifest, repeat=repeat, command=command, lease_s=self.lease)
         if fault not in ("none", "before", "after", "slow"):
             raise ValueError("fault")
         if fault != "none":
@@ -108,6 +119,9 @@ class PollAttempt(LocalAttempt):
         for role, name in (("cpp", "sender.json"), ("cpp", "polls.jsonl"), ("java", "handler.jsonl")):
             shutil.copy(self.work / role / name, self.path)
         shutil.copy(CONTRACT / "schema.json", self.path)
+        if self.plan["adapter"] == "T02":
+            for name in ("messages.proto", "transport.proto"):
+                shutil.copy(CONTRACT / "codec" / name, self.path)
         self.phase = "validating"
         study_tool(self.java, self.jar, self.path, "analyze")
         report = read(self.path, "report.json")
@@ -120,7 +134,7 @@ class PollAttempt(LocalAttempt):
         direction = manifest["request"]["workload"]["direction"]
         if direction == "java_to_cpp":
             sender.update(read(self.work / "java", "commands.json"))
-        fields = ("request_bytes", "response_bytes", "http", "snapshot", "client", "server", "client_port", "server_port", "cipher")
+        fields = ("request_bytes", "response_bytes", "http", "snapshot", "client", "server", "client_port", "server_port", "cipher", "tls", "media", "route", "compression", "uncompressed_bytes")
         by_id = {h["snapshot"]: h for h in handlers}
         matched = len(polls) == len(by_id) == len(handlers) and all(
             all(p.get(k) == by_id.get(p["snapshot"], {}).get(k) for k in fields) for p in polls)
@@ -133,7 +147,7 @@ class PollAttempt(LocalAttempt):
         for _, change in sorted(boundaries):
             active += change
             peak = max(active, peak)
-        summary = dict(sender, direction=direction, adapter="T01", kind="agents-mtls", level="transport", ack="handler",
+        summary = dict(sender, direction=direction, adapter=self.plan["adapter"], kind="agents-mtls", level="transport", ack="handler",
                        profile=manifest["request"]["variants"][0]["profile"], poll_ms=settings["poll_ms"],
                        http_requests=len(polls), max_in_flight=peak, bytes_match=matched, report=report,
                        request_bytes=str(sum(int(p.get("request_bytes", "0")) for p in polls)),

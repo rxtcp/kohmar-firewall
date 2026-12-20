@@ -160,6 +160,19 @@ public:
 };
 } // namespace
 
+Envelope envelope(const QJsonObject &source) {
+  Envelope result;
+  populate(result, source);
+  return result;
+}
+
+QJsonObject logicalMessage(const Envelope &message) {
+  auto result = extract(message);
+  if (envelope(result).SerializeAsString() != message.SerializeAsString())
+    throw std::invalid_argument("noncanonical_protobuf");
+  return result;
+}
+
 std::unique_ptr<Codec> makeCodec(const QString &id) {
   if (id != "K02")
     throw std::invalid_argument("codec");

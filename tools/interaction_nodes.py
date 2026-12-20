@@ -27,7 +27,13 @@ def runtime(build, plugin):
     (native / "tls").mkdir(exist_ok=True)
     shutil.copy(plugin, native / "tls")
     shutil.copy(build / "benchmark_agent", native)
-    for artifact in (build / "benchmark_agent", plugin):
+    artifacts = [build / "benchmark_agent", plugin]
+    if (build / "benchmark_agent_pb").is_file():
+        artifacts.append(build / "benchmark_agent_pb")
+        shutil.copy(build / "benchmark_agent_pb", native)
+    else:
+        (native / "benchmark_agent_pb").unlink(missing_ok=True)
+    for artifact in artifacts:
         listing = subprocess.check_output(["ldd", artifact], text=True)
         for link in re.findall(r"=> (/\S+) \(", listing):
             if Path(link).name not in ("libc.so.6", "libm.so.6", "libpthread.so.0"):
@@ -73,6 +79,6 @@ if __name__ == "__main__":
             parser.error("--build and --plugin required")
         start(args.build.resolve(), args.plugin.resolve())
     else:
-        docker("stop", "--time=3", "kohmar-cpp", "kohmar-java")
+        docker("stop", "--timeout=3", "kohmar-cpp", "kohmar-java")
         docker("rm", "kohmar-cpp", "kohmar-java")
         docker("network", "rm", NETWORK)

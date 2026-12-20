@@ -1,0 +1,42 @@
+"""Reproduce the two paired HTTPS controls on the local operator's stand."""
+
+import argparse
+import json
+from pathlib import Path
+
+from check_transport import format_pairs
+from interaction.executor import store
+from interaction.passport import ROOT
+from interaction.t01 import PollAttempt
+
+
+def main(build, output, placement):
+    output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    attempts = []
+    for repeat, order in enumerate((("T01", "T02"), ("T02", "T01"))):
+        for direction in ("cpp_to_java", "java_to_cpp"):
+            for adapter in order:
+                alerts = direction == "cpp_to_java"
+                attempts.append(PollAttempt(output, build / "benchmark_agent",
+                                            ROOT / "web/server/build/libs/benchmark-agent.jar",
+                                            "controlled", 500, rate=10 if alerts else 1, seconds=10 if alerts else 4,
+                                            direction=direction, repeat=repeat, adapter=adapter, placement=placement,
+                                            warmup=2, drain=3, cooldown=1))
+    store(output, "order.json", [dict(attempt=a.attempt_id, execution=a.plan_hash, adapter=a.plan["adapter"])
+                                 for a in attempts])
+    for attempt in attempts:
+        result = attempt.execute()
+        if result["status"] != "complete" or not result["clean"]:
+            raise RuntimeError(attempt.attempt_id + " " + result["reason"])
+    report = format_pairs([attempt.path for attempt in attempts])
+    store(output, "comparison.json", report)
+    print(json.dumps(report, indent=2))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--placement", choices=("same_host", "two_hosts"), default="same_host")
+    args = parser.parse_args()
+    main(args.build.resolve(), args.output.resolve(), args.placement)

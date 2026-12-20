@@ -2,6 +2,7 @@ package org.kohmar.web.experiment.application;
 
 import java.io.IOException;
 import java.nio.file.NoSuchFileException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.kohmar.web.experiment.domain.Study.Rejected;
 import org.kohmar.web.experiment.domain.Study.Work;
 import org.springframework.stereotype.Service;
@@ -12,6 +13,8 @@ class StudyWorker implements StudyExecution {
     private final StudyAccounting ledger;
     private final StudyCommands commands;
     private final StudyFiles files;
+    // A claim is visible in PostgreSQL before the child has created its lease marker.
+    private final AtomicBoolean executing = new AtomicBoolean();
     private volatile boolean stopping;
 
     StudyWorker(StudyStand stand, StudyAccounting ledger, StudyCommands commands, StudyFiles files) {
@@ -24,6 +27,15 @@ class StudyWorker implements StudyExecution {
     @Override public void stop() { stopping = true; }
 
     @Override public void reconcile() throws IOException {
+        if (!executing.compareAndSet(false, true)) return;
+        try {
+            recover();
+        } finally {
+            executing.set(false);
+        }
+    }
+
+    private void recover() throws IOException {
         for (var file : ledger.registered())
             files.damage(file).ifPresent(reason -> ledger.damaged(file, reason));
         var active = ledger.active();
@@ -35,6 +47,15 @@ class StudyWorker implements StudyExecution {
     }
 
     @Override public void step() throws IOException, InterruptedException {
+        if (!executing.compareAndSet(false, true)) return;
+        try {
+            dispatch();
+        } finally {
+            executing.set(false);
+        }
+    }
+
+    private void dispatch() throws IOException, InterruptedException {
         var existing = ledger.active();
         if (existing.isPresent()) {
             publish(existing.get());

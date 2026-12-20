@@ -13,6 +13,7 @@ import org.kohmar.web.experiment.domain.Study;
 import org.kohmar.web.experiment.domain.Study.Artifact;
 import org.kohmar.web.experiment.domain.Study.AttemptId;
 import org.kohmar.web.experiment.domain.Study.FileId;
+import org.kohmar.web.experiment.domain.Study.Origin;
 import org.kohmar.web.experiment.domain.Study.Phase;
 import org.kohmar.web.experiment.domain.Study.Plan;
 import org.kohmar.web.experiment.domain.Study.Preview;
@@ -84,14 +85,61 @@ class JdbcStudyStore implements StudyStore {
 
     @Override public void freeze(JobKey key, Plan plan, long bytes) {
         UUID id = key.id().value();
-        repository.storeManifest(id, plan.manifest());
-        db.update("INSERT INTO interaction_variant VALUES (?,?,CAST(? AS json))",
-                id, plan.runs().getFirst().variant(), plan.settings());
+        repository.storeManifest(id, plan.manifest(), plan.proof());
+        db.batchUpdate("""
+                INSERT INTO interaction_variant(study_id,variant_id,settings,manifest)
+                VALUES (?,?,CAST(? AS json),CAST(? AS json))
+                """, plan.units().stream().map(t -> new Object[]{id,t.variant(),t.settings(),t.manifest()}).toList());
         db.batchUpdate("INSERT INTO interaction_run VALUES (?,?,?,?,?)",
-                plan.runs().stream().map(r -> new Object[]{r.run().value(), id, r.variant(), r.repeat(), r.repeat()}).toList());
+                java.util.stream.IntStream.range(0,plan.runs().size()).mapToObj(index -> {
+                    var r = plan.runs().get(index);
+                    return new Object[]{r.run().value(), id, r.variant(), r.repeat(), index};
+                }).toList());
         db.batchUpdate("INSERT INTO interaction_attempt(id,run_id,attempt_no,phase) VALUES (?,?,1,'queued')",
                 plan.runs().stream().map(r -> new Object[]{r.attempt().value(), r.run().value()}).toList());
         db.update("UPDATE interaction_study SET reserved_bytes=? WHERE id=?", bytes, id);
+    }
+
+    @Override public void link(JobKey key, Origin origin) {
+        db.update("INSERT INTO interaction_origin VALUES (?,?,?,?)", key.id().value(),
+                origin.parent().value(), origin.relation(), origin.fingerprint());
+    }
+
+    @Override public Optional<Origin> origin(JobKey key) {
+        return db.query("""
+                SELECT o.* FROM interaction_origin o JOIN interaction_study s ON s.id=o.study_id
+                WHERE s.owner=? AND s.id=?
+                """, (r, i) -> new Origin(new ExperimentId(r.getObject("parent_id",UUID.class)),
+                r.getString("relation"), r.getString("fingerprint")), key.owner(), key.id().value()).stream().findFirst();
+    }
+
+    @Override public boolean expired(Work work) {
+        return Objects.requireNonNull(db.queryForObject("""
+                SELECT count(*) FROM interaction_lease WHERE attempt_id=? AND generation=? AND expires_at>clock_timestamp()
+                """, Long.class, work.attempt().value(),work.generation())) == 0;
+    }
+
+    @Override public Optional<String> fingerprint(JobKey key) {
+        return db.query("""
+                SELECT p.manifest->>'fingerprint' FROM interaction_plan p JOIN interaction_study s ON s.id=p.study_id
+                WHERE s.id=? AND s.owner=? AND p.manifest->>'fingerprint' IS NOT NULL
+                """, (row, index) -> Objects.requireNonNull(row.getString(1)), key.id().value(),key.owner()).stream().findFirst();
+    }
+
+    @Override public boolean intact(JobKey key) {
+        return count("SELECT count(*) FROM interaction_study WHERE id=? AND integrity IS NULL",key.id().value()) == 1;
+    }
+
+    @Override public void retryInterrupted(JobKey key) {
+        var next = db.query("""
+                SELECT r.id,a.attempt_no FROM interaction_run r JOIN interaction_attempt a ON a.run_id=r.id
+                WHERE r.study_id=? AND a.phase='interrupted' AND NOT EXISTS
+                  (SELECT 1 FROM interaction_attempt newer WHERE newer.run_id=a.run_id AND newer.attempt_no>a.attempt_no)
+                ORDER BY r.ordinal
+                """, (row, index) -> new Object[]{ExperimentId.generate(java.time.Instant.now()).value(),
+                    row.getObject(1,UUID.class),row.getInt(2) + 1}, key.id().value());
+        if (next.size() != 1 || (int)next.getFirst()[2] > Study.MAX_ATTEMPTS) throw new Rejected("conflict", "attempts");
+        db.batchUpdate("INSERT INTO interaction_attempt(id,run_id,attempt_no,phase) VALUES (?,?,?,'queued')", next);
     }
 
     @Override public void transition(Study study, Status status, @Nullable String reason) {
@@ -100,7 +148,7 @@ class JdbcStudyStore implements StudyStore {
         if (status.terminal()) {
             db.update("""
                     UPDATE interaction_study SET
-                      summary=(SELECT json_build_object('runs',count(*),'accepted',count(*) FILTER(WHERE a.selected),
+                      summary=(SELECT json_build_object('runs',count(DISTINCT r.id),'accepted',count(*) FILTER(WHERE a.selected),
                         'acknowledged',coalesce(sum(CAST(a.metrics->'report'->>'acknowledged' AS bigint))
                           FILTER(WHERE a.selected),0)::text)
                         FROM interaction_run r JOIN interaction_attempt a ON a.run_id=r.id WHERE r.study_id=s.id),
@@ -126,7 +174,7 @@ class JdbcStudyStore implements StudyStore {
     }
 
     @Override public boolean hasDependents(JobKey key) {
-        return count("SELECT count(*) FROM interaction_plan WHERE parent_id=?", key.id().value()) != 0;
+        return count("SELECT count(*) FROM interaction_origin WHERE parent_id=?", key.id().value()) != 0;
     }
 
     private long count(String sql, UUID id) {
@@ -145,7 +193,7 @@ class JdbcStudyStore implements StudyStore {
         return db.query("""
                 SELECT owner,id FROM interaction_study s WHERE deleting OR (expires_at<clock_timestamp()
                 AND status IN ('draft','complete','failed','cancelled','interrupted')
-                AND NOT EXISTS (SELECT 1 FROM interaction_plan WHERE parent_id=s.id)) ORDER BY id LIMIT 32
+                AND NOT EXISTS (SELECT 1 FROM interaction_origin WHERE parent_id=s.id)) ORDER BY id LIMIT 32
                 """, JdbcStudyStore::key);
     }
 
@@ -158,13 +206,17 @@ class JdbcStudyStore implements StudyStore {
 
     @Override public Optional<Work> lease() {
         return db.query("""
-                SELECT s.owner,s.id,a.id AS attempt,p.manifest,r.ordinal,l.generation,a.phase
+                SELECT s.owner,s.id,a.id AS attempt,r.repeat_index,l.generation,a.phase,a.attempt_no,
+                     l.expires_at <= clock_timestamp() AS expired,
+                     jsonb_set(coalesce(v.manifest,p.manifest)::jsonb,
+                         ARRAY['runs',r.repeat_index::text,'attempt_id'],to_jsonb(a.id)) AS manifest
                 FROM interaction_lease l JOIN interaction_attempt a ON a.id=l.attempt_id
                 JOIN interaction_run r ON r.id=a.run_id JOIN interaction_study s ON s.id=r.study_id
-                JOIN interaction_plan p ON p.study_id=s.id WHERE l.stand='local-test'
+                JOIN interaction_plan p ON p.study_id=s.id
+                JOIN interaction_variant v ON v.study_id=s.id AND v.variant_id=r.variant_id WHERE l.stand='local-test'
                 """, (r, i) -> new Work(key(r, i), new AttemptId(r.getObject("attempt", UUID.class)),
-                r.getString("manifest"),r.getInt("ordinal"),r.getLong("generation"),
-                ValuedEnum.fromValue(Phase.class, r.getString("phase")).orElseThrow())).stream().findFirst();
+                r.getString("manifest"),r.getInt("repeat_index"),r.getLong("generation"),
+                ValuedEnum.fromValue(Phase.class, r.getString("phase")).orElseThrow(),r.getInt("attempt_no"),r.getBoolean("expired"))).stream().findFirst();
     }
 
     @Override public Work claim(JobKey key) {

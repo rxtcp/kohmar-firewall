@@ -145,4 +145,18 @@
                 ADD COLUMN dropped bigint NOT NULL DEFAULT 0 CHECK(dropped >= 0);
         </sql>
     </changeSet>
+    <changeSet id="005-interaction-matrix" author="kohmar">
+        <sql>
+            ALTER TABLE interaction_variant ADD COLUMN manifest json;
+            ALTER TABLE interaction_plan ADD COLUMN proof json;
+            CREATE TABLE interaction_origin (
+                study_id uuid PRIMARY KEY REFERENCES interaction_study ON DELETE CASCADE,
+                parent_id uuid NOT NULL REFERENCES interaction_study,
+                relation text NOT NULL CHECK(relation IN ('reproduce','derive')),
+                fingerprint varchar(64) NOT NULL,
+                CHECK(study_id != parent_id)
+            );
+            CREATE INDEX ix_interaction_parent ON interaction_origin(parent_id);
+        </sql>
+    </changeSet>
 </databaseChangeLog>

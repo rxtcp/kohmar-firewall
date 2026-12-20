@@ -41,6 +41,6 @@ interface StudyRepository extends Repository<StudyRepository.Row, UUID> {
     void recordCommand(String owner, UUID token, String fingerprint, UUID id);
 
     @Modifying
-    @Query("INSERT INTO interaction_plan(study_id,manifest) VALUES (:id,CAST(:manifest AS json))")
-    void storeManifest(UUID id, String manifest);
+    @Query("INSERT INTO interaction_plan(study_id,manifest,proof) VALUES (:id,CAST(:manifest AS json),CAST(:proof AS json))")
+    void storeManifest(UUID id, String manifest, String proof);
 }

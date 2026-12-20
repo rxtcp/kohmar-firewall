@@ -1,12 +1,14 @@
 import { nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { api, studyStream } from '../api'
-import { active, collection, explain, path, urlSelection, type Run, type Study } from './studies'
+import { active, collection, explain, pageSize, path, urlSelection, type Run, type Study } from './studies'
 
 export function useStudy() {
   const selected = ref('')
   const card = ref<Study>()
   const rows = ref<Study[]>([])
   const runs = ref<Run[]>([])
+  const runOffset = ref(0)
+  let pageRequest = 0
   const error = ref('')
   const offset = ref(0)
   const loading = ref(false)
@@ -60,6 +62,19 @@ export function useStudy() {
     }
   }
 
+  async function runPage(start = runOffset.value) {
+    const id = selected.value
+    if (disposed || !id) return
+    const sequence = ++pageRequest
+    try {
+      const entries = await api<Run[]>(path(id) + '/runs?limit=' + pageSize + '&offset=' + start)
+      if (sequence !== pageRequest) return
+      runs.value = entries
+      runOffset.value = start
+    } catch (reason) {
+      if (sequence === pageRequest) error.value = explain(reason)
+    }
+  }
   async function refresh(id: string, focus = false) {
     if (disposed) return
     const current = ++request
@@ -78,8 +93,7 @@ export function useStudy() {
         if (current === request) document.getElementById('study-card')?.focus()
       }
       if (!active(study.status) || (study.accepted && previous?.accepted !== study.accepted)) {
-        const entries = await api<Run[]>(path(id) + '/runs?limit=50')
-        if (current === request && selected.value === id) runs.value = entries
+        await runPage()
       }
     } catch (reason) {
       if (current !== request) return
@@ -93,6 +107,8 @@ export function useStudy() {
     ++request
     selected.value = id
     card.value = undefined
+    ++pageRequest
+    runOffset.value = 0
     runs.value = []
     error.value = ''
     urlSelection(id || 'new')
@@ -115,10 +131,11 @@ export function useStudy() {
     disposed = true
     ++request
     ++listing
+    ++pageRequest
     disconnect()
     window.removeEventListener('offline', offline)
     window.removeEventListener('online', visibility)
     document.removeEventListener('visibilitychange', visibility)
   })
-  return { selected, card, rows, runs, offset, loading, connected, error, select, historyPage, refresh }
+  return { selected, card, rows, runs, runPage, runOffset, offset, loading, connected, error, select, historyPage, refresh }
 }

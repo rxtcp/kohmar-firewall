@@ -13,6 +13,7 @@ import org.kohmar.web.experiment.application.StudyStand;
 import org.kohmar.web.experiment.application.StudyViews;
 import org.kohmar.web.experiment.domain.ExperimentId;
 import org.kohmar.web.experiment.domain.JobKey;
+import org.kohmar.web.experiment.domain.Study;
 import org.kohmar.web.experiment.domain.Study.FileId;
 import org.kohmar.web.experiment.domain.Study.Phase;
 import org.kohmar.web.experiment.domain.Study.Rejected;
@@ -97,7 +98,8 @@ class StudyApi {
         var result = json.createObjectNode().put("available", available)
                 .put("operator", allowed && access.account(user).operator())
                 .put("reason", !allowed ? "stand_forbidden" : available ? "ok" : "agents_unavailable");
-        result.putArray("actions").add("preview").add("create").add("start").add("cancel").add("delete").add("stream");
+        result.putArray("actions").add("preview").add("create").add("start").add("cancel").add("delete").add("stream")
+                .add("pause").add("resume").add("reproduce").add("derive");
         if (allowed) {
             result.putArray("stands").add("local-test");
             result.putArray("variants").addObject().put("adapter", "T01").put("codec", "json")
@@ -122,7 +124,19 @@ class StudyApi {
                 .put("seconds", preview.seconds()).put("reserved_bytes", Long.toString(preview.bytes()))
                 .put("available", stand.available());
         result.set("plan", json.readTree(preview.normalized()));
-        result.putArray("exclusions");
+        var matrix = preview.matrix();
+        var limits = result.path("plan").path("settings").path("quotas");
+        long startup = limits.path("startup_s").asLong() * preview.runs();
+        long cleanup = limits.path("stop_s").asLong() * preview.runs();
+        result.put("candidates", matrix.variants().size() + matrix.excluded().size())
+                .put("combinations", matrix.variants().size()).put("messages", Long.toString(matrix.messages()))
+                .put("fingerprint", preview.fingerprint()).put("max_attempts", Study.MAX_ATTEMPTS)
+                .put("startup_s", startup).put("cleanup_s", cleanup)
+                .put("recovery_s", limits.path("deadline_s").asLong() * preview.runs())
+                .put("retry_s", (preview.seconds() + startup + cleanup) * (Study.MAX_ATTEMPTS - 1));
+        result.set("proof", json.readTree(preview.proof()));
+        result.set("exclusions", json.valueToTree(matrix.excluded()));
+        result.set("order", json.valueToTree(matrix.order()));
         return result;
     }
 
@@ -186,6 +200,29 @@ class StudyApi {
         if (request.getInputStream().read() != -1) throw new Rejected("invalid", "body");
         commands.start(key(user, id), token(request), version(request), hash);
         return card(user, id);
+    }
+
+    @PostMapping("/studies/{id}/pause")
+    JsonNode pause(@BrowserUser String user, @PathVariable String id, HttpServletRequest request) throws IOException {
+        if (request.getInputStream().read() != -1) throw new Rejected("invalid", "body");
+        commands.pause(key(user, id), token(request));
+        return card(user, id);
+    }
+
+    @PostMapping("/studies/{id}/resume")
+    JsonNode resume(@BrowserUser String user, @PathVariable String id, HttpServletRequest request) throws IOException {
+        if (request.getInputStream().read() != -1) throw new Rejected("invalid", "body");
+        commands.resume(key(user, id), token(request));
+        return card(user, id);
+    }
+
+    @PostMapping(value = "/studies/{id}/reproduce", consumes = MediaType.APPLICATION_JSON_VALUE)
+    JsonNode reproduce(@BrowserUser String user, @PathVariable String id, HttpServletRequest request,
+                       @RequestParam(defaultValue = "reproduce") String relation) throws IOException {
+        String fingerprint = request.getHeader("X-Study-Fingerprint");
+        if (fingerprint == null || !fingerprint.matches("[a-f0-9]{64}")) throw new Rejected("invalid", "fingerprint");
+        var key = commands.reproduce(key(user, id), token(request), relation, fingerprint, planner.preview(body(request)));
+        return json.readTree(views.card(key));
     }
 
     @PostMapping("/studies/{id}/cancel")

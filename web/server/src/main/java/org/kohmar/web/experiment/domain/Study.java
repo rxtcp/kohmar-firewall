@@ -3,6 +3,7 @@ package org.kohmar.web.experiment.domain;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import org.jspecify.annotations.Nullable;
 import org.kohmar.web.shared.domain.UuidIdentifier;
 import org.kohmar.web.shared.domain.ValuedEnum;
 
@@ -21,10 +22,10 @@ public record Study(JobKey key, Status status, long version, String request, Str
         public Status to(Status next) {
             boolean allowed = switch (this) {
                 case DRAFT -> next == QUEUED;
-                case QUEUED -> next == RUNNING || next == CANCELLING || next == INTERRUPTED || next == FAILED;
+                case QUEUED -> next == PAUSED || next == RUNNING || next == CANCELLING || next == INTERRUPTED || next == FAILED;
                 case RUNNING -> next == PAUSING || next == CANCELLING || next == COMPLETE
                         || next == INTERRUPTED || next == FAILED;
-                case PAUSING -> next == PAUSED || next == CANCELLING || next == INTERRUPTED || next == FAILED;
+                case PAUSING -> next == COMPLETE || next == PAUSED || next == CANCELLING || next == INTERRUPTED || next == FAILED;
                 case INTERRUPTED, PAUSED -> next == QUEUED || next == CANCELLING;
                 case CANCELLING -> next == CANCELLED || next == INTERRUPTED || next == FAILED;
                 case COMPLETE, FAILED, CANCELLED -> false;
@@ -65,9 +66,23 @@ public record Study(JobKey key, Status status, long version, String request, Str
         public static FileId generate() { return new FileId(ExperimentId.generate(Instant.now()).value()); }
     }
     public record Run(RunId run, AttemptId attempt, String variant, int repeat) {}
-    public record Plan(String manifest, String settings, List<Run> runs) {}
-    public record Preview(String request, String normalized, String hash, int runs, long seconds, long bytes) {}
-    public record Work(JobKey key, AttemptId attempt, String manifest, int ordinal, long generation, Phase phase) {}
+    public record Unit(String variant, String manifest, String settings) {}
+    public record Plan(String manifest, List<Unit> units, List<Run> runs, String proof) {}
+    public record Origin(ExperimentId parent, String relation, String fingerprint) {
+        public Origin {
+            if (!relation.equals("reproduce") && !relation.equals("derive")) throw new Rejected("invalid", "relation");
+        }
+    }
+    public record Preview(String request, String normalized, String hash, StudyMatrix matrix,
+                          List<Unit> units, String proof, String fingerprint) {
+        public int runs() { return matrix.order().size(); }
+        public long seconds() { return matrix.seconds(); }
+        public long bytes() { return matrix.bytes(); }
+    }
+    public record Work(JobKey key, AttemptId attempt, String manifest, int repeat, long generation, Phase phase,
+                       int number, boolean expired) {}
+    public static final int MAX_ATTEMPTS = 2;
+
     public record Artifact(FileId id, AttemptId attempt, String name, long size, String sha256, String state) {
         public Artifact {
             if (!name.matches("(?:(?:java|cpp)/(?:index[.]json|block-[0-9]+[.]jsonl)|"

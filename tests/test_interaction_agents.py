@@ -7,6 +7,7 @@ import os
 import signal
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -61,6 +62,28 @@ class Agents(unittest.TestCase):
                          ["ready", "warmup", "warmup", "measure", "measure", "drain", "drain", "cooldown", "cooldown", "done"])
         with self.assertRaises(ValueError):
             Window(1, 0, 0, 0, 0)
+
+    def test_both_agents_accept_the_contract_plan_limit_and_reject_one_extra_byte(self):
+        run = self.attempt()
+        limit = 4 << 20
+        for role, binary in (("cpp", args.cpp), ("java", args.jar)):
+            for size in (limit, limit + 1):
+                with self.subTest(role=role, size=size):
+                    content = b"{}" + b" " * (size - 2)
+                    (self.root / "plan.json").write_bytes(content)
+                    identity = (run.attempt_id, "1", hashlib.sha256(content).hexdigest())
+                    peer = Peer(role, binary.resolve(), run.java, self.root, identity, 30, 10)
+                    try:
+                        until = time.monotonic() + 10
+                        if size == limit:
+                            peer.ready(until, "echo")
+                            peer.send("stop")
+                            self.assertEqual(peer.receive(until), "stopped")
+                        else:
+                            with self.assertRaisesRegex(Failure, "agent_exit"):
+                                peer.ready(until, "echo")
+                    finally:
+                        peer.close()
 
     def test_distinct_processes_replay_lost_start_once(self):
         run = self.attempt()

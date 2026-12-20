@@ -54,11 +54,13 @@ test('interaction migration retains legacy reports and completed attempts across
       expect((await api.get(root + '/capabilities')).status()).toBe(404)
     await stop()
     renameSync(resolve(legacy, 'job.json'), resolve(legacy, 'job.json.backup'))
-    await start()
+    await start(process.env.KOHMAR_TEST_SINGLE_SERVER)
     const stand = await (await api.get(root + '/capabilities')).json()
     let card = ''
     if (process.env.KOHMAR_TEST_INTERACTION_BUILD) {
       expect(stand.available).toBe(true)
+      if (process.env.KOHMAR_TEST_SINGLE_SERVER)
+        expect(stand.actions).not.toContain('resume')
       const data = stand.example
       const plan = await (await api.post(root + '/preview', { data, headers })).json()
       expect(plan.runs).toBe(2)
@@ -76,9 +78,12 @@ test('interaction migration retains legacy reports and completed attempts across
     if (card) {
       const completed = await (await api.get(card)).json()
       expect(completed.status).toBe('complete')
+      expect(completed.total).toBe(2)
+      if (process.env.KOHMAR_TEST_SINGLE_SERVER) expect(completed.proof).toBeNull()
       const runs = await (await api.get(card + '/runs')).json()
       expect(runs).toHaveLength(2)
       for (const run of runs) {
+        expect(run.parameters.workload.payload_bytes).toEqual([256])
         expect(run.attempts).toHaveLength(1)
         const accepted = run.attempts[0]
         expect(accepted.metrics.report.acknowledged).toBe('100')

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onMounted, ref } from 'vue'
-import { api } from '../api'
-import { create, explain, path, root, start, type Capabilities, type Preview, type Request, type Study } from './studies'
+import { api, json } from '../api'
+import { create, explain, path, root, start, type Capabilities, type Origin, type Preview, type Request, type Study } from './studies'
 import { useStudy } from './useStudy'
 import StudyForm from './StudyForm.vue'
 import StudyHistory from './StudyHistory.vue'
@@ -10,8 +10,9 @@ import StudyResult from './StudyResult.vue'
 import StudyStatus from './StudyStatus.vue'
 
 const stand = ref<Capabilities>()
+const origin = ref<Origin>()
 const checked = ref<{ request: Request, plan: Preview, createKey: string, startKey: string }>()
-const { selected, card, rows, runs, offset, loading, connected, error, select, historyPage, refresh } = useStudy()
+const { selected, card, rows, runs, runPage, runOffset, offset, loading, connected, error, select, historyPage, refresh } = useStudy()
 const busy = ref(false)
 const warning = ref('')
 const title = ref<HTMLElement>()
@@ -38,7 +39,7 @@ async function launch() {
   busy.value = true
   warning.value = ''
   try {
-    const draft = await create(command.request, command.createKey)
+    const draft = await create(command.request, command.createKey, command.plan, origin.value)
     const result = await start(draft, command.plan, command.startKey)
     checked.value = undefined
     await select(result.id)
@@ -47,17 +48,33 @@ async function launch() {
   finally { busy.value = false }
 }
 
-async function cancel() {
+async function control(action: 'pause' | 'resume' | 'cancel') {
   if (!selected.value || busy.value) return
   busy.value = true
+  warning.value = ''
   const id = selected.value
   try {
-    await api<Study>(path(id) + '/cancel', { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() } })
+    await api<Study>(path(id) + '/' + action, { method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() } })
     if (selected.value === id) await refresh(id, true)
   } catch (reason) { warning.value = explain(reason) }
   finally { busy.value = false }
 }
+async function copy(relation: Origin['relation']) {
+  const study = card.value
+  if (!study || busy.value) return
+  busy.value = true
+  try {
+    await reset()
+    origin.value = { study, relation }
+    if (relation === 'reproduce') {
+      const plan = await api<Preview>(root + '/preview', json(study.request))
+      preview(study.request, plan)
+    }
+  } catch (reason) { warning.value = explain(reason) }
+  finally { busy.value = false }
+}
 async function reset() {
+  origin.value = undefined
   checked.value = undefined
   warning.value = ''
   await select('')
@@ -71,7 +88,7 @@ async function reset() {
     <section class="panel">
       <div class="panel-title">
         <h2 tabindex="-1" ref="title">Связь Java и C++</h2>
-        <button v-if="selected" :disabled="busy" @click="reset">Новое исследование</button>
+        <button v-if="selected || origin" :disabled="busy" @click="reset">Новое исследование</button>
       </div>
       <p v-if="warning" class="error" role="alert">{{ warning }}</p>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -87,13 +104,17 @@ async function reset() {
             <button v-if="!stand.available" @click="load">Проверить стенд</button>
           </div>
           <template v-if="selected">
-            <StudyStatus v-if="card" :key="card.id" :card="card" :connected="connected" :busy="busy" :operator="stand.operator" @cancel="cancel" />
+            <StudyStatus v-if="card" :key="card.id" :card="card" :connected="connected" :busy="busy" :operator="stand.operator"
+              @control="control" @copy="copy" />
             <p v-else-if="!error" role="status">Загрузка исследования…</p>
-            <StudyResult v-if="runs.length" :key="selected" :id="selected" :runs="runs" />
+            <StudyResult v-if="card && runs.length" :key="selected" :id="selected" :runs="runs"
+              :offset="runOffset" :total="card.total" @page="runPage" />
           </template>
           <template v-else-if="stand.example">
-            <StudyForm :example="stand.example" :capabilities="stand" @checked="preview" @change="checked = undefined" />
-            <StudyPreview v-if="checked" :key="checked.createKey" :plan="checked.plan" :busy="busy" @launch="launch" />
+            <p v-if="origin?.relation === 'derive'">Измените параметры исследования {{ origin.study.id }} и проверьте отличия.</p>
+            <StudyForm v-if="origin?.relation !== 'reproduce'" :key="origin?.study.id"
+              :example="origin?.study.request ?? stand.example" :capabilities="stand" @checked="preview" @change="checked = undefined" />
+            <StudyPreview v-if="checked" :key="checked.createKey" :plan="checked.plan" :origin="origin" :busy="busy" @launch="launch" />
           </template>
         </template>
       </template>

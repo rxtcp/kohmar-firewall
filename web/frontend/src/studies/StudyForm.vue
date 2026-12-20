@@ -6,6 +6,10 @@ import { explain, root, type Capabilities, type Preview, type Request } from './
 const props = defineProps<{ capabilities: Capabilities, example: Request }>()
 const emit = defineEmits<{ checked: [request: Request, preview: Preview], change: [] }>()
 const draft = ref<Request>(JSON.parse(JSON.stringify(props.example)))
+const sizes = ref(draft.value.workload.payload_bytes.join(', '))
+const rates = ref(draft.value.workload.rate_per_second.join(', '))
+const devices = ref(draft.value.workload.devices.join(', '))
+const profile = ref(draft.value.variants.length === 2 ? 'both' : draft.value.variants[0].profile)
 const form = ref<HTMLFormElement>()
 const busy = ref(false)
 const field = ref('')
@@ -14,19 +18,30 @@ const timing = [
   ['warmup_s', 'Прогрев, с'], ['measure_s', 'Измерение, с'],
   ['drain_s', 'Ожидание подтверждений, с'], ['cooldown_s', 'Пауза после прогона, с'],
 ] as const
-watch(draft, () => {
+watch([draft, sizes, rates, devices, profile], () => {
   error.value = ''
   field.value = ''
   emit('change')
 }, { deep: true })
 
+function numbers(input: string, name: string) {
+  const values = input.split(',').map(s => s.trim())
+  if (values.some(value => !/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))))
+    throw new HttpError(400, '', 'invalid', name)
+  return values.map(Number)
+}
 async function preview() {
   if (busy.value) return
   busy.value = true
   error.value = ''
   field.value = ''
   try {
-    const request = JSON.parse(JSON.stringify(draft.value))
+    const request: Request = JSON.parse(JSON.stringify(draft.value))
+    request.workload.payload_bytes = numbers(sizes.value, 'payload_bytes')
+    request.workload.rate_per_second = numbers(rates.value, 'rate_per_second')
+    request.workload.devices = numbers(devices.value, 'devices')
+    request.variants = (profile.value === 'both' ? ['poll-v1', 'controlled'] : [profile.value])
+      .map(value => ({ ...request.variants[0], profile: value }))
     const result = await api<Preview>(root + '/preview', json(request))
     emit('checked', request, result)
   } catch (reason) {
@@ -46,24 +61,30 @@ async function preview() {
   <form ref="form" @submit.prevent="preview">
     <div class="scenario">
       <strong>Транспорт · Один хост · local-test</strong>
-      <p>C++ → Java по HTTPS с mTLS. Формат JSON, события тревог, одно устройство. Обработка тестовая. Правила Firewall не меняются.</p>
+      <p>C++ → Java по HTTPS с mTLS. Формат JSON, события тревог. Обработка тестовая. Правила Firewall не меняются.</p>
     </div>
+    <p id="study-lists">Для матрицы введите размеры, скорости и число устройств через запятую в каждом поле.
+      Стенд поддерживает одно имитируемое устройство. Другие значения будут исключены.</p>
     <fieldset :disabled="busy || !capabilities.operator">
       <legend>Параметры T01</legend>
       <div class="fields">
         <label>Профиль обмена
-          <select v-model="draft.variants[0].profile">
+          <select v-model="profile">
             <option value="poll-v1">poll-v1 · штатный опрос</option>
             <option value="controlled">controlled · управляемый</option>
+            <option value="both">Оба профиля · парное сравнение</option>
           </select>
         </label>
         <label>Размер события, байт
-          <input v-model.number="draft.workload.payload_bytes[0]" type="number" required min="0"
+          <input v-model="sizes" required
             :aria-invalid="field === 'payload_bytes'" :aria-describedby="error ? 'study-error' : undefined">
         </label>
         <label>Скорость, событий/с
-          <input v-model.number="draft.workload.rate_per_second[0]" type="number" min="1" required
+          <input v-model="rates" required
             :aria-invalid="field === 'rate_per_second'" :aria-describedby="error ? 'study-error' : undefined">
+        </label>
+        <label>Имитируемые устройства
+          <input v-model="devices" required :aria-invalid="field === 'devices'" aria-describedby="study-lists">
         </label>
         <label>Повторы
           <input v-model.number="draft.repetitions" type="number" min="1" required :aria-invalid="field === 'repetitions'" :aria-describedby="error ? 'study-error' : undefined">

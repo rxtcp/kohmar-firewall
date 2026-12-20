@@ -122,7 +122,7 @@ class DiskStudyFiles implements StudyFiles {
                     || outcome.path("generation").asLong() != work.generation()
                     || !hash(plan).equals(outcome.path("plan").asText())
                     || !manifest.equals(json.readTree(plan).path("manifest"))
-                    || json.readTree(plan).path("repeat").asInt(-1) != work.ordinal()) throw new IOException("identity");
+                    || json.readTree(plan).path("repeat").asInt(-1) != work.repeat()) throw new IOException("identity");
             for (JsonNode pid : outcome.path("processes").values())
                 if (ProcessHandle.of(pid.asLong()).isPresent()) throw new IOException("live_agent");
             if (!outcome.path("status").asText().equals("complete")) {
@@ -133,7 +133,7 @@ class DiskStudyFiles implements StudyFiles {
             for (String role : List.of("cpp", "java")) blocks(attempt, folder, role, files);
             var summary = json.readTree(bytes(folder, "summary.json"));
             if (!summary.path("plan_sha256").equals(manifest.path("plan_sha256"))
-                    || !summary.path("inputs_sha256").equals(manifest.path("runs").path(work.ordinal()).path("inputs_sha256"))
+                    || !summary.path("inputs_sha256").equals(manifest.path("runs").path(work.repeat()).path("inputs_sha256"))
                     || !summary.path("report").path("valid").asBoolean()
                     || !summary.path("report").equals(json.readTree(bytes(folder, "report.json"))))
                 throw new IOException("metrics");

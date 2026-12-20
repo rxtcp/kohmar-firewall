@@ -32,12 +32,15 @@ async function fixture(browser: Browser, agents: boolean) {
       server.kill()
     })
   }
-  async function start() {
+  async function start(narrow = false) {
     const fd = openSync(resolve(dir, 'server.log'), 'a')
     try {
-      server = spawn('python3', ['../tests/serve_fixture.py'], { stdio: ['ignore', fd, fd], env: {
+      const cpus = readFileSync('/proc/self/status', 'utf8').match(/Cpus_allowed_list:\s*(\d+)/)![1]
+      const command = narrow ? ['taskset', '-c', cpus, 'python3'] : ['python3']
+      server = spawn(command[0], [...command.slice(1), '../tests/serve_fixture.py'], { stdio: ['ignore', fd, fd], env: {
         ...process.env, KOHMAR_WEB_FIXTURE_DIR: dir, KOHMAR_WEB_FIXTURE_PORT: '9444',
         KOHMAR_INTERACTION_USERS: 'fixture', KOHMAR_INTERACTION_ROOT: resolve('../..'),
+        KOHMAR_INTERACTION_CPU_PROFILE: narrow ? 'single' : 'local',
         KOHMAR_TEST_NO_DEVICES: '1', KOHMAR_INTERACTION_BUILD: agents ? build : '',
       } })
     } finally { closeSync(fd) }
@@ -236,5 +239,92 @@ if (build) test('same short input completes with open and closed tabs', async ({
     expect(samples[0].browserRequests.length).toBeGreaterThan(0)
     expect(samples[1].browserRequests).toHaveLength(0)
     save('tab-load', samples)
+  } finally { await host.close() }
+})
+
+if (build) test('matrix pauses and resumes twelve runs after shutdown during attempt six', async ({ browser }) => {
+  test.setTimeout(265000)
+  const host = await fixture(browser, true)
+  const control = host.context.request
+  try {
+    let page = await host.context.newPage()
+    await open(page)
+    await shortPlan(page)
+    await page.getByLabel('Измерение, с', { exact: true }).fill('1')
+    await page.getByLabel('Ожидание подтверждений, с').fill('3')
+    await page.getByLabel('Повторы', { exact: true }).fill('3')
+    await page.getByLabel('Размер события, байт').fill('256, 512')
+    await page.getByLabel('Скорость, событий/с').fill('5, 10')
+    await page.getByRole('button', { name: 'Проверить план' }).press('Enter')
+    await expect(page.getByRole('region', { name: 'Предварительный план' }).getByText('12', { exact: true })).toBeVisible()
+    await shot(page, 'matrix-preview')
+    await page.getByRole('button', { name: 'Запустить исследование' }).press('Enter')
+    await expect(page.getByText('Подготовка', { exact: true })).toBeVisible({ timeout: 10000 })
+    const id = new URL(page.url()).searchParams.get('study')!
+    const url = root + '/studies/' + id
+    const card = async () => (await control.get(url)).json()
+    const attempts = async () => (await control.get(url + '/runs')).json()
+    await page.getByRole('button', { name: 'Приостановить' }).press('Enter')
+    await expect(page.getByRole('button', { name: 'Продолжить', exact: true })).toBeVisible({ timeout: 30000 })
+    expect((await card()).accepted).toBe(1)
+    await page.getByRole('button', { name: 'Продолжить', exact: true }).press('Enter')
+    await expect.poll(async () => (await card()).accepted, { timeout: 75000, intervals: [1000] }).toBe(4)
+    await page.close()
+    await expect.poll(async () => {
+      const current = await card()
+      return current.ordinal === 5 && current.phase === 'measuring' && current.accepted === 5
+    }, { timeout: 30000, intervals: [180] }).toBe(true)
+    const first = await attempts()
+    await host.stop()
+    await host.start()
+    page = await host.context.newPage()
+    await page.goto('/?study=' + id)
+    await expect(page.locator('#study-card').locator('..').getByText('Прервано')).toBeVisible({ timeout: 15000 })
+    const interrupted = await attempts()
+    expect(interrupted.slice(0, 5)).toEqual(first.slice(0, 5))
+    expect(interrupted[5].attempts[0].phase).toBe('interrupted')
+    await shot(page, 'interrupted')
+    await page.getByRole('button', { name: 'Продолжить', exact: true }).press('Enter')
+    await expect.poll(async () => (await card()).status, { timeout: 105000, intervals: [1200] }).toBe('complete')
+    await expect(page.locator('#study-card').locator('..').getByText('Завершено')).toBeVisible({ timeout: 12000 })
+    const done = await attempts()
+    const final = await card()
+    expect(final.summary).toEqual({ runs: 12, accepted: 12, acknowledged: '90' })
+    expect(done).toHaveLength(12)
+    expect(done.slice(0, 5)).toEqual(first.slice(0, 5))
+    expect(done.flatMap((run: { attempts: unknown[] }) => run.attempts)).toHaveLength(13)
+    for (const run of done) {
+      expect(run.attempts.filter((a: { selected: boolean }) => a.selected)).toHaveLength(1)
+    }
+    expect(done[5].attempts[0]).toEqual(interrupted[5].attempts[0])
+    expect(done[5].attempts[1].id).not.toBe(done[5].attempts[0].id)
+    const hashes = []
+    for (const attempt of done[5].attempts) {
+      const plan = attempt.files.find((file: { name: string }) => file.name === 'plan.json')
+      const body = await (await control.get(url + '/artifacts/' + plan.id)).json()
+      hashes.push(body.manifest.runs[body.repeat].inputs_sha256)
+    }
+    expect(hashes[0]).toBe(hashes[1])
+    save('matrix', { first, interrupted, done, final, hashes })
+    await page.getByRole('button', { name: 'Воспроизвести', exact: true }).press('Enter')
+    await expect(page.getByText('Проверенные условия совпадают')).toBeVisible()
+    await page.getByRole('region', { name: 'История исследований' }).getByRole('button', { name: new RegExp(id.slice(-8)) }).press('Enter')
+    await page.getByRole('button', { name: 'Создать на основе' }).press('Enter')
+    await page.getByLabel('Seed данных').fill('43')
+    await page.setViewportSize({ width: 360, height: 800 })
+    await page.getByRole('button', { name: 'Проверить план' }).press('Enter')
+    await expect(page.getByText('Условия изменились')).toBeVisible()
+    await expect(page.getByRole('cell', { name: '43', exact: true })).toBeVisible()
+    await shot(page, 'derived-360')
+    await page.close()
+    await host.stop()
+    await host.start(true)
+    page = await host.context.newPage()
+    await page.goto('/?study=' + id)
+    await page.getByRole('button', { name: 'Воспроизвести', exact: true }).press('Enter')
+    await expect(page.getByText('Условия изменились')).toBeVisible()
+    await expect(page.getByRole('cell', { name: 'single', exact: true })).toBeVisible()
+    await shot(page, 'cpu-difference')
+    expect((await card()).proof).toEqual(final.proof)
   } finally { await host.close() }
 })

@@ -480,7 +480,7 @@ npm --prefix web/frontend run build
 ```
 
 Без переменной KOHMAR_TEST_INTERACTION_BUILD запускается только проверка
-недоступности. С ней должны быть обнаружены три теста interaction-study.
+недоступности. С ней должны быть обнаружены четыре теста interaction-study.
 В изолированном профиле без устройства тесты поднимают JAR, проверяют разрыв
 SSE, отложенный ответ, загрузки, навигацию с клавиатуры, 360 и 1280 пикселей,
 остановку и повторное открытие по ID. Измерение влияния вкладки пишет tab-load.json.
@@ -490,3 +490,56 @@ SSE, отложенный ответ, загрузки, навигацию с к
 stime из /proc/PID/stat с делением суммы приращений на CLK_TCK. Агентам эти
 затраты не приписываются. Одна пара показывает наблюдавшиеся значения и
 пригодна только для функциональной проверки.
+
+## Матрица и продолжение
+
+Соберите [агенты и сервер](#опрос-t01), настройте браузер и переменные по разделу
+[интерфейса исследований](#интерфейс-исследований). Для проверки изменения CPU нужны
+Linux, taskset и разрешение привязать дочерний процесс к первому доступному CPU.
+Условия запуска, порядок и правило отбора приведены в [описании матриц](../benchmark/README.md#матрицы-и-воспроизведение).
+
+```sh
+export KOHMAR_TEST_INTERACTION_BUILD="$PWD/build/interaction-release"
+export KOHMAR_UI_EVIDENCE="$PWD/build/interaction-evidence/07/matrix"
+(cd web/server && ./gradlew --no-daemon test --tests '*Study*Test' --max-workers=2)
+(cd web/server && ./gradlew --no-daemon agentJar check bootJar --max-workers=2)
+(cd web/frontend && npm test -- interaction-study.spec.ts -g 'matrix pauses')
+```
+
+StudyMatrixTest проверяет эталонный расчёт 200 вариантов и 2 000 прогонов
+за 660 000 с фаз. Это проверка вычислений. В StudyApiTest проверьте наличие
+динамических тестов paired profiles preserve frozen order, competing lease and
+stale generation и reproduction and immutable origins. В браузере выполняется
+реальная короткая матрица. После паузы и продолжения тест останавливает свой
+координатор на шестом прогоне, перезапускает его с тем же томом и базой,
+продолжает через карточку и сравнивает записи первых пяти прогонов. В matrix.json
+должно быть 12 результатов, 13 попыток и два одинаковых хеша входа шестого
+прогона. Проверьте снимки matrix-preview.png, interrupted.png, derived-360.png
+и cpu-difference.png в каталоге KOHMAR_UI_EVIDENCE.
+
+Для дополнительной проверки миграции с одновариантных исследований соберите
+сервер из коммита 8eee42f. Первую переменную из раздела миграции можно оставить,
+если нужно пройти обе версии. Из корня репозитория запустите следующие команды
+при готовых текущих сборках и окружении браузера.
+
+```sh
+mkdir -p build/interaction-pre-matrix
+git archive 8eee42f web/server contracts/benchmark/v1 | tar -xf - -C build/interaction-pre-matrix
+(cd build/interaction-pre-matrix/web/server && ./gradlew --no-daemon bootJar --max-workers=2)
+export KOHMAR_TEST_SINGLE_SERVER="$PWD/build/interaction-pre-matrix/web/server/build/libs/kohmar-web-1.0.0.jar"
+(cd web/frontend && npm test -- study-upgrade.spec.ts)
+```
+
+Первая версия без матриц создаёт исследование и принимает 2 × 100 сообщений.
+При переходе на новую версию сохраняются сводки, параметры и оба журнала,
+поле proof остаётся пустым. Для обычных тестов без перехода между версиями
+снимите KOHMAR_TEST_PREVIOUS_SERVER и KOHMAR_TEST_SINGLE_SERVER.
+
+Тест two thousand repeats under one study проверяет план из 2 000 прогонов
+под одним ID в PostgreSQL, исполнение первого, отмену оставшихся и целостность
+сводки. Нужен том с доступными 8 552 448 000 байтами для предварительной проверки
+места. Передача больших планов обоим агентам проверяется отдельно в CTest.
+
+```sh
+ctest --test-dir build/interaction-release -R '^test_benchmark_agents$' --no-tests=error --output-on-failure
+```

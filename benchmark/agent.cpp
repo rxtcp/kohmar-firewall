@@ -18,6 +18,16 @@ QByteArray sha(const QByteArray &input) {
   return QCryptographicHash::hash(input, QCryptographicHash::Sha256);
 }
 
+bool matchesPlan(const char *digest) {
+  constexpr qint64 limit = 4 * 1024 * 1024;
+  QFile plan("plan.json");
+  if (!plan.open(QIODevice::ReadOnly))
+    return false;
+  const auto data = plan.read(limit + 1);
+  return plan.error() == QFileDevice::NoError && plan.atEnd() && data.size() <= limit &&
+         sha(data).toHex() == digest;
+}
+
 qint64 resolution() {
   using namespace std::chrono;
   auto step = nanoseconds::max();
@@ -210,12 +220,11 @@ int main(int argc, char **argv) {
   QCoreApplication app(argc, argv);
   if (argc != 5)
     return 1;
-  QFile plan("plan.json");
   const auto lease = QByteArray(argv[4]).toUInt();
   if (lease < 1 || lease > 120 ||
       !QRegularExpression("^[0-9a-f-]{36}$").match(QString::fromLatin1(argv[1])).hasMatch() ||
       !QRegularExpression("^[1-9][0-9]{0,8}$").match(QString::fromLatin1(argv[2])).hasMatch() ||
-      !plan.open(QIODevice::ReadOnly) || plan.size() > 4096 || sha(plan.readAll()).toHex() != argv[3])
+      !matchesPlan(argv[3]))
     return 1;
   alarm(lease);
   const auto identity = QByteArray("1 ") + argv[1] + ' ' + argv[2] + ' ' + argv[3] + ' ';

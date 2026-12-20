@@ -1,9 +1,37 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { count } from '../format'
-import type { Preview } from './studies'
+import type { Preview, Origin, Request } from './studies'
 
-defineProps<{ plan: Preview, busy: boolean }>()
+const props = defineProps<{ plan: Preview, busy: boolean, origin?: Origin }>()
+const names: Record<string, string> = {
+  seed: 'Seed данных', order_seed: 'Seed порядка', repetitions: 'Повторы', variants: 'Профили',
+  rate_per_second: 'Скорость, событий/с', devices: 'Число устройств', payload_bytes: 'Размер, байт',
+  warmup_s: 'Прогрев, с', measure_s: 'Измерение, с', drain_s: 'Ожидание, с', cooldown_s: 'Пауза, с',
+  generator_version: 'Версия генератора', scheduler_version: 'Версия планировщика',
+  one_device_only: 'Поддерживается одно устройство', memory_limit: 'Лимит памяти',
+  disk_limit: 'Лимит диска', body_limit: 'Лимит тела запроса',
+  cpu_profile: 'Профиль CPU', cpu_allowed: 'Разрешённые CPU', image: 'Образ', cpu_model: 'Процессор',
+  plan_sha256: 'План', inputs_sha256: 'Входы', schedule_sha256: 'Расписание', profile_sha256: 'Профиль',
+  order_sha256: 'Порядок', java_sha256: 'Агент Java', cpp_sha256: 'Агент C++', kernel: 'Ядро',
+}
+function parameters(request: Request, proof?: Record<string, string>) {
+  const entries = { ...request.workload, ...request.timing, repetitions: request.repetitions,
+    order_seed: request.order_seed, variants: request.variants.map(item => item.profile), ...proof }
+  return Object.fromEntries(Object.entries(entries).map(([key, value]) =>
+    [key, Array.isArray(value) ? value.join(', ') : String(value)]))
+}
+const comparison = computed(() => {
+  if (!props.origin) return []
+  const source = parameters(props.origin.study.request, props.origin.study.proof)
+  const target = parameters(props.plan.plan.parameters, props.plan.proof)
+  return [...new Set([...Object.keys(source), ...Object.keys(target)])].map(key => ({
+    key, from: source[key], to: target[key], changed: source[key] !== target[key],
+  }))
+})
+const changed = computed(() => comparison.value.filter(item => item.changed))
+const unknown = computed(() => !props.origin?.study.proof ||
+  comparison.value.some(item => !item.from || !item.to || item.from === 'unavailable' || item.to === 'unavailable'))
 defineEmits<{ launch: [] }>()
 const title = ref<HTMLElement>()
 onMounted(() => title.value?.focus())
@@ -12,13 +40,54 @@ onMounted(() => title.value?.focus())
 <template>
   <section class="scenario" aria-label="Предварительный план">
     <h3 ref="title" tabindex="-1">План проверен</h3>
-    <p>{{ plan.available ? 'Агенты готовы' : 'Агенты недоступны' }} · {{ plan.plan.parameters.variants[0].profile }}</p>
-    <dl class="facts">
-      <div><dt>Прогоны</dt><dd>{{ plan.runs }}</dd></div>
-      <div><dt>Событий в прогоне</dt><dd>{{ count(plan.plan.parameters.timing.measure_s * plan.plan.parameters.workload.rate_per_second[0]) }}</dd></div>
-      <div><dt>Фазы без учёта запуска</dt><dd>{{ plan.seconds }} с</dd></div>
-      <div><dt>Резерв диска</dt><dd>{{ count(plan.reserved_bytes) }} байт</dd></div>
-    </dl>
+    <p>{{ plan.available ? 'Агенты готовы' : 'Агенты недоступны' }} · один хост · 2 процесса · 1 имитируемое устройство</p>
+    <table>
+      <caption>Расчёт последовательного запуска</caption>
+      <tbody>
+        <tr><th>Комбинации до отбора</th><td>{{ plan.candidates }}</td></tr>
+        <tr><th>Допущено</th><td>{{ plan.combinations }}</td></tr>
+        <tr><th>Повторы</th><td>{{ plan.plan.parameters.repetitions }}</td></tr>
+        <tr><th>Прогоны</th><td>{{ plan.runs }}</td></tr>
+        <tr><th>Сообщения</th><td>{{ count(plan.messages) }}</td></tr>
+        <tr><th>Время фаз, минимум</th><td>{{ count(plan.seconds) }} с</td></tr>
+        <tr><th>Резерв запуска и очистки</th><td>{{ count(plan.startup_s) }} с + {{ count(plan.cleanup_s) }} с</td></tr>
+        <tr><th>Резерв восстановления</th><td>{{ count(plan.recovery_s) }} с</td></tr>
+        <tr><th>Резерв повторных попыток</th><td>{{ count(plan.retry_s) }} с</td></tr>
+        <tr><th>Резерв диска</th><td>{{ count(plan.reserved_bytes) }} байт</td></tr>
+      </tbody>
+    </table>
+    <p>Порядок фиксируется до старта. При прерывании разрешена одна повторная попытка.
+      Для расчёта используется первый проверенный результат.</p>
+    <ul v-if="plan.exclusions.length" aria-label="Исключённые комбинации">
+      <li v-for="(row, index) in plan.exclusions" :key="index">
+        {{ row.variant.transport }} · {{ row.variant.size }} байт · {{ row.variant.rate }} событий/с ·
+        устройств {{ row.variant.devices }}. {{ names[row.reason] ?? row.reason }}
+      </li>
+    </ul>
+    <details>
+      <summary>Порядок прогонов</summary>
+      <ol><li v-for="(trial, index) in plan.order" :key="index">{{ trial.variant.transport }} ·
+        {{ trial.variant.size }} байт · {{ trial.variant.rate }} событий/с · повтор {{ trial.repeat + 1 }}
+      </li></ol>
+    </details>
+    <template v-if="origin">
+      <h3>{{ changed.length ? 'Условия изменились' : unknown ? 'Часть условий неизвестна' : 'Проверенные условия совпадают' }}</h3>
+      <p v-if="changed.length && origin.relation === 'reproduce'">Результаты следует сравнивать с учётом изменённых условий.</p>
+      <p v-if="unknown">Точное воспроизведение нельзя подтвердить.</p>
+      <p>Источник {{ origin.study.id }}. У нового исследования будет собственный ID и полный набор прогонов.</p>
+      <table v-if="changed.length">
+        <caption>Отличия от исходного исследования</caption>
+        <thead><tr><th>Условие</th><th>Было</th><th>Стало</th></tr></thead>
+        <tbody><tr v-for="row in changed" :key="row.key"><th>{{ names[row.key] ?? row.key }}</th>
+          <td>{{ row.from ?? 'Нет данных' }}</td><td>{{ row.to ?? 'Нет данных' }}</td></tr></tbody>
+      </table>
+      <details>
+        <summary>Сравнить версии, входы, сборки и окружение</summary>
+        <dl><div v-for="row in comparison" :key="row.key">
+          <dt>{{ names[row.key] ?? row.key }}</dt><dd>{{ row.from ?? 'Нет данных' }} → {{ row.to ?? 'Нет данных' }}</dd>
+        </div></dl>
+      </details>
+    </template>
     <details><summary>Нормализованный план и SHA-256</summary>
       <code>{{ plan.plan_sha256 }}</code>
       <pre>{{ JSON.stringify(plan.plan, null, 2) }}</pre>
@@ -31,5 +100,9 @@ onMounted(() => title.value?.focus())
 </template>
 
 <style scoped>
+table { table-layout: fixed; width: 100%; min-width: 0 }
+td, th { white-space: normal; overflow-wrap: anywhere; padding: 6px; text-align: left }
+caption { text-align: left; font-weight: 650 }
+ol, ul { padding-inline-start: 1.4rem; max-height: 15rem; overflow: auto }
 pre { white-space: pre-wrap; font-size: .86rem; max-height: 20rem; overflow: auto }
 </style>

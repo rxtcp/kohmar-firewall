@@ -109,9 +109,17 @@ public final class Agent {
         });
     }
 
+    private static boolean matchesPlan(String digest) throws IOException {
+        int limit = 4 * 1024 * 1024;
+        try (var input = Files.newInputStream(Path.of("plan.json"))) {
+            byte[] data = input.readNBytes(limit + 1);
+            return data.length <= limit && digest.equals(Echo.digest(data));
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length != 4 || !args[0].matches("[0-9a-f-]{36}") || !args[1].matches("[1-9][0-9]{0,8}")
-                || !args[2].equals(Echo.digest(Files.readAllBytes(Path.of("plan.json")))))
+                || !matchesPlan(args[2]))
             throw new IllegalArgumentException("identity");
         int lease = Integer.parseInt(args[3]);
         if (lease < 1 || lease > 120) throw new IllegalArgumentException("lease");

@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.Optional;
 import org.jspecify.annotations.Nullable;
 import org.kohmar.web.experiment.domain.JobKey;
+import org.kohmar.web.experiment.domain.Study;
 import org.kohmar.web.experiment.domain.Study.Artifact;
 import org.kohmar.web.experiment.domain.Study.AttemptId;
 import org.kohmar.web.experiment.domain.Study.Phase;
@@ -47,7 +48,7 @@ class StudyLedger implements StudyAccounting {
     }
 
     @Override public boolean cancelling(Work work) {
-        return store.require(work.key()).status() == Status.CANCELLING;
+        return store.expired(work) || store.require(work.key()).status() == Status.CANCELLING;
     }
 
     @Override public List<Artifact> intent(Work work, List<Artifact> files) {
@@ -70,12 +71,15 @@ class StudyLedger implements StudyAccounting {
         if (study.status() == Status.CANCELLING) {
             store.finish(active, Phase.CANCELLED, null, "cancelled");
             store.transition(study, Status.CANCELLED, "cancelled");
-        } else if (summary != null && active.phase() == Phase.VALIDATING
+        } else if (!active.expired() && summary != null && active.phase() == Phase.VALIDATING
                 && !store.files(active.attempt()).isEmpty() && reason.equals("ok")) {
             store.finish(active, Phase.COMPLETE, summary, null);
             if (store.allAccepted(key)) store.transition(study, Status.COMPLETE, null);
+            else if (study.status() == Status.PAUSING) store.transition(study, Status.PAUSED, "requested");
         } else {
-            boolean interrupted = reason.equals("interrupted") || reason.equals("cancelled");
+            boolean interrupted = active.number() < Study.MAX_ATTEMPTS
+                    && (active.expired() || reason.equals("interrupted") || reason.equals("cancelled"));
+            if (active.expired()) reason = "lease_expired";
             store.finish(active, interrupted ? Phase.INTERRUPTED : Phase.FAILED, null, reason);
             if (!interrupted) store.cancelWaiting(key);
             store.transition(study, interrupted ? Status.INTERRUPTED : Status.FAILED, reason);

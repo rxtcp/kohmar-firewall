@@ -171,7 +171,11 @@ class StudyApiTest extends PostgresTest {
                 DynamicTest.dynamicTest("real primary data and recovery", this::publication),
                 DynamicTest.dynamicTest("cancel active groups", this::stopAgents),
                 DynamicTest.dynamicTest("durable boundaries and lost acknowledgements", this::recoverPublication),
-                DynamicTest.dynamicTest("corruption before registration", this::corruptIntent));
+                DynamicTest.dynamicTest("corruption before registration", this::corruptIntent),
+                DynamicTest.dynamicTest("two thousand repeats under one study", this::largeStudy),
+                DynamicTest.dynamicTest("paired profiles preserve frozen order", this::pairedProfiles),
+                DynamicTest.dynamicTest("competing lease and stale generation", this::concurrentLease),
+                DynamicTest.dynamicTest("reproduction and immutable origins", this::reproduction));
     }
 
     @Autowired JdbcTemplate db;
@@ -223,11 +227,11 @@ class StudyApiTest extends PostgresTest {
     @Value("${kohmar.data}") Path data;
 
     private String queueOne() throws Exception {
-        request = request.replace("\"repetitions\": 2", "\"repetitions\": 1")
+        String shortInput = request.replace("\"repetitions\": 2", "\"repetitions\": 1")
                 .replace("\"warmup_s\": 2", "\"warmup_s\": 0")
                 .replace("\"measure_s\": 10", "\"measure_s\": 1")
                 .replace("\"drain_s\": 6", "\"drain_s\": 3");
-        var study = draft();
+        var study = send(post(LIST).header("Idempotency-Key", UUID.randomUUID()).content(shortInput), 200);
         send(start(study, UUID.randomUUID()), 200);
         return LIST + "/" + study.path("id").asText();
     }
@@ -394,6 +398,154 @@ class StudyApiTest extends PostgresTest {
         assertThat(run.path("validity").asText()).isEqualTo("invalid");
         assertThat(run.path("files").valueStream().anyMatch(f -> f.path("state").asText().equals("corrupt"))).isTrue();
         worker.reconcile();
+        send(delete(url), 200);
+    }
+
+    private String matrixRequest() {
+        return request.replace("[256]", "[256,512]").replace("[10]", "[5,10]")
+                .replace("\"repetitions\": 2", "\"repetitions\": 3");
+    }
+
+    @Test
+    void multipleInputsAreExpandedWithExclusionsBeforeStart() throws Exception {
+        var input = matrixRequest().replace("\"devices\": [1]", "\"devices\": [1,2]");
+        var plan = send(post(API + "/preview").content(input), 200);
+        assertThat(plan.path("runs").asInt()).isEqualTo(12);
+        assertThat(plan.path("candidates").asInt()).isEqualTo(8);
+        assertThat(plan.path("combinations").asInt()).isEqualTo(4);
+        assertThat(plan.path("exclusions").size()).isEqualTo(4);
+        assertThat(plan.path("messages").asText()).isEqualTo("900");
+        assertThat(plan.path("seconds").asInt()).isEqualTo(228);
+        assertThat(plan.path("order").size()).isEqualTo(12);
+        assertThat(send(post(API + "/preview").content(input), 200)).isEqualTo(plan);
+        send(post(API + "/preview").content(input.replace("[1,2]", "[2]")), 400);
+        send(post(API + "/preview").content(input.replace("[5,10]", "[5,5]")), 400);
+    }
+
+    private void largeStudy() throws Exception {
+        String input = request.replace("\"repetitions\": 2", "\"repetitions\": 2000")
+                .replace("\"measure_s\": 10", "\"measure_s\": 1")
+                .replace("\"warmup_s\": 2", "\"warmup_s\": 0")
+                .replace("\"drain_s\": 6", "\"drain_s\": 3");
+        var draft = send(post(LIST).header("Idempotency-Key", UUID.randomUUID()).content(input), 200);
+        String url = LIST + "/" + draft.path("id").asText();
+        assertThat(send(start(draft, UUID.randomUUID()), 200).path("total").asInt()).isEqualTo(2000);
+        var last = send(get(url + "/runs?offset=1999&limit=1"), 200).path(0);
+        assertThat(last.path("ordinal").asInt()).isEqualTo(1999);
+        assertThat(last.path("repeat_index").asInt()).isEqualTo(1999);
+        worker.step();
+        var card = send(get(url), 200);
+        assertThat(card.path("accepted").asInt()).as(card.toString()).isEqualTo(1);
+        assertThat(send(get(url + "/runs?offset=1999&limit=1"), 200).path(0)).isEqualTo(last);
+        send(post(url + "/cancel").header("Idempotency-Key", UUID.randomUUID()), 200);
+        assertThat(send(get(url), 200).path("summary").path("runs").asInt()).isEqualTo(2000);
+        send(delete(url), 200);
+    }
+
+    private void pairedProfiles() throws Exception {
+        var requestNode = (tools.jackson.databind.node.ObjectNode) mapper.readTree(matrixRequest());
+        var variants = requestNode.withArray("variants");
+        variants.addObject().put("adapter", "T01").put("codec", "json").put("profile", "controlled");
+        String input = requestNode.toString();
+        var preview = send(post(API + "/preview").content(input), 200);
+        var draft = send(post(LIST).header("Idempotency-Key", UUID.randomUUID()).content(input), 200);
+        String url = LIST + "/" + draft.path("id").asText();
+        assertThat(send(start(draft, UUID.randomUUID()), 200).path("total").asInt()).isEqualTo(24);
+        var first = send(get(url + "/runs?limit=50"), 200);
+        assertThat(first.size()).isEqualTo(24);
+        for (int i = 0; i < first.size(); i++) {
+            var trial = preview.path("order").path(i);
+            var expected = trial.path("variant");
+            var run = first.path(i);
+            assertThat(run.path("repeat_index")).isEqualTo(trial.path("repeat"));
+            assertThat(run.path("parameters").path("variants").path(0).path("profile"))
+                    .isEqualTo(expected.path("transport"));
+            assertThat(run.path("parameters").path("workload").path("payload_bytes").path(0))
+                    .isEqualTo(expected.path("size"));
+            if (i % 2 == 1) {
+                var previous = first.path(i - 1);
+                assertThat(run.path("variant_id")).isNotEqualTo(previous.path("variant_id"));
+                assertThat(run.path("parameters").path("workload")).isEqualTo(previous.path("parameters").path("workload"));
+                assertThat(run.path("repeat_index")).isEqualTo(previous.path("repeat_index"));
+            }
+        }
+        assertThat(send(get(url + "/runs?offset=23&limit=1"), 200).path(0)).isEqualTo(first.path(23));
+        send(post(url + "/pause").header("Idempotency-Key", UUID.randomUUID()), 200);
+        send(post(url + "/cancel").header("Idempotency-Key", UUID.randomUUID()), 200);
+        send(delete(url), 200);
+    }
+
+    private void concurrentLease() throws Exception {
+        var url = queueOne();
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var a = pool.submit(ledger::claim);
+            var b = pool.submit(ledger::claim);
+            assertThat(a.get().isPresent()).isNotEqualTo(b.get().isPresent());
+        }
+        var original = ledger.active().orElseThrow();
+        db.update("UPDATE interaction_lease SET expires_at=clock_timestamp()-interval '1 second' WHERE generation=?",
+                original.generation());
+        assertThat(ledger.cancelling(original)).isTrue();
+        assertThat(ledger.claim()).isEmpty();
+        worker.reconcile();
+        var interrupted = send(get(url), 200);
+        assertThat(interrupted.path("status").asText()).isEqualTo("interrupted");
+        assertThat(interrupted.path("reason").asText()).isEqualTo("lease_expired");
+        UUID token = UUID.randomUUID();
+        send(post(url + "/resume").header("Idempotency-Key", token), 200);
+        send(post(url + "/resume").header("Idempotency-Key", token), 200);
+        var replacement = ledger.claim().orElseThrow();
+        assertThat(replacement.generation()).isGreaterThan(original.generation());
+        assertThat(replacement.attempt()).isNotEqualTo(original.attempt());
+        assertThat(replacement.number()).isEqualTo(2);
+        ledger.finish(original, "ok", "{}");
+        assertThat(ledger.active()).contains(replacement);
+        ledger.finish(replacement, "interrupted", null);
+        assertThat(send(get(url), 200).path("status").asText()).isEqualTo("failed");
+        send(post(url + "/resume").header("Idempotency-Key", UUID.randomUUID()), 409);
+        send(delete(url), 200);
+    }
+
+    private void reproduction() throws Exception {
+        String url = queueOne();
+        worker.step();
+        var original = send(get(url), 200);
+        String input = original.path("request").toString();
+        var preview = send(post(API + "/preview").content(input), 200);
+        var key = UUID.randomUUID();
+        var draft = send(post(url + "/reproduce").header("Idempotency-Key", key)
+                .header("X-Study-Fingerprint", preview.path("fingerprint").asText()).content(input), 200);
+        assertThat(draft.path("parent_id")).isEqualTo(original.path("id"));
+        assertThat(draft.path("id")).isNotEqualTo(original.path("id"));
+        assertThat(draft.path("request")).isEqualTo(original.path("request"));
+        send(start(draft, UUID.randomUUID()), 200);
+        var child = LIST + "/" + draft.path("id").asText();
+        var pauseKey = UUID.randomUUID();
+        send(post(child + "/pause").header("Idempotency-Key", pauseKey), 200);
+        assertThat(ledger.claim()).isEmpty();
+        assertThat(send(get(child), 200).path("status").asText()).isEqualTo("paused");
+        send(post(child + "/resume").header("Idempotency-Key", UUID.randomUUID()), 200);
+        worker.step();
+        var reproduced = send(get(child), 200);
+        assertThat(reproduced.path("proof")).isEqualTo(original.path("proof"));
+        assertThat(reproduced.path("status").asText()).isEqualTo("complete");
+        assertThat(send(get(url), 200)).isEqualTo(original);
+        var left = send(get(url + "/runs"), 200).path(0);
+        var right = send(get(child + "/runs"), 200).path(0);
+        assertThat(right.path("id")).isNotEqualTo(left.path("id"));
+        assertThat(right.path("variant_id")).isEqualTo(left.path("variant_id"));
+        assertThat(right.path("attempts").path(0).path("metrics").path("inputs_sha256"))
+                .isEqualTo(left.path("attempts").path(0).path("metrics").path("inputs_sha256"));
+        send(delete(url), 409);
+        send(delete(child), 200);
+        String modified = input.replace("\"42\"", "\"43\"");
+        var derived = send(post(API + "/preview").content(modified), 200);
+        send(post(url + "/reproduce").header("Idempotency-Key", UUID.randomUUID())
+                .header("X-Study-Fingerprint", derived.path("fingerprint").asText()).content(modified), 409);
+        var basedOn = send(post(url + "/reproduce?relation=derive").header("Idempotency-Key", UUID.randomUUID())
+                .header("X-Study-Fingerprint", derived.path("fingerprint").asText()).content(modified), 200);
+        assertThat(basedOn.path("plan_sha256")).isNotEqualTo(original.path("plan_sha256"));
+        send(delete(LIST + "/" + basedOn.path("id").asText()), 200);
         send(delete(url), 200);
     }
 }

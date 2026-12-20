@@ -47,7 +47,7 @@ class LocalStudyStand implements StudyStand {
         builder.environment().put("LANG", "C.UTF-8");
         var process = builder.start();
         try (var input = process.getOutputStream(); var output = process.inputReader()) {
-            String job = "{\"attempt\":\"" + work.attempt().value() + "\",\"ordinal\":" + work.ordinal()
+            String job = "{\"attempt\":\"" + work.attempt().value() + "\",\"ordinal\":" + work.repeat()
                     + ",\"generation\":" + work.generation() + ",\"manifest\":" + work.manifest() + "}\n";
             input.write(job.getBytes(StandardCharsets.UTF_8));
             input.flush();

@@ -2,9 +2,10 @@
 import { ref } from 'vue'
 import { download } from '../api'
 import { count } from '../format'
-import { explain, label, path, type Run } from './studies'
+import { explain, label, pageSize, path, type Run } from './studies'
 
-const props = defineProps<{ id: string, runs: Run[] }>()
+const props = defineProps<{ id: string, runs: Run[], total: number, offset: number }>()
+defineEmits<{ page: [offset: number] }>()
 const error = ref('')
 async function save(file: { id: string, name: string }) {
   error.value = ''
@@ -17,10 +18,18 @@ async function save(file: { id: string, name: string }) {
 <template>
   <div class="series">
     <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <div class="actions" v-if="total > pageSize">
+      <button :disabled="!offset" @click="$emit('page', offset - pageSize)">Предыдущие прогоны</button>
+      <span>{{ offset + 1 }}–{{ offset + runs.length }} из {{ total }}</span>
+      <button :disabled="offset + pageSize >= total" @click="$emit('page', offset + pageSize)">Следующие прогоны</button>
+    </div>
     <section v-for="run in runs" :key="run.id" class="timeline" :aria-label="'Прогон ' + (run.ordinal + 1)">
       <h3>Прогон {{ run.ordinal + 1 }}</h3>
+      <p v-if="run.parameters">{{ run.parameters.variants[0].profile }} · {{ run.parameters.workload.payload_bytes[0] }} байт ·
+        {{ run.parameters.workload.rate_per_second[0] }} событий/с · повтор {{ run.repeat_index + 1 }}</p>
+      <p v-if="!run.attempts?.length">Ожидает запуска</p>
       <div class="series" v-for="attempt in run.attempts" :key="attempt.id">
-        <p>{{ label(attempt.phase) }} · {{ label(attempt.validity) }}
+        <p>Попытка {{ attempt.id }} · {{ attempt.selected ? 'Выбрана · ' : '' }}{{ label(attempt.phase) }} · {{ label(attempt.validity) }}
           <span v-if="attempt.reason"> · {{ attempt.reason }} · {{ label(attempt.last_phase ?? attempt.phase) }}</span>
         </p>
         <template v-if="attempt.metrics">

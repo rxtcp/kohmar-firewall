@@ -13,6 +13,9 @@ public interface StudyCommands {
     void revise(JobKey key, long version, Preview preview);
     void start(JobKey key, UUID token, long version, String hash);
     void cancel(JobKey key, UUID token);
+    void pause(JobKey key, UUID token);
+    void resume(JobKey key, UUID token);
+    JobKey reproduce(JobKey parent, UUID token, String relation, String fingerprint, Preview preview);
     Artifact download(JobKey key, FileId id);
     List<AttemptId> remove(JobKey key);
     void deleted(JobKey key);

@@ -17,19 +17,22 @@ class JdbcStudyViews implements StudyViews {
     private static final String CARD = """
             SELECT json_build_object('id',s.id,'status',CASE WHEN s.integrity IS NULL THEN s.status ELSE 'failed' END,
               'version',s.version,'revision',s.revision,'plan_sha256',s.plan_hash,'request',s.request,
+              'parent_id',o.parent_id,'relation',coalesce(o.relation,'root'),'proof',p.proof,
               'created_at',s.created_at,'updated_at',s.updated_at,'expires_at',s.expires_at,'summary',s.summary,
               'reason',coalesce(s.integrity,s.reason),'phase',a.phase,'started_at',a.started_at,'ordinal',r.ordinal,
+              'total',(SELECT count(*) FROM interaction_run x WHERE x.study_id=s.id),
               'acknowledged',a.acknowledged::text,'dropped',a.dropped::text,
               'attempt_id',a.id,'accepted',(SELECT count(*) FROM interaction_run x JOIN interaction_attempt y
                  ON x.id=y.run_id WHERE x.study_id=s.id AND y.selected))::text
-            FROM interaction_study s LEFT JOIN interaction_lease l ON s.stand=l.stand
+            FROM interaction_study s LEFT JOIN interaction_origin o ON o.study_id=s.id
+            LEFT JOIN interaction_plan p ON p.study_id=s.id LEFT JOIN interaction_lease l ON s.stand=l.stand
             LEFT JOIN interaction_run r ON r.study_id=s.id
                 AND r.id=(SELECT run_id FROM interaction_attempt WHERE id=l.attempt_id)
             LEFT JOIN interaction_attempt a ON a.run_id=r.id AND a.id=l.attempt_id WHERE NOT s.deleting AND s.owner=?
             """;
     private static final String RUNS = """
             SELECT json_build_object('id',r.id,'variant_id',r.variant_id,'ordinal',r.ordinal,
-              'repeat_index',r.repeat_index,'attempts',(SELECT json_agg(json_build_object(
+              'parameters',v.settings->'parameters','repeat_index',r.repeat_index,'attempts',(SELECT json_agg(json_build_object(
                 'id',a.id,'number',a.attempt_no,'phase',a.phase,'last_phase',a.last_phase,'selected',a.selected,
                 'validity',CASE WHEN EXISTS (SELECT 1 FROM interaction_file f WHERE f.attempt_id=a.id AND
                   f.state IN ('missing','corrupt')) THEN 'invalid' ELSE a.validity END,'reason',a.reason,
@@ -39,6 +42,7 @@ class JdbcStudyViews implements StudyViews {
                   FROM interaction_file f WHERE f.attempt_id=a.id AND f.state<>'intent'))
                 ORDER BY a.attempt_no) FROM interaction_attempt a WHERE a.run_id=r.id))::text
             FROM interaction_study s JOIN interaction_run r ON r.study_id=s.id
+            JOIN interaction_variant v ON v.study_id=r.study_id AND v.variant_id=r.variant_id
             WHERE NOT s.deleting AND s.owner=? AND s.id=?
             """;
     private final JdbcTemplate db;

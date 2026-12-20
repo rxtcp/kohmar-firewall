@@ -12,12 +12,18 @@ export type Request = {
   order_seed: string
 }
 export type Capabilities = { available: boolean, operator: boolean, reason: string, example?: Request }
+export type Variant = { transport: string, rate: number, size: number, devices: number }
+export type Origin = { study: Study, relation: 'derive' | 'reproduce' }
 export type Preview = { plan_sha256: string, runs: number, seconds: number, reserved_bytes: string,
-  plan: { parameters: Request }, available: boolean }
+  plan: { parameters: Request }, available: boolean, messages: string, candidates: number, combinations: number,
+  exclusions: { variant: Variant, reason: string }[], order: { variant: Variant, repeat: number }[],
+  fingerprint: string, proof: Record<string, string>, startup_s: number, cleanup_s: number, recovery_s: number,
+  retry_s: number, max_attempts: number }
 export type Study = {
   id: string, status: string, revision: number, version: number, plan_sha256: string, request: Request,
-  phase?: string, ordinal?: number, accepted: number, acknowledged?: string, dropped?: string,
+  phase?: string, ordinal?: number, total: number, accepted: number, acknowledged?: string, dropped?: string,
   created_at: string, updated_at: string, started_at?: string, reason?: string,
+  proof?: Record<string, string>, relation: string, parent_id?: string,
   summary?: { runs: number, accepted: number, acknowledged: string }
 }
 type Artifact = { name: string, id: string, size_bytes: string, state: string }
@@ -26,9 +32,10 @@ type Metrics = { revision: string, dirty: boolean, builds: { java: string, cpp: 
     planned: string, submitted: string, acknowledged: string, delivered: string, unsent: string, unconfirmed: string,
     duplicates: string, missing: string, errors: string, rtt: { p50: string | null, p95: string | null, p99: string | null }
   } }
-export type Run = { id: string, ordinal: number, attempts: { id: string, reason?: string, phase: string, validity: string,
+export type Run = { id: string, ordinal: number, repeat_index: number, parameters: Request, attempts: { id: string, reason?: string, phase: string, validity: string,
   last_phase?: string, selected: boolean, files: Artifact[], metrics?: Metrics }[] }
 
+export const pageSize = 50
 export const root = '/api/experiments/interaction'
 export const collection = root + '/studies'
 export const path = (id: string) => collection + '/' + encodeURIComponent(id)
@@ -43,7 +50,7 @@ export function active(status: string) {
 const statuses: Record<string, string> = {
   queued: 'В очереди', running: 'Выполняется', preparing: 'Подготовка', warming_up: 'Прогрев',
   measuring: 'Измерение', draining: 'Ожидание подтверждений', validating: 'Проверка данных',
-  draft: 'Черновик', cancelled: 'Отменено', cancelling: 'Выполняется отмена', failed: 'Ошибка',
+  pausing: 'Завершается попытка', paused: 'На паузе', draft: 'Черновик', cancelled: 'Отменено', cancelling: 'Выполняется отмена', failed: 'Ошибка',
   complete: 'Завершено', interrupted: 'Прервано', valid: 'Данные проверены', invalid: 'Данные непригодны',
   incomplete: 'Неполные данные',
 }
@@ -59,8 +66,11 @@ export function explain(error: unknown) {
   }
   return reasons[error.reason ?? ''] ?? ('Запрос отклонён, HTTP ' + error.status)
 }
-export async function create(request: Request, key: string) {
+export async function create(request: Request, key: string, plan: Preview, origin?: Origin) {
   const init = json(request)
+  if (origin) return api<Study>(path(origin.study.id) + '/reproduce?relation=' + origin.relation, {
+    ...init, headers: { ...init.headers, 'Idempotency-Key': key, 'X-Study-Fingerprint': plan.fingerprint },
+  })
   return api<Study>(collection, { ...init, headers: { ...init.headers, 'Idempotency-Key': key } })
 }
 export async function start(study: Study, plan: Preview, key: string) {

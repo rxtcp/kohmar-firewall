@@ -1,0 +1,93 @@
+package org.kohmar.web.experiment.infrastructure.filesystem;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.DigestOutputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
+@Component
+public class StudyEnvironment {
+    private final Path root;
+    private final Path data;
+    private final String build;
+    private final String cpu;
+    private final String image;
+
+    StudyEnvironment(@Value("${kohmar.data}") Path data,
+                     @Value("${kohmar.interaction.root:../..}") String root,
+                     @Value("${kohmar.interaction.build:}") String build,
+                     @Value("${kohmar.interaction.cpu-profile:local}") String cpu,
+                     @Value("${kohmar.interaction.image:host}") String image) {
+        this.root = Path.of(root);
+        this.data = data.toAbsolutePath().normalize();
+        this.build = build;
+        this.cpu = cpu;
+        this.image = image;
+    }
+
+    private static String hash(Path path) {
+        try {
+            var hash = MessageDigest.getInstance("SHA-256");
+            try (var source = Files.newInputStream(path);
+                 var sink = new DigestOutputStream(OutputStream.nullOutputStream(), hash)) {
+                source.transferTo(sink);
+            }
+            return HexFormat.of().formatHex(hash.digest());
+        } catch (IOException unavailable) {
+            return "unavailable";
+        } catch (NoSuchAlgorithmException failure) {
+            throw new IllegalStateException(failure);
+        }
+    }
+
+    private static String field(String file, String name) {
+        try (var lines = Files.lines(Path.of(file))) {
+            return lines.filter(line -> line.startsWith(name)).map(line -> line.substring(line.indexOf(':') + 1).strip())
+                    .findFirst().orElse("unavailable");
+        } catch (IOException failure) {
+            return "unavailable";
+        }
+    }
+
+    public long space() {
+        var path = data;
+        while (!Files.exists(path) && path.getParent() != null) path = path.getParent();
+        try {
+            return Files.getFileStore(path).getUsableSpace();
+        } catch (IOException unavailable) {
+            return 0;
+        }
+    }
+
+    public Map<String, String> describe() {
+        var result = new TreeMap<String, String>();
+        result.put("cpu_profile", cpu);
+        result.put("cpu_model", field("/proc/cpuinfo", "model name"));
+        result.put("cpu_allowed", field("/proc/self/status", "Cpus_allowed_list"));
+        result.put("kernel", System.getProperty("os.version"));
+        result.put("jdk", Runtime.version().toString());
+        result.put("image", image);
+        result.put("cpp_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "benchmark_agent")));
+        var libs = root.resolve("web/server/build/libs");
+        result.put("java_sha256", hash(libs.resolve("benchmark-agent.jar")));
+        result.put("runner_sha256", hash(root.resolve("tools/interaction_job.py")));
+        for (String module : List.of("executor", "passport", "peer", "t01"))
+            result.put(module + "_sha256", hash(root.resolve("tools/interaction/" + module + ".py")));
+        result.put("contract_sha256", hash(root.resolve("contracts/benchmark/v1/schema.json")));
+        try (var jars = Files.list(libs.resolve("agent-libs"))) {
+            jars.filter(p -> p.toString().endsWith(".jar")).forEach(p -> result.put(p.getFileName().toString(), hash(p)));
+        } catch (IOException missing) {
+            result.put("libraries", "unavailable");
+        }
+        return result;
+    }
+}

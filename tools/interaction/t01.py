@@ -122,6 +122,9 @@ class PollAttempt(LocalAttempt):
         if self.plan["adapter"] in ("T06", "T07"):
             adapter = self.plan["adapter"]
             verify_build(self.proof, java_sha256=self.jar, **{adapter + "_sha256": self.cpp})
+            channel = self.work / ("ipc.sock" if adapter == "T06" else "ipc.ring")
+            if self._channel_identity(channel) is not None:
+                raise Failure("socket_occupied" if adapter == "T06" else "ring_occupied")
             if adapter == "T07":
                 target = self.work / "ipc-ring.so"
                 try:
@@ -132,6 +135,10 @@ class PollAttempt(LocalAttempt):
                     raise Failure("build_changed")
                 if not self.ring("create"):
                     raise Failure("ring_create")
+                identity = self._channel_identity(channel)
+                if identity is None:
+                    raise Failure("ring_missing")
+                (self.work / "ring-owner").write_text(identity)
             super().prepare(cancelled)
             return
         credentials = self.work / "tls"
@@ -153,9 +160,35 @@ class PollAttempt(LocalAttempt):
             return False
 
     def cleanup_channel(self):
-        if self.reason != "ok" and self.plan["adapter"] in ("T06", "T07"):
+        adapter = self.plan["adapter"]
+        if adapter not in ("T06", "T07"):
+            return True
+        if self.reason != "ok":
             self.preserve_incomplete(("cpp", "java"))
-        return self.plan["adapter"] != "T07" or not (self.work / "ipc.ring").exists() or self.ring("destroy")
+        channel = self.work / ("ipc.sock" if adapter == "T06" else "ipc.ring")
+        owner = self.work / ("java/uds-owner" if adapter == "T06" else "ring-owner")
+        try:
+            identity = self._channel_identity(channel)
+            if identity is None:
+                return True
+            if not owner.is_symlink() and owner.is_file() and owner.read_text() == identity:
+                if adapter == "T07":
+                    return self.ring("destroy")
+                channel.unlink()
+                return True
+        except OSError:
+            return False
+        self.agents.setdefault("java", {})["channel_error"] = (
+            self.reason if self.reason in ("socket_occupied", "ring_occupied") else "channel_owner_unverified")
+        return False
+
+    @staticmethod
+    def _channel_identity(path):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        return f"{info.st_dev} {info.st_ino}"
 
     def _collect(self):
         for role in ("cpp", "java"):

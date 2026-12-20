@@ -8,7 +8,9 @@ import java.nio.ByteBuffer;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
@@ -35,6 +37,9 @@ final class UnixSocketServer implements AutoCloseable {
         try {
             listener.bind(address, 1);
             Files.setPosixFilePermissions(address.getPath(), PosixFilePermissions.fromString("rw-------"));
+            var identity = Files.readAttributes(address.getPath(), "unix:dev,ino", LinkOption.NOFOLLOW_LINKS);
+            Files.writeString(Path.of("uds-owner"), identity.get("dev") + " " + identity.get("ino"),
+                    StandardOpenOption.CREATE_NEW);
         } catch (IOException | RuntimeException failure) {
             listener.close();
             throw failure;

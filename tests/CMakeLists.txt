@@ -358,6 +358,8 @@ if(KOHMAR_BUILD_PROTOBUF)
                 COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_local_transport.py"
                 --adapter T07 --cpp "$<TARGET_FILE:benchmark_agent_pb>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar"
                 LocalTransport.test_both_directions_confirm_all_messages_and_reject_changed_evidence
+                LocalTransport.test_busy_path_preserves_existing_entry
+                LocalTransport.test_cleanup_preserves_replaced_channel
                 LocalTransport.test_cancel_while_agents_active_keeps_no_work_files)
             set_tests_properties(test_benchmark_ipc_ring test_benchmark_mmap PROPERTIES LABELS integration TIMEOUT 600)
         endif()

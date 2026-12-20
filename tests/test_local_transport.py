@@ -127,16 +127,44 @@ class LocalTransport(unittest.TestCase):
         self.assertEqual(result["generation"], 2)
         self.assertEqual(verify_attempt(repeated.path)["acknowledged"], "4")
 
-    def test_busy_socket_path_preserves_existing_entry(self):
+    def test_busy_path_preserves_existing_entry(self):
         attempt = self.attempt()
+        channel = "socket" if args.adapter == "T06" else "ring"
+        owner = attempt.work / ("ipc.sock" if channel == "socket" else "ipc.ring")
         with attempt:
-            owner = attempt.work / "ipc.sock"
             owner.write_bytes(b"occupied")
-            with self.assertRaises(Failure):
+            reason = channel + "_occupied"
+            with self.assertRaisesRegex(Failure, "^" + reason + "$"):
                 attempt.prepare()
-            self.assertEqual(owner.read_bytes(), b"occupied")
-            self.assertFalse(stat.S_ISSOCK(owner.stat().st_mode))
-            attempt.stop("socket_occupied")
+            attempt.stop(reason)
+        self.assertEqual(owner.read_bytes(), b"occupied")
+        self.assertTrue(attempt.quarantined())
+        result = read(attempt.path, "result.json")
+        self.assertFalse(result["clean"])
+        self.assertEqual(result["agents"]["java"]["channel_error"], reason)
+        self.assertFalse(result["processes"])
+        self.assertFalse(attempt.reconcile())
+        owner.unlink()
+        self.assertTrue(attempt.reconcile())
+        self.keep(attempt)
+
+    def test_cleanup_preserves_replaced_channel(self):
+        attempt = self.attempt()
+        channel = attempt.work / ("ipc.sock" if args.adapter == "T06" else "ipc.ring")
+        original = attempt.work / "original"
+        with attempt:
+            attempt.prepare()
+            channel.rename(original)
+            channel.write_bytes(b"replacement")
+            attempt.stop("cancelled")
+        self.assertEqual(channel.read_bytes(), b"replacement")
+        self.assertTrue(original.exists())
+        self.assertTrue(attempt.quarantined())
+        result = read(attempt.path, "result.json")
+        self.assertEqual(result["agents"]["java"]["channel_error"], "channel_owner_unverified")
+        channel.unlink()
+        original.rename(channel)
+        self.assertTrue(attempt.reconcile())
         self.keep(attempt)
 
     def test_lost_reply_preserves_id_and_prevents_duplicate_effect(self):

@@ -4,6 +4,12 @@ import java.io.IOException;
 import tools.jackson.databind.node.ObjectNode;
 
 public interface Codec {
+    final class RejectedInput extends IllegalArgumentException {
+        RejectedInput(String reason) {
+            super(reason);
+        }
+    }
+
     record Frame(byte[] data, int length) {
         long token() {
             return length + (data[0] & 255) + (data[length / 2] & 255) + (data[length - 1] & 255);

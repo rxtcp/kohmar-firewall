@@ -635,3 +635,24 @@ share/java/protobuf/protobuf-java.jar. При её отсутствии agentJar
 без K02. Для отключения исследовательских целей используйте отдельное дерево
 сборки с KOHMAR_BUILD_PROTOBUF, KOHMAR_BUILD_CODECS и KOHMAR_BUILD_BENCHMARK
 в состоянии OFF.
+
+### Перекрёстные эталоны кодеков
+
+После сборки K01 и K02 запустите оба набора CTest. В свежем каталоге `cross`
+для каждого эталона сохраняются исходный объект, файлы обоих писателей,
+результаты перекрёстного чтения и контрольные суммы. В `recovery` сохраняются
+результат аварийного завершения каждого агента и успешный прогон после очистки.
+
+```sh
+mkdir -p build/interaction-evidence/08
+codec_evidence=$(mktemp -d "$PWD/build/interaction-evidence/08/codec-contract.XXXXXX")
+KOHMAR_CODEC_EVIDENCE="$codec_evidence" ctest --test-dir build/interaction-release \
+  -R '^test_benchmark_codec_(json|protobuf)$' --no-tests=error --output-on-failure
+(cd web/server && ./gradlew --no-daemon test \
+  --tests 'org.kohmar.web.experiment.infrastructure.process.InstalledCodecsTest')
+```
+
+Для проверки отсутствующей библиотеки Java оставьте включёнными переменные
+`KOHMAR_PROTOBUF_SDK`, `KOHMAR_TEST_PROTOBUF` и `KOHMAR_TEST_INTERACTION_BUILD`
+из примера K02. Тест убирает `protobuf-java.jar` из временной копии установки,
+проверяет доступность K01, затем возвращает библиотеку и проверяет K02.

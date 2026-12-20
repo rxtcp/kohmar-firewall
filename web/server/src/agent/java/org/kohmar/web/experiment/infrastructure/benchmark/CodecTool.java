@@ -5,7 +5,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
+import java.util.Objects;
 import java.util.ServiceLoader;
+import org.kohmar.web.experiment.infrastructure.benchmark.Codec.RejectedInput;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -14,25 +16,27 @@ public final class CodecTool {
 
     private CodecTool() {}
 
-    private static final class InputSize extends IllegalArgumentException {
-        private InputSize(String reason) {
-            super(reason);
-        }
-    }
-
     private static byte[] read(String file) throws IOException {
         try (var input = Files.newInputStream(Path.of(file))) {
             var data = input.readNBytes(LIMIT + 1);
-            if (data.length == 0 || data.length > LIMIT) throw new InputSize("frame_size");
+            if (data.length == 0 || data.length > LIMIT) throw new RejectedInput("frame_size");
             return data;
         }
     }
 
     private static ObjectNode checked(Contract contract, byte[] data) {
-        var logical = contract.read("message", data);
+        ObjectNode logical;
+        try {
+            logical = contract.read("message", data);
+        } catch (IllegalArgumentException rejection) {
+            // Contract diagnostics include field paths, which can contain input keys.
+            var diagnostic = Objects.toString(rejection.getMessage(), "");
+            int separator = diagnostic.indexOf(' ');
+            throw new RejectedInput(separator > 0 ? diagnostic.substring(0, separator) : "invalid_codec_input");
+        }
         var corpus = logical.path("corpus").asText();
         if (!corpus.equals("empty") && !corpus.equals("bytes") && logical.path("payload_bytes").asInt() < 128)
-            throw new InputSize("payload_size");
+            throw new RejectedInput("payload_size");
         return logical;
     }
 
@@ -64,9 +68,9 @@ public final class CodecTool {
             if (args.length != 2) throw new IllegalArgumentException("arguments");
             System.out.println("ready");
             var result = apply(args[0], args[1]);
-            if (result.length == 0 || result.length > LIMIT) throw new InputSize("frame_size");
+            if (result.length == 0 || result.length > LIMIT) throw new RejectedInput("frame_size");
             Files.write(Path.of("output.bin"), result, StandardOpenOption.CREATE_NEW);
-        } catch (InputSize invalid) {
+        } catch (RejectedInput invalid) {
             System.err.println(invalid.getMessage());
             System.exit(2);
         } catch (IllegalArgumentException | IOException | JacksonException invalid) {

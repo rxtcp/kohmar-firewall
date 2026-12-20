@@ -21,7 +21,7 @@ QByteArray readFile(const QString &name) {
 QJsonObject checked(const Contract &contract, const QByteArray &data) {
   auto logical = contract.read("message", data);
   if (!logical)
-    throw std::invalid_argument("message");
+    throw std::invalid_argument(logical.error().section(' ', 0, 0).toStdString());
   const auto corpus = logical->value("corpus").toString();
   if (corpus != "empty" && corpus != "bytes" && logical->value("payload_bytes").toInt() < 128)
     throw std::invalid_argument("payload_size");

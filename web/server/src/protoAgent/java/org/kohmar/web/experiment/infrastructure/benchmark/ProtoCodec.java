@@ -4,6 +4,7 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.Descriptors.EnumValueDescriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
+import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Message;
 import java.io.IOException;
 import java.util.Arrays;
@@ -44,7 +45,7 @@ public final class ProtoCodec implements Codec {
                 case BOOL -> value.asBoolean();
                 case ENUM -> {
                     var option = field.getEnumType().findValueByName(value.asText().toUpperCase(Locale.ROOT));
-                    if (option == null) throw new IllegalArgumentException("enum");
+                    if (option == null) throw new RejectedInput("enum");
                     yield option;
                 }
                 case BYTES -> ByteString.copyFrom(HexFormat.of().parseHex(value.asText()));
@@ -101,17 +102,25 @@ public final class ProtoCodec implements Codec {
         return new Frame(buffer, length);
     }
 
-    @Override public int materialize(byte[] frame) throws IOException {
-        var parsed = Envelope.parseFrom(frame);
-        if (parsed.getContentSha256().length() != 64) throw new IllegalArgumentException("checksum");
+    private static Envelope parse(byte[] frame) {
+        try {
+            return Envelope.parseFrom(frame);
+        } catch (InvalidProtocolBufferException invalid) {
+            throw new RejectedInput("protobuf");
+        }
+    }
+
+    @Override public int materialize(byte[] frame) {
+        var parsed = parse(frame);
+        if (parsed.getContentSha256().length() != 64) throw new RejectedInput("checksum");
         return parsed.getContentSha256().charAt(0);
     }
 
-    @Override public byte[] logical(byte[] frame) throws IOException {
-        var logical = extract(Envelope.parseFrom(frame));
+    @Override public byte[] logical(byte[] frame) {
+        var logical = extract(parse(frame));
         // Reject overlong varints, duplicate fields and unknown data before measurement.
         if (!Arrays.equals(frame, build(logical).toByteArray()))
-            throw new IllegalArgumentException("noncanonical_protobuf");
+            throw new RejectedInput("noncanonical_protobuf");
         return Contract.canonical(logical);
     }
 }

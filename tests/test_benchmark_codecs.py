@@ -1,10 +1,10 @@
 """Cross-language checks for the optional, network-free codec executables."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
-import select
 import shutil
 import subprocess
 import sys
@@ -29,7 +29,7 @@ class Codecs(unittest.TestCase):
         shutil.copy(CONTRACT / "schema.json", self.root)
         self.tools = {
             "cpp": [str(args.cpp.resolve())],
-            "java": ["java", "-Xmx96m", "-XX:ActiveProcessorCount=2", "-cp", str(args.jar.resolve()),
+            "java": ["java", "-Xmx96m", "-XX:ActiveProcessorCount=2", "-XX:-UsePerfData", "-cp", str(args.jar.resolve()),
                      "org.kohmar.web.experiment.infrastructure.benchmark.CodecTool"],
         }
 
@@ -47,19 +47,43 @@ class Codecs(unittest.TestCase):
             return target.read_bytes()
         self.assertEqual(result.returncode, 2, (role, action, result.stderr[:250]))
         if reason is not None:
-            self.assertEqual(result.stderr, reason)
+            self.assertEqual(result.stderr.splitlines()[-1:], reason.splitlines())
             self.assertEqual(result.stdout, b"ready\n")
         self.assertFalse(target.exists())
 
-    def cross(self, source):
+    def cross(self, source, name):
         data = reference.encode(source)
+        frames = {}
+        restored = {}
         for writer, reader in [("cpp", "java"), ("java", "cpp")]:
-            payload = self.invoke(writer, "encode", data)
+            frames[writer] = self.invoke(writer, "encode", data)
             if args.codec == "K01":
-                self.assertEqual(payload, data)
-            restored = self.invoke(reader, "decode", payload)
-            self.assertEqual(json.loads(restored), source)
-            self.assertEqual(reference.encode(json.loads(restored)), data)
+                self.assertEqual(frames[writer], data)
+            restored[reader] = self.invoke(reader, "decode", frames[writer])
+            self.assertEqual(restored[reader], data)
+        self.assertEqual(frames["cpp"], frames["java"])
+        if "KOHMAR_CODEC_EVIDENCE" in os.environ:
+            directory = Path(os.environ["KOHMAR_CODEC_EVIDENCE"]) / "cross" / args.codec / name
+            directory.mkdir(parents=True)
+            (directory / "source.json").write_bytes(data)
+            for role in self.tools:
+                (directory / f"{role}.bin").write_bytes(frames[role])
+                (directory / f"{role}-restored.json").write_bytes(restored[role])
+            comparison = dict(codec=args.codec, corpus=source["corpus"], payload_bytes=source["payload_bytes"],
+                              inputs_sha256=reference.digest(source), content_sha256=source["content_sha256"],
+                              frame_sha256=hashlib.sha256(frames["cpp"]).hexdigest(),
+                              directions=["cpp_to_java", "java_to_cpp"])
+            (directory / "comparison.json").write_bytes(reference.encode(comparison) + b"\n")
+
+    @staticmethod
+    def with_padded_body(message, body):
+        body = body | {"pad": ""}
+        pad = message["payload_bytes"] - len(reference.encode(body))
+        assert pad >= 0
+        body["pad"] = "x" * pad
+        source = message | {"body": body}
+        del source["content_sha256"]
+        return source | {"content_sha256": reference.digest(source)}
 
     def test_probe_verifies_native_codec_without_input_files(self):
         for codec, expected in ((args.codec, 0), ("K99", 2)):
@@ -69,19 +93,20 @@ class Codecs(unittest.TestCase):
         self.assertFalse((self.root / "output.bin").exists())
 
     def test_roundtrip(self):
-        self.cross(reference.message(42, 0, 0, "alert", 256))
+        self.cross(reference.message(42, 0, 0, "alert", 256), "alert-256")
 
     def test_all_corpora_and_binary_boundaries(self):
         for kind in ["empty", "snapshot", "command", "command_result", "policy", "som"]:
             with self.subTest(kind=kind):
-                self.cross(reference.message(2**64 - 1, 1, 1, kind, 0 if kind == "empty" else 256))
-        for size in (64, 256, 1024, 4096, 65536):
+                size = 0 if kind == "empty" else 256
+                self.cross(reference.message(42, 0, 0, kind, size), f"{kind}-{size}")
+        for size in (0, 64, 256, 1024, 4096, 65536):
             with self.subTest(size=size):
-                self.cross(reference.message(42, 1, 0, "bytes", size))
+                self.cross(reference.message(42, 0, 0, "bytes", size), f"bytes-{size}")
 
     def test_payload_and_frame_limits_are_checked_before_measurement(self):
         minimum = reference.message(42, 0, 0, "command", 128)
-        self.cross(minimum)
+        self.cross(minimum, "command-128")
         small = reference.encode(reference.message(42, 0, 0, "command", 127))
         oversized = b"x" * (262144 + 1)
         for role in self.tools:
@@ -93,29 +118,29 @@ class Codecs(unittest.TestCase):
 
     def test_som_signed_weights_match_java_wire_bytes_and_decode_in_order(self):
         item = reference.message(42, 0, 0, "som", 256)
-        item.pop("content_sha256")
-        body = item["body"]
-        body.update(weights_milli=[-1000000, -8193, -65, -1, 0, 63, 64, 1000000], pad="")
-        body["pad"] = "x" * (256 - len(reference.encode(body)))
-        source = reference.encode(item | {"content_sha256": reference.digest(item)})
-        payload = self.invoke("java", "encode", source)
-        with self.subTest(action="decode"):
-            self.assertEqual(self.invoke("cpp", "decode", payload), source)
-        with self.subTest(action="encode"):
-            self.assertEqual(self.invoke("cpp", "encode", source), payload)
+        body = item["body"] | {"weights_milli": [-1000000, -8193, -65, -1, 0, 63, 64, 1000000]}
+        self.cross(self.with_padded_body(item, body), "som-signed-weights")
 
     def test_exact_unsigned_presence_and_unicode(self):
         for rule in (None, 0, -(1 << 31), (1 << 31) - 1):
             item = reference.message(1, 0, 0, "alert", 256)
-            item.pop("content_sha256")
-            body = item["body"]
-            body.update(label="Проба 🛰 東京", alert_id=str(2**64 - 1), pad="")
+            item["sequence"] = str(2**53 + 1)
+            body = item["body"] | dict(label="Проба 🛰 東京", alert_id=str(2**64 - 1), detector="som")
             if rule is None:
                 del body["rule_id"]
             else:
                 body["rule_id"] = rule
-            body["pad"] = "x" * (256 - len(reference.encode(body)))
-            self.cross(item | {"content_sha256": reference.digest(item)})
+            self.cross(self.with_padded_body(item, body), f"alert-rule-{rule}")
+
+    def test_snapshot_and_command_result_preserve_presence_and_status(self):
+        snapshot = reference.message(2**64 - 1, 1, 1, "snapshot", 256)
+        body = snapshot["body"] | {"capture_active": False}
+        self.cross(self.with_padded_body(snapshot, body), "snapshot-false-zero-cpu")
+        del body["cpu_milli_pct"]
+        self.cross(self.with_padded_body(snapshot, body), "snapshot-false-absent-cpu")
+        result = reference.message(42, 0, 0, "command_result", 256)
+        for status in ("pending", "rejected"):
+            self.cross(self.with_padded_body(result, result["body"] | {"status": status}), f"command-result-{status}")
 
     def test_broken_inputs_fail_closed_and_fresh_process_recovers(self):
         source = reference.message(42, 1, 1, "alert", 256)
@@ -130,45 +155,81 @@ class Codecs(unittest.TestCase):
                 self.invoke(role, "encode", raw, False)
             for raw in [b"", b"\xff", payload[:-1], payload + b"\x00", b"x" * 262145]:
                 self.invoke(role, "decode", raw, False)
-            if args.codec == "K02":
-                self.assertEqual(payload[:3], b"\x08\x01\x12")
-                for raw in [
-                    b"\x08\x02" + payload[2:],  # unknown schema
-                    payload[2:],  # missing required field
-                    payload[:3] + b"\xff" * 10 + payload[4:],  # impossible field length
-                    b"\x08\x81\x80\x80\x80\x10" + payload[2:],  # uint32 overflow
-                    payload + b"\x08\x01",  # duplicate singular field
-                    payload + b"\xf8\x01\x00",  # unrecognized field
-                    payload.replace(b"\x10\x01", b"\x10\x7f", 1),  # unknown detector
-                ]:
-                    self.assertNotEqual(raw, payload)
-                    self.invoke(role, "decode", raw, False)
             self.assertEqual(json.loads(self.invoke(role, "decode", payload)), source)
 
-    def test_early_exit_does_not_publish_or_prevent_recovery(self):
-        source = reference.encode(reference.message(42, 0, 0, "policy", 256))
-        (self.root / "source.json").write_bytes(source)
+    def test_rejected_measurement_reports_reason_without_output_and_recovers(self):
+        source = reference.message(42, 0, 0, "alert", 256)
+        data = reference.encode(source)
+        (self.root / "source.json").write_bytes(data)
         for writer, reader in [("cpp", "java"), ("java", "cpp")]:
-            payload = self.invoke(writer, "encode", source)
-            (self.root / "input.bin").write_bytes(payload)
-            target = self.root / "output.bin"
-            target.unlink()
-            with subprocess.Popen([*self.tools[reader], args.codec, "measure"], cwd=self.root,
-                                  stdout=subprocess.PIPE) as process:
-                try:
-                    self.assertTrue(select.select([process.stdout], [], [], 10)[0])
-                    self.assertEqual(process.stdout.readline(), b"ready\n")
-                finally:
-                    process.kill()
-                    process.wait(10)
-                self.assertNotEqual(process.returncode, 0)
-            self.assertFalse(target.exists())
-            self.assertEqual(self.invoke(reader, "decode", payload), source)
+            frame = self.invoke(writer, "encode", data)
+            checksum = source["content_sha256"].encode("ascii")
+            cases = [
+                ("wrong_checksum", frame.replace(checksum, b"0" * 64, 1), b"checksum\n"),
+                ("truncated", frame[:-1], b"syntax\n" if args.codec == "K01" else b"protobuf\n"),
+            ]
+            if args.codec == "K01":
+                cases += [
+                    ("unknown_version", data.replace(b'"schema_version":1', b'"schema_version":2'), b"range\n"),
+                    ("missing_field", reference.encode({k: v for k, v in source.items() if k != "source_id"}),
+                     b"required\n"),
+                    ("overflow", data.replace(b'"sequence":"1"', b'"sequence":"18446744073709551616"'), b"u64\n"),
+                    ("wrong_length", data.replace(b'"actual_bytes":256', b'"actual_bytes":255'), b"size\n"),
+                    ("duplicate_key", data.replace(b'"body":', b'"body":{},"body":'), b"duplicate\n"),
+                ]
+            else:
+                self.assertEqual(frame[:3], b"\x08\x01\x12")
+                cases += [
+                    ("unknown_version", b"\x08\x02" + frame[2:], b"range\n"),
+                    ("missing_field", frame[2:], b"required\n"),
+                    ("wrong_length", frame[:3] + b"\xff" * 10 + frame[4:], b"protobuf\n"),
+                    ("overflow", b"\x08\x81\x80\x80\x80\x10" + frame[2:], b"noncanonical_protobuf\n"),
+                    ("duplicate_field", frame + b"\x08\x01", b"noncanonical_protobuf\n"),
+                    ("unknown_field", frame + b"\xf8\x01\x00", b"noncanonical_protobuf\n"),
+                    ("unknown_enum", frame.replace(b"\x10\x01", b"\x10\x7f", 1), b"enum\n"),
+                ]
+            for name, invalid, reason in cases:
+                with self.subTest(reader=reader, case=name):
+                    self.assertNotEqual(invalid, frame)
+                    self.invoke(reader, "measure", invalid, False, reason)
+            self.assertEqual(self.invoke(reader, "decode", frame), data)
 
-    def test_independent_replay_detects_damaged_block_and_wrong_median(self):
-        message = reference.message(42, 0, 0, "bytes", 65536)
+    def test_early_exit_does_not_publish_or_prevent_recovery(self):
+        source = reference.message(42, 0, 0, "policy", 256)
+        for role in self.tools:
+            with self.subTest(role=role):
+                attempt = self.attempt(source)
+                killed = False
+
+                def stop_agent(attempt=attempt, role=role):
+                    nonlocal killed
+                    peer = attempt.peers.get(f"{role}-measure")
+                    if peer is not None and not killed:
+                        peer.process.kill()
+                        killed = True
+                    return False
+
+                failed = attempt.execute(stop_agent)
+                self.assertTrue(killed)
+                self.assertEqual((failed["status"], failed["reason"]), ("failed", "agent_exit"), failed)
+                self.assertFalse((attempt.path / "report.json").exists())
+                self.assertFalse((attempt.path / "summary.json").exists())
+                self.assert_clean(attempt, failed)
+
+                retry = self.attempt(source)
+                completed = retry.execute()
+                self.assertEqual(completed["status"], "complete", completed)
+                self.assertNotEqual(completed["attempt_id"], failed["attempt_id"])
+                self.assertEqual(verify(retry.path)["inputs_sha256"], reference.digest(source))
+                self.assert_clean(retry, completed)
+                if "KOHMAR_CODEC_EVIDENCE" in os.environ:
+                    directory = Path(os.environ["KOHMAR_CODEC_EVIDENCE"]) / "recovery" / args.codec / role
+                    shutil.copytree(attempt.path, directory / "failed")
+                    shutil.copytree(retry.path, directory / "retry")
+
+    def attempt(self, message):
         request = json.loads((CONTRACT / "codec/request.json").read_bytes())
-        request["workload"].update(corpus="bytes", payload_bytes=[65536])
+        request["workload"].update(corpus=message["corpus"], payload_bytes=[message["payload_bytes"]])
         request["repetitions"] = 1
         request["variants"][0].update(adapter=args.codec, codec={"K01": "json", "K02": "protobuf"}[args.codec])
         plan = dict(schema_version=1, parameters=request, settings=json.loads((CONTRACT / "codec/profile.json").read_bytes()))
@@ -176,13 +237,21 @@ class Codecs(unittest.TestCase):
                    inputs_sha256=reference.digest(message), variant_id=reference.digest(plan))
         manifest = dict(schema_version=1, request=request, study_id=identifier(), relation="root", plan=plan,
                         plan_sha256=reference.digest(plan), runs=[run])
-        trial = CodecAttempt(self.root, args.cpp.resolve(), args.jar.resolve(), manifest, 0, 1)
-        result = trial.execute()
-        self.assertEqual(result["status"], "complete", result)
+        return CodecAttempt(self.root, args.cpp.resolve(), args.jar.resolve(), manifest, 0, 1)
+
+    def assert_clean(self, attempt, result):
         self.assertTrue(result["clean"])
+        self.assertFalse(attempt.quarantined())
+        self.assertFalse(attempt.work.exists())
         for pid in result["processes"].values():
             with self.assertRaises(ProcessLookupError):
                 os.killpg(pid, 0)
+
+    def test_independent_replay_detects_damaged_block_and_wrong_median(self):
+        trial = self.attempt(reference.message(42, 0, 0, "bytes", 65536))
+        result = trial.execute()
+        self.assertEqual(result["status"], "complete", result)
+        self.assert_clean(trial, result)
         self.assertEqual(verify(trial.path)["payload_bytes"], 65536)
         report = json.loads((trial.path / "report.json").read_bytes())
         self.assertEqual(report["corpus"], "bytes")

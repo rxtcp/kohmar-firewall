@@ -114,8 +114,7 @@ QJsonObject extract(const Message &message) {
 
 Envelope parse(QByteArrayView frame) {
   Envelope result;
-  if (!result.ParseFromArray(frame.data(), static_cast<int>(frame.size())) ||
-      result.content_sha256().size() != 64)
+  if (!result.ParseFromArray(frame.data(), static_cast<int>(frame.size())))
     throw std::invalid_argument("protobuf");
   return result;
 }
@@ -143,7 +142,10 @@ public:
   }
 
   quint64 materialize(QByteArrayView frame) const override {
-    return static_cast<unsigned char>(parse(frame).content_sha256().front());
+    const auto parsed = parse(frame);
+    if (parsed.content_sha256().size() != 64)
+      throw std::invalid_argument("checksum");
+    return static_cast<unsigned char>(parsed.content_sha256().front());
   }
 
   QByteArray logical(const QByteArray &frame) const override {

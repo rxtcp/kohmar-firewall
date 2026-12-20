@@ -117,7 +117,7 @@ class LocalAttempt:
         for peer in self.peers.values():
             peer.cancelled = cancelled
             peer.ready(until, self.plan["adapter"])
-        listener = "java" if self.plan["adapter"] in ("T01", "T02", "T03") else "cpp"
+        listener = "java" if self.plan["adapter"] in ("T01", "T02", "T03", "T04") else "cpp"
         self._both("link", "ready", f"{self.peers[listener].port}:{self.nonce}")
         self.phase = "ready"
 
@@ -219,6 +219,14 @@ class LocalAttempt:
                 self.agents.setdefault(role, {})["node"] = peer.passport
         if self.reason == "ok" and any(peer.process.returncode != 0 for peer in self.peers.values()):
             self.reason = "agent_exit"
+        # No retry or reconciliation needs a private key.
+        if self.nodes and self.work.exists():
+            from .nodes import inputs
+            for role in ("cpp", "java"):
+                for name in inputs(role):
+                    (self.work / role / name).unlink(missing_ok=True)
+            if (self.work / "tls").exists():
+                shutil.rmtree(self.work / "tls")
         if clean:
             shutil.rmtree(self.work)
         else:
@@ -236,10 +244,15 @@ class LocalAttempt:
 
     def reconcile(self):
         record = json.loads((self.path / "result.json").read_bytes())
-        if any("node" in data and not data["node"].get("clean") for data in record["agents"].values()):
-            return False
         if not self.accepts(record) or any(group(pid) for pid in record["processes"].values()):
             return False
+        from .nodes import reconcile
+        for role, data in record["agents"].items():
+            node = data.get("node")
+            if node and not node.get("clean") and not reconcile(self, role, node):
+                return False
+        record["clean"] = True
+        store(self.path, "result.json", record)
         if self.work.is_dir():
             shutil.rmtree(self.work)
         (self.path / "lease").unlink(missing_ok=True)

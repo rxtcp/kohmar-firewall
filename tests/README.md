@@ -824,3 +824,49 @@ python3 tools/check_transport.py "$run/wss-ui/T03-same_host" "$run/wss-ui/T03-tw
 между фрагментами и прерывает незавершённое сообщение. Неверный тип, версия, усечение
 и превышение лимита завершают сеанс без прикладного ответа. Исправный обмен в новом
 сеансе обязателен. Полный код штатного завершения — 1000.
+
+### T04 и сравнение форматов WSS
+
+Зависимости и команды генерации те же, что для T02. Маршрут и лимиты WSS совпадают
+с T03. В T04 первый кадр имеет тип 2, продолжения — 0. Типы `Request` и `Reply`
+из `transport.proto` передаются напрямую. Неверный тип, версия или неполный объект
+закрывают текущий сеанс. Отдельно проверяются подтверждение предыдущего сообщения,
+отказ при повреждённой длине и новый сеанс со следующим корректным сообщением.
+Перед запуском собрать обе цели агентов и перезапустить оба узла.
+
+```sh
+export KOHMAR_TEST_INTERACTION_BUILD="$PWD/build/interaction-release"
+export KOHMAR_TRANSPORT_EVIDENCE="$run/stream-pb"
+ctest --test-dir "$KOHMAR_TEST_INTERACTION_BUILD" -R '^test_benchmark_wss_protobuf$' --no-tests=error --output-on-failure
+python3 tests/test_transport_agents.py --adapter T04 --placement two_hosts \
+  --cpp "$KOHMAR_TEST_INTERACTION_BUILD/benchmark_agent" --jar web/server/build/libs/benchmark-agent.jar \
+  --evidence "$run/stream-pb-nodes" Transport.test_delivery Transport.test_one_effect_after_lost_reply \
+  Transport.test_data_stop_keeps_control
+export KOHMAR_TEST_NODES=1 KOHMAR_TEST_PROTOBUF=1 KOHMAR_UI_EVIDENCE="$run/wss-pb-ui"
+(cd web/frontend && npm test -- interaction-study.spec.ts -g 'T04 transport commands|WSS format pair')
+python3 tools/check_transport.py "$run/wss-pb-ui/T04-same_host" "$run/wss-pb-ui/T04-two_hosts"
+python3 tools/compare_poll.py --build "$KOHMAR_TEST_INTERACTION_BUILD" --protocol wss --output "$run/pair-wss"
+python3 tools/check_transport.py --format-pairs "$run"/pair-wss/*/
+```
+
+Команда сравнения проверяет два повтора для каждого направления. Не изменять исходники
+или стенд во время серии. Для WSS `body_bytes` учитывает содержимое сообщений,
+`frame_bytes` дополнительно учитывает заголовки и маскирование кадров данных.
+Рукопожатие, кадры управления и TLS не входят в эти числа. В отчёте сравнения
+разность вычисляется как T04 минус T03, отношение — T04 к T03.
+
+Для проверки потери координатора с поднятыми узлами выполнить
+
+```sh
+python3 tests/test_transport_agents.py --adapter T04 --placement two_hosts \
+  --cpp "$KOHMAR_TEST_INTERACTION_BUILD/benchmark_agent" --jar web/server/build/libs/benchmark-agent.jar \
+  --evidence "$run/reconcile" Transport.test_coordinator_loss_is_quarantined_until_proven_stopped
+```
+
+При обрыве управления исполнитель останавливает дочерний процесс и очищает временные
+файлы. Пока не проверены ID попытки, поколение, хеш плана и квитанция того же узла,
+повторная выдача заблокирована. Сверка освобождает ресурс и сохраняет исходную ошибку.
+Счётчик `queue_peak` показывает максимум принятых элементов в очереди до подтверждения.
+В `java/index.json` сохраняются доступные счётчики выделенных байтов и суммарного
+времени сборок мусора за время жизни сервера. Это данные JVM за серию, включая
+прогрев. Для C++ сохраняются наблюдаемые CPU и RSS, счётчика аллокаций нет.

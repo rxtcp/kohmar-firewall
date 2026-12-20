@@ -25,6 +25,8 @@ def passport(role, binary):
         agents["T02"] = hashlib.sha256(alternate.read_bytes()).hexdigest()
     if role == "java" and Path("/agent/agent-libs/protobuf-java.jar").is_file():
         agents["T02"] = agents["T01"]
+    if "T02" in agents:
+        agents["T04"] = agents["T02"]
     return dict(role=role, stand="local-test", version=1, agents=agents,
                 ip=socket.gethostbyname(socket.gethostname()), network=os.readlink("/proc/self/ns/net"),
                 host=socket.gethostname(), kernel=platform.release(), cpu=sorted(os.sched_getaffinity(0)),
@@ -32,7 +34,7 @@ def passport(role, binary):
                 limits=dict(processes=4, rss_mib=256, disk_mib=256, files=64))
 
 
-def execute(channel, job, directory, role, binary):
+def execute(channel, job, directory, role, binary, receipt):
     identity = job["identity"]
     lease = job["lease"]
     if (not re.fullmatch(r"[a-f0-9-]{36} [1-9]\d{0,8} [a-f0-9]{64}", " ".join(identity))
@@ -51,7 +53,7 @@ def execute(channel, job, directory, role, binary):
     adapter = plan["manifest"]["request"]["variants"][0]["adapter"]
     if adapter not in job["node"]["agents"] or adapter != plan["adapter"]:
         raise Failure("node_adapter")
-    native = Path("/agent/benchmark_agent_pb") if adapter == "T02" else binary
+    native = Path("/agent/benchmark_agent_pb") if adapter in ("T02", "T04") else binary
     command = [str(native)] if role == "cpp" else ["/jdk/bin/java", *JAVA_FLAGS, "-jar", str(binary)]
     command = ["/usr/bin/prlimit", "--as=1073741824", "--core=0", "--nofile=64", f"--cpu={lease}",
                "--fsize=268435456", "--", *command, *identity, str(lease)]
@@ -64,6 +66,7 @@ def execute(channel, job, directory, role, binary):
     with subprocess.Popen(command, cwd=directory, env=env, stdin=channel, stdout=subprocess.PIPE,
                           start_new_session=True, bufsize=0) as child:
         try:
+            receipt["pid"] = child.pid
             send(channel, str(child.pid).encode())
             # Keep control replies ordered with respect to the final cleanup receipt.
             while child.poll() is None:
@@ -102,21 +105,35 @@ def serve(channel, role, binary, seen):
         return
     job = json.loads(raw)
     key = job["identity"][0]
+    if job.get("action") == "reconcile":
+        receipt = seen.get(key, {})
+        if receipt.get("identity") != job["identity"] or not receipt.get("clean"):
+            raise Failure("node_unconfirmed")
+        send(channel, json.dumps(receipt).encode())
+        return
     if job["node"] != node or key in seen:
         raise Failure("node_replay")
-    seen.add(key)
+    receipt = {"identity": job["identity"]}
+    seen[key] = receipt
     with tempfile.TemporaryDirectory() as work:
         directory = Path(work)
-        trailer = execute(channel, job, directory, role, binary)
-        for name in inputs(role):
-            (directory / name).unlink()
-        channel.settimeout(5)
-        send(channel, json.dumps(trailer).encode())
-        for path in directory.iterdir():
-            if path.name != "node.ip" and path.is_file() and not path.is_symlink():
-                send(channel, path.name.encode())
-                send(channel, path.read_bytes())
-        send(channel, b"")
+        try:
+            trailer = execute(channel, job, directory, role, binary, receipt)
+            for name in inputs(role):
+                (directory / name).unlink()
+            channel.settimeout(5)
+            send(channel, json.dumps(trailer).encode())
+            for path in directory.iterdir():
+                if path.name != "node.ip" and path.is_file() and not path.is_symlink():
+                    send(channel, path.name.encode())
+                    send(channel, path.read_bytes())
+            send(channel, b"")
+        finally:
+            # A lost coordinator may have missed the trailer. Retain only the cleanup receipt.
+            if "pid" in receipt and not group(receipt["pid"]):
+                for name in inputs(role):
+                    (directory / name).unlink(missing_ok=True)
+                receipt["clean"] = True
 
 
 def main(role):
@@ -125,7 +142,7 @@ def main(role):
     binary = Path("/agent/benchmark_agent" if role == "cpp" else "/agent/benchmark-agent.jar")
     path = Path("/control/control")
     path.unlink(missing_ok=True)
-    seen = set()
+    seen = {}
     with socket.socket(socket.AF_UNIX) as listener:
         listener.bind(str(path))
         listener.listen(2)

@@ -50,7 +50,7 @@ onMounted(() => title.value?.focus())
       mTLS · одно соединение · подтверждение тестового обработчика · без сжатия.
       <span v-for="item in plan.plan.parameters.variants" :key="item.adapter + item.profile">
         {{ item.adapter }} / {{ item.codec }} / {{ item.profile }} ·
-        <template v-if="item.adapter === 'T03'">WSS · отправка без опроса · одно сообщение</template>
+        <template v-if="['T03', 'T04'].includes(item.adapter)">WSS · отправка без опроса · одно сообщение</template>
         <template v-else>HTTPS · {{ item.profile === 'controlled' && plan.plan.parameters.workload.direction === 'java_to_cpp' ? 100 : 2000 }} мс.</template>
       </span>
     </p>

@@ -133,13 +133,14 @@ def verify_attempt(folder):
     summary = read(folder / "summary.json")
     result = read(folder / "result.json")
     adapters = {"T01": ("json", "application/json", "/device/v1/exchange"),
+                "T04": ("protobuf", "application/x-protobuf", "/benchmark/v1/stream"),
                 "T03": ("json", "application/json", "/benchmark/v1/stream"),
                 "T02": ("protobuf", "application/x-protobuf", "/benchmark/v1/protobuf")}
     adapter = config["adapter"]
     require(adapter in adapters and adapter == choice["adapter"] == summary["adapter"], "adapter")
     codec, media, route = adapters[adapter]
     require(choice["codec"] == codec, "codec")
-    if adapter == "T02":
+    if adapter in ("T02", "T04"):
         for name in ("messages.proto", "transport.proto"):
             require((folder / name).read_bytes() == (REFERENCE["ROOT"] / "codec" / name).read_bytes(), "schema")
     require(summary["profile"] == choice["profile"] and request == plan["parameters"], "profile")
@@ -174,7 +175,7 @@ def verify_attempt(folder):
     report = calculate(sends, receipts, rate, size, seconds, request["timing"]["drain_s"])
     polls = rows(folder / "polls.jsonl")
     handlers = rows(folder / "handler.jsonl")
-    stream = adapter == "T03"
+    stream = adapter in ("T03", "T04")
     require(len(polls) == len(handlers) == summary["messages" if stream else "http_requests"] > 0, "frames")
     if stream:
         require(summary["protocol"] == "wss" and summary["poll_ms"] == 0, "stream profile")
@@ -216,7 +217,7 @@ def verify_attempt(folder):
         require(all(poll[k] == v for k, v in addresses.items()) and poll["tls"] in ("TLSv1.2", "TLSv1.3"), "TLS")
         if stream:
             require(poll["http"] == "WebSocket/13" and handler["session"] == 1 and handler["fragments"] == 2
-                    and poll["upgrade"] == handler["upgrade"] == 101 and poll["opcode"] == handler["opcode"] == 1
+                    and poll["upgrade"] == handler["upgrade"] == 101 and poll["opcode"] == handler["opcode"] == (2 if adapter == "T04" else 1)
                     and poll["request_frame_bytes"] == handler["request_frame_bytes"]
                     and poll["response_frame_bytes"] == handler["response_frame_bytes"], "websocket")
         else:
@@ -258,19 +259,26 @@ def format_pairs(folders):
         adapter = config["adapter"]
         require(adapter not in group, "ambiguous pair")
         polls = rows(folder / "polls.jsonl")
+        stream = adapter in ("T03", "T04")
+        envelope = "frame_bytes" if stream else "http_bytes"
         group[adapter] = dict(attempt=run["attempt_id"], repeat=config["repeat"],
                               direction=manifest["request"]["workload"]["direction"],
                               inputs=run["inputs_sha256"], schedule=run["schedule_sha256"],
                               p95_ns=int(report["scheduledRtt"]["p95"]),
                               body_bytes=sum(int(p["request_bytes"]) + int(p["response_bytes"]) for p in polls),
-                              http_bytes=sum(int(p["request_http_bytes"]) + int(p["response_http_bytes"]) for p in polls))
+                              messages=len(polls), frames=len(polls) * 3 if stream else None,
+                              retransmissions=int(report["transmissions"]) - int(report["submitted"]),
+                              overflow=int(report["unsent"]))
+        group[adapter][envelope] = sum(int(p["request_" + envelope]) + int(p["response_" + envelope]) for p in polls)
     output = []
     for key, group in groups.items():
-        require(group.keys() == {"T01", "T02"}, "unmatched format or conditions")
-        left, right = group["T01"], group["T02"]
+        stream = "T03" in group
+        pair = ("T03", "T04") if stream else ("T01", "T02")
+        require(group.keys() == set(pair), "unmatched format or conditions")
+        left, right = (group[id_] for id_ in pair)
         changes = {metric: dict(delta=right[metric]-left[metric],
                                 ratio=right[metric]/left[metric] if left[metric] else None)
-                   for metric in ("p95_ns", "body_bytes", "http_bytes")}
+                   for metric in ("p95_ns", "body_bytes", "frame_bytes" if stream else "http_bytes")}
         output.append(dict(control=key, observations=group, changes=changes))
     return dict(pairs=len(output), results=output)
 

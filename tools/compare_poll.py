@@ -1,4 +1,4 @@
-"""Reproduce the two paired HTTPS controls on the local operator's stand."""
+"""Reproduce the paired HTTPS or WSS controls on the local operator's stand."""
 
 import argparse
 import json
@@ -10,10 +10,11 @@ from interaction.passport import ROOT
 from interaction.t01 import PollAttempt
 
 
-def main(build, output, placement):
+def main(build, output, placement, protocol):
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     attempts = []
-    for repeat, order in enumerate((("T01", "T02"), ("T02", "T01"))):
+    pair = ("T03", "T04") if protocol == "wss" else ("T01", "T02")
+    for repeat, order in enumerate((pair, pair[::-1])):
         for direction in ("cpp_to_java", "java_to_cpp"):
             for adapter in order:
                 alerts = direction == "cpp_to_java"
@@ -38,5 +39,6 @@ if __name__ == "__main__":
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--placement", choices=("same_host", "two_hosts"), default="same_host")
+    parser.add_argument("--protocol", choices=("https", "wss"), default="https")
     args = parser.parse_args()
-    main(args.build.resolve(), args.output.resolve(), args.placement)
+    main(args.build.resolve(), args.output.resolve(), args.placement, args.protocol)

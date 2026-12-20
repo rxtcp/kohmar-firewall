@@ -24,6 +24,7 @@ final class CommandSource {
     private long origin;
     private long maxWait;
     private int dropped;
+    private int peak;
     private int issued;
     private int completed;
     private @Nullable ObjectNode lastResult;
@@ -71,6 +72,7 @@ final class CommandSource {
             publish(row.put("outcome", "rejected").put("reason_code", "overflow"));
         } else {
             queue.add(row.put("submitted_ns", Long.toString(System.nanoTime() - origin)));
+            peak = Math.max(peak, queue.size());
             notifyAll();
         }
     }
@@ -144,7 +146,7 @@ final class CommandSource {
             throw new IOException(stopped);
         }
         for (var row : queue) publish(row.put("outcome", "timeout").put("reason_code", "drain_elapsed"));
-        var totals = JSON.createObjectNode().put("dropped", Integer.toString(dropped))
+        var totals = JSON.createObjectNode().put("queue_peak", peak).put("dropped", Integer.toString(dropped))
                 .put("wait_max_ns", Long.toString(maxWait));
         Files.write(Path.of("commands.json"), JSON.writeValueAsBytes(totals));
     }

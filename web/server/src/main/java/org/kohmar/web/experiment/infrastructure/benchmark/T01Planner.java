@@ -97,7 +97,7 @@ final class T01Planner {
             var settings = profile.deepCopy();
             if (commands && !variant.transport().equals("poll-v1"))
                 ((ObjectNode) settings.path("transport")).put("poll_ms", 100);
-            if (variant.transport().equals("T03")) {
+            if (variant.transport().equals("T03") || variant.transport().equals("T04")) {
                 ((ObjectNode) settings.path("transport")).put("protocol", "wss").put("method", "stream")
                         .put("poll_ms", 0).put("batch_limit", 1).put("initial_poll", "none").put("missed_tick", "none");
                 if (request.path("variants").size() == 1) normalized.set("settings", settings);

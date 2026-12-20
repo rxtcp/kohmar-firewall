@@ -9,6 +9,7 @@ import java.io.ByteArrayInputStream;
 import java.util.zip.InflaterInputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
@@ -29,6 +30,26 @@ public final class PollServer implements AutoCloseable {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final int LIMIT = 1048576;
     private static final String COMMAND = "235cd369-ec49-4ec6-90df-067bcc63d392";
+    private static long allocated() {
+        var threads = ManagementFactory.getThreadMXBean();
+        if (threads instanceof com.sun.management.ThreadMXBean extended && extended.isThreadAllocatedMemorySupported()
+                && extended.isThreadAllocatedMemoryEnabled()) return extended.getTotalThreadAllocatedBytes();
+        return -1;
+    }
+
+    private static long collectionTime() {
+        long sum = 0;
+        for (var collector : ManagementFactory.getGarbageCollectorMXBeans()) {
+            long time = collector.getCollectionTime();
+            if (time < 0) return -1;
+            sum += time;
+        }
+        return sum;
+    }
+
+    private final long allocatedBefore = allocated();
+    private final long collectionBefore = collectionTime();
+    private static final ObjectNode CONTROL = new Inputs.Sample(42, 0, "command", 256, 1, 1).at(0);
     private final String attempt;
     private final boolean compressed;
     private final PollWire wire;
@@ -181,6 +202,9 @@ public final class PollServer implements AutoCloseable {
         var commands = reply.putArray("commands");
         for (var result : frame.path("results")) {
             if (!withCommand || !COMMAND.equals(result.path("command_id").asText())
+                    || !CONTROL.path("correlation_id").equals(result.path("correlation_id"))
+                    || !CONTROL.path("content_sha256").equals(result.path("content_sha256"))
+                    || result.path("send_index").asInt(-1) != 0
                     || !result.path("status").asText().equals("applied")) throw new IOException("command");
             applied = true;
         }
@@ -194,7 +218,7 @@ public final class PollServer implements AutoCloseable {
         }
         if (withCommand && !applied) {
             var command = commands.addObject().put("command_id", COMMAND).put("device_id", "lab").put("type", "policy_sync");
-            command.putObject("parameters");
+            command.put("send_index", 0).set("benchmark", CONTROL);
         }
         if (applied) reply.set("result_ack", frame.path("results"));
         return reply;
@@ -220,6 +244,7 @@ public final class PollServer implements AutoCloseable {
             action = fault;
             fault = "none";
         }
+        if (action.equals("slow_reader")) meta.put("read_pause_ms", 750);
         if (action.equals("before")) throw new IOException("before");
         if (action.equals("slow")) {
             try {
@@ -238,6 +263,17 @@ public final class PollServer implements AutoCloseable {
                 .put("commands", reply.path("commands").size()).put("applied", applied)
                 .put("snapshot", frame.path("snapshot_sequence").asText());
         return bytes;
+    }
+
+    void pauseReads(ObjectNode meta) throws IOException {
+        if (meta.has("read_pause_ms")) {
+            try {
+                Thread.sleep(meta.path("read_pause_ms").asLong());
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+                throw new IOException(stopped);
+            }
+        }
     }
 
     void record(ObjectNode meta) throws IOException {
@@ -338,6 +374,15 @@ public final class PollServer implements AutoCloseable {
         }
         var index = JSON.createObjectNode().put("missing", Long.toString(observations.missing()));
         index.set("blocks", JSON.valueToTree(observations.blocks()));
+        var runtime = index.putObject("runtime").put("scope", "server_lifetime");
+        long bytes = allocated();
+        long millis = collectionTime();
+        if (allocatedBefore >= 0 && bytes >= allocatedBefore)
+            runtime.put("allocated_bytes", Long.toString(bytes - allocatedBefore));
+        else runtime.putNull("allocated_bytes");
+        if (collectionBefore >= 0 && millis >= collectionBefore)
+            runtime.put("gc_ms", Long.toString(millis - collectionBefore));
+        else runtime.putNull("gc_ms");
         Files.write(Path.of("index.json"), JSON.writeValueAsBytes(index));
     }
 }

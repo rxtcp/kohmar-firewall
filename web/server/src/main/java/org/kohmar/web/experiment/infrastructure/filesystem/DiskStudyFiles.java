@@ -134,7 +134,7 @@ class DiskStudyFiles implements StudyFiles {
             boolean codec = manifest.path("request").path("level").asText().equals("codec");
             if (codec && manifest.path("request").path("variants").path(0).path("adapter").asText().equals("K02"))
                 files.add(describe(attempt, folder, "messages.proto"));
-            if (!codec && manifest.path("request").path("variants").path(0).path("adapter").asText().equals("T02")) {
+            if (!codec && manifest.path("request").path("variants").path(0).path("codec").asText().equals("protobuf")) {
                 files.add(describe(attempt, folder, "messages.proto"));
                 files.add(describe(attempt, folder, "transport.proto"));
             }

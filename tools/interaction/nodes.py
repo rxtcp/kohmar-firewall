@@ -134,6 +134,24 @@ class NodePeer(Peer):
             self.channel.close()
 
 
+def reconcile(attempt, role, node):
+    artifact = attempt.cpp if role == "cpp" else attempt.jar
+    identity = [attempt.attempt_id, str(attempt.generation), attempt.plan_hash]
+    try:
+        channel, current = connect(attempt.cpp.parent / "nodes", role, artifact, attempt.plan["adapter"])
+        with channel:
+            if node.get("before") != current:
+                return False
+            send(channel, json.dumps(dict(action="reconcile", identity=identity)).encode())
+            proof = json.loads(receive(channel, 1024))
+            if proof.get("identity") != identity or proof.get("clean") is not True:
+                return False
+            node.update(after=current, clean=True, pid=proof["pid"], reconciled=True)
+            return True
+    except (OSError, Failure, ValueError, KeyError):
+        return False
+
+
 def inputs(role):
     keys = ["server.p12", "server.ssl.key-store-password"] if role == "java" else ["device.key"]
     return ["plan.json", "schema.json", "ca.pem", "device.pem", *keys]

@@ -180,13 +180,20 @@ public:
       std::scoped_lock lock(mutex);
       const auto dropped = queue.droppedCount();
       queue.append(plan.corpus, {{"benchmark", inputs[i]}, {"phase", "measure"}});
-      if (queue.droppedCount() == dropped)
+      if (queue.droppedCount() == dropped) {
         record.submitted = ns(Clock::now() - origin);
+        peak = std::max(peak, ++depth);
+        available.notify_one();
+      }
     }
   }
 
-  QJsonArray batch() {
-    std::scoped_lock lock(mutex);
+  int peakDepth() const { return peak; }
+
+  QJsonArray batch(std::stop_token token, Clock::time_point end, bool waitForData) {
+    std::unique_lock lock(mutex);
+    if (waitForData)
+      available.wait_until(lock, token, end, [&] { return depth > 0; });
     auto events = queue.batch();
     if (plan.interval.count() == 0 && !events.isEmpty())
       events = QJsonArray{events.first()};
@@ -213,6 +220,7 @@ public:
     for (const auto &event : batch)
       record(event.toObject()).sends.back().confirmed = received;
     queue.acknowledge(ack);
+    depth -= int(batch.size());
   }
 
   QJsonObject apply(const QJsonObject &command, Clock::time_point start, Blocks &log, int &effects) {
@@ -311,6 +319,9 @@ private:
   std::vector<Submission> submissions;
   std::vector<QJsonObject> inputs;
   std::mutex mutex;
+  std::condition_variable_any available;
+  int depth{};
+  int peak{};
   device::Events queue;
 };
 
@@ -354,15 +365,17 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
   const bool stream = plan.interval.count() == 0;
   auto due = start;
   while (due < end && wait(token, due)) {
-    const auto now = Clock::now();
+    auto now = Clock::now();
     // Drain outstanding work only. An idle tick near the deadline cannot be completed reliably.
     if (now >= end ||
         (now >= origin + plan.duration && confirmed == quint64(plan.count) && results.isEmpty()))
       break;
-    const auto events = frameId == 0 ? QJsonArray{} : load.batch();
-    if (stream && frameId && !reverse && events.isEmpty() && results.isEmpty()) {
-      due = now + milliseconds(1);
-      continue;
+    const bool waiting = stream && frameId && !reverse && results.isEmpty();
+    const auto events = frameId == 0 ? QJsonArray{} : load.batch(token, end, waiting);
+    if (waiting) {
+      now = Clock::now();
+      if (events.isEmpty() || token.stop_requested() || now >= end)
+        break;
     }
     const auto expected =
         events.isEmpty() ? QStringLiteral("0") : events.last().toObject()["sequence"].toString();
@@ -418,9 +431,14 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
           results.append(load.apply(command, start, log, commands));
           trace.insert("command_id", command["command_id"]);
         } else if (results.isEmpty()) {
-          ++commands;
-          results.append(QJsonObject{
-              {"command_id", command["command_id"]}, {"status", "applied"}, {"detail", "synthetic_handler"}});
+          const auto control = message(42, 0, 0, "command", 256);
+          if (command["benchmark"] != control || command["send_index"].toInt(-1) != 0 ||
+              command["command_id"] != "235cd369-ec49-4ec6-90df-067bcc63d392")
+            throw std::runtime_error("command_type");
+          if (!commands) ++commands;
+          results.append(QJsonObject{{"command_id", command["command_id"]}, {"status", "applied"},
+                                     {"correlation_id", control["correlation_id"]},
+                                     {"content_sha256", control["content_sha256"]}, {"send_index", 0}});
         }
       }
     } else {
@@ -453,6 +471,7 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
   write("polls.jsonl", traces);
   write("sender.json", canonical(QJsonObject{{"inputs_sha256", plan.inputsHash},
                                              {"skipped_ticks", skipped},
+                                             {"queue_peak", load.peakDepth()},
                                              {"http_errors", errors},
                                              {"stream_closed", closed},
                                              {"commands", commands},

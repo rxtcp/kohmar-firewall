@@ -5,6 +5,10 @@ import tools.jackson.databind.node.ObjectNode;
 
 public interface PollWire {
     String adapter();
+    default PollWire forAdapter(String id) {
+        if (!adapter().equals(id)) throw new IllegalArgumentException("adapter");
+        return this;
+    }
     String route();
     String media();
     ObjectNode decode(byte[] input);
@@ -14,6 +18,6 @@ public interface PollWire {
     static PollWire load(String adapter) {
         if (adapter.equals("T01") || adapter.equals("T03")) return new JsonPollWire(adapter);
         return ServiceLoader.load(PollWire.class).stream().map(ServiceLoader.Provider::get)
-                .filter(wire -> wire.adapter().equals(adapter)).findFirst().orElseThrow();
+                .findFirst().orElseThrow().forAdapter(adapter);
     }
 }

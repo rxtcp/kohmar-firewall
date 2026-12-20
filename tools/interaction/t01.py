@@ -46,9 +46,9 @@ class PollAttempt(LocalAttempt):
             raise ValueError("period")
         if manifest is not None:
             adapter = manifest["request"]["variants"][0]["adapter"]
-        if adapter not in ("T01", "T02", "T03"):
+        if adapter not in ("T01", "T02", "T03", "T04"):
             raise ValueError("adapter")
-        if adapter == "T02":
+        if adapter in ("T02", "T04"):
             cpp = cpp.with_name("benchmark_agent_pb")
         super().__init__(base, cpp.resolve(), jar.resolve(), lease_s=120, generation=generation)
         if manifest is None:
@@ -58,18 +58,18 @@ class PollAttempt(LocalAttempt):
                 settings = read(CONTRACT, "profile.json")
                 request["placement"] = placement
                 request["variants"][0].update(adapter=adapter, profile=profile,
-                                              codec="protobuf" if adapter == "T02" else "json")
+                                              codec="protobuf" if adapter in ("T02", "T04") else "json")
                 request["timing"].update(warmup_s=warmup, measure_s=seconds, drain_s=drain, cooldown_s=cooldown)
                 request["workload"]["rate_per_second"] = [rate]
                 if direction == "java_to_cpp":
                     request["workload"]["corpus"] = "command"
                 request["workload"]["direction"] = direction
                 settings["transport"]["poll_ms"] = period
-                if adapter == "T03":
+                if adapter in ("T03", "T04"):
                     settings["transport"].update(protocol="wss", method="stream", poll_ms=0, batch_limit=1,
                                                  initial_poll="none", missed_tick="none")
                 if controls:
-                    if adapter == "T03" or profile != "controlled" or set(controls) - {"compression", "connection", "security"}:
+                    if adapter in ("T03", "T04") or profile != "controlled" or set(controls) - {"compression", "connection", "security"}:
                         raise ValueError("controls")
                     settings["transport"].update(controls)
                 store(directory, "profile.json", settings)
@@ -84,7 +84,7 @@ class PollAttempt(LocalAttempt):
         self.path = base / self.attempt_id
         self.work = self.path / "work"
         self.plan = dict(adapter=adapter, manifest=manifest, repeat=repeat, command=command, lease_s=self.lease)
-        if fault not in ("none", "before", "after", "slow"):
+        if fault not in ("none", "before", "after", "slow", "slow_reader"):
             raise ValueError("fault")
         if fault != "none":
             self.plan["test_fault"] = fault
@@ -122,7 +122,7 @@ class PollAttempt(LocalAttempt):
         for role, name in (("cpp", "sender.json"), ("cpp", "polls.jsonl"), ("java", "handler.jsonl")):
             shutil.copy(self.work / role / name, self.path)
         shutil.copy(CONTRACT / "schema.json", self.path)
-        if self.plan["adapter"] == "T02":
+        if self.plan["adapter"] in ("T02", "T04"):
             for name in ("messages.proto", "transport.proto"):
                 shutil.copy(CONTRACT / "codec" / name, self.path)
         self.phase = "validating"

@@ -588,7 +588,7 @@ if (process.env.KOHMAR_TEST_PROTOBUF) test('paired formats use the same source w
   } finally { await host.close() }
 })
 
-const transports = process.env.KOHMAR_TEST_PROTOBUF ? ['T01', 'T02', 'T03'] : ['T01', 'T03']
+const transports = process.env.KOHMAR_TEST_PROTOBUF ? ['T01', 'T02', 'T03', 'T04'] : ['T01', 'T03']
 const placements = process.env.KOHMAR_TEST_NODES ? ['same_host', 'two_hosts'] : ['same_host']
 for (const adapter of build ? transports : []) for (const placement of placements) {
   test(adapter + ' transport commands, replay and cancellation ' + placement, async ({ browser }) => {
@@ -614,7 +614,7 @@ for (const adapter of build ? transports : []) for (const placement of placement
       await complete(page)
       const attempts = async (id: string) => (await (await host.context.request.get(root + '/studies/' + id + '/runs')).json())[0].attempts
       const [accepted] = await attempts(first)
-      expect(accepted.metrics).toMatchObject({ adapter, direction: 'java_to_cpp', poll_ms: adapter === 'T03' ? 0 : 100, commands: 8,
+      expect(accepted.metrics).toMatchObject({ adapter, direction: 'java_to_cpp', poll_ms: ['T03', 'T04'].includes(adapter) ? 0 : 100, commands: 8,
         report: { planned: '8', delivered: '8', acknowledged: '8', duplicates: '0' } })
       await expect(page.getByText('Подтверждено', { exact: true }).locator('..').locator('dd')).toHaveText('8')
       await page.setViewportSize({ width: 360, height: 900 })
@@ -666,7 +666,8 @@ for (const adapter of build ? transports : []) for (const placement of placement
   })
 }
 
-if (build && process.env.KOHMAR_TEST_PROTOBUF) test('HTTPS format pair shares inputs and handler boundary', async ({ browser }) => {
+if (build && process.env.KOHMAR_TEST_PROTOBUF)
+for (const [protocol, selection] of [['HTTPS', 'T01+T02'], ['WSS', 'T03+T04']]) test(protocol + ' format pair shares inputs and handler boundary', async ({ browser }) => {
   test.setTimeout(180000)
   const host = await fixture(browser, true)
   try {
@@ -674,7 +675,7 @@ if (build && process.env.KOHMAR_TEST_PROTOBUF) test('HTTPS format pair shares in
     page.setDefaultTimeout(12000)
     await open(page)
     await shortPlan(page)
-    await page.getByLabel('Адаптер').selectOption('T01+T02')
+    await page.getByLabel('Адаптер').selectOption(selection)
     await page.getByLabel('Повторы', { exact: true }).fill('2')
     const first = await launch(page)
     await complete(page)
@@ -684,7 +685,7 @@ if (build && process.env.KOHMAR_TEST_PROTOBUF) test('HTTPS format pair shares in
       const pair = runs.filter((run: { repeat_index: number }) => run.repeat_index === repeat)
       expect(pair).toHaveLength(2)
       const [a, b] = pair.map((run: { attempts: { metrics: unknown }[] }) => run.attempts[0].metrics)
-      expect([a.adapter, b.adapter].sort()).toEqual(['T01', 'T02'])
+      expect([a.adapter, b.adapter].sort()).toEqual(selection.split('+'))
       expect(a.inputs_sha256).toBe(b.inputs_sha256)
       expect(a.poll_ms).toBe(b.poll_ms)
       for (const metrics of [a, b]) {
@@ -692,7 +693,7 @@ if (build && process.env.KOHMAR_TEST_PROTOBUF) test('HTTPS format pair shares in
         expect(metrics.report.acknowledged).toBe('20')
       }
     }
-    await shot(page, 'https-pair')
-    save('https-pair', runs)
+    await shot(page, protocol.toLowerCase() + '-pair')
+    save(protocol.toLowerCase() + '-pair', runs)
   } finally { await host.close() }
 })

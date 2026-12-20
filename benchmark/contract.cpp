@@ -153,7 +153,8 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
   const auto transport = plan["settings"].toObject()["transport"].toObject();
   const auto interval = transport["poll_ms"].toInt();
   const auto profile = params["variants"].toArray().first().toObject()["profile"].toString();
-  const bool stream = params["variants"].toArray().first().toObject()["adapter"] == "T03";
+  const auto adapter = params["variants"].toArray().first().toObject()["adapter"];
+  const bool stream = adapter == "T03" || adapter == "T04";
   if (stream) {
     if (transport["protocol"] != "wss" || transport["method"] != "stream" || interval != 0 ||
         transport["batch_limit"].toInt() != 1 || transport["initial_poll"] != "none" ||
@@ -245,7 +246,7 @@ QString semantic(const QJsonObject &object, const QString &path) {
   if (object.contains("parameters"))
     return validatePlan(object, path);
   if (object.contains("adapter")) {
-    const bool binary = object["adapter"] == "T02";
+    const bool binary = object["adapter"] == "T02" || object["adapter"] == "T04";
     if (object["codec"] != (binary ? "protobuf" : "json"))
       return "choice " + path + "/codec";
     if (object["adapter"] != "T01" && object["profile"] != "controlled")

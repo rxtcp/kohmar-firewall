@@ -341,6 +341,10 @@ if(KOHMAR_BUILD_PROTOBUF)
             COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_transport_agents.py"
             --cpp "$<TARGET_FILE:benchmark_agent_pb>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar" --adapter T02)
         set_tests_properties(test_benchmark_transport_protobuf PROPERTIES LABELS integration TIMEOUT 600)
+        add_test(NAME test_benchmark_wss_protobuf
+            COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_transport_agents.py"
+            --cpp "$<TARGET_FILE:benchmark_agent_pb>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar" --adapter T04)
+        set_tests_properties(test_benchmark_wss_protobuf PROPERTIES LABELS integration TIMEOUT 600)
     endif()
     add_test(NAME test_benchmark_codec_protobuf
         COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_benchmark_codecs.py"

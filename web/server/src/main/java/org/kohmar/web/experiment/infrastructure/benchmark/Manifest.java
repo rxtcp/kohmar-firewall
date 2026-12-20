@@ -27,7 +27,7 @@ final class Manifest {
         var transport = plan.path("settings").path("transport");
         int interval = transport.path("poll_ms").asInt();
         var profile = request.path("variants").path(0).path("profile").asText();
-        boolean stream = request.path("variants").path(0).path("adapter").asText().equals("T03");
+        boolean stream = java.util.Set.of("T03", "T04").contains(request.path("variants").path(0).path("adapter").asText());
         if (!transport.path("protocol").asText().equals(stream ? "wss" : "https")
                 || !transport.path("method").asText().equals(stream ? "stream" : "POST")
                 || transport.path("batch_limit").asInt() != (stream ? 1 : 64)

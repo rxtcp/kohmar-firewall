@@ -5,7 +5,7 @@
 namespace benchmark::wire {
 #ifdef KOHMAR_WIRE_PROTO
 constexpr auto adapter = "T02";
-constexpr auto stream = "";
+constexpr auto stream = "T04";
 constexpr int opcode = 2;
 constexpr auto route = "/benchmark/v1/protobuf";
 constexpr auto media = "application/x-protobuf";

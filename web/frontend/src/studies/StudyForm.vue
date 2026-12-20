@@ -15,7 +15,9 @@ const commands = computed(() => draft.value.workload.direction === 'java_to_cpp'
 const selected = computed(() => props.capabilities.variants?.filter(item => selection.value.split('+').includes(item.adapter)) ?? [])
 const nodes = computed(() => selected.value.length > 0 && selected.value.every(item => item.nodes))
 const single = computed(() => selection.value === 'T01')
-const paired = computed(() => ['T01', 'T02'].every(id => props.capabilities.variants?.some(item => item.adapter === id && item.available)))
+function installed(ids: string[]) {
+  return ids.every(id => props.capabilities.variants?.some(item => item.adapter === id && item.available))
+}
 watch(selection, () => {
   if (!single.value) profile.value = 'controlled'
 })
@@ -87,7 +89,8 @@ async function preview() {
               {{ item.adapter }} · {{ item.protocol.toUpperCase() }} · {{ item.codec }}
               {{ item.reason === 'adapter_not_installed' ? '· не установлен' : '' }}
             </option>
-            <option value="T01+T02" :disabled="!paired">T01 и T02 · сравнить JSON и Protobuf</option>
+            <option value="T01+T02" :disabled="!installed(['T01', 'T02'])">T01 и T02 · сравнить JSON и Protobuf</option>
+            <option value="T03+T04" :disabled="!installed(['T03', 'T04'])">T03 и T04 · сравнить JSON и Protobuf по WSS</option>
           </select>
         </label>
         <label>Размещение

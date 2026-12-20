@@ -85,7 +85,7 @@ public class StudyEnvironment {
 
     public Map<String, String> transport(List<String> variants) {
         var proof = describe();
-        if (variants.contains("T02")) {
+        if (variants.contains("T02") || variants.contains("T04")) {
             proof.put("T02_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "benchmark_agent_pb")));
             for (var name : List.of("messages", "transport"))
                 proof.put(name + "_sha256", hash(root.resolve("contracts/benchmark/v1/codec/" + name + ".proto")));

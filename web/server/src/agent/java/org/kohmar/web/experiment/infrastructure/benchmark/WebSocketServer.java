@@ -155,6 +155,7 @@ final class WebSocketServer implements AutoCloseable {
             var reply = handler.streamMessage(raw, meta);
             meta.put("response_frame_bytes", Integer.toString(send(output, opcode, reply)));
             handler.record(meta);
+            handler.pauseReads(meta);
             body.reset();
             fragments = 0;
             controls = 0;

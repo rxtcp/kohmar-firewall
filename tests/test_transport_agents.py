@@ -53,7 +53,7 @@ class Transport(unittest.TestCase):
             shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
 
     def test_controls_have_unique_verified_variant_ids(self):
-        if args.adapter == "T03":
+        if args.adapter in ("T03", "T04"):
             with self.assertRaises((ValueError, Failure)):
                 self.attempt(controls={"connection": "two"})
             return
@@ -85,6 +85,43 @@ class Transport(unittest.TestCase):
         self.assertEqual(len(variants), 4)
         self.assertEqual(len(inputs), 1)
 
+    def test_observed_queue_and_resources(self):
+        for direction in ("cpp_to_java", "java_to_cpp"):
+            attempt = self.attempt(direction=direction)
+            self.assertEqual(attempt.execute()["status"], "complete")
+            self.keep(attempt)
+            summary = read(attempt.path, "summary.json")
+            self.assertTrue(1 <= summary["queue_peak"] <= 3)
+            resources = read(attempt.path / "java", "index.json")["runtime"]
+            self.assertGreaterEqual(int(resources["gc_ms"]), 0)
+            self.assertGreater(int(resources["allocated_bytes"]), 0)
+
+    def test_coordinator_loss_is_quarantined_until_proven_stopped(self):
+        attempt = self.attempt()
+        with attempt:
+            attempt.prepare()
+            attempt.start()
+            peer = attempt.peers["cpp"]
+            if args.placement == "two_hosts":
+                peer.channel.shutdown(socket.SHUT_RDWR)
+            else:
+                peer.process.kill()
+            attempt.stop("interrupted")
+        record = read(attempt.path, "result.json")
+        self.assertNotEqual(record["status"], "complete")
+        self.assertFalse(attempt.accepts(record | {"generation": record["generation"] + 1}))
+        if args.placement == "two_hosts":
+            self.assertTrue(attempt.quarantined())
+            with self.assertRaisesRegex(Failure, "quarantined"):
+                attempt.execute()
+            self.assertFalse((attempt.work / "tls").exists())
+            self.assertTrue(attempt.reconcile())
+            self.assertFalse(attempt.quarantined())
+        self.keep(attempt)
+        following = self.attempt()
+        self.assertEqual(following.execute()["status"], "complete")
+        self.keep(following)
+
     def test_delivery(self):
         for direction in ("cpp_to_java", "java_to_cpp"):
             rate = 2 if direction == "java_to_cpp" else 10
@@ -95,7 +132,7 @@ class Transport(unittest.TestCase):
             report = verify_attempt(attempt.path)
             self.assertEqual([report[k] for k in ("planned", "submitted", "delivered", "acknowledged")], ["100"] * 4)
             self.assertEqual(report["duplicates"], "0")
-            if args.adapter == "T03":
+            if args.adapter in ("T03", "T04"):
                 self.assertEqual(result["status"], "complete")
                 self.assertEqual(len(rows(attempt.path / "handler.jsonl")), 101)
                 self.reject_changed_frame(attempt.path)
@@ -248,6 +285,15 @@ class Transport(unittest.TestCase):
                 with self.assertRaises((ConnectionResetError, EOFError, BrokenPipeError)):
                     sock.sendall(value)
                     get(sock)
+        # A previous complete message remains acknowledged. A corrupt neighbour closes
+        # only this session. The next valid request must work on a fresh connection.
+        if binary:
+            with connect() as sock:
+                sock.sendall(frame(empty))
+                self.assertTrue(get(sock))
+                sock.sendall(frame(empty[:-1] + bytes([127])))
+                with self.assertRaises((ConnectionResetError, EOFError)):
+                    get(sock)
         cut = len(empty) // 2 if binary else empty.index("М".encode()) + 1
         with connect() as sock:
             sock.sendall(frame(empty[:cut], final=False) + frame(b"x", 9))
@@ -267,7 +313,10 @@ class Transport(unittest.TestCase):
         attempt._both("stop", "stopped")
         attempt.stop("cancelled")
         frames = rows(attempt.work / "java/handler.jsonl")
-        self.assertEqual(len(frames), 3)
+        self.assertEqual(len(frames), 4 if binary else 3)
+        if binary:
+            self.assertLess(frames[0]["session"], frames[1]["session"])
+            frames = frames[1:]
         self.assertEqual([f["fragments"] for f in frames], [2, 1, 1])
         self.assertEqual(frames[0]["controls"], 1)
         self.assertEqual(frames[1]["request_bytes"], "1048576")
@@ -275,12 +324,14 @@ class Transport(unittest.TestCase):
     def test_stream_overload_and_return_path(self):
         if args.adapter in ("T01", "T02"):
             return self.check_command_capacity()
-        attempt = self.attempt(command=True, rate=1000, fault="slow")
+        attempt = self.attempt(command=True, rate=1000, fault="slow_reader", drain=4)
         result = attempt.execute()
         self.keep(attempt)
         summary = read(attempt.path, "summary.json")
         self.assertEqual(result["status"], "complete")
         self.assertEqual(summary["commands"], 1)
+        self.assertEqual(summary["queue_peak"], 512)
+        self.assertTrue(any(row.get("read_pause_ms") == 750 for row in rows(attempt.path / "handler.jsonl")))
         self.assertGreater(int(summary["dropped"]), 0)
         self.assertEqual(summary["report"]["unsent"], summary["dropped"])
 
@@ -292,7 +343,7 @@ class Transport(unittest.TestCase):
         attempt = self.attempt(rate=64, placement="same_host")
         with attempt:
             attempt.prepare()
-            if args.adapter == "T03":
+            if args.adapter in ("T03", "T04"):
                 return self.websocket_boundaries(attempt)
             credentials = attempt.work / "tls"
             port = attempt.peers["java"].port
@@ -352,7 +403,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--cpp", type=Path, required=True)
     parser.add_argument("--jar", type=Path, required=True)
-    parser.add_argument("--adapter", choices=("T01", "T02", "T03"), default="T01")
+    parser.add_argument("--adapter", choices=("T01", "T02", "T03", "T04"), default="T01")
     parser.add_argument("--placement", choices=("same_host", "two_hosts"), default="same_host")
     parser.add_argument("--evidence", type=Path, default=os.environ.get("KOHMAR_TRANSPORT_EVIDENCE"))
     args, remaining = parser.parse_known_args()

@@ -40,8 +40,8 @@ class LocalStudyStand implements StudyStand {
     }
 
     @Override public boolean available(Transport transport, boolean nodes) {
-        if (!available() || (transport != Transport.HTTPS_JSON && transport != Transport.HTTPS_PROTO && transport != Transport.WSS_JSON)) return false;
-        boolean binary = transport == Transport.HTTPS_PROTO;
+        if (!available() || transport == Transport.GRPC) return false;
+        boolean binary = transport.codec().equals("protobuf");
         if (nodes) return nodesAvailable(binary);
         var executable = build.resolve(binary ? "benchmark_agent_pb" : "benchmark_agent");
         if (!Files.isExecutable(executable)) return false;

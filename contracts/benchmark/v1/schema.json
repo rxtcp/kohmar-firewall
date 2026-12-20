@@ -4,7 +4,7 @@
     "variants": [1,64,"variant"], "workload": "workload", "timing": "timing",
     "repetitions": [1,10000], "order_seed": "u64", "fault_profile?": "none", "resource_profile?": "smoke"
   },
-  "variant": {"adapter": "T01|T02|T03", "codec": "json|protobuf", "profile": "poll-v1|controlled"},
+  "variant": {"adapter": "T01|T02|T03|T04", "codec": "json|protobuf", "profile": "poll-v1|controlled"},
   "workload": {
     "corpus": "corpus", "generator_version": [1,1], "seed": "u64", "direction": "cpp_to_java|java_to_cpp",
     "arrival": "open_loop", "payload_bytes": [1,1024,"size"], "rate_per_second": [1,1024,"rate"],

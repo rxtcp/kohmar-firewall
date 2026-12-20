@@ -1,5 +1,8 @@
 #include "poll.h"
 #include "wire.h"
+#ifdef KOHMAR_MMAP
+#include "ipc_ring.h"
+#endif
 #include <QSslSocket>
 #include <optional>
 #include <QCoreApplication>
@@ -141,7 +144,7 @@ public:
       QFile file("plan.json");
       if (file.open(QFile::ReadOnly))
         adapter = QJsonDocument::fromJson(file.readAll()).object()["adapter"].toString().toLatin1();
-      poll.emplace(std::move(attempt), adapter == "T06");
+      poll.emplace(std::move(attempt), adapter == "T06" || adapter == "T07");
     }
   }
 
@@ -226,8 +229,20 @@ private:
 
 int main(int argc, char **argv) {
   QCoreApplication app(argc, argv);
+#ifdef KOHMAR_MMAP
+  if (argc == 4 && QByteArray(argv[1]) == "ring") {
+    const QByteArray operation(argv[2]);
+    bool ok = false;
+    const auto generation = QByteArray(argv[3]).toUInt(&ok);
+    if (ok && generation && (operation == "create" || operation == "destroy"))
+      return operation == "create" ? kohmar_ring_create("ipc.ring", generation)
+                                   : kohmar_ring_destroy("ipc.ring", generation);
+    return 1;
+  }
+#endif
   if (argc == 3 && QByteArray(argv[1]) == "probe")
-    return benchmark::wire::supports(argv[2]) && (QByteArray(argv[2]) == "T06" || QSslSocket::supportsSsl())
+    return benchmark::wire::supports(argv[2]) &&
+                   (QByteArray(argv[2]) == "T06" || QByteArray(argv[2]) == "T07" || QSslSocket::supportsSsl())
                ? 0
                : 1;
   if (argc != 5)

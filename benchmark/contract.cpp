@@ -154,10 +154,12 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
   const auto interval = transport["poll_ms"].toInt();
   const auto profile = params["variants"].toArray().first().toObject()["profile"].toString();
   const auto adapter = params["variants"].toArray().first().toObject()["adapter"];
-  const bool local = adapter == "T06";
+  const bool mmap = adapter == "T07";
+  const bool local = mmap || adapter == "T06";
   const bool stream = local || adapter == "T03" || adapter == "T04" || adapter == "T05";
-  const auto protocol = local ? "uds" : adapter == "T05" ? "grpc" : stream ? "wss" : "https";
-  if (transport.contains("certificate_profile") == local ||
+  const auto protocol = mmap ? "mmap" : local ? "uds" : adapter == "T05" ? "grpc" : stream ? "wss" : "https";
+  if (transport.contains("ring_abi") != mmap || transport.contains("slot_capacity") != mmap ||
+      transport.contains("certificate_profile") == local ||
       (local ? transport["security"] != "same_uid" : transport["security"] == "same_uid"))
     return "combination " + path + "/settings/transport";
   if (stream) {
@@ -252,12 +254,14 @@ QString semantic(const QJsonObject &object, const QString &path) {
     return validatePlan(object, path);
   if (object.contains("adapter")) {
     const bool binary = object["adapter"] == "T02" || object["adapter"] == "T04" ||
-                        object["adapter"] == "T05" || object["adapter"] == "T06";
+                        object["adapter"] == "T05" || object["adapter"] == "T06" ||
+                        object["adapter"] == "T07";
     if (object["codec"] != (binary ? "protobuf" : "json"))
       return "choice " + path + "/codec";
-    if (object["adapter"] == "T06" ? object["profile"] != "local"
-                                   : object["profile"] == "local" ||
-                                         (object["adapter"] != "T01" && object["profile"] != "controlled"))
+    if (object["adapter"] == "T06" || object["adapter"] == "T07"
+            ? object["profile"] != "local"
+            : object["profile"] == "local" ||
+                  (object["adapter"] != "T01" && object["profile"] != "controlled"))
       return "choice " + path + "/profile";
   }
   if (object.contains("variants")) {
@@ -266,7 +270,8 @@ QString semantic(const QJsonObject &object, const QString &path) {
       return "choice " + path + "/workload/direction";
     const auto variants = object["variants"].toArray();
     for (const auto &variant : variants)
-      if (variant.toObject()["adapter"] == "T06" && object["placement"] != "same_host")
+      if ((variant.toObject()["adapter"] == "T06" || variant.toObject()["adapter"] == "T07") &&
+          object["placement"] != "same_host")
         return "combination " + path + "/placement";
     auto count = variants.size();
     for (auto factor : {"payload_bytes", "rate_per_second", "devices"}) {

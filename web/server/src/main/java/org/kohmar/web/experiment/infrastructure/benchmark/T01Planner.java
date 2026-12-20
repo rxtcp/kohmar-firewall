@@ -97,13 +97,15 @@ final class T01Planner {
             var settings = profile.deepCopy();
             if (!variant.transport().equals("poll-v1"))
                 ((ObjectNode) settings.path("transport")).put("poll_ms", commands ? 100 : 500);
-            if (java.util.Set.of("T03", "T04", "T05", "T06").contains(variant.transport())) {
+            if (java.util.Set.of("T03", "T04", "T05", "T06", "T07").contains(variant.transport())) {
                 var transportSettings = (ObjectNode) settings.path("transport");
-                boolean local = variant.transport().equals("T06");
-                String protocol = local ? "uds" : variant.transport().equals("T05") ? "grpc" : "wss";
+                boolean mmap = variant.transport().equals("T07");
+                boolean local = mmap || variant.transport().equals("T06");
+                String protocol = mmap ? "mmap" : local ? "uds" : variant.transport().equals("T05") ? "grpc" : "wss";
                 transportSettings.put("protocol", protocol).put("method", "stream")
                         .put("poll_ms", 0).put("batch_limit", 1).put("initial_poll", "none").put("missed_tick", "none");
                 if (local) transportSettings.put("security", "same_uid").remove("certificate_profile");
+                if (mmap) transportSettings.put("ring_abi", 1).put("slot_capacity", 8);
                 if (request.path("variants").size() == 1) normalized.set("settings", settings);
                 else normalized.withObjectProperty("transports").set(variant.transport(), settings.path("transport"));
             }

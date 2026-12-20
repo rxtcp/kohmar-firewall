@@ -598,8 +598,9 @@ if (process.env.KOHMAR_TEST_PROTOBUF) test('paired formats use the same source w
 
 const transports = process.env.KOHMAR_TEST_GRPC ? ['T01', 'T02', 'T03', 'T04', 'T05'] : process.env.KOHMAR_TEST_PROTOBUF ? ['T01', 'T02', 'T03', 'T04'] : ['T01', 'T03']
 if (process.env.KOHMAR_TEST_UDS) transports.push('T06')
+if (process.env.KOHMAR_TEST_MMAP) transports.push('T07')
 const placements = process.env.KOHMAR_TEST_NODES ? ['same_host', 'two_hosts'] : ['same_host']
-for (const adapter of build ? transports : []) for (const placement of adapter === 'T06' ? ['same_host'] : placements) {
+for (const adapter of build ? transports : []) for (const placement of ['T06', 'T07'].includes(adapter) ? ['same_host'] : placements) {
   test(adapter + ' transport commands, replay and cancellation ' + placement, async ({ browser }) => {
     test.setTimeout(180000)
     const host = await fixture(browser, true)
@@ -612,19 +613,20 @@ for (const adapter of build ? transports : []) for (const placement of adapter =
         if (path.startsWith(root)) requests.push(request.method() + ' ' + path)
       })
       await open(page)
+      await expect(page.getByLabel('Повторы', { exact: true })).toBeVisible({ timeout: 40000 })
       await shortPlan(page)
       await page.getByLabel('Адаптер').selectOption(adapter)
       await page.getByLabel('Направление').selectOption('java_to_cpp')
       await page.getByLabel('Размещение').selectOption(placement)
-      await page.getByLabel('Профиль обмена').selectOption(adapter === 'T06' ? 'local' : 'controlled')
-      if (adapter === 'T06') {
+      await page.getByLabel('Профиль обмена').selectOption(['T06', 'T07'].includes(adapter) ? 'local' : 'controlled')
+      if (['T06', 'T07'].includes(adapter)) {
         await expect(page.getByLabel('Размещение').locator('option[value="two_hosts"]')).toHaveCount(0)
         const api = host.context.request
         const session = await (await api.get('/api/session')).json()
         const { example } = await (await api.get(root + '/capabilities')).json()
         const response = await api.post(root + '/preview', {
           headers: { [session.csrf_header]: session.csrf },
-          data: { ...example, placement: 'two_hosts', variants: [{ adapter: 'T06', codec: 'protobuf', profile: 'local' }] },
+          data: { ...example, placement: 'two_hosts', variants: [{ adapter, codec: 'protobuf', profile: 'local' }] },
         })
         expect(response.status()).toBe(400)
         expect(await response.json()).toMatchObject({ reason: 'invalid', field: 'placement' })
@@ -635,7 +637,7 @@ for (const adapter of build ? transports : []) for (const placement of adapter =
       await complete(page)
       const attempts = async (id: string) => (await (await host.context.request.get(root + '/studies/' + id + '/runs')).json())[0].attempts
       const [accepted] = await attempts(first)
-      expect(accepted.metrics).toMatchObject({ adapter, direction: 'java_to_cpp', poll_ms: ['T03', 'T04', 'T05', 'T06'].includes(adapter) ? 0 : 100, commands: 8,
+      expect(accepted.metrics).toMatchObject({ adapter, direction: 'java_to_cpp', poll_ms: ['T03', 'T04', 'T05', 'T06', 'T07'].includes(adapter) ? 0 : 100, commands: 8,
         report: { planned: '8', delivered: '8', acknowledged: '8', duplicates: '0' } })
       await expect(page.getByText('Подтверждено', { exact: true }).locator('..').locator('dd')).toHaveText('8')
       await page.setViewportSize({ width: 360, height: 900 })

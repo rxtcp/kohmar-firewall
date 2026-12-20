@@ -89,10 +89,14 @@ public class StudyEnvironment {
             proof.put("T05_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "benchmark_agent_grpc")));
             proof.put("service_sha256", hash(root.resolve("contracts/benchmark/v1/codec/service.proto")));
         }
-        boolean protobuf = variants.stream().anyMatch(id -> List.of("T02", "T04", "T05", "T06").contains(id));
+        boolean protobuf = variants.stream().anyMatch(id -> List.of("T02", "T04", "T05", "T06", "T07").contains(id));
         if (protobuf) {
             String binary = build.isBlank() ? "unavailable" : hash(Path.of(build, "benchmark_agent_pb"));
             if (variants.contains("T06")) proof.put("T06_sha256", binary);
+            if (variants.contains("T07")) {
+                proof.put("T07_sha256", binary);
+                proof.put("ring_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "libbenchmark_ipc_ring.so")));
+            }
             if (variants.stream().anyMatch(id -> List.of("T02", "T04", "T05").contains(id))) proof.put("T02_sha256", binary);
             for (var name : List.of("messages", "transport"))
                 proof.put(name + "_sha256", hash(root.resolve("contracts/benchmark/v1/codec/" + name + ".proto")));

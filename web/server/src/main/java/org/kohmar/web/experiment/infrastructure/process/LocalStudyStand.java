@@ -49,8 +49,14 @@ class LocalStudyStand implements StudyStand {
         if (!Files.isExecutable(executable)) return false;
         if (binary && !Files.isRegularFile(root.resolve("contracts/benchmark/v1/codec/transport.proto"))) return false;
         try {
-            return InstalledCodecs.probe(executable.toString(), "probe", transport.value())
-                    && InstalledCodecs.probe("java", "-Xmx40m", "-XX:ActiveProcessorCount=2", "-XX:-UsePerfData",
+            if (!InstalledCodecs.probe(executable.toString(), "probe", transport.value())) return false;
+            if (transport == Transport.MMAP) {
+                var library = build.resolve("libbenchmark_ipc_ring.so");
+                return Files.isRegularFile(library) && InstalledCodecs.probe("java", "--enable-native-access=ALL-UNNAMED",
+                        "-Xmx40m", "-XX:ActiveProcessorCount=2", "-XX:-UsePerfData", "-jar",
+                        root.resolve("web/server/build/libs/benchmark-agent.jar").toString(), "probe", transport.value(), library.toString());
+            }
+            return InstalledCodecs.probe("java", "-Xmx40m", "-XX:ActiveProcessorCount=2", "-XX:-UsePerfData",
                     "-jar", root.resolve("web/server/build/libs/benchmark-agent.jar").toString(), "probe", transport.value());
         } catch (IOException unavailable) {
             return false;

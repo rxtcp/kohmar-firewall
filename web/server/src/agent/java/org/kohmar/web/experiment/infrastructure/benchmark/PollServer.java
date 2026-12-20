@@ -59,6 +59,7 @@ public final class PollServer implements AutoCloseable {
     private final @Nullable RpcServer rpc;
     private final @Nullable Certificate client;
     private final @Nullable UnixSocketServer unix;
+    private final @Nullable MappedServer mapped;
     private final int generation;
     private final Inputs.Sample sample;
     private final JsonNode run;
@@ -108,6 +109,11 @@ public final class PollServer implements AutoCloseable {
         PollWire.load(adapter).size(JSON.createObjectNode());
     }
 
+    public static void probeMapped(Path library) throws IOException {
+        probe("T07");
+        MappedServer.probe(library);
+    }
+
     public PollServer(String attempt, int generation) throws Exception {
         this.attempt = attempt;
         var contract = new Contract(Files.readAllBytes(Path.of("schema.json")));
@@ -126,7 +132,7 @@ public final class PollServer implements AutoCloseable {
                 load.path("corpus").asText(), load.path("payload_bytes").path(0).asInt(),
                 Integer.parseInt(run.path("count").asText()), load.path("rate_per_second").path(0).asInt());
         if (!sample.inputsHash().equals(run.path("inputs_sha256").asText())) throw new IOException("input_hash");
-        boolean local = wire.adapter().equals("T06");
+        boolean local = wire.adapter().equals("T06") || wire.adapter().equals("T07");
         this.generation = local ? generation : 0;
         if (local && plan.path("generation").asInt() != generation) throw new IOException("generation");
         client = local ? null : certificate("device.pem");
@@ -144,10 +150,12 @@ public final class PollServer implements AutoCloseable {
         if (local) {
             server = null;
             stream = null;
-            unix = new UnixSocketServer(this, attempt, generation);
+            unix = wire.adapter().equals("T06") ? new UnixSocketServer(this, attempt, generation) : null;
+            mapped = wire.adapter().equals("T07") ? new MappedServer(this, attempt, generation) : null;
             return;
         }
         unix = null;
+        mapped = null;
         var credentials = credentials();
         var certificate = java.util.Objects.requireNonNull(client);
         if (rpc != null) {
@@ -181,14 +189,14 @@ public final class PollServer implements AutoCloseable {
     public String adapter() { return wire.adapter(); }
 
     public int port() {
-        if (unix != null) return 0;
+        if (unix != null || mapped != null) return 0;
         if (rpc != null) return rpc.port();
         if (stream != null) return stream.port();
         return java.util.Objects.requireNonNull(server).getAddress().getPort();
     }
 
     public boolean failed() {
-        return failed;
+        return failed || mapped != null && !mapped.reason().equals("ok");
     }
 
     private void validate(JsonNode event) throws IOException {
@@ -418,12 +426,14 @@ public final class PollServer implements AutoCloseable {
         if (rpc != null) rpc.close();
         if (stream != null) stream.close();
         if (unix != null) unix.close();
+        if (mapped != null) mapped.close();
         try (frames; observations) {
             if (source != null) source.finish();
             frames.flush();
         }
         var index = JSON.createObjectNode().put("missing", Long.toString(observations.missing()));
         if (unix != null) index.set("ipc_errors", JSON.valueToTree(unix.errors()));
+        if (mapped != null) index.put("ipc_status", mapped.reason());
         index.set("blocks", JSON.valueToTree(observations.blocks()));
         var runtime = index.putObject("runtime").put("scope", "server_lifetime");
         long bytes = allocated();

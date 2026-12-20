@@ -9,7 +9,8 @@ public enum Transport implements ValuedEnum<String> {
     WSS_JSON("T03", "wss", CodecFormat.JSON, List.of("controlled")),
     WSS_PROTO("T04", "wss", CodecFormat.PROTOBUF, List.of("controlled")),
     GRPC("T05", "grpc", CodecFormat.PROTOBUF, List.of("controlled")),
-    UDS("T06", "uds", CodecFormat.PROTOBUF, List.of("local"));
+    UDS("T06", "uds", CodecFormat.PROTOBUF, List.of("local")),
+    MMAP("T07", "mmap", CodecFormat.PROTOBUF, List.of("local"));
 
     private final String id;
     private final String protocol;
@@ -27,7 +28,7 @@ public enum Transport implements ValuedEnum<String> {
     public String protocol() { return protocol; }
     public String codec() { return format.codec(); }
     public List<String> profiles() { return profiles; }
-    public boolean local() { return this == UDS; }
+    public boolean local() { return this == UDS || this == MMAP; }
 
     public static Transport require(String id, String codec, String profile) {
         return ValuedEnum.fromValue(Transport.class, id)

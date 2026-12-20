@@ -112,6 +112,13 @@ def generate():
     local = plan | {"parameters": request | {"variants": [uds]}, "settings": local_profile}
     case("plan", local)
     case("plan", local | {"settings": profile}, "combination /settings/transport")
+    mapped = uds | {"adapter": "T07"}
+    case("request", request | {"variants": [uds, mapped]})
+    case("request", reverse | {"placement": "two_hosts", "variants": [mapped]}, "combination /placement")
+    mapped_profile = local_profile | {"transport": local_profile["transport"] | {
+        "protocol": "mmap", "slot_capacity": 8, "ring_abi": 1}}
+    case("plan", local | {"parameters": request | {"variants": [mapped]}, "settings": mapped_profile})
+    case("plan", local | {"parameters": request | {"variants": [mapped]}}, "combination /settings/transport")
     case("request", reverse)
     case("request", reverse | {"placement": "two_hosts"})
     case("request", request | {"placement": "two_hosts"})

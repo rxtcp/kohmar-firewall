@@ -1018,3 +1018,25 @@ python3 tools/check_transport.py "$run/browser/T06-same_host"
 остановки проверяются поле `clean` и отсутствие каталога `work`. Playwright
 останавливает временную PostgreSQL. Каталог `run` содержит первичные материалы
 проверки и может быть удалён после архивации.
+
+### T07 и очереди mmap
+
+В Linux x86-64 на glibc включите дополнительные цели [сборки K02](#дополнительная-сборка-k02).
+CMake добавит `libbenchmark_ipc_ring.so`. Сборка JAR требует JDK 25. Нативный
+тест проверяет два поколения, заполнение, тайм-аут и двусторонний порядок
+через несколько оборотов. Интеграционный тест сверяет 100 сообщений каждого
+направления, отмену и независимый пересчёт. Отдельное поколение хранится
+в собственном файле, который исчезает после остановки процессов.
+
+```sh
+b="$PWD/build/interaction-release"
+mkdir -p build/interaction-evidence/10
+run=$(mktemp -d "$PWD/build/interaction-evidence/10/mmap.XXXXXX")
+export KOHMAR_UDS_EVIDENCE="$run/agents"
+ctest --test-dir "$b" -R '^test_benchmark_(ipc_ring|mmap)$' --no-tests=error --output-on-failure
+python3 tools/compare_poll.py --build "$b" --protocol ipc-with-ring --output "$run/control"
+python3 tools/check_transport.py --local-ipc "$run"/control/*/
+export KOHMAR_TEST_INTERACTION_BUILD="$b" KOHMAR_TEST_MMAP=1 KOHMAR_UI_EVIDENCE="$run/browser"
+(cd web/frontend && npm test -- interaction-study.spec.ts -g 'T07 transport commands')
+python3 tools/check_transport.py "$run/browser/T07-same_host"
+```

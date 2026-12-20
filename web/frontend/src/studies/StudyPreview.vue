@@ -5,7 +5,7 @@ import type { Preview, Origin, Request } from './studies'
 
 const props = defineProps<{ plan: Preview, busy: boolean, origin?: Origin }>()
 const codec = computed(() => props.plan.plan.parameters.level === 'codec')
-const ipc = computed(() => props.plan.plan.parameters.variants.some(item => item.adapter === 'T06'))
+const ipc = computed(() => props.plan.plan.parameters.variants.some(item => ['T06', 'T07'].includes(item.adapter)))
 const names: Record<string, string> = {
   direction: 'Направление', placement: 'Размещение', seed: 'Seed данных', order_seed: 'Seed порядка', repetitions: 'Повторы', variants: 'Профили',
   rate_per_second: 'Скорость, событий/с', devices: 'Число устройств', payload_bytes: 'Размер, байт',
@@ -53,6 +53,7 @@ onMounted(() => title.value?.focus())
       <span v-for="item in plan.plan.parameters.variants" :key="item.adapter + item.profile">
         {{ item.adapter }} / {{ item.codec }} / {{ item.profile }} ·
         <template v-if="item.adapter === 'T06'">UDS · C++ и Java с общим UID · префикс 4 байта · тело до 1 МиБ</template>
+        <template v-else-if="item.adapter === 'T07'">mmap · две очереди по 8 слотов · семафоры POSIX · тело до 1 МиБ</template>
         <template v-else-if="['T03', 'T04'].includes(item.adapter)">WSS с mTLS · отправка без опроса · одно сообщение</template>
         <template v-else-if="item.adapter === 'T05'">gRPC с mTLS · HTTP/2 · один двунаправленный поток</template>
         <template v-else>HTTPS с mTLS · {{ item.profile === 'poll-v1' ? 2000 : plan.plan.parameters.workload.direction === 'java_to_cpp' ? 100 : 500 }} мс.</template>

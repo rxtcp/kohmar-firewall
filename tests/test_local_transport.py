@@ -1,4 +1,4 @@
-"""Run the T06 wire and lifecycle checks against an isolated pair of agents."""
+"""Run local IPC and lifecycle checks against an isolated pair of agents."""
 
 import argparse
 from contextlib import suppress
@@ -25,14 +25,14 @@ def frame(body):
     return struct.pack(">I", len(body)) + body
 
 
-class UnixTransport(unittest.TestCase):
+class LocalTransport(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.directory = Path(directory.name)
 
     def attempt(self, **options):
-        defaults = dict(adapter="T06", seconds=1, rate=4, warmup=2, drain=4, cooldown=0)
+        defaults = dict(adapter=args.adapter, seconds=1, rate=4, warmup=2, drain=4, cooldown=0)
         return PollAttempt(self.directory, args.cpp, args.jar, **(defaults | options))
 
     def keep(self, attempt):
@@ -136,6 +136,7 @@ class UnixTransport(unittest.TestCase):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--adapter", choices=("T06", "T07"), default="T06")
     parser.add_argument("--cpp", type=Path, required=True)
     parser.add_argument("--jar", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, default=os.environ.get("KOHMAR_UDS_EVIDENCE"))

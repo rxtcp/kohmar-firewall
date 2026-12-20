@@ -28,10 +28,12 @@ final class Manifest {
         int interval = transport.path("poll_ms").asInt();
         var profile = request.path("variants").path(0).path("profile").asText();
         String adapter = request.path("variants").path(0).path("adapter").asText();
-        boolean local = adapter.equals("T06");
+        boolean mmap = adapter.equals("T07");
+        boolean local = mmap || adapter.equals("T06");
         boolean stream = local || java.util.Set.of("T03", "T04", "T05").contains(adapter);
-        String protocol = local ? "uds" : adapter.equals("T05") ? "grpc" : stream ? "wss" : "https";
-        if (transport.has("certificate_profile") == local || transport.path("security").asText().equals("same_uid") != local)
+        String protocol = mmap ? "mmap" : local ? "uds" : adapter.equals("T05") ? "grpc" : stream ? "wss" : "https";
+        if (transport.has("ring_abi") != mmap || transport.has("slot_capacity") != mmap
+                || transport.has("certificate_profile") == local || transport.path("security").asText().equals("same_uid") != local)
             throw new IllegalArgumentException("combination " + path + "/settings/transport");
         if (!transport.path("protocol").asText().equals(protocol)
                 || !transport.path("method").asText().equals(stream ? "stream" : "POST")

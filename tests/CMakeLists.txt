@@ -351,6 +351,16 @@ if(KOHMAR_BUILD_PROTOBUF)
                 --cpp "$<TARGET_FILE:benchmark_agent_pb>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar")
             set_tests_properties(test_benchmark_uds PROPERTIES LABELS integration TIMEOUT 600)
         endif()
+        if(TARGET benchmark_ipc_ring)
+            add_test(NAME test_benchmark_ipc_ring
+                COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_ipc_ring.py" --library "$<TARGET_FILE:benchmark_ipc_ring>")
+            add_test(NAME test_benchmark_mmap
+                COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_local_transport.py"
+                --adapter T07 --cpp "$<TARGET_FILE:benchmark_agent_pb>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar"
+                LocalTransport.test_both_directions_confirm_all_messages_and_reject_changed_evidence
+                LocalTransport.test_cancel_while_agents_active_keeps_no_work_files)
+            set_tests_properties(test_benchmark_ipc_ring test_benchmark_mmap PROPERTIES LABELS integration TIMEOUT 600)
+        endif()
     endif()
     add_test(NAME test_benchmark_codec_protobuf
         COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_benchmark_codecs.py"

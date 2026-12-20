@@ -88,6 +88,8 @@ def snapshot(run, side):
     java_root = Path(run.java).resolve().parents[1]
     artifacts = {"cpp": run.cpp, "java": run.jar, "jdk": Path(run.java),
                  "jvm": java_root / "lib/server/libjvm.so"}
+    if run.plan.get("adapter") == "T07":
+        artifacts["ring"] = run.ring_library
     return {
         "attempt_id": run.attempt_id, "generation": run.generation, "plan": run.plan_hash, "snapshot": side,
         "revision": revision, "source_sha256": read("sources", sources), "dirty": dirty,
@@ -104,9 +106,11 @@ def snapshot(run, side):
         "numa": read("numa", lambda: text("/sys/devices/system/node/online")), "cgroup": read("cgroup", cgroups),
         "virtualization": read("virtualization", vm), "background": {"loadavg": os.getloadavg(),
             "available_kib": read("memory", lambda: int(text("/proc/meminfo").split("MemAvailable:")[1].split()[0]))},
+        **({"ipc": {"libc": platform.libc_ver(), "page_bytes": os.sysconf("SC_PAGE_SIZE"),
+                    "ring_abi": 1, "native_access": True}} if run.plan.get("adapter") == "T07" else {}),
         "network": {"transport": "tcp", "placement": "two_hosts", "nodes": getattr(run, "nodes", {})}
         if run.plan.get("manifest", {}).get("request", {}).get("placement") == "two_hosts"
-        else None if run.cpp.name.startswith("benchmark_codec") or run.plan.get("adapter") == "T06" else {
+        else None if run.cpp.name.startswith("benchmark_codec") or run.plan.get("adapter") in ("T06", "T07") else {
             "transport": "tcp", "interface": "lo", "mtu": read("mtu", lambda: int(text("/sys/class/net/lo/mtu")))},
         "issues": issues,
     }

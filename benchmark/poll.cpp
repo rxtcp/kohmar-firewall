@@ -9,6 +9,9 @@
 #ifdef KOHMAR_UDS
 #include "local_socket.h"
 #endif
+#ifdef KOHMAR_MMAP
+#include "mapped_link.h"
+#endif
 #include "wire.h"
 
 #include <QCryptographicHash>
@@ -147,7 +150,7 @@ Settings settings(const QString &attempt) {
                        {"direction", load["direction"]},
                        {"duplicate", false},
                        {"out_of_order", false}};
-  if (transport["protocol"] == "uds") {
+  if (transport["protocol"] == "uds" || transport["protocol"] == "mmap") {
     const auto generation = config["generation"].toInt();
     if (generation < 1 || generation > 999999999)
       throw std::runtime_error("manifest");
@@ -364,11 +367,15 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
 #else
   std::optional<Https> connection;
   std::optional<Https> second;
-  const bool local = plan.transport["protocol"] == "uds";
+  const bool udsProfile = plan.transport["protocol"] == "uds";
+  const bool mmapProfile = plan.transport["protocol"] == "mmap";
 #ifdef KOHMAR_UDS
   LocalSocket uds(token);
 #endif
-  if (!local) {
+#ifdef KOHMAR_MMAP
+  MappedLink mmap(token, plan.identity["generation"].toInt());
+#endif
+  if (!udsProfile && !mmapProfile) {
     connection.emplace(port, plan.transport);
     if (plan.transport["connection"] == "two")
       second.emplace(port, plan.transport);
@@ -429,8 +436,12 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
 #else
     const auto post = [&] {
 #ifdef KOHMAR_UDS
-      if (local)
+      if (udsProfile)
         return uds.post(body, end);
+#endif
+#ifdef KOHMAR_MMAP
+      if (mmapProfile)
+        return mmap.post(body, end);
 #endif
       return (second && frameId % 2 == 0 ? *second : *connection).post(body, end);
     };
@@ -507,6 +518,8 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
     counts.store((confirmed << 32) | load.dropped().toUInt(), std::memory_order_relaxed);
     traces.append(canonical(trace) + '\n');
     if (stream) {
+      if (plan.transport["protocol"] == "mmap" && !acknowledged)
+        break;
       if (confirmed == quint64(plan.count) && results.isEmpty())
         break;
       due = Clock::now() + (acknowledged ? milliseconds(0) : milliseconds(100));
@@ -520,7 +533,12 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
   }
   const bool closed = stream &&
 #ifdef KOHMAR_UDS
-                      (local ? uds.closeStream() : connection->closeStream());
+                      (udsProfile ? uds.closeStream() :
+#ifdef KOHMAR_MMAP
+                       mmapProfile ? mmap.closeStream()
+                                   :
+#endif
+                                   connection->closeStream());
 #elif defined(KOHMAR_GRPC)
                       connection.closeStream();
 #else

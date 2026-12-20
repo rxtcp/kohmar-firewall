@@ -47,6 +47,7 @@ async function save(file: { id: string, name: string }) {
           <CodecResult v-if="attempt.metrics.level === 'codec'" :report="attempt.metrics.report" />
           <template v-else>
             <p v-if="run.parameters.variants[0].adapter === 'T06'">UDS · Protobuf · локальные полномочия</p>
+            <p v-else-if="run.parameters.variants[0].adapter === 'T07'">mmap · Protobuf · две очереди по 8 слотов</p>
             <p v-else><template v-if="attempt.metrics.poll_ms">Период {{ attempt.metrics.poll_ms }} мс · HTTPS</template>
               <template v-else-if="run.parameters.variants[0].adapter === 'T05'">gRPC · HTTP/2</template>
               <template v-else>WSS · без опроса</template> с mTLS · {{ run.parameters.variants[0].codec }}.</p>

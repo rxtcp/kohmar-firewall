@@ -125,6 +125,10 @@ public final class Agent {
             PollServer.probe(args[1]);
             return;
         }
+        if (args.length == 3 && args[0].equals("probe") && args[1].equals("T07")) {
+            PollServer.probeMapped(Path.of(args[2]));
+            return;
+        }
         if (args.length == 3 && args[0].equals("codec")) {
             CodecTool.main(new String[]{args[1], args[2]});
             return;

@@ -114,7 +114,8 @@ class LocalAttempt:
                                             self.cpp.parent / "nodes", self.nodes)
             else:
                 self.peers[role] = Peer(role, artifact, self.java, directory, identity, self.lease, self.idle,
-                                        private=self.plan["adapter"] == "T06")
+                                        private=self.plan["adapter"] in ("T06", "T07"),
+                                        native_access=self.plan["adapter"] == "T07")
         for peer in self.peers.values():
             peer.cancelled = cancelled
             peer.ready(until, self.plan["adapter"])
@@ -209,6 +210,9 @@ class LocalAttempt:
         self._both("stop", "stopped")
         self.stop("ok")
 
+    def cleanup_channel(self):
+        return True
+
     def __exit__(self, kind, value, traceback):
         if isinstance(value, Failure):
             self.reason = str(value)
@@ -228,6 +232,7 @@ class LocalAttempt:
                     (self.work / role / name).unlink(missing_ok=True)
             if (self.work / "tls").exists():
                 shutil.rmtree(self.work / "tls")
+        clean = clean and self.cleanup_channel()
         if clean:
             shutil.rmtree(self.work)
         else:
@@ -252,6 +257,8 @@ class LocalAttempt:
             node = data.get("node")
             if node and not node.get("clean") and not reconcile(self, role, node):
                 return False
+        if not self.cleanup_channel():
+            return False
         record["clean"] = True
         store(self.path, "result.json", record)
         if self.work.is_dir():

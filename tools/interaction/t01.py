@@ -13,7 +13,7 @@ from pathlib import Path
 from lab_credentials import issue_certificates
 
 from .executor import LocalAttempt, store
-from .passport import ROOT
+from .passport import ROOT, digest
 from .peer import JAVA_FLAGS, Failure, resources
 
 CONTRACT = ROOT / "contracts/benchmark/v1"
@@ -46,9 +46,9 @@ class PollAttempt(LocalAttempt):
             raise ValueError("period")
         if manifest is not None:
             adapter = manifest["request"]["variants"][0]["adapter"]
-        if adapter not in ("T01", "T02", "T03", "T04", "T05", "T06"):
+        if adapter not in ("T01", "T02", "T03", "T04", "T05", "T06", "T07"):
             raise ValueError("adapter")
-        if adapter in ("T02", "T04", "T05", "T06"):
+        if adapter in ("T02", "T04", "T05", "T06", "T07"):
             cpp = cpp.with_name("benchmark_agent_grpc" if adapter == "T05" else "benchmark_agent_pb")
         super().__init__(base, cpp.resolve(), jar.resolve(), lease_s=120, generation=generation)
         if manifest is None:
@@ -57,25 +57,27 @@ class PollAttempt(LocalAttempt):
                 request = read(CONTRACT, "request.json")
                 settings = read(CONTRACT, "profile.json")
                 request["placement"] = placement
-                if adapter == "T06":
+                if adapter in ("T06", "T07"):
                     profile = "local"
                 request["variants"][0].update(adapter=adapter, profile=profile,
-                                              codec="protobuf" if adapter in ("T02", "T04", "T05", "T06") else "json")
+                                              codec="protobuf" if adapter in ("T02", "T04", "T05", "T06", "T07") else "json")
                 request["timing"].update(warmup_s=warmup, measure_s=seconds, drain_s=drain, cooldown_s=cooldown)
                 request["workload"]["rate_per_second"] = [rate]
                 if direction == "java_to_cpp":
                     request["workload"]["corpus"] = "command"
                 request["workload"]["direction"] = direction
                 settings["transport"]["poll_ms"] = period
-                if adapter in ("T03", "T04", "T05", "T06"):
-                    protocol = {"T05": "grpc", "T06": "uds"}.get(adapter, "wss")
+                if adapter in ("T03", "T04", "T05", "T06", "T07"):
+                    protocol = {"T05": "grpc", "T06": "uds", "T07": "mmap"}.get(adapter, "wss")
                     settings["transport"].update(protocol=protocol, method="stream", poll_ms=0, batch_limit=1,
                                                  initial_poll="none", missed_tick="none")
-                if adapter == "T06":
+                if adapter in ("T06", "T07"):
                     settings["transport"]["security"] = "same_uid"
                     del settings["transport"]["certificate_profile"]
+                if adapter == "T07":
+                    settings["transport"].update(ring_abi=1, slot_capacity=8)
                 if controls:
-                    if adapter in ("T03", "T04", "T05", "T06") or profile != "controlled" or set(controls) - {"compression", "connection", "security"}:
+                    if adapter in ("T03", "T04", "T05", "T06", "T07") or profile != "controlled" or set(controls) - {"compression", "connection", "security"}:
                         raise ValueError("controls")
                     settings["transport"].update(controls)
                 store(directory, "profile.json", settings)
@@ -90,10 +92,13 @@ class PollAttempt(LocalAttempt):
         self.path = base / self.attempt_id
         self.work = self.path / "work"
         self.plan = dict(adapter=adapter, manifest=manifest, repeat=repeat, command=command, lease_s=self.lease)
-        if adapter == "T06":
+        if adapter in ("T06", "T07"):
             self.plan["generation"] = generation
             if manifest["request"]["placement"] != "same_host":
                 raise ValueError("placement")
+        self.ring_library = self.cpp.with_name("libbenchmark_ipc_ring.so")
+        if adapter == "T07":
+            self.plan["ring_sha256"] = digest(self.ring_library)
         if fault not in ("none", "before", "after", "slow", "slow_reader", "deadline"):
             raise ValueError("fault")
         if fault != "none":
@@ -104,7 +109,7 @@ class PollAttempt(LocalAttempt):
     def _provision(self, role, directory):
         super()._provision(role, directory)
         shutil.copy(CONTRACT / "schema.json", directory)
-        if self.plan["adapter"] == "T06":
+        if self.plan["adapter"] in ("T06", "T07"):
             return
         credentials = self.work / "tls"
         names = ["ca.pem", "device.pem"]
@@ -113,7 +118,12 @@ class PollAttempt(LocalAttempt):
             shutil.copy(credentials / name, directory)
 
     def prepare(self, cancelled=lambda: False):
-        if self.plan["adapter"] == "T06":
+        if self.plan["adapter"] in ("T06", "T07"):
+            if self.plan["adapter"] == "T07":
+                target = self.work / "ipc-ring.so"
+                shutil.copyfile(self.ring_library, target)
+                if digest(target) != self.plan["ring_sha256"] or not self.ring("create"):
+                    raise Failure("ring_create")
             super().prepare(cancelled)
             return
         credentials = self.work / "tls"
@@ -126,6 +136,17 @@ class PollAttempt(LocalAttempt):
         issue_certificates(credentials, ["device"], days=1, server_ip=host)
         super().prepare(cancelled)
 
+    def ring(self, operation):
+        try:
+            result = subprocess.run([str(self.cpp), "ring", operation, str(self.generation)], cwd=self.work,
+                                    timeout=5, capture_output=True, check=False)
+            return result.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
+    def cleanup_channel(self):
+        return self.plan["adapter"] != "T07" or not (self.work / "ipc.ring").exists() or self.ring("destroy")
+
     def _collect(self):
         for role in ("cpp", "java"):
             source = self.work / role
@@ -137,7 +158,7 @@ class PollAttempt(LocalAttempt):
         for role, name in (("cpp", "sender.json"), ("cpp", "polls.jsonl"), ("java", "handler.jsonl")):
             shutil.copy(self.work / role / name, self.path)
         shutil.copy(CONTRACT / "schema.json", self.path)
-        if self.plan["adapter"] in ("T02", "T04", "T05", "T06"):
+        if self.plan["adapter"] in ("T02", "T04", "T05", "T06", "T07"):
             for name in ("messages.proto", "transport.proto"):
                 shutil.copy(CONTRACT / "codec" / name, self.path)
         if self.plan["adapter"] == "T05":
@@ -154,11 +175,13 @@ class PollAttempt(LocalAttempt):
         direction = manifest["request"]["workload"]["direction"]
         if direction == "java_to_cpp":
             sender.update(read(self.work / "java", "commands.json"))
-        local = settings["protocol"] == "uds"
+        local = settings["protocol"] in ("uds", "mmap")
         fields = ("request_bytes", "response_bytes", "snapshot", "uncompressed_bytes")
         fields += (("request_frame_bytes", "response_frame_bytes", "protocol", "attempt_id", "generation", "session")
                    if local else ("http", "client", "server", "client_port", "server_port", "cipher", "tls",
                                   "media", "route", "compression"))
+        if settings["protocol"] == "mmap":
+            fields += ("request_publication", "response_publication")
         by_id = {h["snapshot"]: h for h in handlers}
         matched = len(polls) == len(by_id) == len(handlers) and all(
             all(p.get(k) == by_id.get(p["snapshot"], {}).get(k) for k in fields) for p in polls)
@@ -177,12 +200,18 @@ class PollAttempt(LocalAttempt):
                        request_bytes=str(sum(int(p.get("request_bytes", "0")) for p in polls)),
                        response_bytes=str(sum(int(p.get("response_bytes", "0")) for p in polls)),
                        plan_sha256=manifest["plan_sha256"], synthetic_handler=True)
-        if settings["protocol"] in ("wss", "grpc", "uds"):
+        if settings["protocol"] in ("wss", "grpc", "uds", "mmap"):
             summary.update(protocol=settings["protocol"], messages=summary.pop("http_requests"), stream_errors=summary.pop("http_errors"))
         if local:
-            summary.update(kind="agents-uds", security="same_uid",
+            summary.update(kind="agents-" + settings["protocol"], security="same_uid",
                            request_frame_bytes=str(sum(int(p.get("request_frame_bytes", "0")) for p in polls)),
                            response_frame_bytes=str(sum(int(p.get("response_frame_bytes", "0")) for p in polls)))
+        if settings["protocol"] == "mmap":
+            summary.update(ring_peak={side: max((p.get("ring_peak", 0) for p in records), default=0)
+                                      for side, records in (("cpp", polls), ("java", handlers))},
+                           copy_bytes={side: str(sum(int(p.get("copy_bytes", 0)) for p in records))
+                                       for side, records in (("cpp", polls), ("java", handlers))},
+                           slot_capacity=settings["slot_capacity"], ring_abi=settings["ring_abi"])
         store(self.path, "summary.json", summary)
         if not matched or not report["valid"] or sender["http_errors"] or run["inputs_sha256"] != sender["inputs_sha256"]:
             raise Failure("mismatch")

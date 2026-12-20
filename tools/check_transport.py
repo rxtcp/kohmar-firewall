@@ -117,9 +117,14 @@ def calculate(sends, receipts, rate, size, seconds, drain):
                 oneWay=distribution([]), oneWayReason="incompatible_clocks" if delivered else "no_pairs")
 
 
-def verify_uds(polls, handlers, summary, result, settings, reverse):
-    require(settings["security"] == "same_uid" and settings["protocol"] == summary["protocol"] == "uds"
-            and settings["ack"] == summary["ack"] == "handler" and "certificate_profile" not in settings, "UDS profile")
+def verify_ipc(polls, handlers, summary, result, settings, reverse):
+    protocol = settings["protocol"]
+    ring = protocol == "mmap"
+    require(settings["security"] == "same_uid" and protocol == summary["protocol"] and protocol in ("uds", "mmap")
+            and settings["ack"] == summary["ack"] == "handler" and "certificate_profile" not in settings, "IPC profile")
+    if ring:
+        require(settings["ring_abi"] == summary["ring_abi"] == 1
+                and settings["slot_capacity"] == summary["slot_capacity"] == 8, "ring layout")
     pids = result["processes"]
     require(pids.keys() == {"cpp", "java"} and min(pids.values()) > 0 and pids["cpp"] != pids["java"], "process isolation")
     require(len(polls) == len(handlers) == summary["messages"] > 0 and summary["stream_closed"]
@@ -127,7 +132,7 @@ def verify_uds(polls, handlers, summary, result, settings, reverse):
     required = dict(poll_ms=0, in_flight=1, batch_limit=1, body_limit=1048576, compression="off",
                     method="stream", connection="reuse")
     require(all(settings[key] == value for key, value in required.items()), "UDS settings")
-    expected = dict(protocol="uds", attempt_id=result["attempt_id"], generation=result["generation"], session=1)
+    expected = dict(protocol=protocol, attempt_id=result["attempt_id"], generation=result["generation"], session=1)
     order = []
     last = 0
     lengths = ("request_bytes", "response_bytes", "request_frame_bytes", "response_frame_bytes")
@@ -139,9 +144,15 @@ def verify_uds(polls, handlers, summary, result, settings, reverse):
                 and poll["published"] and poll["acknowledged"], "UDS publication")
         last = int(poll["finished_ns"])
         require(last >= int(poll["sent_ns"]), "UDS time")
+        if ring:
+            require(all(poll[key] == handler[key] == str(i) for key in ("request_publication", "response_publication")),
+                    "ring publication")
+            require(all(1 <= row["ring_peak"] <= 8 for row in (poll, handler)), "ring depth")
+            size = int(poll["request_bytes"]) + int(poll["response_bytes"])
+            require(int(poll["copy_bytes"]) == size and int(handler["copy_bytes"]) == 2 * size, "ring copies")
         require(all(poll[k] == handler[k] for k in lengths)
                 and all(0 < int(poll[role + "_bytes"]) <= settings["body_limit"] and
-                        int(poll[role + "_frame_bytes"]) == int(poll[role + "_bytes"]) + 4
+                        int(poll[role + "_frame_bytes"]) == int(poll[role + "_bytes"]) + (16 if ring else 4)
                         for role in ("request", "response")), "UDS frame length")
         if reverse:
             require(poll.get("result_id") == handler.get("result_id") and poll.get("command_id") == handler.get("command_id"),
@@ -154,6 +165,10 @@ def verify_uds(polls, handlers, summary, result, settings, reverse):
             order.append((poll["event_id"], poll["event_send_index"]))
     for k in lengths:
         require(sum(int(row[k]) for row in polls) == int(summary[k]), k)
+    if ring:
+        for role, records in (("cpp", polls), ("java", handlers)):
+            require(max(row["ring_peak"] for row in records) == summary["ring_peak"][role], "ring depth")
+            require(sum(int(row["copy_bytes"]) for row in records) == int(summary["copy_bytes"][role]), "ring copy total")
     return order
 
 
@@ -177,15 +192,15 @@ def verify_attempt(folder):
                 "T04": ("protobuf", "application/x-protobuf", "/benchmark/v1/stream"),
                 "T03": ("json", "application/json", "/benchmark/v1/stream"),
                 "T02": ("protobuf", "application/x-protobuf", "/benchmark/v1/protobuf")}
-    adapters["T06"] = ("protobuf", None, None)
+    adapters.update(T06=("protobuf", None, None), T07=("protobuf", None, None))
     adapter = config["adapter"]
-    local = adapter == "T06"
+    local = adapter in ("T06", "T07")
     require(adapter in adapters and adapter == choice["adapter"] == summary["adapter"], "adapter")
     codec, media, route = adapters[adapter]
     require(choice["codec"] == codec, "codec")
     if adapter == "T05":
         require((folder / "service.proto").read_bytes() == (REFERENCE["ROOT"] / "codec/service.proto").read_bytes(), "service")
-    if adapter in ("T02", "T04", "T05", "T06"):
+    if adapter in ("T02", "T04", "T05", "T06", "T07"):
         for name in ("messages.proto", "transport.proto"):
             require((folder / name).read_bytes() == (REFERENCE["ROOT"] / "codec" / name).read_bytes(), "schema")
     require(summary["profile"] == choice["profile"] and request == plan["parameters"], "profile")
@@ -227,7 +242,10 @@ def verify_attempt(folder):
     polls = rows(folder / "polls.jsonl")
     handlers = rows(folder / "handler.jsonl")
     if local:
-        order = verify_uds(polls, handlers, summary, result, plan["settings"]["transport"], reverse)
+        if adapter == "T07":
+            for side in ("before", "after"):
+                require(read(folder / (side + ".json"))["artifacts"]["ring"] == config["ring_sha256"], "ring build")
+        order = verify_ipc(polls, handlers, summary, result, plan["settings"]["transport"], reverse)
         observed = [(row["correlation_id"], row["send_index"]) for row in receipts]
         sequences = [int(key.split("-")[1]) for key, _ in order]
         require(order == observed and sequences == sorted(set(sequences)), "UDS delivery order")
@@ -321,7 +339,7 @@ def format_pairs(folders, *, transports=False, local_ipc=False):
         seen.add(run["attempt_id"])
         plan = manifest["plan"]
         variant, = plan["parameters"].pop("variants")
-        profile = "local" if local_ipc and config["adapter"] == "T06" else "controlled"
+        profile = "local" if local_ipc and config["adapter"] in ("T06", "T07") else "controlled"
         require(variant["profile"] == profile, "control profile")
         environment = read(folder / "before.json")
         conditions = {name: environment[name] for name in ("source_sha256", "kernel", "cpu", "affinity", "cgroup", "jvm")}
@@ -330,11 +348,11 @@ def format_pairs(folders, *, transports=False, local_ipc=False):
             conditions["nodes"] = {role: entry["node"]["before"]["network"] for role, entry in nodes.items()}
         settings = plan["settings"]["transport"].copy()
         if local_ipc:
-            require(config["adapter"] in ("T04", "T06") and variant["codec"] == "protobuf"
+            require(config["adapter"] in ("T04", "T06", "T07") and variant["codec"] == "protobuf"
                     and plan["parameters"]["placement"] == "same_host" and settings["ack"] == "handler"
                     and settings["poll_ms"] == 0 and settings["compression"] == "off"
                     and report["planned"] == report["acknowledged"] and report["duplicates"] == "0", "local IPC control")
-            for name in ("protocol", "security", "certificate_profile"):
+            for name in ("protocol", "security", "certificate_profile", "ring_abi", "slot_capacity"):
                 plan["settings"]["transport"].pop(name, None)
         if transports:
             require(variant["codec"] == "protobuf" and settings["security"] == "mtls"
@@ -350,13 +368,13 @@ def format_pairs(folders, *, transports=False, local_ipc=False):
         require(adapter not in group, "ambiguous pair")
         polls = rows(folder / "polls.jsonl")
         stream = adapter in ("T03", "T04")
-        envelope = "frame_bytes" if stream or adapter == "T06" else "http_bytes"
+        envelope = "frame_bytes" if stream or adapter in ("T06", "T07") else "http_bytes"
         group[adapter] = dict(attempt=run["attempt_id"], repeat=config["repeat"],
                               direction=manifest["request"]["workload"]["direction"],
                               inputs=run["inputs_sha256"], schedule=run["schedule_sha256"],
                               p95_ns=int(report["scheduledRtt"]["p95"]),
                               body_bytes=sum(int(p["request_bytes"]) + int(p["response_bytes"]) for p in polls),
-                              messages=len(polls), frames=len(polls) * 3 if stream else len(polls) * 2 if adapter == "T06" else None,
+                              messages=len(polls), frames=len(polls) * 3 if stream else len(polls) * 2 if adapter in ("T06", "T07") else None,
                               settings=settings, planned=report["planned"], acknowledged=report["acknowledged"],
                               rtt_count=report["rtt"]["count"], errors=report["errors"], timeouts=report["timeouts"],
                               retransmissions=int(report["transmissions"]) - int(report["submitted"]),
@@ -368,6 +386,17 @@ def format_pairs(folders, *, transports=False, local_ipc=False):
             group[adapter][envelope] = sum(int(p["request_" + envelope]) + int(p["response_" + envelope]) for p in polls)
     output = []
     for key, group in groups.items():
+        if local_ipc and "T07" in group:
+            require(group.keys() == {"T04", "T06", "T07"}, "unmatched IPC or conditions")
+            changes = {}
+            for left, right in (("T04", "T06"), ("T04", "T07"), ("T06", "T07")):
+                changes[right + "-" + left] = {
+                    metric: dict(delta=group[right][metric] - group[left][metric],
+                                 ratio=group[right][metric] / group[left][metric] if group[left][metric] else None)
+                    for metric in ("p95_ns", "body_bytes", "frame_bytes")
+                }
+            output.append(dict(control=key, observations=group, changes=changes))
+            continue
         if transports:
             require(group.keys() == {"T02", "T04", "T05"}, "unmatched transport or conditions")
             base = group["T02"]

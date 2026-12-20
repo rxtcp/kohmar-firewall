@@ -136,8 +136,8 @@ public final class Contract {
     private static void semantic(ObjectNode value, String path) {
         if (value.has("adapter") && value.path("adapter").asText().startsWith("T")) {
             String adapter = value.path("adapter").asText();
-            boolean local = adapter.equals("T06");
-            boolean binary = java.util.Set.of("T02", "T04", "T05", "T06").contains(adapter);
+            boolean local = adapter.equals("T06") || adapter.equals("T07");
+            boolean binary = java.util.Set.of("T02", "T04", "T05", "T06", "T07").contains(adapter);
             if (!value.path("codec").asText().equals(binary ? "protobuf" : "json"))
                 throw new IllegalArgumentException("choice " + path + "/codec");
             String profile = value.path("profile").asText();
@@ -148,7 +148,7 @@ public final class Contract {
         if (value.has("runs")) Manifest.validate(value, path);
         if (value.has("variants") && !value.path("level").asText().equals("codec")) {
             if (!value.path("placement").asText().equals("same_host") && value.path("variants").valueStream()
-                    .anyMatch(variant -> variant.path("adapter").asText().equals("T06")))
+                    .anyMatch(variant -> java.util.Set.of("T06", "T07").contains(variant.path("adapter").asText())))
                 throw new IllegalArgumentException("combination " + path + "/placement");
             int count = value.path("variants").size();
             var load = value.path("workload");

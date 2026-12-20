@@ -15,12 +15,12 @@ const commands = computed(() => draft.value.workload.direction === 'java_to_cpp'
 const selected = computed(() => props.capabilities.variants?.filter(item => selection.value.split('+').includes(item.adapter)) ?? [])
 const nodes = computed(() => selected.value.length > 0 && selected.value.every(item => item.nodes))
 const single = computed(() => selection.value === 'T01')
-const ipc = computed(() => selected.value.some(item => item.protocol === 'uds'))
+const ipc = computed(() => selected.value.some(item => ['uds', 'mmap'].includes(item.protocol)))
 function installed(ids: string[]) {
   return ids.every(id => props.capabilities.variants?.some(item => item.adapter === id && item.available))
 }
 watch(selection, () => {
-  if (!single.value) profile.value = selection.value === 'T06' ? 'local' : 'controlled'
+  if (!single.value) profile.value = ['T06', 'T07'].includes(selection.value) ? 'local' : 'controlled'
   if (ipc.value) draft.value.placement = 'same_host'
 })
 const form = ref<HTMLFormElement>()
@@ -78,7 +78,7 @@ async function preview() {
   <form ref="form" @submit.prevent="preview">
     <div class="scenario">
       <strong>Транспорт · local-test</strong>
-      <p v-if="ipc">Два процесса на одном хосте. UDS использует закрытый каталог попытки и проверяет локальные полномочия.</p>
+      <p v-if="ipc">Два процесса на одном хосте. Локальный IPC использует закрытый каталог попытки и проверяет локальные полномочия.</p>
       <p v-else-if="!nodes">Два узла недоступны. Проверьте запуск обоих исполнителей и версии агентов.</p>
     </div>
     <p id="study-lists">Для матрицы введите размеры, скорости и число устройств через запятую в каждом поле.
@@ -93,6 +93,7 @@ async function preview() {
               {{ item.reason === 'adapter_not_installed' ? '· не установлен' : '' }}
             </option>
             <option value="T01+T02" :disabled="!installed(['T01', 'T02'])">T01 и T02 · сравнить JSON и Protobuf</option>
+            <option value="T04+T06+T07" :disabled="!installed(['T04', 'T06', 'T07'])">T04, T06 и T07 · WSS и локальный IPC</option>
             <option value="T04+T06" :disabled="!installed(['T04', 'T06'])">T04 и T06 · WSS и UDS</option>
             <option value="T03+T04" :disabled="!installed(['T03', 'T04'])">T03 и T04 · сравнить JSON и Protobuf по WSS</option>
             <option value="T02+T04+T05" :disabled="!installed(['T02', 'T04', 'T05'])">T02, T04, T05 · три транспорта Protobuf</option>
@@ -114,7 +115,7 @@ async function preview() {
         <label>Профиль обмена
           <select v-model="profile">
             <option v-if="single" value="poll-v1">poll-v1 · штатный опрос</option>
-            <option v-if="selection === 'T06'" value="local">local · локальный IPC</option>
+            <option v-if="['T06', 'T07'].includes(selection)" value="local">local · локальный IPC</option>
             <option v-else value="controlled">controlled · управляемый</option>
             <option v-if="single" value="both">Оба профиля · парное сравнение</option>
           </select>
@@ -146,7 +147,7 @@ async function preview() {
       </div>
       <p v-if="error" id="study-error" class="error" role="alert">{{ error }}</p>
     </fieldset>
-    <p v-if="ipc">Один запрос в обработке. Предел тела Protobuf 1 МиБ и 4 байта на префикс длины.
+    <p v-if="ipc">Один запрос в обработке. Предел тела Protobuf 1 МиБ. UDS использует четырёхбайтовый префикс, mmap — две очереди по 8 слотов.
       Результат подтверждает обработчик. Суммарная длительность фаз до 80 с на прогон.</p>
     <p v-else-if="commands">Одна команда за опрос. Результат возвращается при следующем опросе.
       Период poll-v1 составляет 2 с, controlled для команд — 100 мс. Учитывайте время возврата последнего результата.</p>

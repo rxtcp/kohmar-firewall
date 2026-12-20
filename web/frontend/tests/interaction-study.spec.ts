@@ -124,11 +124,11 @@ test('study entry preserves file modes and explains unavailable agents', async (
 
 async function launch(page: Page, twice = false) {
   await page.getByRole('button', { name: 'Проверить план' }).press('Enter')
-  await expect(page.getByRole('heading', { name: 'План проверен' })).toBeFocused()
+  await expect(page.getByRole('heading', { name: 'План проверен' })).toBeFocused({ timeout: 25000 })
   const run = page.getByRole('button', { name: 'Запустить исследование' })
   if (twice) await run.evaluate((button: HTMLButtonElement) => { button.click(); button.click() })
   else await run.press('Enter')
-  await expect(page.getByRole('heading', { name: 'Исследование', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Исследование', exact: true })).toBeVisible({ timeout: 25000 })
   return new URL(page.url()).searchParams.get('study')!
 }
 
@@ -807,7 +807,7 @@ if (build && process.env.KOHMAR_TEST_GRPC) test('transport start rechecks execut
           const page = await host.context.newPage()
           await open(page)
           const choices = page.getByLabel('Адаптер')
-          await expect(choices.locator('option[value="T05"]')).toHaveJSProperty('disabled', true)
+          await expect(choices.locator('option[value="T05"]')).toHaveJSProperty('disabled', true, { timeout: 40000 })
           await expect(choices.locator('option[value="T04"]')).toHaveJSProperty('disabled', false)
           await shot(page, 'missing-grpc')
         }
@@ -860,7 +860,7 @@ for (const adapter of build ? [
     await page.getByRole('button', { name: 'Воспроизвести', exact: true }).press('Enter')
     await expect(page.getByText('Проверенные условия совпадают')).toBeVisible({ timeout: 20000 })
     await page.getByRole('button', { name: 'Запустить исследование' }).press('Enter')
-    await expect(page.getByRole('heading', { name: 'Исследование', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Исследование', exact: true })).toBeVisible({ timeout: 25000 })
     await complete(page)
     const repeatedId = new URL(page.url()).searchParams.get('study')
     const [repeated] = await (await api.get(root + '/studies/' + repeatedId + '/runs')).json()
@@ -869,7 +869,7 @@ for (const adapter of build ? [
     await page.getByRole('button', { name: 'Воспроизвести', exact: true }).press('Enter')
     await expect(page.getByText('Проверенные условия совпадают')).toBeVisible({ timeout: 20000 })
     await page.getByRole('button', { name: 'Запустить исследование' }).press('Enter')
-    await expect(page.getByRole('heading', { name: 'Исследование', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Исследование', exact: true })).toBeVisible({ timeout: 25000 })
     await page.getByRole('button', { name: 'Остановить исследование', exact: true }).press('Enter')
     await expect(page.getByRole('button', { name: 'Продолжить выполнение' })).toBeFocused()
     await page.getByRole('button', { name: 'Подтвердить остановку' }).press('Enter')

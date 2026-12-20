@@ -1054,6 +1054,7 @@ python3 tools/check_transport.py "$run/browser/T07-same_host"
 ```sh
 b="$PWD/build/interaction-release"
 cmake --build "$b" --target benchmark_agent benchmark_native benchmark_native_wrong_abi benchmark_native_crash_fixture
+export KOHMAR_TEST_NATIVE=1 KOHMAR_TEST_INTERACTION_BUILD="$b"
 (cd web/server && ./gradlew --no-daemon agentJar check bootJar)
 mkdir -p build/interaction-evidence/10
 run=$(mktemp -d "$PWD/build/interaction-evidence/10/jni.XXXXXX")
@@ -1120,12 +1121,13 @@ export KOHMAR_TEST_ADS_EVAL="$b/ads_eval" KOHMAR_TEST_DEVICE_LINK="$b/tests/test
     cd web/frontend
     npm ci
     npm run build
-    node_modules/.bin/playwright test --list > "$run/found.log"
+    KOHMAR_WEB_FIXTURE_DIR="$run/list-fixture" node_modules/.bin/playwright test --list > "$run/found.log"
     PLAYWRIGHT_JSON_OUTPUT_FILE="$run/browser.json" npm test -- --reporter=line,json
   )
 )
 ```
 
 При отдельном повторе для матриц укажите фильтр `-g 'local comparisons'`.
-PostgreSQL останавливается после прогона. Сценарии сохраняют в `run` только
-снимки интерфейса, разрешённые к загрузке файлы и ответы с результатами.
+После прогона временная PostgreSQL останавливается, собственный каталог
+браузерной фикстуры удаляется. В `run` сохраняются снимки, разрешённые к
+загрузке файлы и ответы с результатами.

@@ -5,6 +5,7 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 from uuid import uuid4
 
@@ -36,13 +37,15 @@ def main():
             docker("logs", container)
             raise RuntimeError("The browser test database did not start")
         endpoint = docker("port", container, "5432", capture_output=True, text=True).stdout.strip()
-        env = os.environ | {
-            "KOHMAR_TEST_DB_CONTAINER": container,
-            "KOHMAR_TEST_DB_PORT": endpoint.rsplit(":", 1)[1],
-            "SPRING_DATASOURCE_PASSWORD": password,
-        }
-        return subprocess.run([FRONTEND / "node_modules/.bin/playwright", "test", *sys.argv[1:]],
-                              cwd=FRONTEND, env=env).returncode
+        with TemporaryDirectory(prefix="kohmar-web-") as fixture:
+            env = os.environ | {
+                "KOHMAR_TEST_DB_CONTAINER": container,
+                "KOHMAR_TEST_DB_PORT": endpoint.rsplit(":", 1)[1],
+                "SPRING_DATASOURCE_PASSWORD": password,
+            }
+            env.setdefault("KOHMAR_WEB_FIXTURE_DIR", fixture)
+            return subprocess.run([FRONTEND / "node_modules/.bin/playwright", "test", *sys.argv[1:]],
+                                  cwd=FRONTEND, env=env).returncode
     finally:
         docker("stop", container, stdout=subprocess.DEVNULL)
 

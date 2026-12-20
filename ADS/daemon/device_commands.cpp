@@ -471,7 +471,7 @@ void Commands::checkGuard() {
 void Commands::acceptTrial(const QJsonObject &receipt) {
   if (!guard || !guard->trial || guard->phase != "checking" || lifecycle.now() >= guard->deadline ||
       receipt.value("command_id") != guard->id || receipt.value("reason") != "verifying_link" ||
-      receipt != records.value(guard->id).toObject().value("result"))
+      QJsonValue(receipt) != records.value(guard->id).toObject().value("result"))
     return;
   if (guard->id == lifecycle.resumeId) {
     QSaveFile marker(lifecycle.stopRequest + ".confirmed");

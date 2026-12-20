@@ -4,6 +4,7 @@
 #include "runtime_client_fixture.h"
 
 #include <QDateTime>
+#include <QDir>
 #include <QEventLoop>
 #include <QFile>
 #include <QJsonDocument>
@@ -145,6 +146,14 @@ class DeviceLinkTest : public QObject {
                      QJsonValue("checking"));
         const auto trialResult = commands.results();
         QCOMPARE(trialResult.first().toObject().value("status"), QJsonValue("pending"));
+        for (const auto *field : {"command_id", "reason", "detail"}) {
+            auto mismatched = trialResult.first().toObject();
+            mismatched[field] = "mismatched";
+            commands.receive({}, {mismatched});
+            QCOMPARE(commands.results(), trialResult);
+            QCOMPARE(commands.snapshot().value("mode_guard").toObject().value("phase"),
+                     QJsonValue("checking"));
+        }
         commands.receive({}, trialResult);
         QCOMPARE(commands.results().first().toObject().value("status"), QJsonValue("applied"));
         auto pause = request("monitoring");
@@ -154,6 +163,8 @@ class DeviceLinkTest : public QObject {
         QTRY_COMPARE(commands.snapshot().value("mode_guard").toObject().value("phase"),
                      QJsonValue("monitoring"));
         QVERIFY(!link.firewall.enabled);
+        commands.receive({}, trialResult);
+        QCOMPARE(commands.snapshot().value("mode_guard").toObject().value("phase"), QJsonValue("monitoring"));
         clock += std::chrono::minutes(5);
         QTRY_COMPARE(commands.snapshot().value("mode_guard").toObject().value("phase"),
                      QJsonValue("restored"));
@@ -164,8 +175,14 @@ class DeviceLinkTest : public QObject {
         commands.receive({trial}, commands.results());
         QTRY_COMPARE(commands.snapshot().value("mode_guard").toObject().value("phase"),
                      QJsonValue("checking"));
+        const auto unconfirmed = commands.results();
+        QCOMPARE(unconfirmed.size(), 1);
+        QCOMPARE(unconfirmed.first().toObject().value("reason"), QJsonValue("verifying_link"));
         clock += std::chrono::seconds(31);
-        QTRY_COMPARE(commands.results().first().toObject().value("reason"), QJsonValue("trial_rolled_back"));
+        commands.receive({}, unconfirmed);
+        QTRY_COMPARE(commands.snapshot().value("mode_guard").toObject().value("phase"),
+                     QJsonValue("restored"));
+        QCOMPARE(commands.results().first().toObject().value("reason"), QJsonValue("trial_rolled_back"));
         QVERIFY(!link.firewall.enabled);
         const auto protect = request("protection");
         commands.receive({protect}, commands.results());
@@ -182,6 +199,70 @@ class DeviceLinkTest : public QObject {
         QVERIFY(application->captureStatistics().captureActive);
         commands.receive({request("stopped")}, commands.results());
         QCOMPARE(commands.results().first().toObject().value("status"), QJsonValue("rejected"));
+        application->stop();
+    }
+
+    void resumedTrialRequiresLauncherConfirmationBeforeReportingApplied() {
+        using namespace runtime_client_fixture;
+        TemporaryWorkingDirectory directory;
+        QVERIFY(directory.enter());
+        QVERIFY(writeInputs());
+        CaptureDevice file;
+        NetlinkFixture link;
+        link.firewall.configured = 0;
+        const auto application = composeAdsApplication(createCapture(), link.takeManager());
+        const auto boot = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const auto previousBoot = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const auto resumeId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const auto clock = std::chrono::steady_clock::now();
+        const QString stopRequest = "launcher/stop";
+        device::Commands commands(*application, "lab", boot, "commands.json",
+                                  {stopRequest, resumeId, [&] { return clock; }});
+        device::Reporter reporter(*application);
+        const QJsonObject resume{
+            {"command_id", resumeId},
+            {"device_id", "lab"},
+            {"type", "firewall_mode"},
+            {"expires_at", QDateTime::currentDateTimeUtc().addSecs(60).toString(Qt::ISODateWithMs)},
+            {"parameters", QJsonObject{{"boot_id", previousBoot}, {"mode", "protection"}, {"trial", true}}}};
+        commands.receive({resume}, {});
+        QVERIFY(commands.results().isEmpty());
+
+        application->startCapture();
+        application->startMonitoring();
+        application->synchronizePolicy(false);
+        QTRY_VERIFY(application->captureStatistics().captureActive);
+        QTRY_VERIFY(reporter.snapshot().value("filter").toObject().value("policy_ready").toBool());
+
+        auto stale = resume;
+        stale["command_id"] = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        commands.receive({stale}, {});
+        const auto staleResult = commands.results();
+        QCOMPARE(staleResult.size(), 1);
+        QCOMPARE(staleResult.first().toObject().value("reason"), QJsonValue("stale_boot"));
+
+        commands.receive({resume}, staleResult);
+        const auto guard = [&] { return commands.snapshot().value("mode_guard").toObject(); };
+        QTRY_COMPARE(guard().value("phase"), QJsonValue("checking"));
+        QCOMPARE(guard().value("restore_mode"), QJsonValue("stopped"));
+        const auto pending = commands.results();
+        QCOMPARE(pending.size(), 1);
+        QCOMPARE(pending.first().toObject().value("reason"), QJsonValue("verifying_link"));
+
+        QFile marker(stopRequest + ".confirmed");
+        commands.receive({}, pending);
+        QCOMPARE(guard().value("phase"), QJsonValue("checking"));
+        QVERIFY(!marker.exists());
+
+        QVERIFY(QDir().mkdir("launcher"));
+        commands.receive({}, pending);
+        QVERIFY(marker.open(QIODevice::ReadOnly));
+        QCOMPARE(marker.readAll(), resumeId.toUtf8());
+        const auto applied = commands.results();
+        QCOMPARE(applied.size(), 1);
+        QCOMPARE(applied.first().toObject().value("status"), QJsonValue("applied"));
+        QCOMPARE(applied.first().toObject().value("reason"), QJsonValue("link_verified"));
+        QVERIFY(guard().isEmpty());
         application->stop();
     }
 

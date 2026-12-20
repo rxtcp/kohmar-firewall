@@ -8,6 +8,11 @@ import { explain, label, pageSize, path, type Run } from './studies'
 const props = defineProps<{ id: string, runs: Run[], total: number, offset: number }>()
 defineEmits<{ page: [offset: number] }>()
 const error = ref('')
+// A codec study fits on one page. Count only selected runs of this format and size.
+function accepted(run: Run) {
+  return props.runs.filter(other => other.variant_id === run.variant_id &&
+    other.attempts?.some(attempt => attempt.selected && attempt.validity === 'valid')).length
+}
 async function save(file: { id: string, name: string }) {
   error.value = ''
   try {
@@ -27,7 +32,8 @@ async function save(file: { id: string, name: string }) {
     <section v-for="run in runs" :key="run.id" class="timeline" :aria-label="'Прогон ' + (run.ordinal + 1)">
       <h3>Прогон {{ run.ordinal + 1 }}</h3>
       <p v-if="run.parameters?.level === 'codec'">{{ run.parameters.variants[0].adapter }} · {{ run.parameters.workload.corpus }} ·
-        {{ run.parameters.workload.payload_bytes[0] }} байт · повтор {{ run.repeat_index + 1 }}</p>
+        {{ run.parameters.workload.payload_bytes[0] }} байт · повтор {{ run.repeat_index + 1 }}.
+        Независимых повторов принято {{ accepted(run) }} из {{ run.parameters.repetitions }}.</p>
       <p v-else-if="run.parameters">{{ run.parameters.variants[0].profile }} · {{ run.parameters.workload.payload_bytes[0] }} байт ·
         {{ run.parameters.workload.rate_per_second[0] }} событий/с · повтор {{ run.repeat_index + 1 }}</p>
       <p v-if="!run.attempts?.length">Ожидает запуска</p>

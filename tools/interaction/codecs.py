@@ -23,26 +23,43 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def summarize(rows, role, codec, frame, reference_size):
+def accumulated(value, count):
+    check = 0
+    for _ in range(count):
+        check = (31 * check + value) & 0xffffffffffffffff
+    return str(check)
+
+
+def summarize(rows, role, codec, frame, source):
     operations = []
     if len(rows) != 40:
         raise Failure("observation_count")
+    count = min(1024, max(8, 524288 // len(frame)))
+    # The writers have already produced identical canonical bytes.
+    token = len(frame) + frame[0] + frame[len(frame) // 2] + frame[-1]
+    decoded = ord(json.loads(source)["content_sha256"][0])
     for operation in ("loop", "encode", "encode_reuse", "decode"):
         samples = [row for row in rows if row["operation"] == operation]
         if [row["phase"] for row in samples] != ["cold"] + ["warm"] * 9:
             raise Failure("observation_phase")
-        for sample in samples:
+        value = decoded if operation == "decode" else token
+        warm_check = accumulated(value, count)
+        for index, sample in enumerate(samples):
             if (sample["codec"] != codec or sample["language"] != role or sample["encoded_bytes"] != len(frame)
-                    or int(sample["elapsed_ns"]) < 0 or not 1 <= sample["objects"] <= 1024):
+                    or int(sample["elapsed_ns"]) < 0 or sample["objects"] != (count if index else 1)):
                 raise Failure("observation_identity")
+            if sample["check"] != (warm_check if index else str(value)):
+                raise Failure("observation_checksum")
         warm = samples[1:]
         median = statistics.median(int(row["elapsed_ns"]) / row["objects"] for row in warm)
         allocations = [int(row["allocated_bytes"]) / row["objects"] for row in warm
                        if row["allocated_bytes"] is not None]
+        if len(allocations) not in (0, 9) or any(value < 0 for value in allocations):
+            raise Failure("observation_allocation")
         operations.append(dict(language=role, operation=operation, cold_ns=samples[0]["elapsed_ns"],
                                ns_per_object=median, objects_per_second=1e9 / median if median else None,
                                allocated_bytes=statistics.median(allocations) if allocations else None,
-                               encoded_bytes=len(frame), ratio_json=len(frame) / reference_size))
+                               encoded_bytes=len(frame), ratio_json=len(frame) / len(source)))
     return operations
 
 
@@ -113,7 +130,9 @@ class CodecAttempt(LocalAttempt):
                     raise
         if peer.process.returncode != 0:
             raise Failure("codec_rejected")
+        origin = "source.json" if action == "encode" else ("java/frame.bin" if role == "cpp" else "cpp/frame.bin")
         self.events.append(dict(language=role, action=action, process=peer.pid, ready_ns=str(ready),
+                                input_file=origin, input_sha256=sha(data),
                                 duration_ns=str(time.monotonic_ns() - start)))
         if action == "measure":
             self.events[-1]["measuring_ns"] = str(measured)
@@ -151,7 +170,7 @@ class CodecAttempt(LocalAttempt):
             folder = self.path / reader
             (folder / "block-0.jsonl").write_bytes(raw)
             rows = [json.loads(row) for row in raw.splitlines()]
-            operations.extend(summarize(rows, reader, self.codec, self.frames[reader], len(self.source)))
+            operations.extend(summarize(rows, reader, self.codec, self.frames[reader], self.source))
             block = dict(name="block-0.jsonl", sha256=sha(raw), bytes=len(raw), rows=len(rows))
             store(folder, "index.json", dict(missing="0", blocks=[block], decoded_from=writer,
                                             source_sha256=sha(self.source), frame_sha256=sha(self.frames[reader]),

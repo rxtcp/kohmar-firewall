@@ -1,4 +1,5 @@
-import { expect, test, type Browser, type Page } from '@playwright/test'
+import type { CodecReport } from '../src/studies/studies'
+import { expect, test, type APIRequestContext, type Browser, type Page } from '@playwright/test'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -82,8 +83,28 @@ test('study entry preserves file modes and explains unavailable agents', async (
     await page.getByRole('button', { name: 'Сериализация', exact: true }).press('Enter')
     await expect(page.getByText(/Кодек недоступен/)).toBeVisible()
     await expect(page.getByRole('button', { name: 'Проверить план' })).toBeDisabled()
-    await expect(page.getByLabel('Формат данных').locator('option[value="K02"]')).toBeDisabled()
+    await expect(page.getByLabel('Формат данных').locator('option[value="K02"]')).toHaveJSProperty('disabled', true)
     await expect(page.getByText(/libprotobuf/)).toBeVisible()
+    await expect(page.getByLabel('Формат данных').locator('option[value="paired"]')).toHaveJSProperty('disabled', true)
+    const api = host.context.request
+    const session = await (await api.get('/api/session')).json()
+    const headers = { [session.csrf_header]: session.csrf }
+    const { codecs } = await (await api.get(root + '/capabilities')).json()
+    expect(codecs.paired.available).toBe(false)
+    for (const formats of [[codecs.formats[0]], [codecs.formats[1]], codecs.formats]) {
+      const data = structuredClone(codecs.example)
+      data.variants = formats.map(({ id, codec }: { id: string, codec: string }) =>
+        ({ adapter: id, codec, profile: 'materialized-v1' }))
+      const preview = await (await api.post(root + '/preview', { data, headers })).json()
+      expect(preview.available).toBe(false)
+      const draft = await (await api.post(root + '/studies', { data,
+        headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() } })).json()
+      const response = await api.post(root + '/studies/' + draft.id + '/start', { headers: {
+        ...headers, 'Idempotency-Key': crypto.randomUUID(), 'If-Match': String(draft.version), 'X-Plan-SHA256': preview.plan_sha256,
+      } })
+      expect(response.status()).toBe(503)
+      expect(await response.json()).toMatchObject({ reason: 'unavailable', field: 'stand_profile' })
+    }
     await shot(page, 'no-codec')
     await page.getByRole('button', { name: 'Файловые эксперименты' }).press('Enter')
     await expect(page.getByLabel('Сценарий').locator('option')).toHaveCount(4)
@@ -335,6 +356,40 @@ if (build) test('matrix pauses and resumes twelve runs after shutdown during att
   } finally { await host.close() }
 })
 
+async function saveAttempt(api: APIRequestContext, url: string, files: { id: string, name: string }[], folder?: string) {
+  for (const file of files) {
+    expect(file.name).toMatch(/^(?:(?:cpp|java)\/)?[a-z0-9.-]+$/)
+    const response = await api.get(url + '/artifacts/' + file.id)
+    expect(response.status()).toBe(200)
+    if (folder) {
+      const location = resolve(folder, file.name)
+      mkdirSync(resolve(location, '..'), { recursive: true })
+      writeFileSync(location, await response.body())
+    }
+    await response.dispose()
+  }
+}
+
+async function checkCodecReport(page: Page, report: CodecReport) {
+  const format = new Intl.NumberFormat('ru-RU', { maximumSignificantDigits: 5 })
+  const display = (value: number | null) => value == null ? 'Нет данных' : format.format(value)
+  const run = page.getByRole('region', { name: 'Прогон 1', exact: true })
+  for (const [language, name] of [['java', 'Java'], ['cpp', 'C++']]) {
+    const section = run.getByRole('heading', { name, exact: true }).locator('..')
+    await expect(section.getByText('От запуска процесса до готовности', { exact: false }))
+      .toContainText(display(Number(report.process_ready_ns[language])))
+    const rows = report.operations.filter(row => row.language === language)
+    for (const [i, row] of rows.entries()) {
+      const values = [display(Number(row.cold_ns)), display(row.ns_per_object), display(row.objects_per_second),
+        display(row.allocated_bytes)]
+      if (row.operation !== 'loop') values.push(String(row.encoded_bytes), display(row.ratio_json) + ' ×')
+      await expect(section.locator('dl').nth(i).locator('dd')).toHaveText(values)
+    }
+  }
+  await expect(run.getByText(/Счётчик выделений недоступен/)).toBeVisible()
+  await expect(run.getByText(/Независимых повторов принято 1 из 1/)).toBeVisible()
+}
+
 const testedCodecs = process.env.KOHMAR_TEST_PROTOBUF ? ['K01', 'K02'] : ['K01']
 if (process.env.KOHMAR_TEST_CODECS) for (const codec of testedCodecs) {
   test(codec + ' codec runs offline, downloads both logs, reproduces and cancels', async ({ browser }) => {
@@ -368,6 +423,8 @@ if (process.env.KOHMAR_TEST_CODECS) for (const codec of testedCodecs) {
       expect(accepted.metrics.report).not.toHaveProperty('rtt')
       await expect(page.getByText('Полный разбор', { exact: true })).toHaveCount(2)
       await expect(page.getByText(/RTT/)).toHaveCount(0)
+      expect(accepted.selected).toBe(true)
+      await checkCodecReport(page, accepted.metrics.report)
       await shot(page, codec + '-report')
       await page.setViewportSize({ width: 360, height: 900 })
       await shot(page, codec + '-report-360')
@@ -379,6 +436,11 @@ if (process.env.KOHMAR_TEST_CODECS) for (const codec of testedCodecs) {
           page.getByRole('button', { name: 'Скачать ' + file.name, exact: true }).press('Enter', { delay: 250 })])
         const bytes = readFileSync(await download.path())
         if (file.name.endsWith('block-0.jsonl')) expect(bytes.toString().trim().split('\n')).toHaveLength(40)
+        if (file.name === 'report.json') {
+          const report = JSON.parse(bytes.toString())
+          expect(report).toEqual(accepted.metrics.report)
+          await checkCodecReport(page, report)
+        }
         if (file.name === 'before.json') expect(JSON.parse(bytes.toString()).network).toBeNull()
         if (evidence) {
           const destination = resolve(evidence, codec, file.name)
@@ -398,13 +460,25 @@ if (process.env.KOHMAR_TEST_CODECS) for (const codec of testedCodecs) {
       expect(replay.metrics.plan_sha256).toBe(accepted.metrics.plan_sha256)
       await page.getByRole('button', { name: 'Воспроизвести', exact: true }).press('Enter')
       await page.getByRole('button', { name: 'Запустить исследование' }).press('Enter')
-      await expect(page.getByText('Прогрев', { exact: true })).toBeVisible({ timeout: 25000 })
+      // SSE may coalesce the entire warm-up. Synchronize only this discarded attempt
+      // with the coordinator, and submit both actions through the real keyboard UI.
+      await expect(page.getByRole('heading', { name: 'Исследование', exact: true })).toBeVisible()
+      const cancelledId = new URL(page.url()).searchParams.get('study')!
+      expect([first, second]).not.toContain(cancelledId)
       await page.getByRole('button', { name: 'Остановить исследование', exact: true }).press('Enter')
+      await expect.poll(async () => {
+        const card = await host.context.request.get(root + '/studies/' + cancelledId)
+        return (await card.json()).phase
+      }, { timeout: 25000, intervals: [100] }).toBe('warming_up')
       await page.getByRole('button', { name: 'Подтвердить остановку' }).press('Enter')
       await expect(page.locator('#study-card').locator('..').getByText('Отменено')).toBeVisible({ timeout: 25000 })
-      const [cancelled] = await attempts(new URL(page.url()).searchParams.get('study')!)
+      const [cancelled] = await attempts(cancelledId)
       expect(cancelled.selected).toBe(false)
-      save(codec + '-runs', { requests, accepted, replay, cancelled })
+      const outcome = cancelled.files.find((file: { name: string }) => file.name === 'result.json')
+      const result = await (await host.context.request.get(root + '/studies/' + cancelledId + '/artifacts/' + outcome.id)).json()
+      expect(result).toMatchObject({ clean: true, status: 'cancelled', last_phase: 'warming_up' })
+      expect(cancelled.metrics).toBeFalsy()
+      save(codec + '-runs', { requests, first, second, cancelledId, accepted, replay, cancelled, result })
     } finally { await host.close() }
   })
 }
@@ -426,6 +500,14 @@ if (process.env.KOHMAR_TEST_CODECS) for (const codec of testedCodecs) {
         data.repetitions = 1
         data.workload.corpus = corpus
         const sizes = corpus === 'bytes' ? [64, 256, 1024, 4096, 65536] : [corpus === 'empty' ? 0 : 256]
+        if (corpus === 'bytes' || corpus === 'alert') {
+          data.workload.payload_bytes = [corpus === 'bytes' ? 65537 : 127]
+          const invalid = await api.post(root + '/preview', { data, headers })
+          expect(invalid.status()).toBe(400)
+          const rejection = await invalid.json()
+          expect(rejection.field).toContain('payload_bytes')
+          save(codec + '-' + corpus + '-rejected', { data, status: invalid.status(), rejection })
+        }
         data.workload.payload_bytes = sizes
         const preview = await (await api.post(root + '/preview', { data, headers })).json()
         expect(preview.runs).toBe(sizes.length)
@@ -447,17 +529,8 @@ if (process.env.KOHMAR_TEST_CODECS) for (const codec of testedCodecs) {
           expect(run.parameters.workload.payload_bytes).toEqual([sizes[index]])
           expect(attempt.metrics.report).toMatchObject({ codec, corpus, payload_bytes: sizes[index] })
           expect(attempt.metrics.report.operations).toHaveLength(8)
-          for (const file of attempt.files) {
-            expect(file.name).toMatch(/^(?:(?:cpp|java)\/)?[a-z0-9.-]+$/)
-            const response = await api.get(url + '/artifacts/' + file.id)
-            expect(response.status()).toBe(200)
-            if (evidence) {
-              const location = resolve(evidence, 'corpus', codec, corpus + '-' + sizes[index], file.name)
-              mkdirSync(resolve(location, '..'), { recursive: true })
-              writeFileSync(location, await response.body())
-            }
-            await response.dispose()
-          }
+          expect(attempt.selected).toBe(true)
+          await saveAttempt(api, url, attempt.files, evidence && resolve(evidence, 'corpus', codec, corpus + '-' + sizes[index]))
         }
       }
     } finally { await host.close() }
@@ -472,16 +545,44 @@ if (process.env.KOHMAR_TEST_PROTOBUF) test('paired formats use the same source w
     await open(page)
     await page.getByRole('button', { name: 'Сериализация', exact: true }).press('Enter')
     await page.getByLabel('Формат данных').selectOption('paired', { timeout: 10000 })
-    await page.getByLabel('Повторы', { exact: true }).fill('1')
+    await page.getByLabel('Повторы', { exact: true }).fill('2')
     const id = await launch(page)
+    const first = page.getByRole('region', { name: 'Прогон 1', exact: true })
+    const last = page.getByRole('region', { name: 'Прогон 4', exact: true })
+    await expect(first.getByText('Полный разбор', { exact: true })).toHaveCount(2, { timeout: 50000 })
+    await expect(last.getByText(/В очереди/)).toBeVisible()
+    await shot(page, 'codec-pair-partial')
     await complete(page)
-    const runs = await (await host.context.request.get(root + '/studies/' + id + '/runs')).json()
-    expect(runs).toHaveLength(2)
-    const [left, right] = runs.map((run: { attempts: { metrics: unknown }[] }) => run.attempts[0].metrics)
-    expect([left.report.codec, right.report.codec].sort()).toEqual(['K01', 'K02'])
-    expect(left.inputs_sha256).toBe(right.inputs_sha256)
-    expect(left.plan_sha256).not.toBe(right.plan_sha256)
-    await expect(page.getByText('Полный разбор', { exact: true })).toHaveCount(4)
+    const url = root + '/studies/' + id
+    const api = host.context.request
+    const runs = await (await api.get(url + '/runs')).json()
+    expect(runs).toHaveLength(4)
+    const directories: string[] = []
+    for (const repeat of [0, 1]) {
+      const pair = runs.filter((run: { repeat_index: number }) => run.repeat_index === repeat)
+      expect(pair).toHaveLength(2)
+      const [left, right] = pair.map((run: { attempts: { metrics: unknown }[] }) => run.attempts[0].metrics)
+      expect([left.report.codec, right.report.codec].sort()).toEqual(['K01', 'K02'])
+      expect(left.inputs_sha256).toBe(right.inputs_sha256)
+      expect(left.plan_sha256).not.toBe(right.plan_sha256)
+      for (const run of pair) {
+        const [attempt] = run.attempts
+        expect(attempt.selected).toBe(true)
+        const directory = resolve(evidence ?? test.info().outputDir, 'paired', attempt.metrics.report.codec + '-' + repeat)
+        await saveAttempt(api, url, attempt.files, directory)
+        directories.push(directory)
+      }
+    }
+    await expect(page.getByText('Полный разбор', { exact: true })).toHaveCount(8)
+    await expect(page.getByText(/Независимых повторов принято 2 из 2/)).toHaveCount(4)
+    const output = execFileSync('python3', ['../../tools/check_codecs.py', '--paired', ...directories])
+    const comparisons = JSON.parse(output.toString())
+    expect(comparisons).toHaveLength(16)
+    for (const row of comparisons) {
+      expect(row.independent_repeats).toBe(2)
+      expect(row.K01.language).toBe(row.K02.language)
+      expect(row.K01.operation).toBe(row.K02.operation)
+    }
     await shot(page, 'codec-pair')
     save('codec-pair', runs)
   } finally { await host.close() }

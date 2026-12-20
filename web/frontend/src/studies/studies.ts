@@ -16,7 +16,7 @@ export type TransportRequest = CommonRequest & {
 }
 export type CodecRequest = CommonRequest & { level: 'codec' }
 export type Request = TransportRequest | CodecRequest
-export type CodecCatalog = { example: CodecRequest, formats: {
+export type CodecCatalog = { example: CodecRequest, paired: { available: boolean, reason: string }, formats: {
   id: string, codec: string, available: boolean, reason: string
 }[] }
 export type Capabilities = { available: boolean, operator: boolean, reason: string, example?: TransportRequest,
@@ -48,7 +48,7 @@ type Metrics = { revision: string, dirty: boolean, builds: { java: string, cpp: 
     planned: string, submitted: string, acknowledged: string, delivered: string, unsent: string, unconfirmed: string,
     duplicates: string, missing: string, errors: string, rtt: { p50: string | null, p95: string | null, p99: string | null }
   } })
-export type Run = { id: string, ordinal: number, repeat_index: number, parameters: Request, attempts: { id: string, reason?: string, phase: string, validity: string,
+export type Run = { id: string, variant_id: string, ordinal: number, repeat_index: number, parameters: Request, attempts: { id: string, reason?: string, phase: string, validity: string,
   last_phase?: string, selected: boolean, files: Artifact[], metrics?: Metrics }[] }
 
 export const pageSize = 50

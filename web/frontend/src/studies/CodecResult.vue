@@ -12,10 +12,13 @@ function display(value: number | null) { return value == null ? 'Нет данн
 
 <template>
   <div class="series">
-    <p>{{ report.codec }} · Медиана по девяти блокам после прогрева. Цена контрольного цикла включена в измерения.</p>
+    <p>{{ report.codec }} · Медиана по девяти блокам после прогрева. Время контрольного цикла приведено отдельно и не вычитается.</p>
     <section v-for="language in ['java', 'cpp']" :key="language">
       <h4>{{ language === 'java' ? 'Java' : 'C++' }}</h4>
       <p>От запуска процесса до готовности {{ display(Number(report.process_ready_ns[language])) }} нс</p>
+      <p v-if="report.operations.some(row => row.language === language && row.allocated_bytes === null)">
+        Счётчик выделений недоступен. Объём выделенной памяти неизвестен.
+      </p>
       <div class="series" v-for="item in report.operations.filter(row => row.language === language)" :key="item.operation">
         <strong>{{ labels[item.operation] }}</strong>
         <dl class="facts">

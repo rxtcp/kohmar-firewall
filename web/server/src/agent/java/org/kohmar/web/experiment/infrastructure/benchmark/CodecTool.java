@@ -40,13 +40,25 @@ public final class CodecTool {
         return logical;
     }
 
-    private static byte[] apply(String id, String action) throws IOException {
-        Codec codec = switch (id) {
+    private static Codec load(String id) {
+        return switch (id) {
             case "K01" -> new JsonCodec();
             default -> ServiceLoader.load(Codec.class).stream().map(ServiceLoader.Provider::get)
                     .filter(candidate -> candidate.id().equals(id)).findFirst()
                     .orElseThrow(() -> new IllegalArgumentException("codec"));
         };
+    }
+
+    private static void probe(Codec codec) throws IOException {
+        var sample = Inputs.message(42, 0, 0, "alert", 256);
+        codec.prepare(sample);
+        var frame = codec.encode(false);
+        if (!Arrays.equals(codec.logical(Arrays.copyOf(frame.data(), frame.length())), Contract.canonical(sample)))
+            throw new RejectedInput("roundtrip");
+    }
+
+    private static byte[] apply(String id, String action) throws IOException {
+        Codec codec = load(id);
         var contract = new Contract(read("schema.json"));
         var data = read("input.bin");
         if (action.equals("encode")) {
@@ -66,6 +78,10 @@ public final class CodecTool {
     public static void main(String[] args) {
         try {
             if (args.length != 2) throw new IllegalArgumentException("arguments");
+            if (args[1].equals("probe")) {
+                probe(load(args[0]));
+                return;
+            }
             System.out.println("ready");
             var result = apply(args[0], args[1]);
             if (result.length == 0 || result.length > LIMIT) throw new RejectedInput("frame_size");

@@ -564,6 +564,7 @@ cmake --build build/interaction-release
 export KOHMAR_TEST_INTERACTION_BUILD="$PWD/build/interaction-release"
 export KOHMAR_TEST_CODECS=1
 export KOHMAR_UI_EVIDENCE="$PWD/build/interaction-evidence/08/codecs"
+export KOHMAR_CODEC_EVIDENCE="$PWD/build/interaction-evidence/08/agents"
 (cd web/server && ./gradlew --no-daemon agentJar)
 (cd web/server && ./gradlew --no-daemon check bootJar --max-workers=2)
 ctest --test-dir build/interaction-release -R '^test_benchmark_codec_json$' --no-tests=error --output-on-failure
@@ -606,7 +607,8 @@ python3 tools/check_codecs.py "$KOHMAR_UI_EVIDENCE/K01" "$KOHMAR_UI_EVIDENCE"/co
 export KOHMAR_PROTOBUF_SDK="$PWD/build/interaction-sdk/usr"
 export KOHMAR_TEST_PROTOBUF=1 KOHMAR_TEST_CODECS=1
 export KOHMAR_TEST_INTERACTION_BUILD="$PWD/build/interaction-release"
-export KOHMAR_UI_EVIDENCE="$PWD/build/interaction-evidence/08/codecs"
+export KOHMAR_UI_EVIDENCE="$PWD/build/interaction-evidence/08/with-protobuf"
+export KOHMAR_CODEC_EVIDENCE="$PWD/build/interaction-evidence/08/with-protobuf-agents"
 "$KOHMAR_PROTOBUF_SDK/bin/protoc" --version
 cmake -S ADS -B build/interaction-release -DBUILD_TESTING=ON -DKOHMAR_BUILD_EVAL=ON \
   -DKOHMAR_BUILD_BENCHMARK=ON -DKOHMAR_BUILD_CODECS=ON -DKOHMAR_BUILD_PROTOBUF=ON \
@@ -622,11 +624,20 @@ cmake --build build/interaction-release
 ctest --test-dir build/interaction-release -R '^test_benchmark_codec_(json|protobuf)$' --no-tests=error --output-on-failure
 npm --prefix web/frontend ci
 npm --prefix web/frontend run build
-(cd web/frontend && npm test -- interaction-study.spec.ts -g 'K02 codec')
-(cd web/frontend && npm test -- interaction-study.spec.ts -g 'K02 measured corpus')
-(cd web/frontend && npm test -- interaction-study.spec.ts -g 'paired formats')
+(cd web/frontend && npm test -- interaction-study.spec.ts -g 'study entry|K01 codec|K02 codec|measured corpus|paired formats')
+python3 tools/check_codecs.py "$KOHMAR_UI_EVIDENCE/K01" "$KOHMAR_UI_EVIDENCE"/corpus/K01/*
 python3 tools/check_codecs.py "$KOHMAR_UI_EVIDENCE/K02" "$KOHMAR_UI_EVIDENCE"/corpus/K02/*
+python3 tools/check_codecs.py --paired "$KOHMAR_UI_EVIDENCE"/paired/*
 ```
+
+Используйте новые каталоги доказательств для каждого запуска. В
+`KOHMAR_CODEC_EVIDENCE` сохраняются эталоны, оба направления восстановления,
+причины отказов и результаты повторов после остановки агентов.
+В `KOHMAR_UI_EVIDENCE` сохраняются скачанные попытки, снимки экрана и журнал
+запросов. Парный сценарий выполняет два повтора, проверяет частичный результат
+и сопоставляет 16 пар значений по языку, операции и повтору.
+Для ручной загрузки восстановите имена `cpp/…` и `java/…` по подписям кнопок.
+В браузере разделитель каталога в имени скачанного файла заменяется дефисом.
 
 CMake вызывает protoc с --cpp_out для messages.pb.cc и messages.pb.h, Gradle
 с --java_out для Messages.java. Обе команды читают contracts/benchmark/v1/codec/messages.proto.

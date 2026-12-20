@@ -41,5 +41,8 @@ class InstalledCodecsTest {
         assertThat(installed.available(CodecFormat.JSON)).isTrue();
         Files.copy(actual.resolve("agent-libs/protobuf-java.jar"), runtime.resolve("protobuf-java.jar"));
         assertThat(installed.available(CodecFormat.PROTOBUF)).isTrue();
+        Files.writeString(runtime.resolve("protobuf-java.jar"), "unusable");
+        assertThat(installed.available(CodecFormat.PROTOBUF)).isFalse();
+        assertThat(installed.available(CodecFormat.JSON)).isTrue();
     }
 }

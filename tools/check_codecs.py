@@ -7,6 +7,9 @@ import math
 from pathlib import Path
 
 
+CONTRACT = Path(__file__).resolve().parents[1] / "contracts/benchmark/v1"
+
+
 def require(value, message):
     if not value:
         raise ValueError(message)
@@ -50,6 +53,27 @@ def verify_operation(operation, samples, role, codec, encoded, other, source, ch
     return dict(operation=operation, language=role, cold_ns=cold["elapsed_ns"], encoded_bytes=len(encoded), **fields)
 
 
+def verify_events(directory, events, result, repeat, report):
+    order = ["cpp", "java"]
+    measurements = order[::-1] if repeat % 2 else order
+    expected = [(role, "encode") for role in order] + [(role, "measure") for role in measurements]
+    require([(e["language"], e["action"]) for e in events] == expected, "process order")
+    for event in events:
+        role, action = event["language"], event["action"]
+        require(event["process"] == result["processes"][role + "-" + action], "process identity")
+        ready, end = int(event["ready_ns"]), int(event["duration_ns"])
+        require(0 < ready <= end, "process duration")
+        origin = "source.json"
+        if action == "measure":
+            require(event["ready_ns"] == report["process_ready_ns"][role], "process readiness")
+            require(ready < int(event["measuring_ns"]) <= end, "measurement interval")
+            origin = ("cpp" if role == "java" else "java") + "/frame.bin"
+        # Earlier materialized-v1 journals identify the input through the reader index alone.
+        if "input_file" in event or "input_sha256" in event:
+            require(event["input_file"] == origin and event["input_sha256"] == digest((directory / origin).read_bytes()),
+                    "local input")
+
+
 def verify(directory):
     def read(name):
         return json.loads((directory / name).read_bytes())
@@ -61,7 +85,15 @@ def verify(directory):
     require(digest(canonical(item)) == content, "content")
     plan = read("plan.json")
     manifest = plan["manifest"]
+    request = manifest["request"]
+    require(request["level"] == "codec" and request["stand_profile"] == "local-test"
+            and request["placement"] == "same_host", "stand")
+    require(manifest["plan"]["settings"] == json.loads((CONTRACT / "codec/profile.json").read_bytes()), "profile")
+    require(0 <= plan["repeat"] < len(manifest["runs"]) == request["repetitions"], "repeat")
     run = manifest["runs"][plan["repeat"]]
+    load = request["workload"]
+    require(load["generator_version"] == 1 and load["corpus"] == item["corpus"]
+            and load["payload_bytes"] == [item["payload_bytes"]], "workload")
     summary = read("summary.json")
     require(run["inputs_sha256"] == digest(source) == summary["inputs_sha256"], "input hash")
     require(source == canonical(run["source"]) and run["repeat_index"] == plan["repeat"], "input identity")
@@ -71,7 +103,14 @@ def verify(directory):
     result = read("result.json")
     require(result["clean"] and result["status"] == "complete", "attempt status")
     require(result["plan"] == digest((directory / "plan.json").read_bytes()), "attempt plan")
-    codec = manifest["request"]["variants"][0]["adapter"]
+    variant, = request["variants"]
+    codec = variant["adapter"]
+    require(variant["profile"] == "materialized-v1" and codec in ("K01", "K02")
+            and variant["codec"] == ("json" if codec == "K01" else "protobuf"), "format")
+    require((directory / "schema.json").read_bytes() == (CONTRACT / "schema.json").read_bytes(), "logical schema")
+    if codec == "K02":
+        require((directory / "messages.proto").read_bytes() == (CONTRACT / "codec/messages.proto").read_bytes(),
+                "protobuf schema")
     require(result["attempt_id"] == run["attempt_id"], "attempt identity")
     require(plan["adapter"] == codec == summary["adapter"] and summary["level"] == "codec", "adapter")
     report = read("report.json")
@@ -80,14 +119,16 @@ def verify(directory):
         require(report.get("corpus") == item["corpus"] and report.get("payload_bytes") == item["payload_bytes"],
                 "report input")
     require("rtt" not in report and len(report["operations"]) == 8, "level")
-    for passport in ("before.json", "after.json"):
-        environment = read(passport)
-        require(environment["network"] is None and environment["attempt_id"] == result["attempt_id"], "environment")
+    verify_events(directory, read("events.json"), result, plan["repeat"], report)
+    for side in ("before", "after"):
+        environment = read(side + ".json")
+        require(environment["network"] is None and environment["snapshot"] == side
+                and all(environment[key] == result[key] for key in ("attempt_id", "generation", "plan")), "environment")
     operations = []
     for role, peer in (("cpp", "java"), ("java", "cpp")):
         frame = (directory / role / "frame.bin").read_bytes()
         other = (directory / peer / "frame.bin").read_bytes()
-        require(frame == other and (codec != "K01" or frame == source), "wire form")
+        require(0 < len(frame) <= 262144 and frame == other and (codec != "K01" or frame == source), "wire form")
         index = read(role + "/index.json")
         require(index["missing"] == "0" and index["decoded_from"] == peer, "direction")
         require(index["frame_sha256"] == digest(frame) and index["peer_sha256"] == digest(other)
@@ -103,10 +144,62 @@ def verify(directory):
             actual, = [entry for entry in report["operations"] if entry["language"] == role and entry["operation"] == op]
             operations.append(verify_operation(op, samples, role, codec, frame, other, source, ord(content[0]), actual))
     return dict(codec=codec, corpus=item["corpus"], payload_bytes=item["payload_bytes"], repeat=plan["repeat"],
+                study_id=manifest["study_id"], run_id=run["run_id"], attempt_id=run["attempt_id"],
+                seed=load["seed"], process_ready_ns=report["process_ready_ns"],
                 plan_sha256=manifest["plan_sha256"], inputs_sha256=digest(source), operations=operations)
+
+
+def conditions(directory):
+    # Native binaries and their format-specific libraries necessarily differ.
+    keys = ("revision", "source_sha256", "compiler", "flags", "qt", "java", "jvm", "gc", "os", "kernel",
+            "cpu", "cores", "affinity", "memory", "numa", "cgroup", "virtualization", "coordinator")
+    snapshots = []
+    for side in ("before", "after"):
+        passport = json.loads((directory / (side + ".json")).read_bytes())
+        shared = {key: passport[key] for key in keys}
+        shared["artifacts"] = {key: passport["artifacts"][key] for key in ("java", "jdk", "jvm")}
+        shared["jars"] = {name: sha for name, sha in passport["dependencies"].items() if name.endswith(".jar")}
+        snapshots.append(digest(canonical(shared)))
+    require(snapshots[0] == snapshots[1], "stand changed during measurement")
+    return snapshots[0]
+
+
+def compare_pairs(directories):
+    groups = {}
+    for directory in directories:
+        trial = verify(directory)
+        key = (trial["study_id"], trial["corpus"], trial["payload_bytes"])
+        group = groups.setdefault(key, {})
+        pair = group.setdefault(trial["repeat"], {})
+        require(trial["codec"] not in pair, "duplicate format")
+        trial["conditions_sha256"] = conditions(directory)
+        pair[trial["codec"]] = trial
+
+    comparisons = []
+    for (study, corpus, size), repeats in groups.items():
+        stand = None
+        for repeat, pair in sorted(repeats.items()):
+            require(pair.keys() == {"K01", "K02"}, "missing format")
+            left, right = pair["K01"], pair["K02"]
+            require(left["inputs_sha256"] == right["inputs_sha256"] and left["seed"] == right["seed"], "pair input")
+            stand = stand or left["conditions_sha256"]
+            require(stand == left["conditions_sha256"] == right["conditions_sha256"], "pair conditions")
+            encoded = {(op["language"], op["operation"]): op for op in right["operations"]}
+            for row in left["operations"]:
+                peer = encoded[row["language"], row["operation"]]
+                comparisons.append(dict(study_id=study, corpus=corpus, payload_bytes=size, repeat=repeat,
+                                        independent_repeats=len(repeats), inputs_sha256=left["inputs_sha256"],
+                                        conditions_sha256=stand, K01=row, K02=peer))
+    return comparisons
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--paired", action="store_true", help="match K01 and K02 in one study by repeat and stand")
     parser.add_argument("directories", type=Path, nargs="+")
-    print(json.dumps([verify(directory) for directory in parser.parse_args().directories], indent=2))
+    args = parser.parse_args()
+    try:
+        results = compare_pairs(args.directories) if args.paired else [verify(directory) for directory in args.directories]
+        print(json.dumps(results, indent=2))
+    except (OSError, KeyError, TypeError, IndexError, ValueError) as error:
+        parser.error(str(error))

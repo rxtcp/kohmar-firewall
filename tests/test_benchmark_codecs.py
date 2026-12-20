@@ -17,8 +17,9 @@ sys.path.insert(0, str(CONTRACT))
 sys.path.insert(0, str(ROOT / "tools"))
 import reference  # noqa: E402
 from check_codecs import verify  # noqa: E402
-from interaction.codecs import CodecAttempt  # noqa: E402
+from interaction.codecs import CodecAttempt, summarize  # noqa: E402
 from interaction.executor import identifier  # noqa: E402
+from interaction.peer import Failure  # noqa: E402
 
 
 class Codecs(unittest.TestCase):
@@ -50,6 +51,15 @@ class Codecs(unittest.TestCase):
             self.assertEqual(result.stderr.splitlines()[-1:], reason.splitlines())
             self.assertEqual(result.stdout, b"ready\n")
         self.assertFalse(target.exists())
+        if "KOHMAR_CODEC_EVIDENCE" in os.environ:
+            log = Path(os.environ["KOHMAR_CODEC_EVIDENCE"]) / f"{args.codec}-rejections.jsonl"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with log.open("ab") as stream:
+                stream.write(reference.encode(dict(test=self.id(), agent=role, action=action, size=len(data),
+                                                   input_sha256=hashlib.sha256(data).hexdigest(),
+                                                   exit=result.returncode, output=target.exists(),
+                                                   reason=result.stderr.splitlines()[-1].decode("ascii"),
+                                                   signals=result.stdout.decode("ascii").splitlines())) + b"\n")
 
     def cross(self, source, name):
         data = reference.encode(source)
@@ -84,6 +94,13 @@ class Codecs(unittest.TestCase):
         source = message | {"body": body}
         del source["content_sha256"]
         return source | {"content_sha256": reference.digest(source)}
+
+    def test_probe_verifies_java_codec_without_input_files(self):
+        for codec, expected in ((args.codec, 0), ("K99", 2)):
+            result = subprocess.run([*self.tools["java"], codec, "probe"], cwd=self.root, timeout=10,
+                                    capture_output=True)
+            self.assertEqual(result.returncode, expected, result.stderr)
+        self.assertFalse((self.root / "output.bin").exists())
 
     def test_probe_verifies_native_codec_without_input_files(self):
         for codec, expected in ((args.codec, 0), ("K99", 2)):
@@ -192,7 +209,7 @@ class Codecs(unittest.TestCase):
                 with self.subTest(reader=reader, case=name):
                     self.assertNotEqual(invalid, frame)
                     self.invoke(reader, "measure", invalid, False, reason)
-            self.assertEqual(self.invoke(reader, "decode", frame), data)
+                    self.assertEqual(self.invoke(reader, "decode", frame), data)
 
     def test_early_exit_does_not_publish_or_prevent_recovery(self):
         source = reference.message(42, 0, 0, "policy", 256)
@@ -258,6 +275,16 @@ class Codecs(unittest.TestCase):
         self.assertEqual(report["payload_bytes"], 65536)
         if "KOHMAR_CODEC_EVIDENCE" in os.environ:
             shutil.copytree(trial.path, Path(os.environ["KOHMAR_CODEC_EVIDENCE"]) / args.codec)
+        for name in ["events.json", "schema.json"] + (["messages.proto"] if args.codec == "K02" else []):
+            path = trial.path / name
+            with self.subTest(damaged=name):
+                original = path.read_bytes()
+                try:
+                    path.write_bytes(b"[]")
+                    with self.assertRaises(ValueError):
+                        verify(trial.path)
+                finally:
+                    path.write_bytes(original)
         summary = trial.path / "summary.json"
         original = summary.read_bytes()
         summary.write_bytes(reference.encode(json.loads(original) | {"plan_sha256": "a" * 64}))
@@ -266,9 +293,19 @@ class Codecs(unittest.TestCase):
         summary.write_bytes(original)
         block = trial.path / "cpp/block-0.jsonl"
         raw = block.read_bytes()
-        block.write_bytes(raw[:-1])
+        first, rest = raw.split(b"\n", 1)
+        damaged = reference.encode(json.loads(first) | {"check": "0"}) + b"\n" + rest
+        block.write_bytes(damaged)
         with self.assertRaisesRegex(ValueError, "raw block"):
             verify(trial.path)
+        index = trial.path / "cpp/index.json"
+        original_index = index.read_bytes()
+        updated = json.loads(original_index)
+        updated["blocks"][0].update(bytes=len(damaged), sha256=hashlib.sha256(damaged).hexdigest())
+        index.write_bytes(reference.encode(updated))
+        with self.assertRaisesRegex(ValueError, "observation checksum"):
+            verify(trial.path)
+        index.write_bytes(original_index)
         block.write_bytes(raw)
         for file in ("report.json", "summary.json"):
             path = trial.path / file
@@ -277,6 +314,21 @@ class Codecs(unittest.TestCase):
             path.write_bytes(reference.encode(data))
         with self.assertRaisesRegex(ValueError, "ns_per_object"):
             verify(trial.path)
+
+    def test_coordinator_rejects_bad_checksum_incorrect_batch_and_missing_block(self):
+        item = reference.message(42, 0, 0, "bytes", 64)
+        source = reference.encode(item)
+        (self.root / "source.json").write_bytes(source)
+        frame = self.invoke("java", "encode", source)
+        raw = self.invoke("cpp", "measure", frame)
+        rows = [json.loads(row) for row in raw.splitlines()]
+        for field, value in (("check", "0"), ("objects", 1)):
+            with self.subTest(field=field):
+                damaged = [*rows[:-1], rows[-1] | {field: value}]
+                with self.assertRaisesRegex(Failure, "observation"):
+                    summarize(damaged, "cpp", args.codec, frame, source)
+        with self.assertRaisesRegex(Failure, "observation_count"):
+            summarize(rows[:-1], "cpp", args.codec, frame, source)
 
     def test_measurement_distinguishes_cold_warm_and_loop_cost(self):
         source = reference.encode(reference.message(42, 0, 0, "bytes", 1024))

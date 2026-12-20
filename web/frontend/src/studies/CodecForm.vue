@@ -15,7 +15,8 @@ const format = ref(draft.value.variants.length === 2 ? 'paired' : draft.value.va
 const sizes = ref(draft.value.workload.payload_bytes.join(', '))
 const pair = computed(() => props.catalog.formats.filter(item => ['K01', 'K02'].includes(item.id)))
 const selected = computed(() => format.value === 'paired' ? pair.value : props.catalog.formats.filter(item => item.id === format.value))
-const available = computed(() => selected.value.length > 0 && selected.value.every(item => item.available))
+const paired = computed(() => pair.value.length === 2 && props.catalog.paired.available && pair.value.every(item => item.available))
+const available = computed(() => format.value === 'paired' ? paired.value : selected.value[0]?.available)
 const busy = ref(false)
 const field = ref('')
 const error = ref('')
@@ -68,7 +69,7 @@ async function preview() {
             <option v-for="item in catalog.formats" :key="item.id" :value="item.id" :disabled="!item.available">
               {{ item.id }} · {{ item.id === 'K02' ? 'Protocol Buffers' : item.codec.toUpperCase() }}
             </option>
-            <option v-if="pair.length === 2" value="paired" :disabled="pair.some(item => !item.available)">
+            <option v-if="pair.length === 2" value="paired" :disabled="!paired">
               K01 + K02 · парное сравнение
             </option>
           </select>

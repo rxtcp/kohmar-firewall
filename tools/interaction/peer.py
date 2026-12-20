@@ -13,6 +13,8 @@ class Failure(Exception):
     """Stable reason for an interrupted attempt."""
 
 
+FD_COUNT_IN_STAT = Path("/proc/self/fd").stat().st_size > 0
+
 JAVA_FLAGS = ["-Xmx40m", "-Xms8m", "-XX:ActiveProcessorCount=2", "-XX:MaxMetaspaceSize=48m",
               "-XX:CompressedClassSpaceSize=16m", "-XX:ReservedCodeCacheSize=32m", "-XX:+UseSerialGC",
               "-XX:-UsePerfData", "-Xss512k", "-XX:ErrorFile=/dev/null", "-Djava.io.tmpdir=."]
@@ -41,7 +43,10 @@ def resources(peers, work):
     for member in members:
         try:
             rss += int((member / "statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE")
-            files += len(list((member / "fd").iterdir()))
+            # Linux 6.2+ reports the open descriptor count even during exec/exit,
+            # when enumerating the directory can fail for a short-lived peer.
+            descriptors = member / "fd"
+            files += descriptors.stat().st_size if FD_COUNT_IN_STAT else len(list(descriptors.iterdir()))
         except (FileNotFoundError, ProcessLookupError):
             raise Failure("agent_exit") from None
     if rss > 512 * 1024**2:

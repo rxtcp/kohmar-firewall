@@ -39,6 +39,18 @@ final class InstalledCodecs {
         }
     }
 
+    private static boolean probe(String... command) throws IOException, InterruptedException {
+        var builder = new ProcessBuilder(command)
+                .redirectError(ProcessBuilder.Redirect.DISCARD).redirectOutput(ProcessBuilder.Redirect.DISCARD);
+        builder.environment().clear();
+        var process = builder.start();
+        try {
+            return process.waitFor(3, TimeUnit.SECONDS) && process.exitValue() == 0;
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
+        }
+    }
+
     boolean available(CodecFormat format) {
         Path executable = build.resolve(switch (format) {
             case JSON -> "benchmark_codec";
@@ -48,16 +60,11 @@ final class InstalledCodecs {
             return false;
         try {
             if (!agent(format)) return false;
-            // A present file can still be unusable if its shared libraries are missing.
-            var builder = new ProcessBuilder(executable.toString(), format.value(), "probe")
-                    .redirectError(ProcessBuilder.Redirect.DISCARD).redirectOutput(ProcessBuilder.Redirect.DISCARD);
-            builder.environment().clear();
-            var process = builder.start();
-            try {
-                return process.waitFor(3, TimeUnit.SECONDS) && process.exitValue() == 0;
-            } finally {
-                if (process.isAlive()) process.destroyForcibly();
-            }
+            // The class path alone cannot show whether the installed runtime can load the generated types.
+            return probe(executable.toString(), format.value(), "probe")
+                    && probe("java", "-Xmx40m", "-XX:ActiveProcessorCount=2", "-XX:-UsePerfData", "-jar",
+                            root.resolve("web/server/build/libs/benchmark-agent.jar").toString(),
+                            "codec", format.value(), "probe");
         } catch (IOException failure) {
             return false;
         } catch (InterruptedException stopped) {

@@ -452,7 +452,10 @@ class StudyApiTest extends PostgresTest {
     private void codec(String adapter, String codec) throws Exception {
         var input = Files.readString(Path.of("../../contracts/benchmark/v1/codec/request.json"))
                 .replace("K01", adapter).replace("json", codec).replace("\"repetitions\": 2", "\"repetitions\": 1");
-        var catalog = send(get(API + "/capabilities"), 200).path("codecs").path("formats");
+        var codecs = send(get(API + "/capabilities"), 200).path("codecs");
+        var catalog = codecs.path("formats");
+        assertThat(codecs.path("paired").path("available").booleanValue())
+                .isEqualTo(catalog.valueStream().allMatch(row -> row.path("available").asBoolean()));
         assertThat(catalog.valueStream().filter(row -> row.path("available").asBoolean())
                 .map(row -> row.path("id").asText())).contains(adapter);
         var draft = send(post(LIST).header("Idempotency-Key", UUID.randomUUID()).content(input), 200);

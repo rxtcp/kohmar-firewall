@@ -332,6 +332,10 @@ if(KOHMAR_BUILD_BENCHMARK)
         COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_transport_agents.py"
         --cpp "$<TARGET_FILE:benchmark_agent>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar" --adapter T14)
     set_tests_properties(test_benchmark_long_poll PROPERTIES LABELS integration TIMEOUT 600)
+    add_test(NAME test_benchmark_sse_rest
+        COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_transport_agents.py"
+        --cpp "$<TARGET_FILE:benchmark_agent>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar" --adapter T15)
+    set_tests_properties(test_benchmark_sse_rest PROPERTIES LABELS integration TIMEOUT 600)
     add_test(NAME test_benchmark_wss
         COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_transport_agents.py"
         --cpp "$<TARGET_FILE:benchmark_agent>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar" --adapter T03)
@@ -442,7 +446,7 @@ if(TARGET benchmark_agent_mqtt)
 endif()
 
 if(TARGET benchmark_agent)
-    set(scenario_adapters T01 T03 T14)
+    set(scenario_adapters T01 T03 T14 T15)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         list(APPEND scenario_adapters T12)
     endif()

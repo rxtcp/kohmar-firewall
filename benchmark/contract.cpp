@@ -204,7 +204,8 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
   const bool grpc = adapter == "T05" || adapter == "T13";
   const bool stream = mqtt || local || grpc || adapter == "T03" || adapter == "T04";
   const bool longPoll = adapter == "T14";
-  const bool waitingForCommand = longPoll && load["direction"] == "java_to_cpp";
+  const bool sseRest = adapter == "T15";
+  const bool waitingForCommand = (longPoll || sseRest) && load["direction"] == "java_to_cpp";
   const auto protocol = mqtt     ? "mqtt"
                         : mmap   ? "mmap"
                         : local  ? "uds"
@@ -215,6 +216,7 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
       transport["client"] != (native ? "java" : "cpp"))
     return "combination " + path + "/settings/transport";
   if (transport.contains("mqtt_qos") != mqtt || transport.contains("hold_ms") != longPoll ||
+      transport.contains("notification") != sseRest ||
       (mqtt && profile != "mqtt-qos" + QString::number(transport["mqtt_qos"].toInt())) ||
       transport.contains("ring_abi") != mmap || transport.contains("slot_capacity") != mmap ||
       transport.contains("certificate_profile") == (local || native) ||
@@ -238,12 +240,12 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
              transport["batch_limit"].toInt() != 64 || transport["initial_poll"] != "immediate" ||
              transport["missed_tick"] != (waitingForCommand ? "none" : "skip"))
     return "combination " + path + "/settings/transport";
-  if (longPoll && interval != (waitingForCommand ? 0 : 500))
+  if ((longPoll || sseRest) && interval != (waitingForCommand ? 0 : 500))
     return "combination " + path + "/settings/transport/poll_ms";
-  if (!native && !stream && !longPoll && interval != 2000 &&
+  if (!native && !stream && !longPoll && !sseRest && interval != 2000 &&
       (profile != "controlled" || (interval != 100 && interval != 500)))
     return "combination " + path + "/settings/transport/poll_ms";
-  if ((profile == "poll-v1" || longPoll) &&
+  if ((profile == "poll-v1" || longPoll || sseRest) &&
       (transport["security"] != "mtls" || transport["connection"] != "reuse" ||
        transport["compression"] != "off"))
     return "combination " + path + "/settings/transport";
@@ -346,6 +348,7 @@ QString semantic(const QJsonObject &object, const QString &path) {
     const bool local = adapter == "T06" || adapter == "T07" || adapter == "T12" || adapter == "T13" || native;
     const bool supported = adapter == "T10"   ? profile.startsWith("mqtt-qos")
                            : adapter == "T14" ? profile == "long-poll"
+                           : adapter == "T15" ? profile == "sse-rest"
                            : local            ? profile == "local"
                                    : profile == "controlled" || (adapter == "T01" && profile == "poll-v1");
     if (!supported)

@@ -75,6 +75,7 @@ type Metrics = { revision: string, dirty: boolean, builds: { java: string, cpp: 
     request_broker_ack: { p50: string | null }, response_broker_ack: { p50: string | null },
     handler: { p50: string | null } },
   long_poll?: { hold_ms: number, empty_timeouts: number, command_waits: number, max_wait_ns: string },
+  sse?: { observed: number, published: number, repeats: number, results: number },
   poll_ms: number, queue_peak?: number, skipped_ticks: number, http_errors: number, report: {
     planned: string, submitted: string, acknowledged: string, delivered: string, unsent: string, unconfirmed: string,
     duplicates: string, missing: string, errors: string, rtt: { p50: string | null, p95: string | null, p99: string | null }

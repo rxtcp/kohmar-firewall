@@ -5,7 +5,8 @@ set(codec_agent codec/main.cpp codec/measure.cpp codec/channel.cpp)
 
 if(KOHMAR_BUILD_BENCHMARK)
     # Compile the same wire format without bringing the daemon runtime into the standalone agent.
-    add_executable(benchmark_agent agent.cpp https.cpp websocket.cpp wire.cpp poll.cpp ../ADS/daemon/device_protocol.cpp)
+    add_executable(benchmark_agent agent.cpp https.cpp sse.cpp websocket.cpp wire.cpp poll.cpp ../ADS/daemon/device_protocol.cpp)
+    target_compile_definitions(benchmark_agent PRIVATE KOHMAR_SSE)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_sources(benchmark_agent PRIVATE local_socket.cpp)
         target_compile_definitions(benchmark_agent PRIVATE KOHMAR_UDS)

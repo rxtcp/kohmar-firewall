@@ -2,7 +2,7 @@
 
 import argparse
 import base64
-from contextlib import suppress
+from contextlib import closing, suppress
 import socket
 import http.client
 import json
@@ -41,7 +41,7 @@ def protobuf_request(attempt, length=0, version=1):
     return prefix + varint(size) + b"x" * size + suffix
 
 
-class Transport(unittest.TestCase):
+class AgentCase(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -58,6 +58,8 @@ class Transport(unittest.TestCase):
         if args.evidence:
             shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
 
+
+class Transport(AgentCase):
     def test_controls_have_unique_verified_variant_ids(self):
         if args.adapter in ("T03", "T04", "T14", *RPC_ADAPTERS):
             with self.assertRaises((ValueError, Failure)):
@@ -426,7 +428,8 @@ class Transport(unittest.TestCase):
 
             binary = args.adapter == "T02"
             media_type = "application/x-protobuf" if binary else "application/json"
-            route = "/benchmark/v1/protobuf" if binary else "/benchmark/v1/long-poll" if args.adapter == "T14" else "/device/v1/exchange"
+            route = {"T02": "/benchmark/v1/protobuf", "T14": "/benchmark/v1/long-poll",
+                     "T15": "/benchmark/v1/sse/results"}.get(args.adapter, "/device/v1/exchange")
 
             def post(body, client=True, trusted=True, media=media_type):
                 context = ssl.create_default_context(cafile=str(credentials / "ca.pem") if trusted else None)
@@ -665,13 +668,160 @@ class HttpsLongPoll(Transport):
         self.keep(attempt)
 
 
+class SseRest(AgentCase):
+    def test_sse_resume_rejects_gaps_and_keeps_one_unconfirmed_event(self):
+        attempt = self.attempt(direction="java_to_cpp", rate=8, warmup=2, drain=3)
+        with attempt:
+            attempt.prepare()
+            java = attempt.peers["java"]
+            java.send("start")
+            self.assertEqual(java.receive(time.monotonic() + 3), "running")
+            credentials = attempt.work / "tls"
+            context = ssl.create_default_context(cafile=str(credentials / "ca.pem"))
+            context.load_cert_chain(credentials / "device.pem", credentials / "device.key")
+
+            def connection():
+                session = http.client.HTTPSConnection("127.0.0.1", java.port, context=context, timeout=4)
+                self.addCleanup(session.close)
+                return session
+
+            def subscribe(position):
+                session = connection()
+                session.request("GET", "/benchmark/v1/sse/events",
+                                headers={"Accept": "text/event-stream", "Last-Event-ID": str(position)})
+                return session, session.getresponse()
+
+            for trusted, authenticated in ((False, True), (True, False)):
+                unauthorized = ssl.create_default_context(cafile=str(credentials / "ca.pem") if trusted else None)
+                if authenticated:
+                    unauthorized.load_cert_chain(credentials / "device.pem", credentials / "device.key")
+                with closing(http.client.HTTPSConnection("127.0.0.1", java.port, context=unauthorized, timeout=4)) as session:
+                    with self.assertRaises((ssl.SSLError, http.client.RemoteDisconnected, ConnectionResetError)):
+                        session.request("GET", "/benchmark/v1/sse/events", headers={"Accept": "text/event-stream"})
+                        session.getresponse()
+
+            def event(reply):
+                while (line := reply.readline()) == b": ping\n":
+                    self.assertEqual(reply.readline(), b"\n")
+                self.assertTrue(line.startswith(b"id: "), line)
+                self.assertEqual(reply.readline(), b"event: command\n")
+                data = reply.readline()
+                self.assertTrue(data.startswith(b"data: "), data)
+                self.assertEqual(reply.readline(), b"\n")
+                command, = json.loads(data[6:])["commands"]
+                return int(line[4:]), command
+
+            skipped, rejected = subscribe(6)
+            self.assertEqual((rejected.status, rejected.getheader("X-Benchmark-SSE-Error")), (409, "position"))
+            skipped.close()
+            first, pending = subscribe(0)
+            self.assertEqual((pending.status, pending.getheader("content-type")), (200, "text/event-stream"))
+            # Delay consumption through several production ticks while upstream commands accumulate.
+            time.sleep(2.6)
+            first_id, command = event(pending)
+            self.assertEqual((first_id, command["command_id"], command["send_index"]), (1, "1-1", 0))
+            self.assertEqual((pending.readline(), pending.readline()), (b": ping\n", b"\n"))
+            competing, busy = subscribe(first_id)
+            self.assertEqual((busy.status, busy.getheader("X-Benchmark-SSE-Error")), (409, "subscriber"))
+            competing.close()
+            first.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            first.close()
+            limit = time.monotonic() + 3
+            while True:
+                resumed, replay = subscribe(first_id)
+                if replay.status == 200:
+                    break
+                self.assertEqual(replay.status, 409)
+                resumed.close()
+                self.assertLess(time.monotonic(), limit)
+                time.sleep(0.1)
+            repeat_id, repeated = event(replay)
+            self.assertEqual((repeat_id, repeated["command_id"], repeated["send_index"]), (1, "1-1", 1))
+            self.assertEqual(repeated["benchmark"], command["benchmark"])
+            result = dict(command_id=repeated["command_id"], correlation_id=repeated["command_id"], status="applied",
+                          content_sha256=repeated["benchmark"]["content_sha256"], send_index=repeated["send_index"])
+            rest = connection()
+            for index in (1, 2):
+                body = dict(version=1, device_id="lab", boot_id=attempt.attempt_id, snapshot_sequence=str(index),
+                            events=[], results=[result])
+                rest.request("POST", "/benchmark/v1/sse/results", json.dumps(body).encode(), {"Content-Type": "application/json"})
+                answer = rest.getresponse()
+                self.assertEqual(answer.status, 200)
+                response = json.loads(answer.read())
+                self.assertEqual((response["commands"], response["result_ack"]), ([], [result]))
+            rest.close()
+            next_id, next_command = event(replay)
+            self.assertEqual((next_id, next_command["command_id"]), (2, "1-2"))
+            resumed.close()
+            stale, too_old = subscribe(0)
+            self.assertEqual((too_old.status, too_old.getheader("X-Benchmark-SSE-Error")), (409, "position"))
+            stale.close()
+            attempt._both("stop", "stopped")
+            attempt.stop("cancelled")
+            handler = rows(attempt.work / "java/handler.jsonl")
+            journal = [row for block in read(attempt.work / "java", "index.json")["blocks"]
+                       for row in rows(attempt.work / "java" / block["name"])]
+            self.assertEqual(sum(row["ack_level"] == "handler" for row in journal), 1)
+            self.assertGreater(read(attempt.work / "java", "commands.json")["queue_peak"], 1)
+            store(attempt.path, "sse-recovery.json", {"initial_position": first_id, "resumed_position": repeat_id,
+                  "next_position": next_id, "gap_status": rejected.status, "old_status": too_old.status,
+                  "concurrent_status": busy.status, "handler": handler, "observations": journal})
+        self.keep(attempt)
+
+    def test_receipt_replay_does_not_repeat_the_cpp_effect(self):
+        attempt = self.attempt(direction="java_to_cpp", rate=1, warmup=2, scenario="S04", scenario_fault="command_retry")
+        self.assertEqual(attempt.execute()["status"], "complete")
+        report = verify_attempt(attempt.path)
+        self.assertEqual((report["acknowledged"], report["duplicates"]), ("1", "1"))
+        summary = read(attempt.path, "summary.json")
+        self.assertEqual((summary["commands"], summary["sse"]["observed"], summary["sse"]["results"]), (1, 2, 1))
+        self.keep(attempt)
+
+    def test_sustained_application_round_trip_in_both_directions(self):
+        for direction in ("cpp_to_java", "java_to_cpp"):
+            with self.subTest(direction=direction):
+                attempt = self.attempt(direction=direction, rate=50, seconds=2, warmup=2, drain=5)
+                self.assertEqual(attempt.execute()["status"], "complete")
+                report = verify_attempt(attempt.path)
+                self.assertEqual((report["planned"], report["acknowledged"], report["duplicates"]), ("100", "100", "0"))
+                summary = read(attempt.path, "summary.json")
+                self.assertEqual(summary["sse"]["results"], 100 if direction == "java_to_cpp" else 0)
+                self.keep(attempt)
+
+    def test_slow_rest_consumer_limits_queue_and_preserves_receipts(self):
+        attempt = self.attempt(rate=1000, drain=8, fault="slow")
+        self.assertEqual(attempt.execute()["status"], "complete")
+        summary = read(attempt.path, "summary.json")
+        report = verify_attempt(attempt.path)
+        self.assertEqual(summary["queue_peak"], 512)
+        self.assertGreater(int(report["unsent"]), 0)
+        self.assertEqual((report["submitted"], report["duplicates"]), (report["acknowledged"], "0"))
+        self.keep(attempt)
+
+    def test_awaiting_notification_can_be_cancelled(self):
+        attempt = self.attempt(direction="java_to_cpp", warmup=6)
+        with attempt:
+            attempt.prepare()
+            attempt.start()
+            time.sleep(0.5)
+            before = time.monotonic()
+            attempt.drop_data()
+            elapsed = time.monotonic() - before
+            self.assertLess(elapsed, 2)
+            self.assertEqual(attempt.status()["java"], "disconnected")
+            store(attempt.path, "cancel-notification.json", {"elapsed_s": elapsed, "control": attempt.status()})
+            attempt._both("stop", "stopped")
+            attempt.stop("cancelled")
+        self.keep(attempt)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--cpp", type=Path, required=True)
     parser.add_argument("--jar", type=Path, required=True)
-    parser.add_argument("--adapter", choices=("T01", "T02", "T03", "T04", "T14", *RPC_ADAPTERS), default="T01")
+    parser.add_argument("--adapter", choices=("T01", "T02", "T03", "T04", "T14", "T15", *RPC_ADAPTERS), default="T01")
     parser.add_argument("--placement", choices=("same_host", "two_hosts"), default="same_host")
     parser.add_argument("--evidence", type=Path, default=os.environ.get("KOHMAR_TRANSPORT_EVIDENCE"))
     args, remaining = parser.parse_known_args()
-    default = {"T13": "GrpcUnix", "T14": "HttpsLongPoll"}.get(args.adapter, "Transport")
+    default = {"T13": "GrpcUnix", "T14": "HttpsLongPoll", "T15": "SseRest"}.get(args.adapter, "Transport")
     unittest.main(argv=[sys.argv[0], *remaining], defaultTest=default, verbosity=2)

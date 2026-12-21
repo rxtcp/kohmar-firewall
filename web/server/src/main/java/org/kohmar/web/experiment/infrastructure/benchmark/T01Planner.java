@@ -128,9 +128,11 @@ final class T01Planner {
             adapters.add(adapter);
             if (!variant.transport().equals("poll-v1"))
                 ((ObjectNode) settings.path("transport")).put("poll_ms", commands ? 100 : 500);
-            if (adapter.equals("T14")) {
+            if (adapter.equals("T14") || adapter.equals("T15")) {
                 var transport = (ObjectNode) settings.path("transport");
-                transport.put("hold_ms", 750).put("poll_ms", commands ? 0 : 500).put("missed_tick", commands ? "none" : "skip");
+                if (adapter.equals("T14")) transport.put("hold_ms", 750);
+                else transport.put("notification", "sse");
+                transport.put("poll_ms", commands ? 0 : 500).put("missed_tick", commands ? "none" : "skip");
                 if (request.path("variants").size() == 1) normalized.set("settings", settings);
                 else normalized.withObjectProperty("transports").set(variant.transport(), transport);
             }

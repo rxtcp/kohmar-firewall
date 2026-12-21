@@ -9,6 +9,7 @@
 namespace benchmark {
 using Clock = std::chrono::steady_clock;
 constexpr int longPollReplyReserveMs = 100;
+QString configureTlsSocket(QSslSocket &socket, const QJsonObject &transport);
 
 struct HttpResult {
   QJsonObject trace;
@@ -29,6 +30,7 @@ private:
   bool compressed;
   bool stream;
   int holdMs;
+  bool sseRest;
   std::stop_token stop;
   QString host{"127.0.0.1"};
 };

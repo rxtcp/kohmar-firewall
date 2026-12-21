@@ -55,7 +55,7 @@ class PollAttempt(LocalAttempt):
                  manifest=None, generation=1, fault="none", adapter="T01", controls=None, proof=None, qos=1, scenario=None,
                  resource_profile="smoke", scenario_fault="none", attempt_number=1, coordinator_process=False,
                  device_count=1, rate_basis="total"):
-        if profile not in ("poll-v1", "controlled", "local", "long-poll") or period not in (100, 500, 2000) or qos not in (0, 1, 2):
+        if profile not in ("poll-v1", "controlled", "local", "long-poll", "sse-rest") or period not in (100, 500, 2000) or qos not in (0, 1, 2):
             raise ValueError("profile")
         if profile == "poll-v1" and period != 2000:
             raise ValueError("period")
@@ -63,7 +63,7 @@ class PollAttempt(LocalAttempt):
             raise ValueError("scenario")
         if manifest is not None:
             adapter = manifest["request"]["variants"][0]["adapter"]
-        if adapter not in ("T01", "T02", "T14", *STREAM_PROTOCOLS):
+        if adapter not in ("T01", "T02", "T14", "T15", *STREAM_PROTOCOLS):
             raise ValueError("adapter")
         if adapter in RPC_ADAPTERS:
             cpp = cpp.with_name("benchmark_agent_grpc")
@@ -81,8 +81,8 @@ class PollAttempt(LocalAttempt):
                     profile = "local"
                 if adapter == "T10":
                     profile = f"mqtt-qos{qos}"
-                if adapter == "T14":
-                    profile = "long-poll"
+                if adapter in ("T14", "T15"):
+                    profile = "long-poll" if adapter == "T14" else "sse-rest"
                 request["variants"][0].update(adapter=adapter, profile=profile,
                                               codec="protobuf" if adapter in ("T02", "T04", "T06", "T07", "T10", *RPC_ADAPTERS) else "json")
                 request["timing"].update(warmup_s=warmup, measure_s=seconds, drain_s=drain, cooldown_s=cooldown)
@@ -117,9 +117,10 @@ class PollAttempt(LocalAttempt):
                     settings["transport"].update(ring_abi=1, slot_capacity=8)
                 if adapter == "T10":
                     settings["transport"]["mqtt_qos"] = qos
-                if adapter == "T14":
+                if adapter in ("T14", "T15"):
                     commands = request["workload"]["direction"] == "java_to_cpp"
-                    settings["transport"].update(hold_ms=750, poll_ms=0 if commands else 500, missed_tick="none" if commands else "skip")
+                    settings["transport"].update(poll_ms=0 if commands else 500, missed_tick="none" if commands else "skip")
+                    settings["transport"].update({"hold_ms": 750} if adapter == "T14" else {"notification": "sse"})
                 if controls:
                     if adapter in STREAM_PROTOCOLS or profile != "controlled" or set(controls) - {"compression", "connection", "security"}:
                         raise ValueError("controls")
@@ -241,8 +242,8 @@ class PollAttempt(LocalAttempt):
             shutil.copy(credentials / name, directory)
 
     def prepare(self, cancelled=lambda: False):
-        if self.plan["adapter"] == "T14":
-            verify_build(self.proof, java_sha256=self.jar, T14_sha256=self.cpp)
+        if self.plan["adapter"] in ("T14", "T15"):
+            verify_build(self.proof, java_sha256=self.jar, **{self.plan["adapter"] + "_sha256": self.cpp})
         if self.resource_journal is not None:
             manifest = self.plan["manifest"]
             if manifest["request"]["scenario"]["duration_profile"] != "pilot":
@@ -387,6 +388,10 @@ class PollAttempt(LocalAttempt):
         report = read(self.path, "report.json")
         polls = rows(self.path / "polls.jsonl")
         handlers = rows(self.path / "handler.jsonl")
+        all_handlers = handlers
+        if self.plan["adapter"] == "T15":
+            notifications, publications = ([row for row in records if row.get("channel") == "sse"] for records in (polls, handlers))
+            polls, handlers = ([row for row in records if row.get("channel") != "sse"] for records in (polls, handlers))
         sender = read(self.path, "sender.json")
         manifest = self.plan["manifest"]
         run = manifest["runs"][self.plan["repeat"]]
@@ -443,6 +448,9 @@ class PollAttempt(LocalAttempt):
         if self.plan["adapter"] == "T14":
             from check_transport import long_poll_metrics
             summary["long_poll"] = long_poll_metrics(polls, settings["hold_ms"])
+        if self.plan["adapter"] == "T15":
+            from check_transport import sse_metrics
+            summary["sse"] = sse_metrics(notifications, publications, polls, handlers)
         if manifest["request"].get("scenario", {}).get("id") == "S01":
             from check_transport import idle_metrics
             processes = {role: peer.pid for role, peer in self.peers.items()}
@@ -457,7 +465,7 @@ class PollAttempt(LocalAttempt):
             if scenario == "S06":
                 receiver_index = read(self.path / "java", "index.json")["blocks"]
                 receipts = [row for block in receiver_index for row in rows(self.path / "java" / block["name"])]
-                summary["mixed"] = mixed_metrics(sends, receipts, handlers)
+                summary["mixed"] = mixed_metrics(sends, receipts, all_handlers)
         if self.network is not None:
             from check_transport import network_metrics
             try:

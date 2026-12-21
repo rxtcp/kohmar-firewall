@@ -10,13 +10,22 @@ import java.util.zip.InflaterInputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.lang.management.ManagementFactory;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
@@ -30,6 +39,8 @@ public final class PollServer implements AutoCloseable {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final int LIMIT = 1048576;
     private static final String COMMAND = "235cd369-ec49-4ec6-90df-067bcc63d392";
+    private static final String SSE_ROUTE = "/benchmark/v1/sse/events";
+    private static final byte[] HEARTBEAT = ": ping\n\n".getBytes(StandardCharsets.US_ASCII);
     private static long allocated() {
         var threads = ManagementFactory.getThreadMXBean();
         if (threads instanceof com.sun.management.ThreadMXBean extended && extended.isThreadAllocatedMemorySupported()
@@ -53,6 +64,9 @@ public final class PollServer implements AutoCloseable {
     private final String attempt;
     private final boolean compressed;
     private final int holdMs;
+    private final @Nullable ThreadPoolExecutor notifications;
+    private final AtomicBoolean subscribed = new AtomicBoolean();
+    private final AtomicInteger subscriptions = new AtomicInteger();
     private final PollWire wire;
     private final long origin = System.nanoTime();
     private final @Nullable HttpsServer server;
@@ -72,12 +86,12 @@ public final class PollServer implements AutoCloseable {
     private final boolean withCommand;
     private final @Nullable CommandSource source;
     private String fault;
-    private boolean applied;
+    private volatile boolean applied;
     private final int[] highestSequence;
     private final long warmupNs;
     private final long urgentDueNs;
     private volatile long measureOrigin;
-    private long urgentIssuedNs = -1;
+    private volatile long urgentIssuedNs = -1;
     private volatile boolean closed;
     private volatile boolean failed;
 
@@ -156,6 +170,8 @@ public final class PollServer implements AutoCloseable {
         String address = remote ? Files.readString(Path.of("node.ip")) : "127.0.0.1";
         var settings = manifest.path("plan").path("settings").path("transport");
         holdMs = settings.path("hold_ms").asInt();
+        notifications = settings.path("notification").asText().equals("sse")
+                ? new ThreadPoolExecutor(2, 2, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(4)) : null;
         compressed = settings.path("compression").asText().equals("deflate_request");
         boolean tls12 = settings.path("security").asText().equals("mtls12");
         frames = Files.newBufferedWriter(Path.of("handler.jsonl"));
@@ -203,6 +219,10 @@ public final class PollServer implements AutoCloseable {
                     parameters.setSSLParameters(defaults);
                 }
             });
+            if (notifications != null) {
+                server.setExecutor(notifications);
+                server.createContext(SSE_ROUTE, exchange -> subscribe((HttpsExchange) exchange));
+            }
             server.createContext(wire.route(), exchange -> {
                 if (holdMs != 0) {
                     synchronized (this) {
@@ -270,7 +290,7 @@ public final class PollServer implements AutoCloseable {
         observations.offer(JSON.writeValueAsBytes(row));
     }
 
-    private ObjectNode acknowledge(JsonNode frame, long received, ObjectNode trace) throws IOException {
+    private synchronized ObjectNode acknowledge(JsonNode frame, long received, ObjectNode trace) throws IOException {
         if (!frame.path("version").isInt() || frame.path("version").asInt() != 1 || !frame.path("device_id").asText().equals("lab")
                 || !frame.path("boot_id").asText().equals(attempt) || !frame.path("events").isArray()
                 || frame.path("events").size() > 64 || !frame.path("results").isArray()
@@ -278,7 +298,8 @@ public final class PollServer implements AutoCloseable {
         if (source != null) {
             var answer = JSON.createObjectNode().put("version", 1).put("boot_id", attempt).put("ack_sequence", "0");
             answer.putArray("commands");
-            source.exchange(frame, answer, trace, trace.path("poll_budget_ms").asInt());
+            if (notifications == null) source.exchange(frame, answer, trace, trace.path("poll_budget_ms").asInt());
+            else source.results(frame, answer, trace);
             return answer;
         }
         for (var entry : frame.path("events")) validate(entry);
@@ -286,12 +307,13 @@ public final class PollServer implements AutoCloseable {
         var receipts = reply.putArray("receipts");
         var commands = reply.putArray("commands");
         for (var result : frame.path("results")) {
-            if (!withCommand || !COMMAND.equals(result.path("command_id").asText())
+            if (!withCommand || (notifications != null && urgentIssuedNs < 0) || !COMMAND.equals(result.path("command_id").asText())
                     || !CONTROL.path("correlation_id").equals(result.path("correlation_id"))
                     || !CONTROL.path("content_sha256").equals(result.path("content_sha256"))
                     || result.path("send_index").asInt(-1) != 0
                     || !result.path("status").asText().equals("applied")) throw new IOException("command");
             if (!applied && urgentDueNs >= 0) trace.put("urgent_result_ns", Long.toString(System.nanoTime() - measureOrigin));
+            if (notifications != null) trace.put("result_id", COMMAND);
             applied = true;
         }
         for (var entry : frame.path("events")) {
@@ -303,17 +325,123 @@ public final class PollServer implements AutoCloseable {
                     .put("send_index", entry.path("send_index").asInt());
         }
         long running = System.nanoTime() - measureOrigin;
-        if (withCommand && !applied && (urgentDueNs < 0 || running >= urgentDueNs)) {
+        if (notifications == null && withCommand && !applied && (urgentDueNs < 0 || running >= urgentDueNs)) {
             if (urgentDueNs >= 0 && urgentIssuedNs < 0) {
                 urgentIssuedNs = running;
                 trace.put("urgent_scheduled_ns", Long.toString(urgentDueNs))
                         .put("urgent_issued_ns", Long.toString(urgentIssuedNs));
             }
-            var command = commands.addObject().put("command_id", COMMAND).put("device_id", "lab").put("type", "policy_sync");
-            command.put("send_index", 0).set("benchmark", CONTROL);
+            control(commands.addObject());
         }
         if (applied) reply.set("result_ack", frame.path("results"));
         return reply;
+    }
+
+    private static void control(ObjectNode command) {
+        command.put("command_id", COMMAND).put("device_id", "lab").put("type", "policy_sync")
+                .put("send_index", 0).set("benchmark", CONTROL);
+    }
+
+    static byte[] event(int id, byte[] document) {
+        return ("id: " + id + "\nevent: command\ndata: " + new String(document, StandardCharsets.UTF_8) + "\n\n")
+                .getBytes(StandardCharsets.UTF_8);
+    }
+
+    private byte @Nullable [] urgentEvent(int lastSent, ObjectNode reply, ObjectNode trace) throws InterruptedException {
+        long running = System.nanoTime() - measureOrigin;
+        if (lastSent != 0 || applied || measureOrigin == 0 || (urgentDueNs >= 0 && running < urgentDueNs)) {
+            Thread.sleep(200);
+            return null;
+        }
+        if (urgentIssuedNs < 0) urgentIssuedNs = running;
+        trace.put("id", 1).put("command_id", COMMAND).put("send_index", 0)
+                .put("urgent_scheduled_ns", Long.toString(urgentDueNs))
+                .put("urgent_issued_ns", Long.toString(urgentIssuedNs));
+        control(reply.withArray("commands").addObject());
+        return event(1, wire.encode(reply));
+    }
+
+    private void subscribe(HttpsExchange exchange) throws IOException {
+        try (exchange) {
+            if (!java.util.Objects.requireNonNull(client).equals(exchange.getSSLSession().getPeerCertificates()[0])
+                    || !exchange.getRequestMethod().equals("GET") || !exchange.getRequestURI().toString().equals(SSE_ROUTE)
+                    || !"text/event-stream".equals(exchange.getRequestHeaders().getFirst("Accept"))
+                    || exchange.getRequestHeaders().containsKey("Transfer-Encoding")
+                    || exchange.getRequestHeaders().containsKey("Content-Length")
+                    || (source == null && !withCommand)) {
+                exchange.sendResponseHeaders(403, -1);
+                return;
+            }
+            String header = exchange.getRequestHeaders().getFirst("Last-Event-ID");
+            if (header != null && !header.matches("0|[1-9][0-9]{0,8}")) {
+                exchange.sendResponseHeaders(400, -1);
+                return;
+            }
+            int position = header == null ? 0 : Integer.parseInt(header);
+            boolean available = source != null ? source.resumable(position)
+                    : position >= (applied ? 1 : 0) && position <= (urgentIssuedNs < 0 ? 0 : 1);
+            if (!available || !subscribed.compareAndSet(false, true)) {
+                exchange.getResponseHeaders().set("X-Benchmark-SSE-Error", available ? "subscriber" : "position");
+                exchange.sendResponseHeaders(409, -1);
+                return;
+            }
+            try {
+                sendEvents(exchange, position);
+            } catch (IOException disconnected) {
+                // A notification stream has no effect acknowledgement. The pending command can still be replayed.
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+            } finally {
+                subscribed.set(false);
+            }
+        }
+    }
+
+    private void sendEvents(HttpsExchange exchange, int position) throws IOException, InterruptedException {
+        int session = subscriptions.incrementAndGet();
+        exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+        exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        exchange.sendResponseHeaders(200, 0);
+        var channel = JSON.createObjectNode().put("channel", "sse").put("session", session).put("resume", position)
+                .put("http", exchange.getProtocol()).put("method", "GET").put("route", SSE_ROUTE).put("media", "text/event-stream")
+                .put("server", exchange.getLocalAddress().getAddress().getHostAddress())
+                .put("client", exchange.getRemoteAddress().getAddress().getHostAddress())
+                .put("server_port", exchange.getLocalAddress().getPort()).put("client_port", exchange.getRemoteAddress().getPort())
+                .put("tls", exchange.getSSLSession().getProtocol()).put("cipher", exchange.getSSLSession().getCipherSuite());
+        var output = exchange.getResponseBody();
+        output.write(HEARTBEAT);
+        output.flush();
+        int lastSent = 0;
+        while (!closed) {
+            var trace = channel.deepCopy();
+            var reply = JSON.createObjectNode().put("version", 1).put("boot_id", attempt).put("ack_sequence", "0");
+            reply.putArray("commands");
+            byte[] data = source == null ? urgentEvent(lastSent, reply, trace) : source.nextEvent(lastSent, reply, trace);
+            if (closed) break;
+            if (data == null) {
+                output.write(HEARTBEAT);
+                output.flush();
+                continue;
+            }
+            lastSent = trace.path("id").asInt();
+            try {
+                output.write(data);
+                output.flush();
+            } catch (IOException disconnected) {
+                trace.put("write_failed", true);
+                throw disconnected;
+            } finally {
+                record(trace.put("event_bytes", data.length).put("sha256", digest(data)));
+            }
+        }
+    }
+
+    private static String digest(byte[] data) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+        } catch (NoSuchAlgorithmException missing) {
+            throw new IllegalStateException(missing);
+        }
     }
 
     ObjectNode streamMetadata(javax.net.ssl.SSLSocket socket, int session, int opcode, int bytes,
@@ -384,7 +512,7 @@ public final class PollServer implements AutoCloseable {
         }
     }
 
-    void record(ObjectNode meta) throws IOException {
+    synchronized void record(ObjectNode meta) throws IOException {
         frames.write(meta.toString());
         frames.newLine();
     }
@@ -478,12 +606,12 @@ public final class PollServer implements AutoCloseable {
                 exchange.sendResponseHeaders(200, bytes.length);
                 exchange.getResponseBody().write(bytes);
             } catch (IOException disconnected) {
-                if (holdMs == 0) throw disconnected;
+                if (holdMs == 0 && notifications == null) throw disconnected;
                 meta.put("reply_write_failed", true);
             }
             record(meta);
         } catch (IOException problem) {
-            if (!closed || holdMs == 0) failed = true;
+            if (notifications == null && (!closed || holdMs == 0)) failed = true;
         } catch (RuntimeException problem) {
             failed = true;
         }
@@ -493,8 +621,17 @@ public final class PollServer implements AutoCloseable {
     public void close() throws IOException {
         if (closed) return;
         closed = true;
-        if (holdMs != 0 && source != null) source.stopWaiting();
+        if ((holdMs != 0 || notifications != null) && source != null) source.stopWaiting();
         if (server != null) server.stop(0);
+        if (notifications != null) {
+            notifications.shutdownNow();
+            try {
+                if (!notifications.awaitTermination(3, TimeUnit.SECONDS)) throw new IOException("sse_shutdown");
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+                throw new IOException(stopped);
+            }
+        }
         if (rpc != null) rpc.close();
         if (stream != null) stream.close();
         if (unix != null) unix.close();

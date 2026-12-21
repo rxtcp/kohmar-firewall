@@ -43,9 +43,7 @@ QByteArray credential(const QString &name) {
 }
 } // namespace
 
-Https::Https(quint16 port, const QJsonObject &transport, std::stop_token stop)
-    : port(port), compressed(transport["compression"] == "deflate_request"),
-      stream(transport["protocol"] == "wss"), holdMs(transport["hold_ms"].toInt()), stop(stop) {
+QString configureTlsSocket(QSslSocket &socket, const QJsonObject &transport) {
   QSslConfiguration config = QSslConfiguration::defaultConfiguration();
   config.setProtocol(transport["security"] == "mtls12" ? QSsl::TlsV1_2 : QSsl::TlsV1_2OrLater);
   config.setPeerVerifyMode(QSslSocket::VerifyPeer);
@@ -54,6 +52,7 @@ Https::Https(quint16 port, const QJsonObject &transport, std::stop_token stop)
   config.setPrivateKey(QSslKey(credential("device.key"), QSsl::Rsa));
   socket.setProxy(QNetworkProxy::NoProxy);
   socket.setSslConfiguration(config);
+  QString host{"127.0.0.1"};
   if (QFile::exists("node.ip")) {
     host = QString::fromLatin1(credential("node.ip"));
     const QHostAddress address(host);
@@ -63,7 +62,13 @@ Https::Https(quint16 port, const QJsonObject &transport, std::stop_token stop)
   }
   socket.setPeerVerifyName(host);
   socket.setReadBufferSize(device::maxBodyBytes + 16384);
+  return host;
 }
+
+Https::Https(quint16 port, const QJsonObject &transport, std::stop_token stop)
+    : port(port), compressed(transport["compression"] == "deflate_request"),
+      stream(transport["protocol"] == "wss"), holdMs(transport["hold_ms"].toInt()),
+      sseRest(transport["notification"] == "sse"), stop(stop), host(configureTlsSocket(socket, transport)) {}
 
 QByteArray Https::readBody(QJsonObject &trace, Clock::time_point end) {
   const bool longPoll = holdMs > 0;
@@ -163,7 +168,10 @@ HttpResult Https::post(const QByteArray &body, Clock::time_point end) {
   trace.insert("tls", socket.sessionCipher().protocolString());
   trace.insert("compression", compressed ? "deflate_request" : "off");
   trace.insert("media", wire::media);
-  const auto route = stream ? "/benchmark/v1/stream" : holdMs > 0 ? "/benchmark/v1/long-poll" : wire::route;
+  const auto route = stream    ? "/benchmark/v1/stream"
+                     : holdMs  ? "/benchmark/v1/long-poll"
+                     : sseRest ? "/benchmark/v1/sse/results"
+                               : wire::route;
   trace.insert("route", route);
   QByteArray raw;
   if (stream) {

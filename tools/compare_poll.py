@@ -30,6 +30,8 @@ def main(build, output, placement, protocol):
         pair = ("T05", "T13")
     if protocol == "long-poll":
         pair = ("T01", "T14")
+    if protocol == "sse-rest":
+        pair = ("T14", "T15")
     if protocol == "mqtt" and placement != "same_host":
         raise ValueError("the MQTT broker requires same_host")
     variants = (tuple(dict(adapter="T10", qos=qos) for qos in range(3)) if protocol == "mqtt"
@@ -56,7 +58,8 @@ def main(build, output, placement, protocol):
     paths = [attempt.path for attempt in attempts]
     report = compare_mqtt_qos(paths) if protocol == "mqtt" else format_pairs(
         paths, transports=protocol == "transports", local_ipc=protocol in ("local-ipc", "ipc-with-ring"),
-        uds_formats=protocol == "uds-formats", grpc_paths=protocol == "grpc-paths", long_poll=protocol == "long-poll")
+        uds_formats=protocol == "uds-formats", grpc_paths=protocol == "grpc-paths", long_poll=protocol == "long-poll",
+        sse_rest=protocol == "sse-rest")
     store(output, "comparison.json", report)
     print(json.dumps(report, indent=2))
 
@@ -67,6 +70,6 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--placement", choices=("same_host", "two_hosts"), default="same_host")
     parser.add_argument("--protocol", choices=("https", "wss", "transports", "local-ipc", "ipc-with-ring", "uds-formats",
-                                               "grpc-paths", "long-poll", "mqtt"), default="https")
+                                               "grpc-paths", "long-poll", "sse-rest", "mqtt"), default="https")
     args = parser.parse_args()
     main(args.build.resolve(), args.output.resolve(), args.placement, args.protocol)

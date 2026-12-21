@@ -54,6 +54,7 @@ async function save(file: { id: string, name: string }) {
             <p v-else-if="run.parameters.variants[0].adapter === 'T12'">UDS · JSON · локальные полномочия</p>
             <p v-else-if="run.parameters.variants[0].adapter === 'T13'">gRPC через UDS · HTTP/2 с mTLS · Protobuf</p>
             <p v-else-if="attempt.metrics.long_poll">HTTPS Long Polling с mTLS · JSON</p>
+            <p v-else-if="attempt.metrics.sse">SSE и HTTPS REST с mTLS · JSON</p>
             <p v-else-if="attempt.metrics.broker">MQTT 3.1.1 · Protobuf · Mosquitto {{ attempt.metrics.broker.version }} · QoS {{ attempt.metrics.broker.qos }}</p>
             <p v-else><template v-if="attempt.metrics.poll_ms">Период {{ attempt.metrics.poll_ms }} мс · HTTPS</template>
               <template v-else-if="run.parameters.variants[0].adapter === 'T05'">gRPC · HTTP/2</template>
@@ -77,6 +78,11 @@ async function save(file: { id: string, name: string }) {
               <div><dt>Предел ожидания, мс</dt><dd>{{ count(attempt.metrics.long_poll.hold_ms) }}</dd></div>
               <div><dt>Ожидания до появления команды</dt><dd>{{ count(attempt.metrics.long_poll.command_waits) }}</dd></div>
               <div><dt>Запросы без команды по истечении срока</dt><dd>{{ count(attempt.metrics.long_poll.empty_timeouts) }}</dd></div>
+            </dl>
+            <dl v-if="attempt.metrics.sse && attempt.metrics.sse.published" class="facts" aria-label="Уведомления SSE">
+              <div><dt>Прочитано уведомлений SSE</dt><dd>{{ count(attempt.metrics.sse.observed) }}</dd></div>
+              <div><dt>Повторы уведомлений SSE</dt><dd>{{ count(attempt.metrics.sse.repeats) }}</dd></div>
+              <div><dt>Результаты через HTTPS REST</dt><dd>{{ count(attempt.metrics.sse.results) }}</dd></div>
             </dl>
             <dl v-if="attempt.metrics.idle" class="facts" aria-label="Простой">
               <div><dt>Фоновые обмены</dt><dd>{{ count(attempt.metrics.idle.background_exchanges) }}</dd></div>

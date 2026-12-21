@@ -1467,3 +1467,21 @@ python3 tools/check_transport.py "$run/browser/T10-same_host"
 сертификатами и ACL. По завершении исполнитель останавливает агентов и
 брокер и удаляет этот каталог. Успешные попытки сохраняют безопасное описание
 брокера, трассы, отчёт обработчика и первичные журналы.
+
+### T15. SSE и HTTPS REST
+
+```bash
+./web/server/gradlew -p web/server check agentJar bootJar
+cmake --build "$b" --target benchmark_agent
+ctest --test-dir "$b" -R 'test_benchmark_sse_rest|test_benchmark_contract' --output-on-failure
+python3 tools/compare_poll.py --build "$b" --protocol sse-rest --output "$run/pairs"
+python3 tools/check_transport.py --sse-rest "$run"/pairs/*/
+KOHMAR_TEST_SSE_REST=1 KOHMAR_TEST_INTERACTION_BUILD="$b" \
+  npm --prefix web/frontend test -- interaction-study.spec.ts -g 'T15|SSE format pair'
+```
+
+Нативный тест проверяет медленное чтение с неполученным результатом,
+RST на тестовом соединении, повтор ID при возобновлении и отдельное
+подтверждение REST. Сценарий S08 требует изолированного сетевого стенда с
+`sch_netem`. Независимая сверка архива исследования использует
+`tools/check_study_archive.py`.

@@ -16,6 +16,9 @@
 #ifdef KOHMAR_MQTT
 #include "mqtt.h"
 #endif
+#ifdef KOHMAR_SSE
+#include "sse.h"
+#endif
 #include "wire.h"
 
 #include <QCryptographicHash>
@@ -125,6 +128,7 @@ struct Settings {
   QString scenario;
   QString scenarioFault;
   bool discardFirstCommandResult{};
+  bool withCommand{};
 };
 
 Settings settings(const QString &attempt) {
@@ -186,7 +190,8 @@ Settings settings(const QString &attempt) {
           transport,
           request["scenario"].toObject()["id"].toString(),
           request["fault_profile"].toString("none"),
-          transport["protocol"] == "mqtt" && config["test_fault"] == "discard_command_result"};
+          transport["protocol"] == "mqtt" && config["test_fault"] == "discard_command_result",
+          config["command"].toBool()};
 }
 
 class Workload {
@@ -440,6 +445,12 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
   const auto origin = start + plan.warmup;
   const auto end = origin + plan.duration + plan.drain;
   const bool reverse = plan.identity["direction"] == "java_to_cpp";
+  const bool sseRest = plan.transport["notification"] == "sse";
+#ifdef KOHMAR_SSE
+  std::optional<SseFeed> feed;
+  if (sseRest && (reverse || plan.withCommand))
+    feed.emplace(port, plan.transport, token, plan.attempt, reverse);
+#endif
   Blocks log;
   std::jthread producer;
   if (!reverse)
@@ -454,7 +465,7 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
   quint64 confirmed = 0;
   const bool immediate = plan.interval.count() == 0;
   const bool longPoll = plan.transport.contains("hold_ms");
-  const bool stream = immediate && !longPoll;
+  const bool stream = immediate && !longPoll && !sseRest;
   auto due = start;
   while (due < end && wait(token, due)) {
     auto now = Clock::now();
@@ -463,6 +474,22 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
         (longPoll && reverse && results.isEmpty() && end - now <= milliseconds(longPollReplyReserveMs)) ||
         (now >= origin + plan.duration && confirmed == quint64(plan.count) && results.isEmpty()))
       break;
+    const bool notificationOnly = sseRest && reverse && results.isEmpty();
+#ifdef KOHMAR_SSE
+    HttpResult notification;
+    if (feed && (notificationOnly || (!reverse && commands == 0))) {
+      notification = feed->receive(std::min(end, now + (reverse ? 1200ms : 80ms)));
+      if (!notification.trace.isEmpty()) {
+        notification.trace.insert("channel", "sse");
+        notification.trace.insert("finished_ns", QString::number(ns(Clock::now() - start)));
+        traces.append(canonical(notification.trace) + '\n');
+      }
+      if (notificationOnly && !notification.reply) {
+        due = Clock::now() + (notification.trace.isEmpty() ? 0ms : 30ms);
+        continue;
+      }
+    }
+#endif
     const bool waiting = stream && frameId && !reverse && results.isEmpty();
     const auto events = frameId == 0 ? QJsonArray{} : load.batch(token, end, waiting);
     if (waiting) {
@@ -475,7 +502,9 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
     auto frame = device::exchange("lab", plan.attempt,
                                   {{"dropped_events", load.dropped()}, {"command_journal_available", true}},
                                   events, {"telemetry", "commands"}, results);
-    frame.insert("snapshot_sequence", QString::number(++frameId));
+    if (!notificationOnly)
+      ++frameId;
+    frame.insert("snapshot_sequence", QString::number(frameId));
     const auto encoded = wire::encode(frame);
     if (encoded.size() > device::maxBodyBytes)
       throw std::runtime_error("body_limit");
@@ -509,7 +538,11 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
 #endif
       return (second && frameId % 2 == 0 ? *second : *connection).post(body, end);
     };
+#ifdef KOHMAR_SSE
+    auto response = notificationOnly ? std::move(notification) : post();
+#else
     auto response = post();
+#endif
 #endif
     auto &trace = response.trace;
     bool waitingForResult = false;
@@ -540,11 +573,13 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
     if (plan.scenario == "S03" || plan.scenario == "S06")
       trace.insert("queue_depth_before", load.queueDepth());
     const auto &reply = response.reply;
-    const bool verified = reply && (*reply)["version"].toInt() == device::protocolVersion &&
-                          (*reply)["boot_id"].toString() == plan.attempt &&
-                          (*reply)["ack_sequence"].toString() == expected &&
-                          matchesReceipts(events, (*reply)["receipts"].toArray()) &&
-                          (*reply)["commands"].isArray() && (*reply)["commands"].toArray().size() <= 1;
+    const bool verified =
+        reply && (*reply)["version"].toInt() == device::protocolVersion &&
+        (*reply)["boot_id"].toString() == plan.attempt && (*reply)["ack_sequence"].toString() == expected &&
+        matchesReceipts(events, (*reply)["receipts"].toArray()) && (*reply)["commands"].isArray() &&
+        (*reply)["commands"].toArray().size() <= 1 &&
+        (!sseRest || notificationOnly ||
+         ((*reply)["commands"].toArray().isEmpty() && (*reply)["result_ack"].toArray() == results));
     const auto verifiedAt = Clock::now();
     const bool late = plan.transport["protocol"] == "grpc" && verifiedAt > end;
     const bool acknowledged = verified && !late;
@@ -562,7 +597,12 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
           confirmed += results.size();
         results = {};
       }
-      for (const auto &item : (*reply)["commands"].toArray()) {
+      auto incoming = (*reply)["commands"].toArray();
+#ifdef KOHMAR_SSE
+      if (!reverse && notification.reply)
+        incoming = (*notification.reply)["commands"].toArray();
+#endif
+      for (const auto &item : incoming) {
         auto command = item.toObject();
         if (command["device_id"] != "lab" || command["type"] != "policy_sync")
           throw std::runtime_error("command_type");
@@ -572,6 +612,10 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
           trace.insert("command_id", command["command_id"]);
           if (plan.scenarioFault == "command_timeout" && command["benchmark"].toObject()["sequence"] == "1") {
             waitingForResult = true;
+#ifdef KOHMAR_SSE
+            if (feed)
+              feed->reconnect();
+#endif
             continue;
           }
           results.append(load.apply(command, start, log, commands));
@@ -579,6 +623,10 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
             results = {};
             discardResult = false;
             trace.insert("discarded_command_result", true);
+#ifdef KOHMAR_SSE
+            if (feed)
+              feed->reconnect();
+#endif
           }
         } else if (results.isEmpty()) {
           const auto control = message(42, 0, 0, "command", 256);
@@ -596,12 +644,17 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
       }
     } else if (!verified) {
       ++errors;
+#ifdef KOHMAR_SSE
+      if (!reverse && notification.reply)
+        feed->reconnect();
+#endif
     }
     if (plan.scenario == "S03" || plan.scenario == "S06")
       trace.insert("queue_depth", load.queueDepth());
     // One snapshot per exchange. Both values are bounded by the manifest's message limit.
     counts.store((confirmed << 32) | load.dropped().toUInt(), std::memory_order_relaxed);
-    traces.append(canonical(trace) + '\n');
+    if (!notificationOnly)
+      traces.append(canonical(trace) + '\n');
     if (immediate) {
       if (plan.transport["protocol"] == "mmap" && !acknowledged)
         break;

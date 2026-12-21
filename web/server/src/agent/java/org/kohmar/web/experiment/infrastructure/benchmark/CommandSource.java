@@ -29,6 +29,8 @@ final class CommandSource {
     private int peak;
     private int issued;
     private int completed;
+    private int acknowledged;
+    private int emitted;
     private boolean stopping;
     private @Nullable ObjectNode lastResult;
 
@@ -105,9 +107,11 @@ final class CommandSource {
                 .put("ack_level", "handler").put("content_verified", true));
         issued = 0;
         completed++;
+        acknowledged = row.path("sequence").asInt();
+        notifyAll();
     }
 
-    synchronized void exchange(JsonNode frame, ObjectNode reply, ObjectNode trace, int holdMs) throws IOException {
+    synchronized void results(JsonNode frame, ObjectNode reply, ObjectNode trace) throws IOException {
         var results = frame.path("results");
         if (!frame.path("events").isEmpty() || results.size() > 1) throw new IOException("direction");
         for (var result : results) {
@@ -117,9 +121,13 @@ final class CommandSource {
                     .put("result_ns", Long.toString(System.nanoTime() - origin));
             if (policy != null) trace.set("policy_result", result);
         }
+    }
+
+    synchronized void exchange(JsonNode frame, ObjectNode reply, ObjectNode trace, int holdMs) throws IOException {
+        results(frame, reply, trace);
         // Stream transports remain open. A long poll has its own bounded wait and only waits for an empty request.
         boolean stream = trace.has("session");
-        boolean canWait = holdMs > 0 && results.isEmpty();
+        boolean canWait = holdMs > 0 && frame.path("results").isEmpty();
         if (stream || canWait) {
             long start = System.nanoTime();
             long budget = TimeUnit.MILLISECONDS.toNanos(holdMs);
@@ -147,7 +155,10 @@ final class CommandSource {
             }
         }
         trace.put("queued", queue.size());
-        if (queue.isEmpty()) return;
+        if (!queue.isEmpty()) issue(reply, trace, frame.path("snapshot_sequence").asText());
+    }
+
+    private ObjectNode issue(ObjectNode reply, ObjectNode trace, String batch) {
         var row = queue.getFirst();
         if (issued > 0) publish(row.deepCopy().put("outcome", "timeout").put("reason_code", "no_ack"));
         var message = sample.at(row.path("sequence").asInt() - 1);
@@ -161,9 +172,38 @@ final class CommandSource {
         trace.put("issued_ns", Long.toString(now)).put("wait_ns", Long.toString(wait))
                 .put("command_id", key).put("send_index", issued);
         if (identity.has("generation")) row.put("payload_sha256", message.path("content_sha256").asText());
-        row.put("send_index", issued++).put("batch_id", frame.path("snapshot_sequence").asText())
+        row.put("send_index", issued++).put("batch_id", batch)
                 .put("batch_count", 1).put("encoded_bytes", Integer.toString(wire.size(message)))
                 .put("framed_bytes", Integer.toString(wire.encode(reply).length));
+        return row;
+    }
+
+    synchronized boolean resumable(int position) {
+        return position >= acknowledged && position <= emitted;
+    }
+
+    synchronized byte @Nullable [] nextEvent(int lastSent, ObjectNode reply, ObjectNode trace) throws IOException {
+        long start = System.nanoTime();
+        long heartbeat = TimeUnit.MILLISECONDS.toNanos(200);
+        while (!stopping && (queue.isEmpty() || queue.getFirst().path("sequence").asInt() <= lastSent)) {
+            long remaining = heartbeat - (System.nanoTime() - start);
+            if (remaining <= 0) return null;
+            try {
+                TimeUnit.NANOSECONDS.timedWait(this, remaining);
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+        if (stopping) return null;
+        int next = queue.getFirst().path("sequence").asInt();
+        if (next != acknowledged + 1) throw new IOException("sse_gap");
+        var row = issue(reply, trace, "sse-" + next + "-" + issued);
+        emitted = next;
+        var bytes = PollServer.event(next, wire.encode(reply));
+        row.put("framed_bytes", Integer.toString(bytes.length));
+        trace.put("id", next).put("queued", queue.size());
+        return bytes;
     }
 
     synchronized void stopWaiting() {

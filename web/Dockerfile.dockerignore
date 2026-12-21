@@ -50,5 +50,12 @@
 !web/server/src/main/**
 **/CMakeFiles/
 **/CMakeCache.txt
+**/.gradle/
+**/build/
+**/dist/
+**/node_modules
+**/node_modules/
+**/playwright-report/
+**/test-results/
 **/*.o
 **/*.ko

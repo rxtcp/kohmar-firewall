@@ -66,7 +66,8 @@ RUN --mount=type=bind,from=server-build,source=/layers,target=/layers \
     && install -m 0755 /evaluation/ads_eval /opt/kohmar-web/bin/ads_eval \
     && cp -a /evaluation/ads-tools/. /opt/kohmar-web/tools/ \
     && cp /src/ADS/assets/ads.settings /src/ADS/assets/*.samples /opt/kohmar-web/profile/ \
-    && cp /src/web/packaging/docker.properties /opt/kohmar-web/docker.properties
+    && cp /src/web/packaging/docker.properties /opt/kohmar-web/docker.properties \
+    && chmod -R a+rX /opt/kohmar-web
 WORKDIR /opt/kohmar-web
 USER 10001:10001
 EXPOSE 9443

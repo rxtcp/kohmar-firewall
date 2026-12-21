@@ -17,10 +17,23 @@ add_library(ads_device STATIC
     daemon/device_protocol.cpp daemon/device_protocol.h
     daemon/device_metrics.cpp daemon/device_metrics.h
     daemon/device_reporter.cpp daemon/device_reporter.h
+    daemon/device_wire.cpp daemon/device_wire.h
     daemon/device_client.cpp daemon/device_client.h
     daemon/device_commands.cpp daemon/device_commands.h)
 target_link_libraries(ads_device PUBLIC ads_runtime Qt6::Network PRIVATE ads_policy_messages)
 set_target_properties(ads_device PROPERTIES AUTOMOC OFF AUTOUIC OFF)
+option(KOHMAR_DEVICE_PROTOBUF "Enable the staged HTTPS/Protobuf device exchange" OFF)
+if(KOHMAR_DEVICE_PROTOBUF)
+    find_package(Protobuf 33.5.0 EXACT CONFIG REQUIRED)
+    add_library(ads_device_protobuf STATIC daemon/device_protobuf.cpp)
+    set_target_properties(ads_device_protobuf PROPERTIES AUTOMOC OFF AUTOUIC OFF)
+    protobuf_generate(TARGET ads_device_protobuf LANGUAGE cpp APPEND_PATH
+        PROTOS "${KOHMAR_SOURCE_DIR}/contracts/v1/device_exchange.proto")
+    target_include_directories(ads_device_protobuf PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_link_libraries(ads_device_protobuf PRIVATE Qt6::Core protobuf::libprotobuf)
+    target_compile_definitions(ads_device PRIVATE KOHMAR_DEVICE_PROTOBUF)
+    target_link_libraries(ads_device PRIVATE ads_device_protobuf)
+endif()
 add_executable(adsd daemon/main.cpp)
 target_link_libraries(adsd PRIVATE ads_device ads_data_paths)
 set_target_properties(adsd PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}" AUTOMOC OFF AUTOUIC OFF)

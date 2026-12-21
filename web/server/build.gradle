@@ -106,6 +106,26 @@ dependencies {
 
 // Keep the schema compiler and runtime out of the default server and agent builds.
 def protobufSdk = providers.environmentVariable('KOHMAR_PROTOBUF_SDK')
+if (providers.environmentVariable('KOHMAR_DEVICE_PROTOBUF').orElse('0').get() == '1') {
+    if (!protobufSdk.isPresent()) throw new GradleException('KOHMAR_DEVICE_PROTOBUF requires KOHMAR_PROTOBUF_SDK')
+    def sdk = file(protobufSdk.get())
+    def schema = file('../../contracts/v1/device_exchange.proto')
+    def compiler = new File(sdk, 'bin/protoc')
+    def generated = layout.buildDirectory.dir('generated/sources/deviceProto')
+    def generateDeviceProto = tasks.register('generateDeviceProto', Exec) {
+        inputs.files(schema, compiler)
+        outputs.dir(generated)
+        doFirst {
+            delete(generated.get().asFile)
+            generated.get().asFile.mkdirs()
+        }
+        commandLine compiler, "--proto_path=${schema.parent}", "--java_out=${generated.get().asFile}", schema
+    }
+    sourceSets.main.java.srcDir('src/deviceProto/java')
+    sourceSets.test.java.srcDir('src/deviceProtoTest/java')
+    dependencies { implementation files(new File(sdk, 'share/java/protobuf/protobuf-java.jar')) }
+    tasks.named('compileJava') { source(generateDeviceProto) }
+}
 if (protobufSdk.isPresent()) {
     def sdk = file(protobufSdk.get())
     def schema = file('../../contracts/benchmark/v1/codec/messages.proto')

@@ -34,6 +34,7 @@ PUBLIC_LINKS = {
     "som_model": CORE,
     "som_demo": set(),
     "ads_device": {"ads_runtime", "Qt6::Network"},
+    "ads_device_protobuf": set(),
     "adsd": set(),
     "ads_platform": CORE | THREADS,
     "ads_data_paths": CORE,
@@ -52,7 +53,8 @@ PUBLIC_LINKS = {
 PRIVATE_LINKS = {
     "pst_dot": {"pst_model"},
     "som_demo": {"som_model"},
-    "ads_device": {"ads_policy_messages"},
+    "ads_device": {"ads_policy_messages", "ads_device_protobuf"},
+    "ads_device_protobuf": CORE | {"protobuf::libprotobuf"},
     "adsd": {"ads_device", "ads_data_paths"},
     "pst_demo": {"pst_model", "pst_dot"},
     "dns_resolution": THREADS | {"policy_application"},
@@ -149,6 +151,8 @@ def source_errors(layers, root=ROOT):
     yield from check(root, files("ads_device", "adsd"),
                      client_api | files("ads_device", "adsd", "ads_data_paths") | operations | messages,
                      ("ADS/daemon",), external_io=True)
+    yield from check(root, files("ads_device_protobuf"),
+                     headers("ADS/daemon/device_protocol.h", "ADS/daemon/device_wire.h"), ("ADS/daemon",))
     yield from check(root, client_api, client_api | operations | correction, ("Runtime",))
     yield from check(root, messages, messages | files("policy_domain"), ("ADS/messages",))
     yield from check(root, files("ads_cli"), client_api | files("ads_cli", "ads_data_paths") | operations | messages,
@@ -187,6 +191,9 @@ def reachable(graph, source):
 
 def link_errors(graph, exposed=None):
     expected = {target: links | PRIVATE_LINKS.get(target, set()) for target, links in PUBLIC_LINKS.items()}
+    if "ads_device_protobuf" not in graph:
+        expected.pop("ads_device_protobuf")
+        expected["ads_device"].discard("ads_device_protobuf")
     evaluation_targets = {"packet_replay", "ads_evaluation", "ads_eval"}
     if not evaluation_targets.intersection(graph):
         for target in evaluation_targets:

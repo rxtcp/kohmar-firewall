@@ -3,6 +3,7 @@
 
 #include "device_reporter.h"
 #include "device_commands.h"
+#include "device_wire.h"
 
 #include <memory>
 
@@ -18,6 +19,7 @@ struct Connection {
   QString id;
   QUrl endpoint;
   QSslConfiguration tls;
+  WireFormat format = WireFormat::Json;
   static std::optional<Connection> read(const QString &path, QString &error);
 };
 

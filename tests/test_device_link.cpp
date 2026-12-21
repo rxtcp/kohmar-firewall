@@ -35,6 +35,29 @@ class DeviceLinkTest : public QObject {
         QCOMPARE(encoded, request);
     }
 
+    void deviceWirePreservesTypedValuesAndRequiresAnEnabledFormat() {
+        const QJsonObject frame{
+            {"version", 1},
+            {"sequence", qint64{9007199254740993}},
+            {"values", QJsonArray{true, false, 1.25, QJsonValue::Null, QString::fromUtf8("правило")}}};
+        const auto json = device::wireFormat(u"json");
+        QVERIFY(json);
+        QCOMPARE(device::decodeFrame(*json, device::encodeFrame(*json, frame)), frame);
+        QVERIFY(!device::wireFormat(u"unknown"));
+        const auto protobuf = device::wireFormat(u"protobuf");
+#ifdef KOHMAR_TEST_DEVICE_PROTOBUF
+        QVERIFY(protobuf);
+        auto bytes = device::encodeFrame(*protobuf, frame);
+        QVERIFY(!bytes.isEmpty());
+        QCOMPARE(device::decodeFrame(*protobuf, bytes), frame);
+        bytes.chop(1);
+        QVERIFY(device::decodeFrame(*protobuf, bytes).isEmpty());
+        QVERIFY(device::decodeFrame(*protobuf, device::encodeFrame(*json, frame)).isEmpty());
+#else
+        QVERIFY(!protobuf);
+#endif
+    }
+
     void trafficCountersProduceRatesAndDiscardResets() {
         const auto first = device::TrafficSample::parse(
             "traffic_in_packets 10\ntraffic_out_packets 20\ntraffic_in_bytes 500\ntraffic_out_bytes "
@@ -156,19 +179,24 @@ class DeviceLinkTest : public QObject {
         }
         commands.receive({}, trialResult);
         QCOMPARE(commands.results().first().toObject().value("status"), QJsonValue("applied"));
-        auto pause = request("monitoring");
-        pause["parameters"] =
-            QJsonObject{{"boot_id", boot}, {"mode", "monitoring"}, {"duration_seconds", 300}};
-        commands.receive({pause}, commands.results());
-        QTRY_COMPARE(commands.snapshot().value("mode_guard").toObject().value("phase"),
+        for (const int seconds : {300, 1800}) {
+            auto pause = request("monitoring");
+            pause["parameters"] =
+                QJsonObject{{"boot_id", boot}, {"mode", "monitoring"}, {"duration_seconds", seconds}};
+            commands.receive({pause}, commands.results());
+            QTRY_COMPARE(commands.snapshot().value("mode_guard").toObject().value("phase"),
+                         QJsonValue("monitoring"));
+            QVERIFY(!link.firewall.enabled);
+            commands.receive({}, trialResult);
+            clock += std::chrono::seconds(seconds - 1);
+            QTest::qWait(300);
+            QCOMPARE(commands.snapshot().value("mode_guard").toObject().value("phase"),
                      QJsonValue("monitoring"));
-        QVERIFY(!link.firewall.enabled);
-        commands.receive({}, trialResult);
-        QCOMPARE(commands.snapshot().value("mode_guard").toObject().value("phase"), QJsonValue("monitoring"));
-        clock += std::chrono::minutes(5);
-        QTRY_COMPARE(commands.snapshot().value("mode_guard").toObject().value("phase"),
-                     QJsonValue("restored"));
-        QVERIFY(link.firewall.enabled);
+            clock += std::chrono::seconds(1);
+            QTRY_COMPARE(commands.snapshot().value("mode_guard").toObject().value("phase"),
+                         QJsonValue("restored"));
+            QVERIFY(link.firewall.enabled);
+        }
         commands.receive({request("monitoring")}, commands.results());
         QTRY_COMPARE(commands.results().first().toObject().value("status"), QJsonValue("applied"));
         trial["command_id"] = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -178,7 +206,10 @@ class DeviceLinkTest : public QObject {
         const auto unconfirmed = commands.results();
         QCOMPARE(unconfirmed.size(), 1);
         QCOMPARE(unconfirmed.first().toObject().value("reason"), QJsonValue("verifying_link"));
-        clock += std::chrono::seconds(31);
+        clock += std::chrono::seconds(29);
+        QTest::qWait(300);
+        QCOMPARE(commands.snapshot().value("mode_guard").toObject().value("phase"), QJsonValue("checking"));
+        clock += std::chrono::seconds(1);
         commands.receive({}, unconfirmed);
         QTRY_COMPARE(commands.snapshot().value("mode_guard").toObject().value("phase"),
                      QJsonValue("restored"));

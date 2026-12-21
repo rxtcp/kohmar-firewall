@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package kohmar.device.v1;
+
+option java_package = "org.kohmar.web.device.adapter.web.wire";
+option java_outer_classname = "DeviceExchangeV1";
+
+// Request and receipt carry the same v1 device object as the JSON endpoint.
+message ExchangeDocument {
+  ExchangeObject frame = 1;
+}
+
+message ExchangeObject {
+  repeated ExchangeField fields = 1;
+}
+
+message ExchangeField {
+  string key = 1;
+  ExchangeValue value = 2;
+}
+
+message ExchangeArray {
+  repeated ExchangeValue items = 1;
+}
+
+enum ExchangeNull {
+  EXCHANGE_NULL = 0;
+}
+
+message ExchangeValue {
+  oneof kind {
+    bool boolean = 1;
+    sint64 integer = 2;
+    double decimal = 3;
+    string text = 4;
+    ExchangeObject object = 5;
+    ExchangeArray array = 6;
+    ExchangeNull nil = 7;
+  }
+}

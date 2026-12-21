@@ -5,6 +5,7 @@ import Icon from './Icon.vue'
 import { localTime } from './format'
 import StudyPanel from './studies/StudyPanel.vue'
 import ExperimentReports from './ExperimentReports.vue'
+import { modeNames, type FirewallMode } from './device'
 
 type Job = { id: string; status: string; detail?: string; created_at: string; started_at?: string; updated_at?: string
   batch?: { capture: string; status: string; detail?: string }[]
@@ -15,16 +16,38 @@ const scenarios: Record<string, { name: string; hint: string }> = {
   benchmark: { name: 'Производительность', hint: 'Выберите файл PCAP и число повторов. В отчёте можно сравнить скорость обработки и результаты запусков.' },
   import: { name: 'Импорт готовых отчётов', hint: 'Загрузите JSON или JSONL. Для перехода между связанными отчётами выберите весь каталог.' },
 }
-const interaction = ref(new URLSearchParams(location.search).has('study'))
-function switchMode(study: boolean) {
-  if (interaction.value === study) return
-  interaction.value = study
-  const url = new URL(location.href)
-  if (study) url.searchParams.set('study', 'new')
-  else {
-    url.searchParams.delete('study')
-    void refresh()
+type View = 'files' | 'interaction' | 'firewall'
+type FirewallStand = { stand: string; device_id: string; build_sha256: string; transport: string; active_transport: string;
+  mode: FirewallMode | 'unknown'; trusted: boolean; ready: boolean }
+const props = defineProps<{ deviceId: string }>()
+const emit = defineEmits<{ openFirewall: [deviceId: string] }>()
+const view = ref<View>(new URLSearchParams(location.search).has('study') ? 'interaction' : 'files')
+const stand = ref<FirewallStand>()
+const standError = ref('')
+
+async function loadStand(id: string) {
+  try {
+    const result = await api<FirewallStand>('/api/devices/' + encodeURIComponent(id) + '/firewall-stand')
+    if (props.deviceId === id) { stand.value = result; standError.value = '' }
+  } catch (reason) {
+    if (props.deviceId === id) standError.value = errorMessage(reason)
   }
+}
+
+watch(() => props.deviceId, id => {
+  stand.value = undefined
+  if (view.value === 'firewall') switchMode('files')
+  if (id) void loadStand(id)
+}, { immediate: true })
+
+function switchMode(mode: View) {
+  if (view.value === mode) return
+  view.value = mode
+  const url = new URL(location.href)
+  if (mode === 'interaction') url.searchParams.set('study', 'new')
+  else url.searchParams.delete('study')
+  if (mode === 'files') void refresh()
+  if (mode === 'firewall') void loadStand(props.deviceId)
   history.replaceState(null, '', url)
 }
 const resultHeading = ref<HTMLHeadingElement>()
@@ -64,7 +87,8 @@ watch(uploads, selectedFiles => {
 })
 
 async function refresh() {
-  if (interaction.value) return
+  if (view.value === 'interaction') return
+  if (view.value === 'firewall') { await loadStand(props.deviceId); return }
   now.value = Date.now()
   try {
     lists.value = await api<Job[]>('/api/experiments')
@@ -138,11 +162,26 @@ async function action(method: string, suffix: string) {
 
 <template>
   <div class="actions" role="group" aria-label="Вид эксперимента">
-    <button :class="{ primary: !interaction }" :aria-pressed="!interaction" @click="switchMode(false)">Файловые эксперименты</button>
-    <button :class="{ primary: interaction }" :aria-pressed="interaction" @click="switchMode(true)">Java и C++</button>
+    <button :class="{ primary: view === 'files' }" :aria-pressed="view === 'files'" @click="switchMode('files')">Файловые эксперименты</button>
+    <button :class="{ primary: view === 'interaction' }" :aria-pressed="view === 'interaction'" @click="switchMode('interaction')">Java и C++</button>
+    <button v-if="stand" :class="{ primary: view === 'firewall' }" :aria-pressed="view === 'firewall'" @click="switchMode('firewall')">Стенд Firewall</button>
   </div>
-  <StudyPanel v-if="interaction" />
-  <div v-show="!interaction" class="experiment-layout">
+  <StudyPanel v-if="view === 'interaction'" />
+  <section v-if="view === 'firewall' && stand" class="panel firewall-stand">
+    <h2>Стенд Firewall</h2>
+    <dl>
+      <dt>ВМ</dt><dd>{{ stand.stand }}</dd>
+      <dt>Устройство</dt><dd>{{ stand.device_id }}</dd>
+      <dt>Сборка, SHA-256</dt><dd><code>{{ stand.build_sha256 }}</code></dd>
+      <dt>Профиль обмена</dt><dd>{{ stand.transport }}</dd>
+      <dt>Активный путь</dt><dd>{{ stand.active_transport || '—' }}</dd>
+      <dt>Режим</dt><dd>{{ stand.mode === 'unknown' ? 'Не подтверждён' : modeNames[stand.mode] }}</dd>
+      <dt>Доверенная связь</dt><dd>{{ stand.trusted ? 'Подтверждена' : 'Недоступна' }}</dd>
+    </dl>
+    <p v-if="standError" role="alert" class="error">{{ standError }}</p>
+    <button class="primary" :disabled="!stand.ready || !!standError" @click="emit('openFirewall', stand.device_id)">Открыть управление Firewall</button>
+  </section>
+  <div v-show="view === 'files'" class="experiment-layout">
     <section class="panel">
       <h2>Новый эксперимент</h2>
       <p v-if="error" role="alert" class="error">{{ error }}</p>
@@ -203,7 +242,7 @@ async function action(method: string, suffix: string) {
       </li></ul>
     </section>
   </div>
-  <section v-if="current" v-show="!interaction" class="panel report">
+  <section v-if="current" v-show="view === 'files'" class="panel report">
     <h2 ref="resultHeading" tabindex="-1">Результат <span class="tag" :class="current.status">{{ statuses[current.status] }}</span></h2>
     <p v-if="current.detail" role="status" :class="{ error: current.status === 'failed' }">{{ current.detail }}</p>
     <p>{{ localTime(current.created_at) }}<span v-if="elapsed !== undefined"> · {{ elapsed }} с</span> · <code>{{ current.id }}</code></p>
@@ -223,3 +262,7 @@ async function action(method: string, suffix: string) {
     <ExperimentReports :key="current.id" :job-id="current.id" :active="active" :files="current.artifacts ?? []" />
   </section>
 </template>
+
+<style scoped>
+.firewall-stand code { overflow-wrap: anywhere; }
+</style>

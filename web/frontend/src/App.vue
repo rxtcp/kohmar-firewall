@@ -198,7 +198,7 @@ async function navigate(id: string, anchor?: string) {
             <Icon name="clock" :size="16" /> Последний контакт · {{ localTime(device?.last_contact) }}
           </div>
         </div>
-        <Experiments v-if="screen === 'experiments'" />
+        <Experiments v-if="screen === 'experiments'" :device-id="deviceId" @open-firewall="id => id === deviceId && navigate('overview')" />
         <section v-else-if="!deviceId" class="panel empty">
           <Icon name="device" :size="34" />
           <h2>Нет доступных устройств.</h2>

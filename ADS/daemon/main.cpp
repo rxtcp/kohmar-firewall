@@ -114,8 +114,16 @@ int main(int argc, char **argv) {
   const int status = app.exec();
   client.reset();
   startup.wait();
-  if (application)
+  if (application) {
+    const auto capture = application->captureStatistics();
+    qInfo().noquote().nospace() << "adsd capture summary captured=" << capture.capturedPackets
+                                << " processed=" << capture.processedPackets
+                                << " kernel_losses=" << capture.kernelCaptureLosses
+                                << " ring_losses=" << capture.ringSlotsSkipped
+                                << " capture_queue_losses=" << capture.captureQueueLosses
+                                << " score_queue_losses=" << capture.scoreQueueLosses;
     application->stop();
+  }
   qInfo("adsd stopped");
   return status;
 }

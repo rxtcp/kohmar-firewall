@@ -6,11 +6,12 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import firewall_standby as standby
+import project_lifecycle
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN_LIFECYCLE = """
@@ -107,6 +108,18 @@ class ProjectLifecycleTest(unittest.TestCase):
 
     def recorded_events(self):
         return self.events.read_text().splitlines() if self.events.exists() else []
+
+    def test_trial_start_waits_until_the_45_second_deadline(self):
+        trial = self.root / "unconfirmed"
+        with patch.object(project_lifecycle.subprocess, "Popen") as launch, \
+             patch.object(project_lifecycle.time, "monotonic", side_effect=[100, 144.999, 145]), \
+             patch.object(project_lifecycle, "stop_requested", return_value=False):
+            daemon = launch.return_value.__enter__.return_value
+            daemon.wait.side_effect = [subprocess.TimeoutExpired("adsd", 0.2), 0]
+            result = project_lifecycle.run_daemon(["adsd"], self.root, None, lambda: False, (trial, "trial-id"))
+        self.assertEqual(result, 43)
+        self.assertEqual(daemon.wait.call_args_list, [call(timeout=0.2), call(timeout=120)])
+        daemon.terminate.assert_called_once_with()
 
     def launch_ads(self, *extra):
         process = subprocess.Popen(self.command(*self.start_args, *extra), cwd=self.root,

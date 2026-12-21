@@ -11,6 +11,7 @@ import org.kohmar.web.device.domain.Command;
 import org.kohmar.web.device.domain.DeviceState;
 import org.kohmar.web.shared.adapter.web.Access;
 import org.kohmar.web.shared.adapter.web.BrowserUser;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -31,17 +32,32 @@ class DeviceApi {
     private final ObjectMapper mapper;
 
     private final DeviceUpdates updates;
+    private final ObjectProvider<DeviceProtobuf> protobuf;
+    private final FirewallLabStand firewallLab;
 
-    DeviceApi(Access access, DeviceOperations devices, ObjectMapper mapper, DeviceUpdates updates) {
+    DeviceApi(Access access, DeviceOperations devices, ObjectMapper mapper, DeviceUpdates updates,
+              ObjectProvider<DeviceProtobuf> protobuf, FirewallLabStand firewallLab) {
         this.updates = updates;
         this.access = access;
         this.devices = devices;
         this.mapper = mapper;
+        this.protobuf = protobuf;
+        this.firewallLab = firewallLab;
     }
 
     @PostMapping("/device/v1/exchange")
     JsonNode exchange(HttpServletRequest request) throws IOException {
-        JsonNode frame = DeviceProtocol.read(mapper, request.getInputStream());
+        return exchange(request, DeviceProtocol.read(mapper, request.getInputStream()), "T01");
+    }
+
+    @PostMapping(path = "/device/v1/exchange", consumes = DeviceProtobuf.MEDIA_TYPE, produces = DeviceProtobuf.MEDIA_TYPE)
+    byte[] exchangeProtobuf(HttpServletRequest request) throws IOException {
+        var wire = protobuf.getIfAvailable();
+        if (wire == null) throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+        return wire.encode(exchange(request, wire.read(request.getInputStream()), "T02"));
+    }
+
+    private ObjectNode exchange(HttpServletRequest request, JsonNode frame, String wire) {
         String id = frame.path("device_id").asText();
         try {
             access.verifyDevice(id, request);
@@ -50,7 +66,15 @@ class DeviceApi {
         }
         var receipt = devices.exchange(DeviceProtocol.frame(mapper, frame));
         updates.changed(id);
-        return reply(mapper, receipt);
+        var response = reply(mapper, receipt);
+        firewallLab.observe(id, wire, frame, response);
+        return response;
+    }
+
+    @GetMapping("/api/devices/{device}/firewall-stand")
+    JsonNode firewallStand(@BrowserUser String user, @PathVariable String device) {
+        access.browserDevice(user, device);
+        return firewallLab.view(device, devices.view(device).orElse(null), mapper);
     }
 
     static ObjectNode reply(ObjectMapper mapper, DeviceState.Receipt receipt) {

@@ -81,6 +81,9 @@ add_characterization_test(test_device_link test_device_link.cpp runtime_client_f
 target_link_libraries(test_device_link PRIVATE ads_device test_logging packet_capture netlink_transport)
 target_link_options(test_device_link PRIVATE -Wl,--wrap=open)
 target_compile_definitions(test_device_link PRIVATE KOHMAR_CONTRACTS="${REPOSITORY}/contracts")
+if(TARGET ads_device_protobuf)
+    target_compile_definitions(test_device_link PRIVATE KOHMAR_TEST_DEVICE_PROTOBUF)
+endif()
 set_tests_properties(test_device_link PROPERTIES LABELS integration TIMEOUT 30)
 add_characterization_test(test_device_commands test_device_commands.cpp runtime_client_fixture.cpp netlink_fixture.cpp)
 target_link_libraries(test_device_commands PRIVATE ads_device test_logging packet_capture netlink_transport
@@ -126,7 +129,7 @@ file(WRITE "${architecture_graph}" "")
 foreach(target IN ITEMS policy_domain detection_domain policy_application detection_application
                         alert_reactions pst_model pst_dot pst_demo som_model ads_platform ads_data_paths dns_resolution
                         sqlite_policy netlink_transport packet_capture
-                        ads_runtime ads_policy_messages ads_cli ADS ads_device adsd som_demo
+                        ads_runtime ads_policy_messages ads_cli ADS ads_device ads_device_protobuf adsd som_demo
                         packet_replay ads_evaluation ads_eval)
     if(TARGET ${target})
         get_target_property(links ${target} LINK_LIBRARIES)
@@ -138,6 +141,9 @@ foreach(target IN ITEMS policy_domain detection_domain policy_application detect
         endif()
         if(NOT interface)
             set(interface "")
+        endif()
+        if(target STREQUAL "ads_device_protobuf")
+            list(FILTER sources EXCLUDE REGEX "\\.pb\\.(cc|h)$")
         endif()
         list(TRANSFORM sources PREPEND "${source_dir}/")
         file(APPEND "${architecture_graph}" "${target}|${links}|${interface}|${sources}\n")

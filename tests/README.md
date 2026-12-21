@@ -269,6 +269,49 @@ python3 tests/netfilter_capture_benchmark.py --application build/tests/tests/rec
 HTTPS listener. Запустите Spring Boot после строки `"blocked": true` и проверьте
 исходную тревогу, номер правила и статус в браузере.
 
+### Режимы Firewall в отдельной ВМ
+
+Соберите `ADS`, `adsd`, `ads_drvctl` и модуль из одной ревизии для ядра гостя.
+Загрузите одноразовую ВМ с параметром ядра `kohmar_firewall_study=1` и выгруженным
+`ads_netfilter`. Заблокируйте выход в рабочую сеть. Подключите устройство к
+тестовому Java-серверу по выделенному HTTPS-пути с собственным сертификатом.
+Предоставьте гостю и браузерной проверке общий каталог для независимых запросов
+на чтение состояния и передачу шести тестовых UDP-датаграмм.
+
+Укажите полномочия оператора на одну ВМ и зарегистрируйте на сервере
+`kohmar.firewall-lab.device`, `kohmar.firewall-lab.stand`,
+`kohmar.firewall-lab.build` с SHA-256 `adsd` и `kohmar.firewall-lab.transport`
+со значением `T01` или `T02`. Установите `kohmar.firewall-lab.approved=true`
+после проверки обмена с загруженным модулем. Состояние стенда доступно
+из «Экспериментов» при подтверждённой привязке к устройству.
+
+В госте используйте пути к собранным файлам и тестовой конфигурации устройства.
+
+```sh
+python3 tests/firewall_study_guest.py --bin-dir build/tests \
+  --module-dir netfilter --launcher tools/project_lifecycle.py \
+  --device-config /secure-test/device.json --output /vm-control
+```
+
+На хосте запустите Chromium через Playwright после подготовки сервера. Первые
+три аргумента указывают адрес сервера, ID устройства и тот же каталог управления.
+Четвёртый аргумент указывает существующий каталог доказательств.
+
+```sh
+KOHMAR_TEST_STAND_APPROVED=true node web/tests/firewall_vm_browser.cjs \
+  https://127.0.0.1:9458 firewall-lab build/vm-control build/vm-evidence
+```
+
+Проверка создаёт и удаляет правило через браузер. Команды измеряемого пути
+идут через зарегистрированное устройство. Гостевой контроль считывает SQLite,
+Netlink и счётчики отдельно и отправляет UDP только через созданную пару `veth`.
+Для проверок отката установите `KOHMAR_TEST_STAND_FAULTS=true` и
+`KOHMAR_TEST_STAND_LOG` с путём к журналу тестового Java-сервера. Для каждой
+сессии гостя запускайте `python3 web/tests/firewall_vm_relay.py 9458 build/vm-control/disconnect`.
+Ретранслятор закрывает сессии и отклоняет новые подключения, пока существует
+файл `disconnect`. Доступ к каталогу управления сохраняется независимо от
+состояния транспорта.
+
 ## Браузер и сервер
 
 ```sh

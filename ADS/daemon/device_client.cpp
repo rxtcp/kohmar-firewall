@@ -22,6 +22,11 @@ std::optional<Connection> Connection::read(const QString &path, QString &error) 
   }
   const auto json = QJsonDocument::fromJson(file.readAll());
   const auto config = json.object();
+  const auto format = wireFormat(config.value("wire_format").toString("json"));
+  if (!format || (config.contains("wire_format") && !config.value("wire_format").isString())) {
+    error = "Unsupported device wire format";
+    return std::nullopt;
+  }
   const auto id = config.value("device_id").toString();
   const QUrl endpoint(config.value("endpoint").toString(), QUrl::StrictMode);
   if (!QRegularExpression("^[A-Za-z0-9_-]{1,64}$").match(id).hasMatch() || !endpoint.isValid() ||
@@ -57,7 +62,7 @@ std::optional<Connection> Connection::read(const QString &path, QString &error) 
   tls.setCaCertificates(ca);
   tls.setLocalCertificateChain(chain);
   tls.setPrivateKey(key);
-  return Connection{id, endpoint, tls};
+  return Connection{id, endpoint, tls, *format};
 }
 
 Client::Client(AdsApplication &application, Connection connection, QString journal, Lifecycle lifecycle)
@@ -113,14 +118,14 @@ void Client::poll() {
                                                                   : "unknown");
   auto frame = exchange(connection.id, boot, snapshot, events, capabilities, results);
   frame.insert("snapshot_sequence", QString::number(++snapshotSequence));
-  const auto body = QJsonDocument(frame).toJson(QJsonDocument::Compact);
-  if (body.size() > maxBodyBytes)
+  const auto body = encodeFrame(connection.format, frame);
+  if (body.isEmpty() || body.size() > maxBodyBytes)
     return;
   QNetworkRequest request(connection.endpoint);
   request.setSslConfiguration(connection.tls);
   request.setTransferTimeout(5000);
   request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-  request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+  request.setHeader(QNetworkRequest::ContentTypeHeader, mediaType(connection.format));
   auto *reply = network.post(request, body);
   inFlight = reply;
   reply->setReadBufferSize(maxBodyBytes + 1);
@@ -132,7 +137,7 @@ void Client::poll() {
     inFlight = nullptr;
     reply->deleteLater();
     const auto status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    const auto response = QJsonDocument::fromJson(reply->readAll()).object();
+    const auto response = decodeFrame(connection.format, reply->readAll());
     const bool acknowledged = status == 200 && reply->error() == QNetworkReply::NoError &&
                               response.value("version").toInt() == protocolVersion &&
                               response.value("boot_id").toString() == boot &&

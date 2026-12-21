@@ -47,7 +47,11 @@ def main():
     parser.add_argument("--launcher", required=True, type=Path)
     parser.add_argument("--device-config", type=Path, help="TLS config for an optional browser check")
     parser.add_argument("--hold-seconds", type=int, default=0, choices=range(121), metavar="0..120")
+    parser.add_argument("--ports", type=int, nargs=2, metavar=("TEST", "CONTROL"), default=(0, 0),
+                        help="Fixed guest UDP ports for controlled repeats")
     args = parser.parse_args()
+    if any(not 0 <= port <= 65535 for port in args.ports) or args.ports[0] == args.ports[1] != 0:
+        parser.error("The test and control ports must be different unless both are automatic")
     module = Path("/sys/module/ads_netfilter")
     if os.geteuid() != 0 or module.exists():
         raise RuntimeError("Run as root in a disposable guest with ads_netfilter unloaded")
@@ -69,8 +73,8 @@ def main():
             socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver,
             socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender,
         ):
-            blocked.bind(("127.0.0.1", 0))
-            receiver.bind(("127.0.0.1", 0))
+            blocked.bind(("127.0.0.1", args.ports[0]))
+            receiver.bind(("127.0.0.1", args.ports[1]))
             write_policy_database(database, blocked.getsockname()[1])
             (root / "module.conf").write_text(
                 f"path_to_ads_drv={args.module_dir.resolve()}\n"
@@ -118,6 +122,8 @@ def main():
                         current = fixture.list_rules(link, GET_DYNAMIC_RULES, counters=True)
                         assert any(row[0] == rule[0] and row[-1] > rule[-1] for row in current), current
                         print(json.dumps({"automatic_rule_id": rule[0], "blocked": True, "page_bytes": os.sysconf("SC_PAGE_SIZE"),
+                                          "ports": [blocked.getsockname()[1], receiver.getsockname()[1]],
+                                          "initial_deliveries": 20,
                                           "last_send_to_rule_readback_ns": latency}), flush=True)
                         if args.hold_seconds:
                             time.sleep(args.hold_seconds)

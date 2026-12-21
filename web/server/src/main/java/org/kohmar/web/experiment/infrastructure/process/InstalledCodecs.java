@@ -13,6 +13,7 @@ final class InstalledCodecs {
     private static final Set<String> CBOR_RUNTIME = Set.of("agent-libs/cbor-4.5.5.jar",
             "agent-libs/numbers-1.8.2.jar", "agent-libs/datautilities-1.1.0.jar");
     private static final String FLATBUFFERS_RUNTIME = "agent-libs/flatbuffers-java-25.2.10.jar";
+    private static final String CAPNP_RUNTIME = "agent-libs/runtime-0.1.16.jar";
     private final Path build;
     private final Path root;
 
@@ -34,6 +35,7 @@ final class InstalledCodecs {
                 if (format != CodecFormat.MESSAGEPACK && item.startsWith("agent-libs/msgpack-core-")) continue;
                 if (format != CodecFormat.CBOR && CBOR_RUNTIME.contains(item)) continue;
                 if (format != CodecFormat.FLATBUFFERS && item.equals(FLATBUFFERS_RUNTIME)) continue;
+                if (format != CodecFormat.CAPNP && item.equals(CAPNP_RUNTIME)) continue;
                 if (!Files.isRegularFile(libs.resolve(item)) || !Files.isReadable(libs.resolve(item))) return false;
             }
             String prefix = "org/kohmar/web/experiment/infrastructure/benchmark/";
@@ -50,6 +52,9 @@ final class InstalledCodecs {
                 case FLATBUFFERS -> jar.getEntry(prefix + "FlatBuffersCodec.class") != null
                         && jar.getEntry("org/kohmar/agent/flat/Envelope.class") != null && entries.contains(FLATBUFFERS_RUNTIME)
                         && Files.isRegularFile(root.resolve("contracts/benchmark/v1/codec/messages.fbs"));
+                case CAPNP -> jar.getEntry(prefix + "CapnpCodec.class") != null
+                        && jar.getEntry("org/kohmar/agent/capwire/Messages.class") != null && entries.contains(CAPNP_RUNTIME)
+                        && Files.isRegularFile(root.resolve("contracts/benchmark/v1/codec/messages.capnp"));
             };
         }
     }

@@ -660,6 +660,34 @@ ctest --test-dir "$b" -R '^test_benchmark_codec_(json|flatbuffers)$' --no-tests=
 Пары сравнивают общие операции. Данные `validate` и `read_fields` проверяются в
 отдельном отчёте K05.
 
+Для K06 используйте Cap’n Proto C++ 1.1.0 и Java 0.1.16. SHA-256 исходных архивов
+`07167580e563f5e821e3b2af1c238c16ec7181612650c5901330fa9a0da50939` и
+`904525c4433fb1779bbc4face11887b016f949f1b019755b1886c5f367f4c091`.
+SHA-256 Java runtime JAR `ae5a19b57b78d9e90cd6bb58882438d3d3c1cd112b2c6c9018a799e939676a94`.
+Установите `capnp`, `capnpc-c++`, заголовки и CMake package в один SDK.
+Из дерева capnproto-java соберите `capnpc-java` и `capnp/java.capnp` в тот же SDK.
+
+```sh
+b="$PWD/build/codec-capnp"
+sdk=/path/to/capnp-sdk
+export PATH="$sdk/bin:$PATH"
+export PKG_CONFIG_PATH="$sdk/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+make -C /path/to/capnproto-java-0.1.16 CXX_FLAGS="-std=c++20 $(pkg-config capnp --cflags --libs)"
+make -C /path/to/capnproto-java-0.1.16 install PREFIX="$sdk"
+cmake -S ADS -B "$b" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_TESTING=ON -DKOHMAR_BUILD_BENCHMARK=ON -DKOHMAR_BUILD_CODECS=ON \
+  -DKOHMAR_BUILD_CAPNP=ON -DCapnProto_DIR="$sdk/lib/cmake/CapnProto"
+cmake --build "$b" --target benchmark_agent benchmark_codec benchmark_codec_capnp
+(cd web/server && KOHMAR_CAPNP_SDK="$sdk" ./gradlew --no-daemon agentJar bootJar)
+ctest --test-dir "$b" -R '^test_benchmark_codec_(json|capnp)$' --no-tests=error --output-on-failure
+(cd web/server && KOHMAR_CAPNP_SDK="$sdk" KOHMAR_TEST_CAPNP=1 KOHMAR_TEST_INTERACTION_BUILD="$b" \
+  ./gradlew --no-daemon test --tests '*InstalledCodecsTest')
+(cd web/frontend && KOHMAR_TEST_CODECS=1 KOHMAR_TEST_CAPNP=1 KOHMAR_TEST_INTERACTION_BUILD="$b" \
+  npm test -- --grep 'K06 codec runs|Cap.n Proto and JSON')
+```
+
+Для пары K01/K06 используйте `tools/check_codecs.py --paired --candidate K06`.
+
 Понадобятся [сборки и тестовое окружение T01](#опрос-t01). Сборка кодеков
 включается отдельно. При включённом профиле укажите каталог заголовков RapidJSON
 в RAPIDJSON_INCLUDE_DIR. Для Fedora 45 можно извлечь заголовки из подписанного

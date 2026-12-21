@@ -362,6 +362,13 @@ if(TARGET benchmark_codec_flatbuffers)
     set_tests_properties(test_benchmark_codec_flatbuffers PROPERTIES LABELS integration TIMEOUT 300)
 endif()
 
+if(TARGET benchmark_codec_capnp)
+    add_test(NAME test_benchmark_codec_capnp
+        COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_benchmark_codecs.py"
+        --cpp "$<TARGET_FILE:benchmark_codec_capnp>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar" --codec K06)
+    set_tests_properties(test_benchmark_codec_capnp PROPERTIES LABELS integration TIMEOUT 300)
+endif()
+
 if(KOHMAR_BUILD_PROTOBUF)
     if(KOHMAR_BUILD_BENCHMARK)
         add_test(NAME test_benchmark_transport_protobuf

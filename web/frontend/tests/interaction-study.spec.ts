@@ -628,6 +628,7 @@ const testedCodecs = process.env.KOHMAR_TEST_PROTOBUF ? ['K01', 'K02'] : ['K01']
 if (process.env.KOHMAR_TEST_MSGPACK) testedCodecs.push('K03')
 if (process.env.KOHMAR_TEST_CBOR) testedCodecs.push('K04')
 if (process.env.KOHMAR_TEST_FLATBUFFERS) testedCodecs.push('K05')
+if (process.env.KOHMAR_TEST_CAPNP) testedCodecs.push('K06')
 if (process.env.KOHMAR_TEST_CODECS) for (const codec of testedCodecs) {
   test(codec + ' codec runs offline, downloads both logs, reproduces and cancels', async ({ browser }) => {
     test.setTimeout(220000)
@@ -656,9 +657,11 @@ if (process.env.KOHMAR_TEST_CODECS) for (const codec of testedCodecs) {
       const [accepted] = await attempts(first)
       expect(accepted.metrics.report.codec).toBe(codec)
       if (codec === 'K02') expect(accepted.files.map((file: { name: string }) => file.name)).toContain('messages.proto')
-      const operations = codec === 'K05' ? 6 : 4
-      if (codec === 'K05') {
-        expect(accepted.files.map((file: { name: string }) => file.name)).toContain('messages.fbs')
+      const inspection = codec === 'K05' || codec === 'K06'
+      const operations = inspection ? 6 : 4
+      if (inspection) {
+        const schema = codec === 'K05' ? 'messages.fbs' : 'messages.capnp'
+        expect(accepted.files.map((file: { name: string }) => file.name)).toContain(schema)
         await expect(page.getByText('Проверка буфера', { exact: true })).toHaveCount(2)
         await expect(page.getByText('Чтение полей', { exact: true })).toHaveCount(2)
       }
@@ -691,15 +694,15 @@ if (process.env.KOHMAR_TEST_CODECS) for (const codec of testedCodecs) {
           writeFileSync(destination, bytes)
         }
       }
-      if (codec === 'K05') {
+      if (inspection) {
         const [download] = await Promise.all([page.waitForEvent('download'),
           page.getByRole('link', { name: 'Скачать архив исследования', exact: true }).press('Enter')])
         const archive = await download.path()
         const verification = JSON.parse(execFileSync('python3', ['../../tools/check_study_archive.py', archive],
           { encoding: 'utf8' }))
         expect(verification.attempts).toBe(1)
-        if (evidence) writeFileSync(resolve(evidence, 'K05-study.zip'), readFileSync(archive))
-        save('K05-archive-verified', verification)
+        if (evidence) writeFileSync(resolve(evidence, codec + '-study.zip'), readFileSync(archive))
+        save(codec + '-archive-verified', verification)
       }
       await page.getByRole('button', { name: 'Воспроизвести', exact: true }).press('Enter')
       await expect(page.getByText('Проверенные условия совпадают')).toBeVisible()
@@ -794,6 +797,7 @@ const binaryPairs: [string, string, string][] = []
 if (process.env.KOHMAR_TEST_MSGPACK) binaryPairs.push(['K03', 'messagepack', 'MessagePack'])
 if (process.env.KOHMAR_TEST_CBOR) binaryPairs.push(['K04', 'cbor', 'CBOR'])
 if (process.env.KOHMAR_TEST_FLATBUFFERS) binaryPairs.push(['K05', 'flatbuffers', 'FlatBuffers'])
+if (process.env.KOHMAR_TEST_CAPNP) binaryPairs.push(['K06', 'capnp', 'Cap’n Proto'])
 if (build) for (const [candidate, format, title] of binaryPairs)
 test(title + ' and JSON verify the same input independently', async ({ browser }) => {
   test.setTimeout(180000)
@@ -839,7 +843,7 @@ test(title + ' and JSON verify the same input independently', async ({ browser }
       const sizes = checked.filter((row: { K01: { operation: string } }) => row.K01.operation === 'encode')
       for (const row of sizes) {
         expect(row.independent_repeats).toBe(2)
-        if (candidate === 'K05') expect(row[candidate].encoded_bytes).not.toBe(row.K01.encoded_bytes)
+        if (candidate === 'K05' || candidate === 'K06') expect(row[candidate].encoded_bytes).not.toBe(row.K01.encoded_bytes)
         else expect(row[candidate].encoded_bytes).toBeLessThan(row.K01.encoded_bytes)
       }
       save(candidate + '-pair-verified', checked)

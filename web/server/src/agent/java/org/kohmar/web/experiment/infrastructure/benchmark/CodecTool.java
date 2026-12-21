@@ -46,6 +46,7 @@ public final class CodecTool {
             case "K03" -> loadOptional("MessagePackCodec");
             case "K04" -> loadOptional("CborCodec");
             case "K05" -> loadOptional("FlatBuffersCodec");
+            case "K06" -> loadOptional("CapnpCodec");
             default -> ServiceLoader.load(Codec.class).stream().map(ServiceLoader.Provider::get)
                     .filter(candidate -> candidate.id().equals(id)).findFirst()
                     .orElseThrow(() -> new IllegalArgumentException("codec"));

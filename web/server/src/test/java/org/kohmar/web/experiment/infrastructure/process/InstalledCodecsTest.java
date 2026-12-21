@@ -31,6 +31,9 @@ class InstalledCodecsTest {
         if (System.getenv("KOHMAR_TEST_FLATBUFFERS") != null)
             tests.add(DynamicTest.dynamicTest("missing FlatBuffers runtime leaves JSON usable",
                     () -> checkRuntime(CodecFormat.FLATBUFFERS, "flatbuffers-java-25.2.10.jar")));
+        if (System.getenv("KOHMAR_TEST_CAPNP") != null)
+            tests.add(DynamicTest.dynamicTest("missing Cap'n Proto runtime leaves JSON usable",
+                    () -> checkRuntime(CodecFormat.CAPNP, "runtime-0.1.16.jar")));
         return tests;
     }
 

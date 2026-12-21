@@ -138,7 +138,7 @@ def verify(directory):
     require(result["plan"] == digest((directory / "plan.json").read_bytes()), "attempt plan")
     variant, = request["variants"]
     codec = variant["adapter"]
-    formats = {"K01": "json", "K02": "protobuf", "K03": "messagepack", "K04": "cbor", "K05": "flatbuffers"}
+    formats = {"K01": "json", "K02": "protobuf", "K03": "messagepack", "K04": "cbor", "K05": "flatbuffers", "K06": "capnp"}
     require(variant["profile"] == "materialized-v1" and codec in formats
             and variant["codec"] == formats[codec], "format")
     require((directory / "schema.json").read_bytes() == (CONTRACT / "schema.json").read_bytes(), "logical schema")
@@ -148,6 +148,9 @@ def verify(directory):
     if codec == "K05":
         require((directory / "messages.fbs").read_bytes() == (CONTRACT / "codec/messages.fbs").read_bytes(),
                 "flatbuffers schema")
+    if codec == "K06":
+        require((directory / "messages.capnp").read_bytes() == (CONTRACT / "codec/messages.capnp").read_bytes(),
+                "capnp schema")
     reference = {"K03": messagepack_frame, "K04": cbor_frame}.get(codec)
     expected_wire = reference(run["source"]) if reference else None
     require(result["attempt_id"] == run["attempt_id"], "attempt identity")
@@ -157,7 +160,7 @@ def verify(directory):
     if "corpus" in report or "payload_bytes" in report:
         require(report.get("corpus") == item["corpus"] and report.get("payload_bytes") == item["payload_bytes"],
                 "report input")
-    groups = ("loop", "encode", "encode_reuse", "decode") + (("validate", "read_fields") if codec == "K05" else ())
+    groups = ("loop", "encode", "encode_reuse", "decode") + (("validate", "read_fields") if codec in ("K05", "K06") else ())
     require("rtt" not in report and len(report["operations"]) == 2 * len(groups), "level")
     verify_events(directory, read("events.json"), result, plan["repeat"], report)
     for side in ("before", "after"):
@@ -238,7 +241,7 @@ def compare_pairs(directories, candidate="K02"):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--paired", action="store_true", help="match K01 and the candidate in one study by repeat and stand")
-    parser.add_argument("--candidate", choices=("K02", "K03", "K04", "K05"), default="K02")
+    parser.add_argument("--candidate", choices=("K02", "K03", "K04", "K05", "K06"), default="K02")
     parser.add_argument("directories", type=Path, nargs="+")
     args = parser.parse_args()
     try:

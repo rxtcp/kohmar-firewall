@@ -13,8 +13,10 @@ from .peer import Failure, ProcessGroup, resources
 
 
 EXECUTABLES = {"K01": "benchmark_codec", "K02": "benchmark_codec_pb",
-               "K03": "benchmark_codec_msgpack", "K04": "benchmark_codec_cbor", "K05": "benchmark_codec_flatbuffers"}
+               "K03": "benchmark_codec_msgpack", "K04": "benchmark_codec_cbor", "K05": "benchmark_codec_flatbuffers",
+               "K06": "benchmark_codec_capnp"}
 OPERATIONS = ("loop", "encode", "encode_reuse", "decode")
+SCHEMAS = {"K02": "messages.proto", "K05": "messages.fbs", "K06": "messages.capnp"}
 
 
 def canonical(value):
@@ -34,7 +36,7 @@ def accumulated(value, count):
 
 def summarize(rows, role, codec, frame, source):
     result = []
-    operations = OPERATIONS + (("validate", "read_fields") if codec == "K05" else ())
+    operations = OPERATIONS + (("validate", "read_fields") if codec in ("K05", "K06") else ())
     if len(rows) != len(operations) * 10:
         raise Failure("observation_count")
     count = min(1024, max(8, 524288 // len(frame)))
@@ -153,10 +155,8 @@ class CodecAttempt(LocalAttempt):
         if sha(self.source) != self.run["inputs_sha256"] or sha(canonical(manifest["plan"])) != manifest["plan_sha256"]:
             raise Failure("checksum")
         shutil.copy(ROOT / "contracts/benchmark/v1/schema.json", self.path)
-        if self.codec == "K02":
-            shutil.copy(ROOT / "contracts/benchmark/v1/codec/messages.proto", self.path)
-        if self.codec == "K05":
-            shutil.copy(ROOT / "contracts/benchmark/v1/codec/messages.fbs", self.path)
+        if self.codec in SCHEMAS:
+            shutil.copy(ROOT / "contracts/benchmark/v1/codec" / SCHEMAS[self.codec], self.path)
         (self.path / "source.json").write_bytes(self.source)
         for role in ("cpp", "java"):
             frame = self._execute(role, "encode", self.source, cancelled)

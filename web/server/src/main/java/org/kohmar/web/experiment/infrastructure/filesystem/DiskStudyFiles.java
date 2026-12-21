@@ -16,6 +16,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import org.kohmar.web.experiment.application.StudyFiles;
+import org.kohmar.web.experiment.domain.CodecFormat;
 import org.kohmar.web.experiment.domain.Study.Artifact;
 import org.kohmar.web.experiment.domain.Study.AttemptId;
 import org.kohmar.web.experiment.domain.Study.FileId;
@@ -196,6 +197,8 @@ class DiskStudyFiles implements StudyFiles {
                 files.add(describe(attempt, folder, "messages.proto"));
             if (codec && adapter.equals("K05"))
                 files.add(describe(attempt, folder, "messages.fbs"));
+            if (codec && adapter.equals("K06"))
+                files.add(describe(attempt, folder, "messages.capnp"));
             if (!codec && manifest.path("request").path("variants").path(0).path("codec").asText().equals("protobuf")) {
                 files.add(describe(attempt, folder, "messages.proto"));
                 files.add(describe(attempt, folder, "transport.proto"));
@@ -240,7 +243,7 @@ class DiskStudyFiles implements StudyFiles {
         var report = summary.path("report");
         var adapter = manifest.path("request").path("variants").path(0).path("adapter");
         var input = checksum(files, "source.json");
-        int operations = adapter.asText().equals("K05") ? 6 : 4;
+        int operations = CodecFormat.require(adapter.asText()).operations();
         if (!adapter.equals(report.path("codec")) || !summary.path("inputs_sha256").asText().equals(input)
                 || report.path("operations").size() != 2 * operations || report.has("rtt"))
             throw new IOException("codec_report");

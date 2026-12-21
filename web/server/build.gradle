@@ -138,6 +138,30 @@ if (flatBuffersSdk.isPresent()) {
     dependencies { agentImplementation 'com.google.flatbuffers:flatbuffers-java:25.2.10' }
 }
 
+def capnpSdk = providers.environmentVariable('KOHMAR_CAPNP_SDK')
+if (capnpSdk.isPresent()) {
+    def sdk = file(capnpSdk.get())
+    def compiler = new File(sdk, 'bin/capnp')
+    def plugin = new File(sdk, 'bin/capnpc-java')
+    def schema = file('../../contracts/benchmark/v1/codec/messages.capnp')
+    def generated = layout.buildDirectory.dir('generated/capnpAgent')
+    def generate = tasks.register('generateAgentCapnp', Exec) {
+        inputs.files(compiler, plugin, schema, new File(sdk, 'include/capnp/java.capnp'))
+        outputs.dir(generated)
+        commandLine compiler, 'compile', "-I${sdk}/include", "--src-prefix=${schema.parent}",
+                "-o${plugin}:${generated.get().asFile}", schema
+        doFirst {
+            if (providers.exec { commandLine compiler, '--version' }.standardOutput.asText.get().trim() != "Cap'n Proto version 1.1.0") {
+                throw new GradleException("Cap'n Proto requires capnp 1.1.0")
+            }
+            generated.get().asFile.mkdirs()
+        }
+    }
+    sourceSets.agent.java.srcDir('src/capnpAgent/java')
+    tasks.named('compileAgentJava') { source(generate) }
+    dependencies { agentImplementation 'org.capnproto:runtime:0.1.16' }
+}
+
 // Keep the schema compiler and runtime out of the default server and agent builds.
 def protobufSdk = providers.environmentVariable('KOHMAR_PROTOBUF_SDK')
 if (providers.environmentVariable('KOHMAR_DEVICE_PROTOBUF').orElse('0').get() == '1') {
@@ -255,6 +279,7 @@ tasks.named('test') {
     inputs.property('msgpackTests', providers.environmentVariable('KOHMAR_TEST_MSGPACK').orElse(''))
     inputs.property('cborTests', providers.environmentVariable('KOHMAR_TEST_CBOR').orElse(''))
     inputs.property('flatBuffersTests', providers.environmentVariable('KOHMAR_TEST_FLATBUFFERS').orElse(''))
+    inputs.property('capnpTests', providers.environmentVariable('KOHMAR_TEST_CAPNP').orElse(''))
     inputs.property('nativeTests', providers.environmentVariable('KOHMAR_TEST_NATIVE').orElse(''))
     if (agentBuild.isPresent()) {
         dependsOn tasks.named('agentJar')

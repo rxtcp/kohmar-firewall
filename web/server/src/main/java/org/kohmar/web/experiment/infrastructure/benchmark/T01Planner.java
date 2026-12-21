@@ -64,18 +64,22 @@ final class T01Planner {
         var quotas = profile.path("quotas");
         var limits = new Limits(quotas.path("max_runs").asInt(), quotas.path("max_messages").asLong(),
                 Math.min(environment.space(), StudyQuota.OWNER.bytes()));
-        return StudyMatrix.plan(input, schedule, limits, request.path("scenario").path("id").asText().equals("S01"), v -> {
+        boolean scale = scenario.path("id").asText().equals("S09");
+        boolean ratePerDevice = !scale || load.path("rate_basis").asText().equals("per_device");
+        return StudyMatrix.plan(input, schedule, limits, scenario.path("id").asText().equals("S01"), ratePerDevice, v -> {
             String adapter = request.path("variants").valueStream().filter(choice -> key(choice).equals(v.transport()))
                     .findFirst().orElseThrow().path("adapter").asText();
             if (scheduled && details.path("adapters").valueStream().noneMatch(entry -> entry.asText().equals(adapter)))
                 return "scenario_adapter";
-            if (scheduled && (v.rate() > caps.path("max_rate").asInt() || v.devices() > caps.path("max_devices").asInt()))
+            long rate = (long) v.rate() * (ratePerDevice ? v.devices() : 1);
+            if (scheduled && (rate > caps.path("max_rate").asInt() || v.devices() > caps.path("max_devices").asInt()))
                 return "resource_profile";
-            if (details.has("max_messages") && (long) v.rate() * schedule.measure() > details.path("max_messages").asLong())
+            if (details.has("max_messages") && rate * schedule.measure() > details.path("max_messages").asLong())
                 return "scenario_limit";
-            if (v.devices() != 1) return "one_device_only";
+            if (!scale && v.devices() != 1) return "one_device_only";
+            if (scale && rate * schedule.measure() < v.devices()) return "not_enough_events_for_sources";
             if (v.size() > 7600) return "body_limit";
-            long bytes = (long) v.rate() * schedule.measure() * (v.size() * 2L + 2048);
+            long bytes = rate * schedule.measure() * (v.size() * 2L + 2048);
             if (bytes > 64L << 20) return "memory_limit";
             if (bytes * schedule.repetitions() > quotas.path("disk_mib").asLong() << 20) return "disk_limit";
             return "";

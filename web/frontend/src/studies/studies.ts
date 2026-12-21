@@ -11,10 +11,10 @@ type CommonRequest = {
 }
 export type TransportRequest = CommonRequest & {
   level: 'transport'
-  scenario?: { version: number, id: string }
+  scenario?: { version: number, id: string, duration_profile?: 'pilot' | '24h' | '72h' }
   resource_profile?: string
   fault_profile?: string
-  workload: { direction: string, rate_per_second: number[], devices: number[] }
+  workload: { direction: string, rate_per_second: number[], devices: number[], rate_basis?: 'total' | 'per_device' }
   timing: { warmup_s: number, measure_s: number, drain_s: number, cooldown_s: number }
 }
 export type CodecRequest = CommonRequest & { level: 'codec' }
@@ -62,6 +62,14 @@ type Metrics = { revision: string, dirty: boolean, builds: { java: string, cpp: 
     acknowledged: number, rejected: number }[], observed_queue_peak: number, final_queue_depth: number },
   mixed?: { streams: Record<string, { planned: number, delivered: number, missing: number }>,
     fairness: number | null, urgent: { scheduled_ns: number, issued_ns: number, completed_ns: number, wait_ns: number, result_ns: number } },
+  network?: { profile: string, packets: number, dropped: number, duration_ns: number, recovery_ns: number,
+    planned_start_ns: number, actual_start_ns: number, exchange_ns: Record<string, { p50: string | null }> },
+  scale?: { logical_sources: number, observed_sources: number, rate_basis: string, offered_rate: number, endpoints: number | null,
+    generator: { cpu_ns: number, rss_peak_bytes: number },
+    worst: { source_id: string, planned: number, delivered: number, missing: number, scheduled_p95_ns: string | null }[] },
+  endurance?: { samples: number, blocks: number, gc_count: number, gc_ns: number, collector_cpu_ns: number,
+    acknowledged_per_second: number, peak: { queue: number, disk: number },
+    nodes: Record<string, { rss_peak_bytes: number, descriptor_peak: number }> },
   broker?: { qos: number, version: string, cpu_ns: number, rss_bytes: number, persisted_bytes: number,
     request_publish: { p50: string | null }, response_publish: { p50: string | null },
     request_broker_ack: { p50: string | null }, response_broker_ack: { p50: string | null },

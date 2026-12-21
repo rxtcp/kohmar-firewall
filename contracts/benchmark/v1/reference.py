@@ -40,9 +40,10 @@ def word(seed, repeat, index):
     return z ^ (z >> 31)
 
 
-def message(seed, repeat, index, corpus, size, scenario=None):
+def message(seed, repeat, index, corpus, size, scenario=None, *, devices=1):
     number = word(seed, repeat, index)
-    key = f"1-{index + 1}"
+    sequence, source = divmod(index, devices)
+    key = f"{source + 1}-{sequence + 1}"
     body = {
         "empty": {},
         "bytes": {"hex": bytes((number + i) % 256 for i in range(size)).hex()},
@@ -66,7 +67,7 @@ def message(seed, repeat, index, corpus, size, scenario=None):
         body["pad"] = ""
         assert size >= len(encode(body))
         body["pad"] = "x" * (size - len(encode(body)))
-    data = VERSION | dict(corpus=corpus, source_id="1", stream_id="main", sequence=str(index + 1),
+    data = VERSION | dict(corpus=corpus, source_id=str(source + 1), stream_id="main", sequence=str(sequence + 1),
                           correlation_id=key, payload_bytes=size, actual_bytes=size, body=body)
     return data | {"content_sha256": digest(data)}
 
@@ -134,6 +135,23 @@ def generate():
     case("request", failure)
     case("plan", plan | {"parameters": failure})
     case("request", failure | {"placement": "two_hosts"}, "combination /placement")
+    network = request | {"scenario": {"version": 1, "id": "S08"}, "fault_profile": "network_delay"}
+    case("request", network)
+    case("request", network | {"fault_profile": "none"}, "combination /fault_profile")
+    case("request", network | {"timing": network["timing"] | {"measure_s": 4}}, "capacity /timing")
+    case("request", network | {"variants": [{"adapter": "T06", "codec": "protobuf", "profile": "local"}]},
+         "combination /variants")
+    scale = request | {"scenario": {"version": 1, "id": "S09"},
+                       "workload": request["workload"] | {"rate_basis": "per_device", "devices": [10]}}
+    case("request", scale)
+    case("plan", plan | {"parameters": scale})
+    case("request", scale | {"workload": scale["workload"] | {"devices": [2]}}, "choice /workload/devices")
+    endurance = request | {"scenario": {"version": 1, "id": "S10", "duration_profile": "pilot"}}
+    case("request", endurance)
+    case("plan", plan | {"parameters": endurance})
+    case("request", endurance | {"scenario": {"version": 1, "id": "S10"}}, "combination /scenario/duration_profile")
+    case("request", endurance | {"resource_profile": "research", "scenario": {"version": 1, "id": "S10", "duration_profile": "24h"},
+                                  "timing": request["timing"] | {"measure_s": 86400}})
     validation = burst | {"resource_profile": "validation"}
     case("plan", plan | {"parameters": validation, "settings": profile | {"resource_profile": "validation"}})
     case("plan", plan | {"parameters": validation}, "combination /settings/resource_profile")

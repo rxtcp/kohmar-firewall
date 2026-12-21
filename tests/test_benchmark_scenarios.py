@@ -14,12 +14,127 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from check_transport import verify_attempt  # noqa: E402
+from interaction.endurance import ResourceJournal, projection, records  # noqa: E402
 from interaction.executor import identifier, store  # noqa: E402
-from interaction.peer import process_identity  # noqa: E402
+from interaction.peer import Failure, process_identity  # noqa: E402
 from interaction.t01 import PollAttempt, read, rows  # noqa: E402
 
 
+def network_cases(adapters):
+    cases = [(adapter, "network_delay", False) for adapter in adapters if adapter not in ("T06", "T07")]
+    cases.extend(("T01", "network_" + profile, False) for profile in ("jitter", "loss", "rate", "outage"))
+    cases.append(("T01", "network_outage", True))
+    return cases
+
+
+def network_case_name(adapter, fault, cancel):
+    return f"{adapter}-{fault}{'-cancel' if cancel else ''}.json"
+
+
+def network_attempt(work, adapter, fault, manifest=None):
+    return PollAttempt(work, args.cpp, args.jar, profile="controlled", period=100,
+                       adapter=adapter, scenario="S08", scenario_fault=fault, rate=8,
+                       seconds=7, warmup=1, drain=10, cooldown=0, manifest=manifest)
+
+
+def save_attempt(attempt):
+    shutil.copytree(attempt.path, args.evidence / attempt.attempt_id, ignore=shutil.ignore_patterns("work", "lease"))
+
 class Scenarios(unittest.TestCase):
+    def test_endurance_pilot_rotates_verifies_and_recovers_within_budget(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work)
+            attempt = PollAttempt(path, args.cpp, args.jar, profile="controlled", period=100,
+                                  scenario="S10", rate=64, seconds=10, warmup=1, drain=5, cooldown=0)
+            outcome = attempt.execute()
+            if args.evidence:
+                save_attempt(attempt)
+            self.assertEqual((outcome["status"], outcome["clean"]), ("complete", True), outcome)
+            report = verify_attempt(attempt.path)
+            self.assertEqual((report["planned"], report["acknowledged"]), ("640", "640"))
+            summary = read(attempt.path, "summary.json")["endurance"]
+            self.assertGreater(summary["blocks"], 2)
+            self.assertGreater(summary["nodes"]["java"]["descriptor_peak"], 0)
+            self.assertGreater(summary["collector_cpu_ns"], 0)
+            for role in ("cpp", "java"):
+                self.assertGreater(len(read(attempt.path / role, "index.json")["blocks"]), 1)
+            self.assertEqual(projection("24h", 10000, attempt.path, 10**9)["events"], 864000000)
+            self.assertFalse(projection("72h", 10000, attempt.path, 10**9)["fits"])
+            self.assertTrue(projection("24h", 1, attempt.path, 10**9)["fits"])
+
+            recovery = path / "recover"
+            recovery.mkdir()
+            writer = ResourceJournal(recovery, block_rows=2)
+            writer.append({"elapsed_ns": 1})
+            writer.append({"elapsed_ns": 2})
+            before = (recovery / "resource-index.json").read_bytes()
+            writer.append({"elapsed_ns": 3})
+            writer.append({"elapsed_ns": 4})
+            # Simulate interruption between putting a complete block in place and replacing its index.
+            (recovery / "resource-index.json").write_bytes(before)
+            (recovery / "resource-index.json.part").write_bytes(b"{")
+            resumed = ResourceJournal(recovery, block_rows=2, budget=150)
+            resumed.append({"elapsed_ns": 5})
+            with self.assertRaisesRegex(Failure, "disk_limit"):
+                resumed.append({"elapsed_ns": 6})
+            self.assertEqual([row["elapsed_ns"] for row in records(recovery)], [1, 2, 3, 4])
+            if args.evidence:
+                shutil.copytree(recovery, args.evidence / (attempt.attempt_id + "-recovery"))
+
+    def test_scale_proves_separate_logical_devices_and_real_connection_group(self):
+        profiles = [(adapter, 10, "total", 10, 2) for adapter in args.adapters]
+        profiles.extend(("T01", devices, "total", 100, 11) for devices in (1, 10, 100, 1000))
+        profiles.extend(("T01", devices, "per_device", 1, 2) for devices in (10, 100))
+        with tempfile.TemporaryDirectory() as work:
+            for adapter, devices, basis, rate, seconds in profiles:
+                with self.subTest(adapter=adapter, devices=devices, basis=basis, rate=rate):
+                    controls = {"connection": "two"} if adapter == "T01" and devices == 10 else None
+                    attempt = PollAttempt(Path(work), args.cpp, args.jar, profile="controlled", period=100,
+                                          adapter=adapter, scenario="S09", rate=rate, seconds=seconds, warmup=1,
+                                          drain=6, cooldown=0, device_count=devices, rate_basis=basis, controls=controls,
+                                          resource_profile="validation" if devices > 10 else "smoke")
+                    outcome = attempt.execute()
+                    if args.evidence:
+                        save_attempt(attempt)
+                    self.assertEqual((outcome["status"], outcome["clean"]), ("complete", True), outcome)
+                    report = verify_attempt(attempt.path)
+                    offered = devices * rate if basis == "per_device" else rate
+                    self.assertEqual((report["planned"], report["acknowledged"], report["duplicates"]),
+                                     (str(offered * seconds), str(offered * seconds), "0"))
+                    summary = read(attempt.path, "summary.json")["scale"]
+                    self.assertEqual((summary["logical_sources"], summary["observed_sources"], summary["offered_rate"]),
+                                     (devices, devices, offered))
+                    self.assertGreater(summary["generator"]["rss_peak_bytes"], 0)
+                    if controls:
+                        self.assertEqual(summary["endpoints"], 2)
+
+    def test_isolated_network_profiles_measure_effect_recovery_and_cancellation(self):
+        profiles = network_cases(args.adapters)
+        if args.network_case:
+            profiles = [case for case in profiles if network_case_name(*case) == args.network_case + ".json"]
+            self.assertTrue(profiles, args.network_case)
+        with tempfile.TemporaryDirectory() as work:
+            for adapter, fault, cancel in profiles:
+                with self.subTest(adapter=adapter, fault=fault, cancel=cancel):
+                    name = network_case_name(adapter, fault, cancel)
+                    manifest = read(args.network_manifests, name) if args.network_manifests else None
+                    attempt = network_attempt(Path(work), adapter, fault, manifest)
+                    outcome = attempt.execute(cancelled=lambda cancel=cancel, attempt=attempt: cancel and attempt.network.active)
+                    if args.evidence:
+                        save_attempt(attempt)
+                    self.assertEqual((outcome["status"], outcome["clean"]),
+                                     ("cancelled" if cancel else "complete", True), outcome)
+                    observed = read(attempt.path, "network.json")
+                    self.assertEqual(observed["before"], observed["restored"]["state"])
+                    self.assertTrue(observed["clean"])
+                    if not cancel:
+                        report = verify_attempt(attempt.path)
+                        self.assertEqual(report["acknowledged"], "56")
+                        summary = read(attempt.path, "summary.json")["network"]
+                        self.assertGreater(summary["recovery_ns"], 0)
+                        if fault == "network_outage":
+                            self.assertEqual(observed["applied"]["acknowledged"], observed["restored"]["acknowledged"])
+
     def test_participant_faults_prove_confirmation_boundary_cleanup_and_restart(self):
         profiles = [(adapter, "stop_java_after") for adapter in args.adapters]
         profiles.extend(("T01", fault) for fault in ("stop_java_before", "stop_cpp_before", "stop_cpp_after"))
@@ -33,7 +148,7 @@ class Scenarios(unittest.TestCase):
                                           seconds=2, warmup=2, drain=5, cooldown=0)
                     outcome = attempt.execute()
                     if args.evidence:
-                        shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
+                        save_attempt(attempt)
                     self.assertEqual((outcome["status"], outcome["clean"]), ("interrupted", True), outcome)
                     proof = read(attempt.path, "fault.json")
                     self.assertEqual(proof["confirmed"] == 0, fault.endswith("before"))
@@ -51,7 +166,7 @@ class Scenarios(unittest.TestCase):
                               generation=original.generation + 1, attempt_number=2)
         outcome = attempt.execute()
         if args.evidence:
-            shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
+            save_attempt(attempt)
         self.assertEqual((outcome["status"], outcome["clean"]), ("complete", True), outcome)
         report = verify_attempt(attempt.path)
         self.assertEqual((report["acknowledged"], report["duplicates"]), (report["planned"], "0"))
@@ -94,7 +209,7 @@ class Scenarios(unittest.TestCase):
             self.assertGreater(proof["confirmed"], 0)
             store(attempt.path, "test-lease.json", participant_set | {"verified_after_ns": time.monotonic_ns() - before_recovery})
             if args.evidence:
-                shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
+                save_attempt(attempt)
             self._check_restart(attempt, proof)
 
     def test_mixed_workload_serves_both_streams_and_confirms_one_urgent_command(self):
@@ -105,7 +220,7 @@ class Scenarios(unittest.TestCase):
                                           adapter=adapter, scenario="S06", rate=10, seconds=2, warmup=1, drain=5, cooldown=0)
                     outcome = attempt.execute()
                     if args.evidence:
-                        shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
+                        save_attempt(attempt)
                     self.assertEqual((outcome["status"], outcome["clean"]), ("complete", True), outcome)
                     report = verify_attempt(attempt.path)
                     self.assertEqual((report["planned"], report["acknowledged"]), ("20", "20"))
@@ -126,7 +241,7 @@ class Scenarios(unittest.TestCase):
                                           adapter=adapter, scenario="S05", rate=8, seconds=1, warmup=1, drain=5, cooldown=0)
                     outcome = attempt.execute()
                     if args.evidence:
-                        shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
+                        save_attempt(attempt)
                     self.assertEqual((outcome["status"], outcome["clean"]), ("complete", True), outcome)
                     report = verify_attempt(attempt.path)
                     self.assertEqual((report["planned"], report["acknowledged"], report["errors"]), ("8", "8", "1"))
@@ -151,7 +266,7 @@ class Scenarios(unittest.TestCase):
                                           seconds=1, warmup=1, drain=3, cooldown=0)
                     outcome = attempt.execute()
                     if args.evidence:
-                        shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
+                        save_attempt(attempt)
                     self.assertEqual((outcome["status"], outcome["clean"]), ("complete", True), outcome)
                     report = verify_attempt(attempt.path)
                     self.assertEqual(report["planned"], str(rate))
@@ -175,7 +290,7 @@ class Scenarios(unittest.TestCase):
                                           resource_profile="validation" if rate > 100 else "smoke")
                     outcome = attempt.execute()
                     if args.evidence:
-                        shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
+                        save_attempt(attempt)
                     self.assertEqual((outcome["status"], outcome["clean"]), ("complete", True), outcome)
                     report = verify_attempt(attempt.path)
                     self.assertEqual(report["planned"], str(rate))
@@ -195,7 +310,7 @@ class Scenarios(unittest.TestCase):
                                           adapter=adapter, scenario="S02", rate=10, seconds=2, warmup=1, drain=6, cooldown=0)
                     outcome = attempt.execute()
                     if args.evidence:
-                        shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
+                        save_attempt(attempt)
                     self.assertEqual((outcome["status"], outcome["clean"]), ("complete", True), outcome)
                     report = verify_attempt(attempt.path)
                     self.assertEqual([report[key] for key in ("planned", "delivered", "acknowledged")], ["20"] * 3)
@@ -213,7 +328,7 @@ class Scenarios(unittest.TestCase):
                                           adapter=adapter, scenario="S01", seconds=3, warmup=1, drain=0, cooldown=0)
                     outcome = attempt.execute()
                     if args.evidence:
-                        shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
+                        save_attempt(attempt)
                     self.assertEqual((outcome["status"], outcome["clean"]), ("complete", True), outcome)
                     report = verify_attempt(attempt.path)
                     self.assertEqual([report[key] for key in ("planned", "submitted", "delivered", "acknowledged")], ["0"] * 4)
@@ -239,5 +354,14 @@ if __name__ == "__main__":
     parser.add_argument("--jar", required=True, type=Path)
     parser.add_argument("--adapters", default=["T01"], nargs="+")
     parser.add_argument("--evidence", type=Path, default=os.environ.get("KOHMAR_SCENARIO_EVIDENCE"))
+    parser.add_argument("--network-manifests", type=Path)
+    parser.add_argument("--network-case")
+    parser.add_argument("--prepare-network", type=Path)
     args, cases = parser.parse_known_args()
+    if args.prepare_network:
+        args.prepare_network.mkdir(parents=True, exist_ok=True)
+        for adapter, fault, cancel in network_cases(args.adapters):
+            manifest = network_attempt(args.prepare_network, adapter, fault).plan["manifest"]
+            store(args.prepare_network, network_case_name(adapter, fault, cancel), manifest)
+        sys.exit(0)
     unittest.main(argv=[__file__, *cases], verbosity=2)

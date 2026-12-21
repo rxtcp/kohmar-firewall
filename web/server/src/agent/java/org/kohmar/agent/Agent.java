@@ -34,6 +34,16 @@ public final class Agent {
         }
         switch (command) {
             case "status" -> { return poll != null && poll.failed() ? "failed" : state; }
+            case "gc" -> {
+                if (poll == null) return "reject";
+                long collections = 0;
+                long duration = 0;
+                for (var collector : java.lang.management.ManagementFactory.getGarbageCollectorMXBeans()) {
+                    collections += Math.max(0, collector.getCollectionCount());
+                    duration += Math.max(0, collector.getCollectionTime());
+                }
+                return collections + " " + duration;
+            }
             case "stop" -> state = "stopped";
             case "drop" -> {
                 if (poll != null) poll.close();

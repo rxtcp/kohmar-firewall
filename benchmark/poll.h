@@ -20,6 +20,8 @@ private:
   bool linked{};
   std::atomic<Progress> progress{Progress::Idle};
   std::atomic<quint64> counts{};
+  std::atomic<int> queueDepth{};
+  std::atomic<qint64> clockOrigin{};
   std::jthread worker;
 };
 } // namespace benchmark

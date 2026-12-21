@@ -10,19 +10,24 @@ const ipc = computed(() => props.plan.plan.parameters.variants.some(item => ['T0
 const names: Record<string, string> = {
   direction: 'Направление', placement: 'Размещение', seed: 'Seed данных', order_seed: 'Seed порядка', repetitions: 'Повторы', variants: 'Профили',
   scenario: 'Сценарий нагрузки',
+  fault_profile: 'Профиль воздействия', duration_profile: 'Профиль длительности', rate_basis: 'Шкала скорости',
   rate_per_second: 'Скорость, событий/с', devices: 'Число устройств', payload_bytes: 'Размер, байт',
   warmup_s: 'Прогрев, с', measure_s: 'Измерение, с', drain_s: 'Ожидание, с', cooldown_s: 'Пауза, с',
   generator_version: 'Версия генератора', scheduler_version: 'Версия планировщика',
   one_device_only: 'Поддерживается одно устройство', memory_limit: 'Лимит памяти',
   disk_limit: 'Лимит диска', body_limit: 'Лимит тела запроса',
   scenario_adapter: 'Адаптер недоступен для этого сценария', resource_profile: 'Лимит профиля нагрузки',
+  not_enough_events_for_sources: 'Недостаточно событий для всех устройств', scenario_limit: 'Лимит сценария',
   cpu_profile: 'Профиль CPU', cpu_allowed: 'Разрешённые CPU', image: 'Образ', cpu_model: 'Процессор',
   plan_sha256: 'План', inputs_sha256: 'Входы', schedule_sha256: 'Расписание', profile_sha256: 'Профиль',
   order_sha256: 'Порядок', java_sha256: 'Агент Java', cpp_sha256: 'Агент C++', kernel: 'Ядро',
 }
 function parameters(request: Request, proof?: Record<string, string>) {
   const entries = { placement: request.placement, ...request.workload, ...(request.level === 'transport' ? request.timing : {}), repetitions: request.repetitions,
-    ...(request.level === 'transport' && request.scenario ? { scenario: request.scenario.id + ' / v' + request.scenario.version } : {}),
+    ...(request.level === 'transport' && request.scenario ? { scenario: request.scenario.id + ' / v' + request.scenario.version,
+      ...(request.scenario.duration_profile ? { duration_profile: request.scenario.duration_profile } : {}),
+      ...(request.fault_profile ? { fault_profile: request.fault_profile } : {}),
+      ...(request.resource_profile ? { resource_profile: request.resource_profile } : {}) } : {}),
     order_seed: request.order_seed, variants: request.variants.map(item => item.adapter + '/' + item.profile), ...proof }
   return Object.fromEntries(Object.entries(entries).map(([key, value]) =>
     [key, Array.isArray(value) ? value.join(', ') : String(value)]))
@@ -50,7 +55,10 @@ onMounted(() => title.value?.focus())
       <template v-if="codec"> · 2 процесса подготовки и 2 измерителя · без сети</template>
       <template v-else-if="native"> · одна JVM · ABI 1</template>
       <template v-else-if="ipc"> · Два процесса на одном хосте</template>
-      <template v-else> · 2 процесса · 1 имитируемое устройство</template>
+      <template v-else> · 2 процесса</template>
+      <template v-if="plan.plan.parameters.level === 'transport' && !native">
+        · Логических устройств {{ plan.plan.parameters.workload.devices.map(count).join(', ') }}
+      </template>
     </p>
     <p v-if="native">
       {{ plan.plan.parameters.variants.map(item => item.adapter).join(' / ') }} · байтовый вход ·

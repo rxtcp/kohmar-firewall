@@ -1,6 +1,7 @@
 """Run one server-authorized manifest. EOF on the parent control channel cancels the lease."""
 
 import json
+import os
 import select
 import sys
 import time
@@ -9,6 +10,7 @@ from pathlib import Path
 from interaction.codecs import EXECUTABLES, CodecAttempt
 from interaction.passport import ROOT
 from interaction.native import NativeAttempt
+from interaction.netem import probe as probe_network
 from interaction.peer import Failure
 from interaction.t01 import PollAttempt
 
@@ -87,6 +89,8 @@ def cancelled():
 def main():
     build, output = map(Path, sys.argv[1:3])
     recovering = sys.argv[3:] == ["recover"]
+    if output == Path("probe-network"):
+        return 0 if probe_network(os.environ.get("KOHMAR_PARENT_NETNS")) else 1
     if output in (Path("probe"), Path("probe-pb"), Path("probe-grpc")):
         from interaction.nodes import probe
         binary = {"probe-pb": "benchmark_agent_pb", "probe-grpc": "benchmark_agent_grpc"}.get(str(output), "benchmark_agent")

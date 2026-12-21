@@ -25,9 +25,10 @@ public final class StudyTool {
             var plan = JSON.readTree(Path.of("plan.json"));
             var manifest = contract.read("manifest", Contract.canonical(plan.path("manifest")));
             var timing = manifest.path("request").path("timing");
+            boolean sharedSenderBatches = manifest.path("request").path("scenario").path("id").asText().equals("S09");
             long count = Long.parseLong(manifest.path("runs").path(plan.path("repeat").asInt()).path("count").asText());
             var metrics = new Measurements(count, timing.path("measure_s").asLong() * 1000000000L,
-                    timing.path("drain_s").asLong() * 1000000000L, true, Set.of());
+                    timing.path("drain_s").asLong() * 1000000000L, true, Set.of(), Measurements.Ack.HANDLER, sharedSenderBatches);
             long missing = 0;
             var files = new ArrayList<Path>();
             for (var role : List.of("cpp", "java")) {

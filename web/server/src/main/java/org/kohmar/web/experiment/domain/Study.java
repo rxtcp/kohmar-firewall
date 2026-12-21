@@ -88,7 +88,7 @@ public record Study(JobKey key, Status status, long version, String request, Str
         public Artifact {
             if (!name.matches("(?:(?:java|cpp)/(?:index[.]json|block-[0-9]+[.]jsonl)|"
                     + "(?:java|cpp)/frame[.]bin|(?:messages|transport|service)[.]proto|(?:polls|handler)[.]jsonl|"
-                    + "(?:source|summary|schema|events|report|result|plan|before|after|sender|broker|fault)[.]json)")
+                    + "resource-[0-9]+[.]jsonl|(?:source|summary|schema|events|report|result|plan|before|after|sender|broker|fault|network|resource-index)[.]json)")
                     || size < 0 || size > 64L << 20 || !sha256.matches("[0-9a-f]{64}"))
                 throw new Rejected("integrity", "artifact");
         }

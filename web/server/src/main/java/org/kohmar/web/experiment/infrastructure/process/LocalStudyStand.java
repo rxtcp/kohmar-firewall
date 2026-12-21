@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
@@ -109,6 +110,7 @@ class LocalStudyStand implements StudyStand {
         if (preview.level() != Level.TRANSPORT) return StudyStand.super.available(preview);
         var request = new ObjectMapper().readTree(preview.request());
         boolean nodes = request.path("placement").asText().equals("two_hosts");
+        if (network(request) && !networkAvailable()) return false;
         return request.path("variants").valueStream().map(choice -> Transport.require(choice.path("adapter").asText(),
                 choice.path("codec").asText(), choice.path("profile").asText())).distinct()
                 .allMatch(adapter -> available(adapter, false) && (!nodes || available(adapter, true)));
@@ -125,7 +127,10 @@ class LocalStudyStand implements StudyStand {
                                   BiConsumer<Long, Long> counts)
             throws IOException, InterruptedException {
         if (!available() || cancel.getAsBoolean()) return;
-        var process = coordinator(directory, false).start();
+        var request = new ObjectMapper().readTree(work.manifest()).path("request");
+        var builder = coordinator(directory, false);
+        if (network(request)) isolateNetwork(builder);
+        var process = builder.start();
         try (var input = process.getOutputStream(); var output = process.inputReader()) {
             input.write(job(work));
             input.flush();
@@ -179,6 +184,33 @@ class LocalStudyStand implements StudyStand {
         builder.environment().put("PATH", path);
         builder.environment().put("LANG", "C.UTF-8");
         return builder;
+    }
+
+    private static boolean network(tools.jackson.databind.JsonNode request) {
+        return request.path("scenario").path("id").asText().equals("S08");
+    }
+
+    private void isolateNetwork(ProcessBuilder builder) throws IOException {
+        builder.command().addAll(0, List.of("unshare", "--user", "--map-root-user", "--net", "--"));
+        builder.environment().put("KOHMAR_PARENT_NETNS", Files.readSymbolicLink(Path.of("/proc/self/ns/net")).toString());
+    }
+
+    private boolean networkAvailable() {
+        try {
+            var builder = coordinator(Path.of("probe-network"), false).redirectOutput(ProcessBuilder.Redirect.DISCARD);
+            isolateNetwork(builder);
+            var process = builder.start();
+            try {
+                return process.waitFor(5, TimeUnit.SECONDS) && process.exitValue() == 0;
+            } finally {
+                if (process.isAlive()) process.destroyForcibly();
+            }
+        } catch (IOException unavailable) {
+            return false;
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     private byte[] job(Work work) {

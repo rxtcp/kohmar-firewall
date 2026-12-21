@@ -38,9 +38,14 @@ public record StudyMatrix(List<Variant> variants, List<Exclusion> excluded, List
 
     public static StudyMatrix plan(Factors factors, Schedule time, Limits limits, boolean idle,
                                    Function<Variant, String> exclusion) {
+        return plan(factors, time, limits, idle, true, exclusion);
+    }
+
+    public static StudyMatrix plan(Factors factors, Schedule time, Limits limits, boolean idle, boolean ratePerDevice,
+                                   Function<Variant, String> exclusion) {
         validate(factors, time, idle);
         try {
-            return expand(factors, time, limits, exclusion);
+            return expand(factors, time, limits, ratePerDevice, exclusion);
         } catch (ArithmeticException overflow) {
             throw new Rejected("quota", "workload");
         }
@@ -74,7 +79,8 @@ public record StudyMatrix(List<Variant> variants, List<Exclusion> excluded, List
         return new StudyMatrix(List.copyOf(variants), List.of(), List.copyOf(order), order.size(), 2L * order.size(), bytes);
     }
 
-    private static StudyMatrix expand(Factors f, Schedule t, Limits limits, Function<Variant, String> exclusion) {
+    private static StudyMatrix expand(Factors f, Schedule t, Limits limits, boolean ratePerDevice,
+                                      Function<Variant, String> exclusion) {
         long dimensions = Math.multiplyExact((long) f.sizes().size() * f.rates().size(),
                 (long) f.devices().size() * f.transports().size());
         if (Math.multiplyExact(dimensions, t.repetitions()) > limits.runs())
@@ -93,7 +99,7 @@ public record StudyMatrix(List<Variant> variants, List<Exclusion> excluded, List
                 else excluded.add(new Exclusion(item, reason));
             }
             variants.addAll(block);
-            long count = Math.multiplyExact((long) rate * t.measure(), devices);
+            long count = Math.multiplyExact((long) rate * t.measure(), ratePerDevice ? devices : 1);
             messages = Math.addExact(messages, Math.multiplyExact(count, (long) t.repetitions() * block.size()));
             if (messages > limits.messages()) throw new Rejected("quota", "messages");
             appendBlock(order, block, t.repetitions(), random);

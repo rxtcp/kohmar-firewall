@@ -110,6 +110,27 @@ class DiskStudyFiles implements StudyFiles {
         }
     }
 
+    private void resources(AttemptId attempt, Path folder, List<Artifact> files) throws IOException {
+        String name = "resource-index.json";
+        var index = json.readTree(bytes(folder, name));
+        if (index.path("schema_version").asInt() != 1 || !index.path("blocks").isArray() || index.path("blocks").size() > 1024)
+            throw new IOException("resource_index");
+        files.add(describe(attempt, folder, name));
+        int position = 0;
+        long rows = 0;
+        for (var block : index.path("blocks")) {
+            String expected = "resource-" + position++ + ".jsonl";
+            if (!expected.equals(block.path("name").asText()) || block.path("rows").asLong() <= 0)
+                throw new IOException("resource_block");
+            var file = describe(attempt, folder, expected);
+            if (file.size() > 2L << 20 || file.size() != block.path("bytes").asLong()
+                    || !file.sha256().equals(block.path("sha256").asText())) throw new IOException("resource_block");
+            rows = Math.addExact(rows, block.path("rows").asLong());
+            files.add(file);
+        }
+        if (rows != index.path("rows").asLong(-1)) throw new IOException("resource_index");
+    }
+
     @Override public Outcome inspect(Work work) throws IOException {
         var attempt = work.attempt();
         Path target = location(attempt, true);
@@ -128,6 +149,16 @@ class DiskStudyFiles implements StudyFiles {
                     || execution.path("repeat").asInt(-1) != work.repeat()) throw new IOException("identity");
             for (JsonNode pid : outcome.path("processes").values())
                 if (ProcessHandle.of(pid.asLong()).isPresent()) throw new IOException("live_agent");
+            boolean network = manifest.path("request").path("scenario").path("id").asText().equals("S08");
+            boolean endurance = manifest.path("request").path("scenario").path("id").asText().equals("S10");
+            if (endurance && Files.isRegularFile(folder.resolve("resource-index.json"), LinkOption.NOFOLLOW_LINKS))
+                resources(attempt, folder, files);
+            if (network && Files.isRegularFile(folder.resolve("network.json"), LinkOption.NOFOLLOW_LINKS)) {
+                var evidence = json.readTree(bytes(folder, "network.json"));
+                if (!evidence.path("clean").asBoolean() || !evidence.path("profile").equals(manifest.path("request").path("fault_profile")))
+                    throw new IOException("network_identity");
+                files.add(describe(attempt, folder, "network.json"));
+            }
             if (!outcome.path("status").asText().equals("complete")) {
                 if (manifest.path("request").path("scenario").path("id").asText().equals("S07")
                         && Files.isRegularFile(folder.resolve("fault.json"), LinkOption.NOFOLLOW_LINKS)) {
@@ -170,6 +201,10 @@ class DiskStudyFiles implements StudyFiles {
                     || !summary.path("report").path("valid").asBoolean()
                     || !summary.path("report").equals(json.readTree(bytes(folder, "report.json"))))
                 throw new IOException("metrics");
+            if (network && (!summary.path("network").path("profile").equals(manifest.path("request").path("fault_profile"))
+                    || files.stream().noneMatch(file -> file.name().equals("network.json")))) throw new IOException("network_metrics");
+            if (endurance && (!summary.path("endurance").path("profile").asText().equals("pilot")
+                    || files.stream().noneMatch(file -> file.name().equals("resource-index.json")))) throw new IOException("resource_metrics");
             if (codec) verifyCodec(folder, files, summary, manifest);
             var passport = json.readTree(bytes(folder, "before.json"));
             if (summary instanceof ObjectNode metrics) {

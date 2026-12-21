@@ -52,6 +52,7 @@ public final class Measurements {
     private final long end;
     private final boolean receiverAvailable;
     private final Set<String> verifiedClocks;
+    private final boolean sharedSenderBatches;
 
     public Measurements(long planned, long duration, long drain, boolean receiverAvailable, Set<String> verifiedClocks) {
         this(planned, duration, drain, receiverAvailable, verifiedClocks, Ack.HANDLER);
@@ -59,6 +60,11 @@ public final class Measurements {
 
     public Measurements(long planned, long duration, long drain, boolean receiverAvailable,
                         Set<String> verifiedClocks, Ack required) {
+        this(planned, duration, drain, receiverAvailable, verifiedClocks, required, false);
+    }
+
+    public Measurements(long planned, long duration, long drain, boolean receiverAvailable,
+                        Set<String> verifiedClocks, Ack required, boolean sharedSenderBatches) {
         this.required = required;
         if (planned < 0 || duration <= 0 || drain < 0) throw new IllegalArgumentException("window");
         this.planned = planned;
@@ -66,6 +72,7 @@ public final class Measurements {
         this.end = Math.addExact(duration, drain);
         this.receiverAvailable = receiverAvailable;
         this.verifiedClocks = Set.copyOf(verifiedClocks);
+        this.sharedSenderBatches = sharedSenderBatches;
     }
 
     public void add(Entry entry) {
@@ -93,7 +100,7 @@ public final class Measurements {
         private boolean encodedKnown = true;
         private boolean framedKnown = true;
         private boolean incompatible;
-        private final Map<String, Long> batches = new HashMap<>();
+        private final Map<List<String>, Long> batches = new HashMap<>();
         private final List<Long> lag = new ArrayList<>();
         private final List<Long> rtt = new ArrayList<>();
         private final List<Long> fromSchedule = new ArrayList<>();
@@ -110,8 +117,8 @@ public final class Measurements {
                 return;
             }
             if (row.batch() != null) {
-                var key = String.join("/", row.id().source(), row.id().stream(), row.id().direction(),
-                        Integer.toString(row.sendIndex()), row.batch());
+                var key = sharedSenderBatches ? List.of(row.clock(), row.id().direction(), row.batch())
+                        : List.of(row.id().source(), row.id().stream(), row.id().direction(), Integer.toString(row.sendIndex()), row.batch());
                 Long previous = batches.putIfAbsent(key, row.framed());
                 if (previous != null) {
                     if (!previous.equals(row.framed())) conflicts++;

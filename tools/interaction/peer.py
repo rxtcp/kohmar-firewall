@@ -55,7 +55,7 @@ def thread_switches(member):
     return total
 
 
-def resources(peers, work, *, measure_idle=False):
+def resources(peers, work, *, measure_idle=False, measure_descriptors=False):
     members = [(peer.pid, p) for peer in peers for p in group(peer.pid)]
     if len(members) > 8:
         raise Failure("process_limit")
@@ -75,7 +75,10 @@ def resources(peers, work, *, measure_idle=False):
             # Linux 6.2+ reports the open descriptor count even during exec/exit,
             # when enumerating the directory can fail for a short-lived peer.
             descriptors = member / "fd"
-            files += descriptors.stat().st_size if FD_COUNT_IN_STAT else len(list(descriptors.iterdir()))
+            opened = descriptors.stat().st_size if FD_COUNT_IN_STAT else len(list(descriptors.iterdir()))
+            files += opened
+            if measure_descriptors:
+                sample["descriptors"] = sample.get("descriptors", 0) + opened
         except (FileNotFoundError, ProcessLookupError):
             raise Failure("agent_exit") from None
     if rss > 512 * 1024**2:

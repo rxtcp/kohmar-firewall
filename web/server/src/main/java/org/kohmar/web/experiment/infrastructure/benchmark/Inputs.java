@@ -1,6 +1,7 @@
 package org.kohmar.web.experiment.infrastructure.benchmark;
 
 import java.util.HexFormat;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -8,6 +9,11 @@ final class Inputs {
     private static final JsonNodeFactory JSON = JsonNodeFactory.instance;
 
     private Inputs() {}
+
+    static int offeredRate(JsonNode load) {
+        int nominal = load.path("rate_per_second").path(0).asInt();
+        return load.path("rate_basis").asText().equals("per_device") ? nominal * load.path("devices").path(0).asInt() : nominal;
+    }
 
     static long word(long seed, int repeat, long index) {
         long z = seed + (index + 1 + ((long) repeat << 48)) * 0x9e3779b97f4a7c15L;
@@ -17,14 +23,16 @@ final class Inputs {
     }
 
     static ObjectNode message(long seed, int repeat, int index, String corpus, int size) {
-        return message(seed, repeat, index, corpus, size, "");
+        return message(seed, repeat, index, corpus, size, "", 1);
     }
 
-    private static ObjectNode message(long seed, int repeat, int index, String corpus, int size, String scenario) {
-        if (index < 0 || repeat < 0 || repeat > 9999 || size < 0 || size > 65536)
+    private static ObjectNode message(long seed, int repeat, int index, String corpus, int size, String scenario, int devices) {
+        if (index < 0 || repeat < 0 || repeat > 9999 || size < 0 || size > 65536 || devices < 1)
             throw new IllegalArgumentException("Invalid input dimensions");
         long number = word(seed, repeat, index);
-        String key = "1-" + (index + 1L);
+        String source = Integer.toString(index % devices + 1);
+        String sequence = Integer.toString(index / devices + 1);
+        String key = source + "-" + sequence;
         var body = JSON.objectNode();
         switch (corpus) {
             case "empty" -> {
@@ -66,20 +74,20 @@ final class Inputs {
             body.put("pad", "x".repeat(padding));
         }
         var result = JSON.objectNode().put("schema_version", 1).put("corpus", corpus)
-                .put("source_id", "1").put("stream_id", "main").put("sequence", Long.toString(index + 1L))
+                .put("source_id", source).put("stream_id", "main").put("sequence", sequence)
                 .put("correlation_id", key).put("payload_bytes", size).put("actual_bytes", size);
         result.set("body", body);
         return result.put("content_sha256", Contract.digest(result));
     }
 
-    record Sample(long seed, int repeat, String corpus, int size, int count, int rate, String scenario) {
+    record Sample(long seed, int repeat, String corpus, int size, int count, int rate, String scenario, int devices) {
         Sample(long seed, int repeat, String corpus, int size, int count, int rate) {
-            this(seed, repeat, corpus, size, count, rate, "");
+            this(seed, repeat, corpus, size, count, rate, "", 1);
         }
 
         ObjectNode at(int index) {
             boolean alert = scenario.equals("S02") && index % 20 == 0 || scenario.equals("S06") && index % 4 != 0;
-            return message(seed, repeat, index, alert ? "alert" : corpus, size, scenario);
+            return message(seed, repeat, index, alert ? "alert" : corpus, size, scenario, devices);
         }
 
         String inputsHash() {

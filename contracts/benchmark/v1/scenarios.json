@@ -62,6 +62,46 @@
       "placements": ["same_host"],
       "resource_profiles": ["smoke", "validation", "research"],
       "timeline": ["before_ack", "after_ack", "cleanup", "resume"]
+    },
+    {
+      "id": "S08",
+      "name": "Сетевые условия",
+      "adapters": ["T01", "T02", "T03", "T04", "T05", "T10"],
+      "placements": ["same_host"],
+      "resource_profiles": ["smoke", "validation", "research"],
+      "timeline": ["baseline", "apply", "restore", "recovery"],
+      "offset_after_warmup_ms": 1000,
+      "duration_ms": 2000,
+      "network_profiles": {
+        "network_delay": {"delay_ms": 80},
+        "network_jitter": {"delay_ms": 80, "jitter_ms": 30},
+        "network_loss": {"loss_percent": 20},
+        "network_rate": {"rate_kbit": 128},
+        "network_outage": {"loss_percent": 100}
+      }
+    },
+    {
+      "id": "S09",
+      "name": "Масштаб",
+      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10"],
+      "placements": ["same_host"],
+      "resource_profiles": ["smoke", "validation", "research"],
+      "devices": [1, 10, 100, 1000],
+      "rate_bases": ["total", "per_device"],
+      "timeline": ["round_robin_sources", "drain"]
+    },
+    {
+      "id": "S10",
+      "name": "Длительность",
+      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10"],
+      "placements": ["same_host"],
+      "resource_profiles": ["smoke", "validation", "research"],
+      "timeline": ["start", "periodic_samples", "rotate", "validate"],
+      "duration_profiles": {
+        "pilot": {"max_seconds": 80, "sample_ms": 200, "block_rows": 8},
+        "24h": {"seconds": 86400, "sample_ms": 1000, "block_rows": 900},
+        "72h": {"seconds": 259200, "sample_ms": 1000, "block_rows": 900}
+      }
     }
   ]
 }

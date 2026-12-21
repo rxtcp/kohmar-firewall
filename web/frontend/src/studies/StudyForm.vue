@@ -38,10 +38,13 @@ watch(selection, () => {
   }
 })
 watch(scenario, id => {
-  if (id === 'S01' || id === 'S07') draft.value.placement = 'same_host'
-  if (['S01', 'S02', 'S03', 'S06', 'S07'].includes(id)) draft.value.workload.direction = 'cpp_to_java'
+  if (['S01', 'S07', 'S08', 'S09', 'S10'].includes(id)) draft.value.placement = 'same_host'
+  if (['S01', 'S02', 'S03', 'S06', 'S07', 'S08', 'S09', 'S10'].includes(id)) draft.value.workload.direction = 'cpp_to_java'
   if (id === 'S04' || id === 'S05') draft.value.workload.direction = 'java_to_cpp'
+  if (id === 'S09') draft.value.workload.rate_basis ??= 'total'
+  else delete draft.value.workload.rate_basis
   if (id === 'S07') draft.value.fault_profile = 'stop_java_after'
+  else if (id === 'S08') draft.value.fault_profile = 'network_delay'
   else if (id !== 'S04' || !draft.value.fault_profile?.startsWith('command_')) draft.value.fault_profile = 'none'
   if (!id || !draft.value.resource_profile) draft.value.resource_profile = 'smoke'
 })
@@ -75,6 +78,7 @@ async function preview() {
     if (scenario.value && props.capabilities.scenario_catalog)
       request.scenario = { id: scenario.value, version: props.capabilities.scenario_catalog.version }
     else delete request.scenario
+    if (request.scenario?.id === 'S10') request.scenario.duration_profile = 'pilot'
     request.workload.corpus = idle.value ? 'empty' : telemetry.value ? 'snapshot' : native.value ? 'bytes' : commands.value ? 'command' : 'alert'
     request.workload.payload_bytes = idle.value ? [0] : numbers(sizes.value, 'payload_bytes')
     request.workload.rate_per_second = idle.value ? [0] : numbers(rates.value, 'rate_per_second')
@@ -125,6 +129,7 @@ async function preview() {
             <option v-for="id in scenarioProfile.resource_profiles" :key="id" :value="id">{{ resourceProfiles[id] ?? id }}</option>
           </select>
         </label>
+        <p v-if="scenario === 'S10'">На локальном стенде доступна короткая проверка журналов и восстановления. Серии на 24 и 72 часа требуют исследовательского стенда.</p>
         <label>Адаптер
           <select v-model="selection" aria-label="Адаптер">
             <option v-for="item in capabilities.variants" :key="item.adapter" :value="item.adapter" :disabled="!item.available">
@@ -174,6 +179,15 @@ async function preview() {
             <option value="stop_coordinator_after">Координатор после первого подтверждения</option>
           </select>
         </label>
+        <label v-if="scenario === 'S08'">Сетевое воздействие
+          <select v-model="draft.fault_profile" :aria-invalid="field === 'fault_profile'">
+            <option value="network_delay">Задержка 80 мс</option>
+            <option value="network_jitter">Задержка 80 мс с вариацией 30 мс</option>
+            <option value="network_loss">Потеря 20% пакетов</option>
+            <option value="network_rate">Ограничение до 128 кбит/с</option>
+            <option value="network_outage">Полный разрыв</option>
+          </select>
+        </label>
         <label>Профиль обмена
           <select v-model="profile">
             <option v-if="single" value="poll-v1">poll-v1 · штатный опрос</option>
@@ -192,6 +206,12 @@ async function preview() {
         <label v-if="!idle">Скорость, событий/с
           <input v-model="rates" required
             :aria-invalid="field === 'rate_per_second'" :aria-describedby="error ? 'study-error' : undefined">
+        </label>
+        <label v-if="scenario === 'S09'">Шкала скорости
+          <select v-model="draft.workload.rate_basis" :aria-invalid="field === 'rate_basis'">
+            <option value="total">Общая скорость всех устройств</option>
+            <option value="per_device">Скорость каждого устройства</option>
+          </select>
         </label>
         <label v-if="!idle">Имитируемые устройства
           <input v-model="devices" required :aria-invalid="field === 'devices'" aria-describedby="study-lists">

@@ -110,6 +110,46 @@ async function save(file: { id: string, name: string }) {
                 </tbody>
               </table>
             </template>
+            <dl v-if="attempt.metrics.network" class="facts" aria-label="Сетевые условия">
+              <div><dt>Плановое начало, нс</dt><dd>{{ count(attempt.metrics.network.planned_start_ns) }}</dd></div>
+              <div><dt>Фактическое начало, нс</dt><dd>{{ count(attempt.metrics.network.actual_start_ns) }}</dd></div>
+              <div><dt>Длительность воздействия, нс</dt><dd>{{ count(attempt.metrics.network.duration_ns) }}</dd></div>
+              <div><dt>Пакеты с воздействием</dt><dd>{{ count(attempt.metrics.network.packets) }}</dd></div>
+              <div><dt>Пакеты, отброшенные в сети</dt><dd>{{ count(attempt.metrics.network.dropped) }}</dd></div>
+              <div><dt>До первого подтверждения после восстановления, нс</dt><dd>{{ count(attempt.metrics.network.recovery_ns) }}</dd></div>
+            </dl>
+            <template v-if="attempt.metrics.scale">
+              <dl class="facts" aria-label="Масштаб">
+                <div><dt>Логические источники</dt><dd>{{ count(attempt.metrics.scale.logical_sources) }}</dd></div>
+                <div><dt>Источники с доставленными событиями</dt><dd>{{ count(attempt.metrics.scale.observed_sources) }}</dd></div>
+                <div><dt>Общая заданная скорость, событий/с</dt><dd>{{ count(attempt.metrics.scale.offered_rate) }}</dd></div>
+                <div v-if="attempt.metrics.scale.endpoints !== null"><dt>TCP-соединения</dt><dd>{{ count(attempt.metrics.scale.endpoints) }}</dd></div>
+                <div><dt>CPU генератора, нс</dt><dd>{{ count(attempt.metrics.scale.generator.cpu_ns) }}</dd></div>
+                <div><dt>Пиковый RSS генератора, байт</dt><dd>{{ count(attempt.metrics.scale.generator.rss_peak_bytes) }}</dd></div>
+              </dl>
+              <table class="report" aria-label="Источники с наибольшими потерями и задержками">
+                <thead><tr><th>Источник</th><th>Доставлено</th><th>Пропущено</th><th>p95 от задания, нс</th></tr></thead>
+                <tbody>
+                  <tr v-for="row in attempt.metrics.scale.worst" :key="row.source_id">
+                    <th scope="row">{{ row.source_id }}</th><td>{{ count(row.delivered) }}</td><td>{{ count(row.missing) }}</td>
+                    <td>{{ count(row.scheduled_p95_ns ?? undefined) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </template>
+            <dl v-if="attempt.metrics.endurance" class="facts" aria-label="Короткая проверка длительного профиля">
+              <div><dt>Выборки ресурсов</dt><dd>{{ count(attempt.metrics.endurance.samples) }}</dd></div>
+              <div><dt>Блоки журнала ресурсов</dt><dd>{{ count(attempt.metrics.endurance.blocks) }}</dd></div>
+              <div><dt>Пиковая глубина очереди</dt><dd>{{ count(attempt.metrics.endurance.peak.queue) }}</dd></div>
+              <div><dt>Пиковый объём данных, байт</dt><dd>{{ count(attempt.metrics.endurance.peak.disk) }}</dd></div>
+              <div><dt>Сборки мусора</dt><dd>{{ count(attempt.metrics.endurance.gc_count) }}</dd></div>
+              <div><dt>Суммарное время сборок мусора, нс</dt><dd>{{ count(attempt.metrics.endurance.gc_ns) }}</dd></div>
+              <div><dt>CPU сборщика наблюдений, нс</dt><dd>{{ count(attempt.metrics.endurance.collector_cpu_ns) }}</dd></div>
+              <template v-for="(node, role) in attempt.metrics.endurance.nodes" :key="role">
+                <div><dt>Пиковый RSS {{ role }}, байт</dt><dd>{{ count(node.rss_peak_bytes) }}</dd></div>
+                <div><dt>Пиковое число дескрипторов {{ role }}</dt><dd>{{ count(node.descriptor_peak) }}</dd></div>
+              </template>
+            </dl>
             <dl v-if="attempt.metrics.broker" class="facts" aria-label="Измерения брокера">
               <template v-if="attempt.metrics.broker.qos">
                 <div><dt>Квитанция брокера для запроса, медиана, нс</dt><dd>{{ count(attempt.metrics.broker.request_broker_ack.p50 ?? undefined) }}</dd></div>

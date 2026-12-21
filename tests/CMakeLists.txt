@@ -405,6 +405,8 @@ if(TARGET benchmark_agent)
         list(APPEND scenario_adapters T10)
     endif()
     set(scenario_checks
+        endurance_pilot_rotates_verifies_and_recovers_within_budget
+        scale_proves_separate_logical_devices_and_real_connection_group
         participant_faults_prove_confirmation_boundary_cleanup_and_restart
         coordinator_crash_requires_lease_proof_before_retry
         idle_records_background_exchanges_without_creating_logical_events

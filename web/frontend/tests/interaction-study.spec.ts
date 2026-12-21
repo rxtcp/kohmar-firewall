@@ -222,6 +222,47 @@ if (build) test('coordinator interruption resumes and reproduces the same fault 
   } finally { await host.close() }
 })
 
+if (build) test('scale and duration pilot expose verified counts and resource blocks', async ({ browser }) => {
+  test.setTimeout(180000)
+  const host = await fixture(browser, true)
+  const api = host.context.request
+  try {
+    const page = await host.context.newPage()
+    await open(page)
+    await shortPlan(page)
+    await page.getByLabel('Сценарий нагрузки').selectOption('S09')
+    await page.getByLabel('Профиль обмена').selectOption('controlled')
+    await page.getByLabel('Имитируемые устройства').fill('10')
+    await page.getByLabel('Шкала скорости').selectOption('per_device')
+    await page.getByLabel('Скорость, событий/с').fill('1')
+    let id = await launch(page)
+    await complete(page)
+    let url = root + '/studies/' + id
+    const [scale] = await (await api.get(url + '/runs')).json()
+    expect(scale.attempts[0].metrics.scale).toMatchObject({ logical_sources: 10, observed_sources: 10, offered_rate: 10 })
+    await expect(page.getByText('Логические источники', { exact: true }).locator('..').locator('dd')).toHaveText('10')
+    await shot(page, 'S09-sources')
+    await saveAttempt(api, url, scale.attempts[0].files, evidence && resolve(evidence, 'S09-sources'))
+    await page.getByRole('button', { name: 'Новое исследование' }).press('Enter')
+    await shortPlan(page)
+    await page.getByLabel('Сценарий нагрузки').selectOption('S10')
+    await expect(page.getByText(/Серии на 24 и 72 часа требуют исследовательского стенда/)).toBeVisible()
+    await page.getByLabel('Профиль обмена').selectOption('controlled')
+    await page.getByLabel('Скорость, событий/с').fill('25')
+    await page.getByLabel('Измерение, с', { exact: true }).fill('6')
+    id = await launch(page)
+    await complete(page)
+    url = root + '/studies/' + id
+    const [duration] = await (await api.get(url + '/runs')).json()
+    expect(duration.attempts[0].metrics.endurance.blocks).toBeGreaterThan(2)
+    expect(duration.attempts[0].files.some((file: { name: string }) => file.name === 'resource-index.json')).toBe(true)
+    await expect(page.getByText('Блоки журнала ресурсов', { exact: true }).locator('..').locator('dd'))
+      .toHaveText(String(duration.attempts[0].metrics.endurance.blocks))
+    await shot(page, 'S10-resource-blocks')
+    await saveAttempt(api, url, duration.attempts[0].files, evidence && resolve(evidence, 'S10-resource-blocks'))
+  } finally { await host.close() }
+})
+
 if (build) test('T01 example, live updates, reconnect, downloads and selection races', async ({ browser }) => {
   test.setTimeout(240000)
   const host = await fixture(browser, true)

@@ -158,12 +158,26 @@ public final class Contract {
             var load = value.path("workload");
             String scenario = value.path("scenario").path("id").asText();
             String fault = value.path("fault_profile").asText("none");
+            boolean network = scenario.equals("S08");
+            boolean scale = scenario.equals("S09");
+            boolean endurance = scenario.equals("S10");
+            String duration = value.path("scenario").path("duration_profile").asText();
+            if (endurance != !duration.isEmpty()) throw new IllegalArgumentException("combination " + path + "/scenario/duration_profile");
+            if ((duration.equals("24h") || duration.equals("72h")) && (!value.path("resource_profile").asText().equals("research")
+                    || value.path("timing").path("measure_s").asInt() != (duration.equals("24h") ? 86400 : 259200)))
+                throw new IllegalArgumentException("combination " + path + "/timing");
+            if (scale != load.has("rate_basis"))
+                throw new IllegalArgumentException("combination " + path + "/workload/rate_basis");
+            if (scale && load.path("devices").valueStream().anyMatch(device -> !java.util.Set.of(1, 10, 100, 1000).contains(device.asInt())))
+                throw new IllegalArgumentException("choice " + path + "/workload/devices");
             if ((fault.startsWith("stop_") && !scenario.equals("S07")) || (fault.startsWith("command_") && !scenario.equals("S04"))
-                    || (scenario.equals("S07") && !fault.startsWith("stop_")))
+                    || (scenario.equals("S07") && !fault.startsWith("stop_")) || network != fault.startsWith("network_"))
                 throw new IllegalArgumentException("combination " + path + "/fault_profile");
             boolean idle = scenario.equals("S01");
-            if ((idle || scenario.equals("S07")) && !value.path("placement").asText().equals("same_host"))
+            if ((idle || scenario.equals("S07") || network || scale || endurance) && !value.path("placement").asText().equals("same_host"))
                 throw new IllegalArgumentException("combination " + path + "/placement");
+            if (network && value.path("timing").path("measure_s").asInt() < 5)
+                throw new IllegalArgumentException("capacity " + path + "/timing");
             var rates = load.path("rate_per_second");
             if (idle && (rates.size() != 1 || rates.path(0).asInt() != 0))
                 throw new IllegalArgumentException("combination " + path + "/workload/rate_per_second");
@@ -172,7 +186,7 @@ public final class Contract {
             if ((scenario.equals("S02") || scenario.equals("S06")) && (!load.path("corpus").asText().equals("snapshot")
                     || !load.path("direction").asText().equals("cpp_to_java")))
                 throw new IllegalArgumentException("combination " + path + "/workload/corpus");
-            if ((scenario.equals("S03") || scenario.equals("S07")) && (!load.path("corpus").asText().equals("alert")
+            if ((scenario.equals("S03") || scenario.equals("S07") || network || scale || endurance) && (!load.path("corpus").asText().equals("alert")
                     || !load.path("direction").asText().equals("cpp_to_java")))
                 throw new IllegalArgumentException("combination " + path + "/workload/corpus");
             if ((scenario.equals("S04") || scenario.equals("S05")) && (!load.path("corpus").asText().equals("command")
@@ -181,6 +195,8 @@ public final class Contract {
             for (var variant : value.path("variants")) {
                 if (fault.startsWith("stop_broker_") && !variant.path("adapter").asText().equals("T10"))
                     throw new IllegalArgumentException("combination " + path + "/fault_profile");
+                if (network && java.util.Set.of("T06", "T07", "T08", "T09").contains(variant.path("adapter").asText()))
+                    throw new IllegalArgumentException("combination " + path + "/variants");
                 boolean nativeCall = java.util.Set.of("T08", "T09").contains(variant.path("adapter").asText());
                 if (value.path("placement").asText().equals("in_process") != nativeCall)
                     throw new IllegalArgumentException("combination " + path + "/placement");

@@ -149,8 +149,11 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
   const auto load = params["workload"].toObject();
   const auto limits = plan["settings"].toObject()["quotas"].toObject();
   const auto timing = params["timing"].toObject();
-  if (params["variants"].toArray().size() != 1 || load["devices"].toArray() != QJsonArray{1} ||
-      load["rate_per_second"].toArray().size() != 1 || load["payload_bytes"].toArray().size() != 1)
+  const auto scenario = params["scenario"].toObject()["id"].toString();
+  const auto devices = load["devices"].toArray();
+  if (params["variants"].toArray().size() != 1 || devices.size() != 1 ||
+      (scenario != "S09" && devices != QJsonArray{1}) || load["rate_per_second"].toArray().size() != 1 ||
+      load["payload_bytes"].toArray().size() != 1)
     return "combination " + prefix + "workload";
   const auto transport = plan["settings"].toObject()["transport"].toObject();
   const auto interval = transport["poll_ms"].toInt();
@@ -200,13 +203,16 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
   if (profile == "poll-v1" && (transport["security"] != "mtls" || transport["connection"] != "reuse" ||
                                transport["compression"] != "off"))
     return "combination " + path + "/settings/transport";
-  const auto rate = load["rate_per_second"].toArray().first().toInteger();
+  const auto rate = qint64(offeredRate(load));
   const auto size = load["payload_bytes"].toArray().first().toInteger();
   const auto repeats = params["repetitions"].toInteger();
   const auto total = rate * timing["measure_s"].toInteger() * repeats;
-  if (params["scenario"].toObject()["id"] == "S05" && rate * timing["measure_s"].toInteger() > 512)
+  if (scenario == "S05" && rate * timing["measure_s"].toInteger() > 512)
     return "capacity " + prefix + "workload";
-  if (params["scenario"].toObject()["id"] == "S06" && rate * timing["measure_s"].toInteger() < 4)
+  if (scenario == "S06" && rate * timing["measure_s"].toInteger() < 4)
+    return "capacity " + prefix + "workload";
+  if (scenario == "S09" &&
+      (rate > 10000 || rate * timing["measure_s"].toInteger() < devices.first().toInteger()))
     return "capacity " + prefix + "workload";
   const auto duration = timing["warmup_s"].toInt() + timing["measure_s"].toInt() + timing["drain_s"].toInt() +
                         timing["cooldown_s"].toInt();
@@ -251,8 +257,8 @@ QString validateManifest(const QJsonObject &doc, const QString &path) {
   factors.remove("repetitions");
   variant.insert("parameters", factors);
   const auto id = digest(variant);
-  const auto count = params["timing"].toObject()["measure_s"].toInteger() *
-                     params["workload"].toObject()["rate_per_second"].toArray().first().toInteger();
+  const auto count =
+      params["timing"].toObject()["measure_s"].toInteger() * offeredRate(params["workload"].toObject());
   QSet<QString> seen;
   QJsonArray inputs, schedules;
   for (int i = 0; i < runs.size(); ++i) {
@@ -306,12 +312,33 @@ QString semantic(const QJsonObject &object, const QString &path) {
     const auto workload = object["workload"].toObject();
     const auto scenario = object["scenario"].toObject()["id"].toString();
     const auto fault = object["fault_profile"].toString("none");
+    const bool network = scenario == "S08";
+    const bool scale = scenario == "S09";
+    const bool endurance = scenario == "S10";
+    const auto durationProfile = object["scenario"].toObject()["duration_profile"].toString();
+    if (endurance != !durationProfile.isEmpty())
+      return "combination " + path + "/scenario/duration_profile";
+    if ((durationProfile == "24h" || durationProfile == "72h") &&
+        (object["resource_profile"] != "research" ||
+         object["timing"].toObject()["measure_s"].toInt() != (durationProfile == "24h" ? 86400 : 259200)))
+      return "combination " + path + "/timing";
+    if (scale != workload.contains("rate_basis"))
+      return "combination " + path + "/workload/rate_basis";
+    if (scale) {
+      const QJsonArray supported{1, 10, 100, 1000};
+      for (const auto &device : workload["devices"].toArray())
+        if (!supported.contains(device))
+          return "choice " + path + "/workload/devices";
+    }
     if ((fault.startsWith("stop_") && scenario != "S07") ||
-        (fault.startsWith("command_") && scenario != "S04") || (scenario == "S07" && !fault.startsWith("stop_")))
+        (fault.startsWith("command_") && scenario != "S04") ||
+        (scenario == "S07" && !fault.startsWith("stop_")) || network != fault.startsWith("network_"))
       return "combination " + path + "/fault_profile";
     const bool idle = scenario == "S01";
-    if ((idle || scenario == "S07") && object["placement"] != "same_host")
+    if ((idle || scenario == "S07" || network || scale || endurance) && object["placement"] != "same_host")
       return "combination " + path + "/placement";
+    if (network && object["timing"].toObject()["measure_s"].toInt() < 5)
+      return "capacity " + path + "/timing";
     if (idle && workload["rate_per_second"].toArray() != QJsonArray{0})
       return "combination " + path + "/workload/rate_per_second";
     if (idle && (workload["corpus"] != "empty" || workload["direction"] != "cpp_to_java"))
@@ -319,7 +346,7 @@ QString semantic(const QJsonObject &object, const QString &path) {
     if ((scenario == "S02" || scenario == "S06") &&
         (workload["corpus"] != "snapshot" || workload["direction"] != "cpp_to_java"))
       return "combination " + path + "/workload/corpus";
-    if ((scenario == "S03" || scenario == "S07") &&
+    if ((scenario == "S03" || scenario == "S07" || network || scale || endurance) &&
         (workload["corpus"] != "alert" || workload["direction"] != "cpp_to_java"))
       return "combination " + path + "/workload/corpus";
     if ((scenario == "S04" || scenario == "S05") &&
@@ -332,6 +359,8 @@ QString semantic(const QJsonObject &object, const QString &path) {
       const auto adapter = variant.toObject().value("adapter");
       if (fault.startsWith("stop_broker_") && adapter != "T10")
         return "combination " + path + "/fault_profile";
+      if (network && (adapter == "T06" || adapter == "T07" || adapter == "T08" || adapter == "T09"))
+        return "combination " + path + "/variants";
       const bool native = adapter == "T08" || adapter == "T09";
       if ((object["placement"] == "in_process") != native)
         return "combination " + path + "/placement";

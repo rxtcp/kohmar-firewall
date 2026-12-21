@@ -4,6 +4,12 @@
 #include <stdexcept>
 
 namespace benchmark {
+int offeredRate(const QJsonObject &workload) {
+  const auto nominal = workload["rate_per_second"].toArray().first().toInt();
+  return workload["rate_basis"] == "per_device" ? nominal * workload["devices"].toArray().first().toInt()
+                                                : nominal;
+}
+
 qint64 scheduledNs(qint64 index, qint64 count, int rate, const QString &scenario, quint64 seed, int repeat) {
   if (scenario == "S04") {
     const auto start = index * 1000000000LL / rate;
@@ -26,11 +32,14 @@ quint64 word(quint64 seed, int repeat, quint64 index) {
   return z ^ (z >> 31);
 }
 
-QJsonObject message(quint64 seed, int repeat, int index, const QString &corpus, int size, const QString &scenario) {
-  if (index < 0 || repeat < 0 || repeat > 9999 || size < 0 || size > 65536)
+QJsonObject message(quint64 seed, int repeat, int index, const QString &corpus, int size,
+                    const QString &scenario, int devices) {
+  if (index < 0 || repeat < 0 || repeat > 9999 || size < 0 || size > 65536 || devices < 1)
     throw std::invalid_argument("Invalid input dimensions");
   const auto number = word(seed, repeat, index);
-  const auto key = "1-" + QString::number(index + 1LL);
+  const auto source = QString::number(index % devices + 1);
+  const auto sequence = QString::number(index / devices + 1);
+  const auto key = source + '-' + sequence;
   QJsonObject body;
   if (corpus == "empty") {
     if (size != 0)
@@ -65,8 +74,8 @@ QJsonObject message(quint64 seed, int repeat, int index, const QString &corpus, 
     if (scenario == "S05" && corpus == "command") {
       const auto step = index % 8;
       const auto cycle = index / 8;
-      constexpr const char *actions[]{"create", "create", "edit", "reorder", "edit", "delete", "model_snapshot",
-                                      "model_cell"};
+      constexpr const char *actions[]{"create", "create", "edit",           "reorder",
+                                      "edit",   "delete", "model_snapshot", "model_cell"};
       constexpr int versions[]{0, 1, 2, 3, 0, 4, 5, 5};
       constexpr int priorities[]{100, 200, 150, 50, 300, 0, 0, 0};
       body.insert("policy_action", actions[step]);
@@ -80,15 +89,9 @@ QJsonObject message(quint64 seed, int repeat, int index, const QString &corpus, 
       throw std::invalid_argument("Payload too small");
     body.insert("pad", QString(padding, 'x'));
   }
-  QJsonObject result{{"schema_version", 1},
-                     {"corpus", corpus},
-                     {"source_id", "1"},
-                     {"stream_id", "main"},
-                     {"sequence", QString::number(index + 1LL)},
-                     {"correlation_id", key},
-                     {"payload_bytes", size},
-                     {"actual_bytes", size},
-                     {"body", body}};
+  QJsonObject result{{"schema_version", 1},   {"corpus", corpus},     {"source_id", source},
+                     {"stream_id", "main"},   {"sequence", sequence}, {"correlation_id", key},
+                     {"payload_bytes", size}, {"actual_bytes", size}, {"body", body}};
   result.insert("content_sha256", digest(result));
   return result;
 }

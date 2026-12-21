@@ -22,8 +22,10 @@ final class Manifest {
         var limits = plan.path("settings").path("quotas");
         var timing = request.path("timing");
         int repeats = request.path("repetitions").asInt();
+        String scenario = request.path("scenario").path("id").asText();
+        int devices = load.path("devices").path(0).asInt();
         if (request.path("variants").size() != 1 || load.path("devices").size() != 1 ||
-                load.path("devices").path(0).asInt() != 1 || load.path("payload_bytes").size() != 1 ||
+                (!scenario.equals("S09") && devices != 1) || load.path("payload_bytes").size() != 1 ||
                 load.path("rate_per_second").size() != 1)
             throw new IllegalArgumentException("combination " + prefix + "workload");
         var transport = plan.path("settings").path("transport");
@@ -60,12 +62,14 @@ final class Manifest {
                 || !transport.path("connection").asText().equals("reuse")
                 || !transport.path("compression").asText().equals("off")))
             throw new IllegalArgumentException("combination " + path + "/settings/transport");
-        int rate = load.path("rate_per_second").path(0).asInt();
+        int rate = Inputs.offeredRate(load);
         int size = load.path("payload_bytes").path(0).asInt();
         long count = (long) rate * timing.path("measure_s").asInt();
-        if (request.path("scenario").path("id").asText().equals("S05") && count > 512)
+        if (scenario.equals("S05") && count > 512)
             throw new IllegalArgumentException("capacity " + prefix + "workload");
-        if (request.path("scenario").path("id").asText().equals("S06") && count < 4)
+        if (scenario.equals("S06") && count < 4)
+            throw new IllegalArgumentException("capacity " + prefix + "workload");
+        if (scenario.equals("S09") && (rate > 10000 || count < devices))
             throw new IllegalArgumentException("capacity " + prefix + "workload");
         long seconds = timing.path("warmup_s").asInt() + timing.path("measure_s").asInt()
                 + timing.path("drain_s").asInt() + timing.path("cooldown_s").asInt();
@@ -101,7 +105,7 @@ final class Manifest {
             throw new IllegalArgumentException("length " + path + "/runs");
         String id = variantId(plan);
         long count = params.path("timing").path("measure_s").asLong()
-                * params.path("workload").path("rate_per_second").path(0).asInt();
+                * Inputs.offeredRate(params.path("workload"));
         var seen = new HashSet<String>();
         var samples = JSON.arrayNode();
         var schedules = JSON.arrayNode();
@@ -139,7 +143,7 @@ final class Manifest {
     static ObjectNode manifest(ObjectNode request, ObjectNode plan) {
         var load = request.path("workload");
         int repeats = request.path("repetitions").asInt();
-        int rate = load.path("rate_per_second").path(0).asInt();
+        int rate = Inputs.offeredRate(load);
         int size = load.path("payload_bytes").path(0).asInt();
         long count = (long) rate * request.path("timing").path("measure_s").asInt();
         var study = JSON.objectNode().put("schema_version", 1).put("study_id", nextId())
@@ -152,7 +156,7 @@ final class Manifest {
         String variantId = variantId(plan);
         for (int i = 0; i < repeats; i++) {
             var sample = new Inputs.Sample(Long.parseUnsignedLong(load.path("seed").asText()), i, load.path("corpus").asText(),
-                    size, Math.toIntExact(count), rate, request.path("scenario").path("id").asText());
+                    size, Math.toIntExact(count), rate, request.path("scenario").path("id").asText(), load.path("devices").path(0).asInt());
             var run = runs.addObject().put("variant_id", variantId).put("run_id", nextId())
                     .put("attempt_id", nextId()).put("repeat_index", i).put("count", Long.toString(count))
                     .put("inputs_sha256", sample.inputsHash()).put("schedule_sha256", sample.scheduleHash());

@@ -1,6 +1,7 @@
 """Recompute an accepted polling attempt from downloaded files without either agent or JVM."""
 
 import argparse
+from collections import Counter, defaultdict
 import hashlib
 import json
 from pathlib import Path
@@ -46,12 +47,17 @@ def journal(folder, identity, node, role):
             row = json.loads(line)
             expected = identity | dict(node_id=node, role=role, phase="measure")
             require(all(row.get(k) == v for k, v in expected.items()), "identity")
-            require(row["correlation_id"] == "1-" + row["sequence"], "correlation")
+            require(row["correlation_id"] == row["source_id"] + "-" + row["sequence"], "correlation")
             records.append(row)
     return records
 
 
-def calculate(sends, receipts, rate, size, seconds, drain, scenario=None, *, seed=0, repeat=0):
+def global_ordinal(source, sequence, devices):
+    require(1 <= int(source) <= devices and int(sequence) >= 1, "logical source")
+    return (int(sequence) - 1) * devices + int(source)
+
+
+def calculate(sends, receipts, rate, size, seconds, drain, scenario=None, *, seed=0, repeat=0, devices=1):
     first = {}
     sent = {}
     transmissions = {}
@@ -63,7 +69,7 @@ def calculate(sends, receipts, rate, size, seconds, drain, scenario=None, *, see
     end = (seconds + drain) * 10**9
     outcomes = ("ok", "rejected") if scenario in ("S04", "S05") else ("ok",)
     for row in sends:
-        key = int(row["sequence"])
+        key = global_ordinal(row["source_id"], row["sequence"], devices)
         index = row["send_index"]
         require(index == 0 if key not in first else index > 0, "send order")
         first.setdefault(key, row)
@@ -87,7 +93,7 @@ def calculate(sends, receipts, rate, size, seconds, drain, scenario=None, *, see
             confirmed.setdefault(key, row)
     require(set(first) == set(range(1, planned + 1)), "planned IDs")
     for row in receipts:
-        key = int(row["sequence"])
+        key = global_ordinal(row["source_id"], row["sequence"], devices)
         require((key, row["send_index"]) in transmissions and row["content_verified"], "unmatched delivery")
         require(int(row["handled_ns"]) >= int(row["received_ns"]), "negative processing")
         require(row["duplicate"] == (key in delivered), "multiple effects")
@@ -247,6 +253,66 @@ def mixed_metrics(sends, receipts, handlers):
                             result_ns=completed - issued))
 
 
+def network_metrics(evidence, polls, manifest):
+    catalog = read(Path(__file__).resolve().parents[1] / "contracts/benchmark/v1/scenarios.json")
+    scenario = next(item for item in catalog["scenarios"] if item["id"] == "S08")
+    request = manifest["request"]
+    profile = request["fault_profile"]
+    require(evidence["profile"] == profile and evidence["parameters"] == scenario["network_profiles"][profile],
+            "network profile")
+    expected_start = request["timing"]["warmup_s"] * 10**9 + scenario["offset_after_warmup_ms"] * 10**6
+    duration = scenario["duration_ms"] * 10**6
+    applied, restored, recovered = (evidence[field] for field in ("applied", "restored", "first_recovered_ack"))
+    require(evidence["clean"] and applied and restored and recovered, "network recovery")
+    start, end = applied["actual_ns"], restored["actual_ns"]
+    require(evidence["planned_start_ns"] == expected_start and evidence["planned_duration_ns"] == duration
+            and applied["deviation_ns"] == start - expected_start >= 0 and end - start >= duration
+            and recovered["recovery_ns"] == recovered["actual_ns"] - end > 0
+            and recovered["acknowledged"] > restored["acknowledged"] >= applied["acknowledged"], "network timeline")
+    require(all(item["kind"] != "netem" for item in evidence["before"] + restored["state"]), "network cleanup")
+    queues = [item for item in restored["impact"] if item["kind"] == "netem" and item["handle"] == "1:"]
+    require(len(queues) == 1, "network discipline")
+    queue, = queues
+    packets, dropped, traffic = (queue[key] for key in ("packets", "drops", "bytes"))
+    require(packets + dropped > 0 and (profile != "network_outage" or dropped > 0 and packets == 0)
+            and (profile != "network_loss" or 0 < dropped and 0 < packets), "network effect")
+    windows = {"baseline": [], "affected": [], "recovery": []}
+    for row in polls:
+        sent, finished = (int(row[key]) for key in ("sent_ns", "finished_ns"))
+        if row.get("acknowledged"):
+            window = "baseline" if finished < start else "recovery" if sent > end else "affected"
+            windows[window].append(finished - sent)
+    require(windows["baseline"] and windows["affected"] and windows["recovery"], "network observations")
+    return {"profile": profile, "packets": packets, "dropped": dropped, "bytes": traffic,
+            "planned_start_ns": expected_start, "actual_start_ns": start, "duration_ns": end - start,
+            "recovery_ns": recovered["recovery_ns"], "exchanges": {name: len(samples) for name, samples in windows.items()},
+            "exchange_ns": {name: distribution(samples) for name, samples in windows.items()}}
+
+
+def scale_metrics(sends, receipts, polls, events, process, workload):
+    devices, = workload["devices"]
+    nominal, = workload["rate_per_second"]
+    basis = workload["rate_basis"]
+    offered = devices * nominal if basis == "per_device" else nominal
+    planned = Counter(row["source_id"] for row in sends if row["send_index"] == 0)
+    received = Counter(row["source_id"] for row in receipts if not row["duplicate"])
+    elapsed = defaultdict(list)
+    for row in sends:
+        if "ack_received_ns" in row:
+            elapsed[row["source_id"]].append(int(row["ack_received_ns"]) - int(row["scheduled_ns"]))
+    require(set(planned) == {str(number) for number in range(1, devices + 1)}, "source coverage")
+    records = [dict(source_id=source, planned=count, delivered=received[source], missing=count - received[source],
+                    scheduled_p95_ns=distribution(elapsed[source])["p95"]) for source, count in planned.items()]
+    records.sort(key=lambda row: (-row["missing"], -int(row["scheduled_p95_ns"] or 0), int(row["source_id"])))
+    sessions = {(row["client_port"], row["server_port"]) for row in polls if "client_port" in row and "server_port" in row}
+    points = [event["resources"]["groups"][str(process)] for event in events if "resources" in event]
+    require(len(points) > 1, "scale resource samples")
+    return dict(logical_sources=len(planned), observed_sources=len(received), rate_basis=basis, offered_rate=offered,
+                endpoints=len(sessions) if sessions else None,
+                generator=dict(cpu_ns=points[-1]["cpu_ns"] - points[0]["cpu_ns"], rss_peak_bytes=max(p["rss"] for p in points)),
+                worst=records[:10])
+
+
 def verify_mqtt(folder, polls, handlers, summary, result, manifest, reverse, events):
     settings = manifest["plan"]["settings"]["transport"]
     qos = settings["mqtt_qos"]
@@ -313,6 +379,9 @@ def verify_attempt(folder):
     load = request["workload"]
     choice, = request["variants"]
     rate, = load["rate_per_second"]
+    devices, = load["devices"]
+    if load.get("rate_basis") == "per_device":
+        rate *= devices
     size, = load["payload_bytes"]
     seconds = request["timing"]["measure_s"]
     count = rate * seconds
@@ -361,7 +430,7 @@ def verify_attempt(folder):
     for i in range(count):
         alert = (scenario == "S02" and i % 20 == 0) or (scenario == "S06" and i % 4 != 0)
         corpus = "alert" if alert else load["corpus"]
-        obj = REFERENCE["message"](seed, repeat, i, corpus, size, scenario)
+        obj = REFERENCE["message"](seed, repeat, i, corpus, size, scenario, devices=devices)
         expected.update(encode(obj) + b"\n")
         expected_content[obj["correlation_id"]] = obj["content_sha256"]
         operations[obj["correlation_id"]] = corpus
@@ -369,7 +438,7 @@ def verify_attempt(folder):
     reverse = load["direction"] == "java_to_cpp"
     require(load["direction"] == summary["direction"], "direction")
     identity = {k: run[k] for k in ("attempt_id", "variant_id", "run_id")}
-    identity.update(schema_version=1, study_id=manifest["study_id"], source_id="1", stream_id="main",
+    identity.update(schema_version=1, study_id=manifest["study_id"], stream_id="main",
                     direction=load["direction"], payload_bytes=size)
     if local or mqtt:
         require(request["placement"] == "same_host" and (mqtt or choice["profile"] == "local")
@@ -378,7 +447,8 @@ def verify_attempt(folder):
     sends = journal(folder, identity, "java" if reverse else "cpp", "sender")
     receipts = journal(folder, identity, "cpp" if reverse else "java", "receiver")
     require(all(row["operation"] == operations.get(row["correlation_id"]) for row in sends + receipts), "operation")
-    report = calculate(sends, receipts, rate, size, seconds, request["timing"]["drain_s"], scenario, seed=seed, repeat=repeat)
+    report = calculate(sends, receipts, rate, size, seconds, request["timing"]["drain_s"], scenario,
+                       seed=seed, repeat=repeat, devices=devices)
     polls = rows(folder / "polls.jsonl")
     handlers = rows(folder / "handler.jsonl")
     if scenario == "S01":
@@ -390,6 +460,13 @@ def verify_attempt(folder):
     if scenario == "S06":
         require(summary["commands"] == 1, "urgent effect")
         verify(mixed_metrics(sends, receipts, handlers), summary["mixed"], "mixed workload")
+    if scenario == "S08":
+        verify(network_metrics(read(folder / "network.json"), polls, manifest), summary["network"], "network effects")
+    if scenario == "S09":
+        verify(scale_metrics(sends, receipts, polls, events, result["processes"]["cpp"], load), summary["scale"], "source scale")
+    if scenario == "S10":
+        from interaction.endurance import metrics
+        verify(metrics(folder), summary["endurance"], "endurance observations")
     if local or mqtt:
         if adapter == "T07":
             for side in ("before", "after"):
@@ -399,7 +476,7 @@ def verify_attempt(folder):
         if request.get("fault_profile") == "command_timeout":
             order = [entry for entry in order if entry[0] != "1-1"]
         observed = [(row["correlation_id"], row["send_index"]) for row in receipts]
-        sequences = [int(key.split("-")[1]) for key, _ in order]
+        sequences = [global_ordinal(*key.split("-"), devices) for key, _ in order]
         require(order == observed and sequences == sorted(sequences if scenario == "S04" else set(sequences)), "delivery order")
         require(all(row.get("payload_sha256") == expected_content[row["correlation_id"]] and row["ack_level"] == "handler"
                     for row in receipts)

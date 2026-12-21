@@ -15,7 +15,9 @@ from pathlib import Path
 from lab_credentials import issue_certificates
 
 from .broker import Broker
+from .endurance import PILOT_LIMIT, RESERVE, ResourceJournal, metrics as endurance_metrics, profiles as duration_profiles
 from .executor import LocalAttempt, store
+from .netem import NetworkFault
 from .passport import ROOT, digest, snapshot as passport_snapshot, verify_build
 from .peer import JAVA_FLAGS, Failure, group, process_identity, resources
 from .scenarios import interrupt_participant
@@ -44,12 +46,13 @@ class PollAttempt(LocalAttempt):
     def __init__(self, base, cpp, jar, profile="poll-v1", period=2000, *, repeat=0, rate=10, seconds=10,
                  warmup=2, drain=6, cooldown=1, command=False, direction="cpp_to_java", placement="same_host",
                  manifest=None, generation=1, fault="none", adapter="T01", controls=None, proof=None, qos=1, scenario=None,
-                 resource_profile="smoke", scenario_fault="none", attempt_number=1, coordinator_process=False):
+                 resource_profile="smoke", scenario_fault="none", attempt_number=1, coordinator_process=False,
+                 device_count=1, rate_basis="total"):
         if profile not in ("poll-v1", "controlled", "local") or period not in (100, 500, 2000) or qos not in (0, 1, 2):
             raise ValueError("profile")
         if profile == "poll-v1" and period != 2000:
             raise ValueError("period")
-        if scenario not in (None, "S01", "S02", "S03", "S04", "S05", "S06", "S07") or attempt_number not in (1, 2):
+        if scenario not in (None, "S01", "S02", "S03", "S04", "S05", "S06", "S07", "S08", "S09", "S10") or attempt_number not in (1, 2):
             raise ValueError("scenario")
         if manifest is not None:
             adapter = manifest["request"]["variants"][0]["adapter"]
@@ -84,8 +87,14 @@ class PollAttempt(LocalAttempt):
                     request["workload"]["corpus"] = "snapshot"
                 if scenario in ("S04", "S05"):
                     request["workload"].update(direction="java_to_cpp", corpus="command")
-                if scenario in ("S04", "S05", "S07"):
+                if scenario in ("S04", "S05", "S07", "S08"):
                     request["fault_profile"] = scenario_fault
+                if scenario_fault == "network_rate":
+                    request["workload"]["payload_bytes"] = [5000]
+                if scenario == "S09":
+                    request["workload"].update(devices=[device_count], rate_basis=rate_basis)
+                if scenario == "S10":
+                    request["scenario"]["duration_profile"] = "pilot"
                 settings["transport"]["poll_ms"] = period
                 if adapter in ("T03", "T04", "T05", "T06", "T07", "T10"):
                     protocol = {"T05": "grpc", "T06": "uds", "T07": "mmap", "T10": "mqtt"}.get(adapter, "wss")
@@ -115,6 +124,16 @@ class PollAttempt(LocalAttempt):
         self.work = self.path / "work"
         self.scenario = manifest["request"].get("scenario", {}).get("id")
         self.coordinator_process = coordinator_process
+        self.network = None
+        self.network_origin_ns = 0
+        self.network_acknowledged = 0
+        self.network_saved = False
+        self.resource_journal = None
+        if self.scenario == "S08":
+            details = next(item for item in read(CONTRACT, "scenarios.json")["scenarios"] if item["id"] == "S08")
+            request = manifest["request"]
+            self.network = NetworkFault(self.path, details, request["fault_profile"], request["workload"]["seed"],
+                                        request["timing"]["warmup_s"])
         self.plan = dict(adapter=adapter, manifest=manifest, repeat=repeat, command=command or self.scenario == "S06",
                          lease_s=self.lease)
         if self.scenario == "S07":
@@ -139,6 +158,8 @@ class PollAttempt(LocalAttempt):
 
     def __enter__(self):
         super().__enter__()
+        if self.scenario == "S10":
+            self.resource_journal = ResourceJournal(self.path, duration_profiles()["pilot"]["block_rows"])
         if self.scenario == "S07":
             self.tracked_lease = {"attempt_id": self.attempt_id, "generation": self.generation, "plan": self.plan_hash,
                                   "owner": process_identity(os.getpid()), "members": {}}
@@ -205,6 +226,15 @@ class PollAttempt(LocalAttempt):
             shutil.copy(credentials / name, directory)
 
     def prepare(self, cancelled=lambda: False):
+        if self.resource_journal is not None:
+            manifest = self.plan["manifest"]
+            if manifest["request"]["scenario"]["duration_profile"] != "pilot":
+                raise Failure("duration_stand_unavailable")
+            events = int(manifest["runs"][self.plan["repeat"]]["count"])
+            if shutil.disk_usage(self.work).free < RESERVE + PILOT_LIMIT + 4096 * events:
+                raise Failure("disk_limit")
+        if self.network is not None:
+            self.network.prepare()
         if self.plan["adapter"] in ("T06", "T07"):
             adapter = self.plan["adapter"]
             verify_build(self.proof, java_sha256=self.jar, **{adapter + "_sha256": self.cpp})
@@ -265,14 +295,21 @@ class PollAttempt(LocalAttempt):
 
     def cleanup_channel(self):
         adapter = self.plan["adapter"]
+        network_clean = self.finish_network()
+        if self.resource_journal is not None and self.reason != "disk_limit":
+            try:
+                self.resource_journal.flush()
+            except (OSError, Failure):
+                self.reason = "disk_limit"
         if self.scenario == "S07" and self.reason != "ok" and adapter not in ("T06", "T07", "T10"):
             self.preserve_incomplete(("cpp", "java"))
         if adapter == "T10":
             if self.reason != "ok":
                 self.preserve_incomplete(("cpp", "java"))
-            return self._stop_broker() if self.broker is not None else Broker.cleaned(self.work / "tls")
+            broker_clean = self._stop_broker() if self.broker is not None else Broker.cleaned(self.work / "tls")
+            return broker_clean and network_clean
         if adapter not in ("T06", "T07"):
-            return True
+            return network_clean
         if self.reason != "ok":
             self.preserve_incomplete(("cpp", "java"))
         channel = self.work / ("ipc.sock" if adapter == "T06" else "ipc.ring")
@@ -391,11 +428,59 @@ class PollAttempt(LocalAttempt):
                 receiver_index = read(self.path / "java", "index.json")["blocks"]
                 receipts = [row for block in receiver_index for row in rows(self.path / "java" / block["name"])]
                 summary["mixed"] = mixed_metrics(sends, receipts, handlers)
+        if self.network is not None:
+            from check_transport import network_metrics
+            summary["network"] = network_metrics(read(self.path, "network.json"), polls, manifest)
+        if scenario == "S09":
+            from check_transport import scale_metrics
+            blocks = {role: read(self.path / role, "index.json")["blocks"] for role in ("cpp", "java")}
+            sends, receipts = ([row for block in blocks[role] for row in rows(self.path / role / block["name"])]
+                               for role in ("cpp", "java"))
+            summary["scale"] = scale_metrics(sends, receipts, polls, self.events, self.peers["cpp"].pid,
+                                             manifest["request"]["workload"])
+        if scenario == "S10":
+            summary["endurance"] = endurance_metrics(self.path)
         store(self.path, "summary.json", summary)
         if not matched or not report["valid"] or sender["http_errors"] or run["inputs_sha256"] != sender["inputs_sha256"]:
             raise Failure("mismatch")
         if self.plan["command"] and not (sender["commands"] == 1 and any(h["applied"] for h in handlers)):
             raise Failure("command")
+
+    def finish_network(self):
+        if self.network is None or self.network_saved:
+            return True
+        try:
+            self.network_saved = self.network.finish(time.monotonic_ns() - self.network_origin_ns, self.network_acknowledged)
+        except (Failure, OSError):
+            return False
+        return self.network_saved
+
+    def observe_endurance(self, snapshot, origin_ns, link_up):
+        with_deadline = min(self.deadline, time.monotonic() + self.idle)
+        cpp, java = self.peers["cpp"], self.peers["java"]
+        cpp.send("progress")
+        confirmed, dropped = map(int, cpp.receive(with_deadline).split())
+        cpp.send("queue")
+        queue = int(cpp.receive(with_deadline))
+        java.send("gc")
+        gc_count, gc_ms = map(int, java.receive(with_deadline).split())
+        participants = {role: snapshot["groups"][str(peer.pid)] for role, peer in self.peers.items()}
+        if self.broker is not None:
+            participants["broker"] = snapshot["groups"][str(self.broker.pid)]
+        self.resource_journal.append(dict(elapsed_ns=time.monotonic_ns() - origin_ns, confirmed=confirmed, dropped=dropped,
+                                          link_up=link_up, queue=queue, disk_bytes=snapshot["disk"], gc_count=gc_count,
+                                          gc_ns=gc_ms * 10**6, collector_cpu_ns=time.process_time_ns(), participants=participants))
+
+    def network_origin(self, fallback):
+        peer = self.peers["cpp"]
+        until = min(self.deadline, time.monotonic() + self.idle)
+        while time.monotonic() < until:
+            peer.send("origin")
+            origin = int(peer.receive(until))
+            if origin > 0 and fallback - 10**9 <= origin <= time.monotonic_ns():
+                return origin
+            time.sleep(0.05)
+        raise Failure("network_barrier")
 
     def _run(self, cancelled):
         self.prepare(cancelled)
@@ -403,6 +488,9 @@ class PollAttempt(LocalAttempt):
         timing = self.plan["manifest"]["request"]["timing"]
         idle = self.scenario == "S01"
         origin_ns = time.monotonic_ns()
+        if self.network is not None:
+            origin_ns = self.network_origin(origin_ns)
+        self.network_origin_ns = origin_ns
         origin = origin_ns / 10**9
         while True:
             if cancelled():
@@ -411,6 +499,11 @@ class PollAttempt(LocalAttempt):
                 raise Failure("broker_exit")
             if self.scenario == "S07":
                 interrupt_participant(self, origin_ns, timing["warmup_s"])
+            if self.network is not None:
+                peer = self.peers["cpp"]
+                peer.send("progress")
+                self.network_acknowledged = int(peer.receive(min(self.deadline, time.monotonic() + self.idle)).split()[0])
+                self.network.tick(time.monotonic_ns() - origin_ns, self.network_acknowledged)
             states = self.status()
             for role, state in states.items():
                 if state.startswith("failed"):
@@ -421,16 +514,23 @@ class PollAttempt(LocalAttempt):
                 participants = list(self.peers.values())
                 if self.broker is not None:
                     participants.append(self.broker)
-                snapshot = resources(participants, self.work, measure_idle=idle)
+                snapshot = resources(participants, self.work, measure_idle=idle,
+                                     measure_descriptors=self.resource_journal is not None)
                 self.events[-1]["resources"] = snapshot
                 if self.broker is not None:
                     self.broker.samples.append(snapshot["groups"][str(self.broker.pid)])
+                if self.resource_journal is not None:
+                    self.observe_endurance(snapshot, origin_ns, states["java"] == "running")
             elapsed = time.monotonic() - origin - timing["warmup_s"]
             if elapsed >= timing["measure_s"]:
                 self.phase = "draining"
             elif elapsed >= 0:
                 self.phase = "measuring"
             time.sleep(0.2)
+        if not self.finish_network():
+            raise Failure("cleanup_unproven")
+        if self.resource_journal is not None:
+            self.resource_journal.flush()
         self._both("drain", "drained")
         self.phase = "writing"
         self._both("report", "written")

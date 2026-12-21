@@ -110,6 +110,7 @@ struct Settings {
   QJsonObject identity;
   QString attempt;
   int rate{};
+  int devices{};
   int count{};
   int repeat{};
   quint64 seed{};
@@ -167,7 +168,8 @@ Settings settings(const QString &attempt) {
   }
   return {identity,
           attempt,
-          load["rate_per_second"].toArray().first().toInt(),
+          offeredRate(load),
+          load["devices"].toArray().first().toInt(),
           run["count"].toString().toInt(),
           repeat,
           load["seed"].toString().toULongLong(),
@@ -188,13 +190,14 @@ Settings settings(const QString &attempt) {
 
 class Workload {
 public:
-  explicit Workload(Settings config) : plan(std::move(config)), submissions(plan.count) {
+  explicit Workload(Settings config, std::atomic<int> &observedDepth)
+      : plan(std::move(config)), queueSample(observedDepth), submissions(plan.count) {
     QCryptographicHash hash(QCryptographicHash::Sha256);
     QJsonArray schedule;
     for (int i = 0; i < plan.count; ++i) {
       const bool alert = (plan.scenario == "S02" && i % 20 == 0) || (plan.scenario == "S06" && i % 4 != 0);
       const auto corpus = alert ? QStringLiteral("alert") : plan.corpus;
-      auto input = message(plan.seed, plan.repeat, i, corpus, plan.size, plan.scenario);
+      auto input = message(plan.seed, plan.repeat, i, corpus, plan.size, plan.scenario, plan.devices);
       hash.addData(canonical(input) + '\n');
       inputs.emplace_back(std::move(input));
       submissions[i].due = scheduledNs(i, plan.count, plan.rate, plan.scenario, plan.seed, plan.repeat);
@@ -202,7 +205,8 @@ public:
     }
     if (QString::fromLatin1(hash.result().toHex()) != plan.inputsHash)
       throw std::runtime_error("input_hash");
-    if (QString::fromLatin1(QCryptographicHash::hash(canonical(schedule), QCryptographicHash::Sha256).toHex()) !=
+    if (QString::fromLatin1(
+            QCryptographicHash::hash(canonical(schedule), QCryptographicHash::Sha256).toHex()) !=
         plan.scheduleHash)
       throw std::runtime_error("schedule_hash");
   }
@@ -218,6 +222,7 @@ public:
       if (queue.droppedCount() == dropped) {
         record.submitted = ns(Clock::now() - origin);
         peak = std::max(peak, ++depth);
+        queueSample.store(depth, std::memory_order_relaxed);
         available.notify_one();
       }
     }
@@ -260,6 +265,7 @@ public:
       record(event.toObject()).sends.back().confirmed = received;
     queue.acknowledge(ack);
     depth -= int(batch.size());
+    queueSample.store(depth, std::memory_order_relaxed);
   }
 
   QJsonObject apply(const QJsonObject &command, Clock::time_point start, Blocks &log, int &effects) {
@@ -284,8 +290,8 @@ public:
     auto &record = submissions[index];
     if (!record.submitted && plan.scenario == "S05")
       record.commandState = policy.execute(message["body"].toObject(), plan.seed, plan.repeat);
-    const bool rejected = (index == 0 && plan.scenarioFault == "command_reject") ||
-                          record.commandState["status"] == "rejected";
+    const bool rejected =
+        (index == 0 && plan.scenarioFault == "command_reject") || record.commandState["status"] == "rejected";
     row.insert("outcome", rejected ? "rejected" : "ok");
     row.insert("content_verified", true);
     auto &effect = record.submitted;
@@ -311,7 +317,8 @@ public:
     for (int i = 0; i < plan.count; ++i) {
       const auto &record = submissions[i];
       auto base = plan.identity;
-      base.insert("sequence", QString::number(i + 1));
+      base.insert("sequence", inputs[i]["sequence"]);
+      base.insert("source_id", inputs[i]["source_id"]);
       base.insert("correlation_id", inputs[i]["correlation_id"]);
       base.insert("operation", inputs[i]["corpus"]);
       base.insert("payload_bytes", plan.size);
@@ -365,8 +372,12 @@ public:
   ScenarioPolicy policy;
 
 private:
+  std::atomic<int> &queueSample;
+
   Submission &record(const QJsonObject &event) {
-    const auto index = event["benchmark"].toObject()["sequence"].toString().toInt() - 1;
+    const auto input = event["benchmark"].toObject();
+    const auto index =
+        (input["sequence"].toString().toInt() - 1) * plan.devices + input["source_id"].toString().toInt() - 1;
     return submissions.at(index);
   }
   std::vector<Submission> submissions;
@@ -393,8 +404,9 @@ bool matchesReceipts(const QJsonArray &events, const QJsonArray &receipts) {
   return true;
 }
 
-void execute(std::stop_token token, const QString &attempt, quint16 port, std::atomic<quint64> &counts) {
-  Workload load(settings(attempt));
+void execute(std::stop_token token, const QString &attempt, quint16 port, std::atomic<quint64> &counts,
+             std::atomic<int> &queueDepth, std::atomic<qint64> &clockOrigin) {
+  Workload load(settings(attempt), queueDepth);
   const auto &plan = load.plan;
 #ifdef KOHMAR_GRPC
   Grpc connection(port, token);
@@ -418,6 +430,7 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
   }
 #endif
   const auto start = Clock::now();
+  clockOrigin.store(ns(start.time_since_epoch()), std::memory_order_relaxed);
   const auto origin = start + plan.warmup;
   const auto end = origin + plan.duration + plan.drain;
   const bool reverse = plan.identity["direction"] == "java_to_cpp";
@@ -634,7 +647,7 @@ QByteArray Poll::apply(const QByteArray &command, const QByteArray &parameter) {
     progress = Progress::Running;
     worker = std::jthread([this](std::stop_token token) {
       try {
-        execute(token, attempt, port, counts);
+        execute(token, attempt, port, counts, queueDepth, clockOrigin);
         progress = token.stop_requested() ? Progress::Failed : Progress::Complete;
       } catch (const std::bad_alloc &) {
         fault = "allocation";
@@ -660,6 +673,10 @@ QByteArray Poll::apply(const QByteArray &command, const QByteArray &parameter) {
     const auto sample = counts.load(std::memory_order_relaxed);
     return QByteArray::number(sample >> 32) + ' ' + QByteArray::number(static_cast<quint32>(sample));
   }
+  if (command == "queue")
+    return QByteArray::number(queueDepth.load(std::memory_order_relaxed));
+  if (command == "origin")
+    return QByteArray::number(clockOrigin.load(std::memory_order_relaxed));
   if (command == "status") {
     switch (progress.load()) {
     case Progress::Idle:

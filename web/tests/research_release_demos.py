@@ -46,6 +46,15 @@ def variant_requests(catalog):
 
 
 def launch(client, root, headers, config, directory, source=None):
+    if directory.exists():
+        archived = json.loads((directory / 'verified.json').read_bytes())
+        assert archived['valid'] and archived['accepted_runs'] == 1, archived
+        url = f"{root}/studies/{archived['study_id']}"
+        assert request(client, url)['status'] == 'complete'
+        runs = request(client, url + '/runs')
+        assert runs == json.loads((directory / 'runs.json').read_bytes())
+        selected, = (attempt['metrics'] for run in runs for attempt in run['attempts'] if attempt['selected'])
+        return archived['study_id'], selected
     directory.mkdir()
     body = json.dumps(config).encode()
     post = headers | {'Content-Type': 'application/json'}
@@ -89,7 +98,7 @@ def launch(client, root, headers, config, directory, source=None):
 
 
 def demo(client, base, evidence):
-    evidence.mkdir()
+    evidence.mkdir(exist_ok=True)
     session = request(client, base + '/api/session')
     headers = {session['csrf_header']: session['csrf']}
     root = base + API
@@ -98,8 +107,12 @@ def demo(client, base, evidence):
     outcome = {}
     for adapter, config in variant_requests(catalog):
         test = evidence / adapter
-        test.mkdir()
-        write(test / 'request.json', config)
+        input_file = test / 'request.json'
+        test.mkdir(exist_ok=True)
+        if input_file.exists():
+            assert json.loads(input_file.read_bytes()) == config, adapter
+        else:
+            write(input_file, config)
         original, first = launch(client, root, headers, config, test / 'original')
         replay, second = launch(client, root, headers, config, test / 'replay', original)
         assert first['inputs_sha256'] == second['inputs_sha256'], adapter
@@ -108,9 +121,16 @@ def demo(client, base, evidence):
                 assert len(result['operations']) == 8
                 assert {operation['language'] for operation in result['operations']} == {'cpp', 'java'}
         else:
+            native = first['level'] == 'native'
+            counts = ('planned', 'acknowledged', 'errors') if native else (
+                'planned', 'acknowledged', 'delivered', 'duplicates')
             for result in (first['report'], second['report']):
-                assert result['valid'] and result['planned'] == result['delivered'] == result['acknowledged'], result
-            for key in ('planned', 'delivered', 'acknowledged', 'duplicates'):
+                assert result['valid'] and result['planned'] == result['acknowledged'], result
+                if native:
+                    assert result['ackLevel'] == 'local' and result['errors'] == '0', result
+                else:
+                    assert result['delivered'] == result['planned'] and result['duplicates'] == '0', result
+            for key in counts:
                 assert first['report'][key] == second['report'][key], adapter
         outcome[adapter] = {'source': original, 'replay': replay}
         write(evidence / 'outcome.json', outcome)

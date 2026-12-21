@@ -244,32 +244,33 @@ class Transport(unittest.TestCase):
             creds = grpc.ssl_channel_credentials((credentials / "ca.pem").read_bytes(),
                                                  (credentials / "device.key").read_bytes() if client else None,
                                                  (credentials / "device.pem").read_bytes() if client else None)
-            channel = grpc.secure_channel(f"127.0.0.1:{port}", creds, options=(("grpc.enable_retries", 0),))
-            self.addCleanup(channel.close)
-            return channel.stream_stream("/kohmar.transport.v1.Exchange/Transfer")
+            return grpc.secure_channel(f"127.0.0.1:{port}", creds, options=(("grpc.enable_retries", 0),))
 
         empty = protobuf_request(attempt.attempt_id)
-        with self.assertRaises(grpc.RpcError) as rejected:
-            list(connect(False)(iter([empty]), timeout=4))
+        route = "/kohmar.transport.v1.Exchange/Transfer"
+        with connect(False) as channel, self.assertRaises(grpc.RpcError) as rejected:
+            list(channel.stream_stream(route)(iter([empty]), timeout=4))
         self.assertIn(rejected.exception.code(), (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.UNAUTHENTICATED))
-        call = connect(True)
-        for data, code in ((protobuf_request(attempt.attempt_id, 1048577), grpc.StatusCode.RESOURCE_EXHAUSTED),
-                           (protobuf_request(attempt.attempt_id, version=2), grpc.StatusCode.ABORTED),
-                           (empty[:-1], grpc.StatusCode.INTERNAL)):
-            with self.assertRaises(grpc.RpcError) as rejected:
-                list(call(iter([data]), timeout=4))
-            self.assertEqual(rejected.exception.code(), code)
-        # Half-close immediately and continue reading until both application replies arrive.
-        responses = call(iter([protobuf_request(attempt.attempt_id, 1048576), empty]), timeout=6)
-        payloads = list(responses)
-        self.assertEqual(len(payloads), 2)
-        self.assertTrue(all(attempt.attempt_id.encode() in p for p in payloads))
-        self.assertEqual(responses.code(), grpc.StatusCode.OK)
+        with connect(True) as channel:
+            call = channel.stream_stream(route)
+            for data, code in ((protobuf_request(attempt.attempt_id, 1048577), grpc.StatusCode.RESOURCE_EXHAUSTED),
+                               (protobuf_request(attempt.attempt_id, version=2), grpc.StatusCode.ABORTED),
+                               (empty[:-1], grpc.StatusCode.INTERNAL)):
+                with self.assertRaises(grpc.RpcError) as rejected:
+                    list(call(iter([data]), timeout=4))
+                self.assertEqual(rejected.exception.code(), code)
+            # Half-close immediately and continue reading until both application replies arrive.
+            responses = call(iter([protobuf_request(attempt.attempt_id, 1048576), empty]), timeout=6)
+            payloads = list(responses)
+            self.assertEqual(len(payloads), 2)
+            self.assertTrue(all(attempt.attempt_id.encode() in p for p in payloads))
+            self.assertEqual(responses.code(), grpc.StatusCode.OK)
         agent = attempt.peers["java"]
         agent.send("drop")
         self.assertEqual(agent.receive(time.monotonic() + 5), "disconnected")
         attempt._both("stop", "stopped")
         attempt.stop("cancelled")
+        self.assertEqual(read(attempt.work / "java", "index.json")["missing"], "0")
         frames = rows(attempt.work / "java/handler.jsonl")
         self.assertEqual([x["request_bytes"] for x in frames], ["1048576", str(len(empty))])
         self.assertEqual(frames[0]["session"], frames[1]["session"])
@@ -381,7 +382,12 @@ class Transport(unittest.TestCase):
         self.keep(attempt)
         summary = read(attempt.path, "summary.json")
         self.assertEqual(result["status"], "complete")
+        self.assertTrue(summary["stream_closed"])
         self.assertEqual(summary["commands"], 1)
+        if args.adapter == "T05":
+            report = verify_attempt(attempt.path)
+            if any("late_ack_ns" in row for row in rows(attempt.path / "polls.jsonl")):
+                self.assertGreater(int(report["unconfirmed"]), 0)
         self.assertEqual(summary["queue_peak"], 512)
         self.assertTrue(any(row.get("read_pause_ms") == 750 for row in rows(attempt.path / "handler.jsonl")))
         self.assertGreater(int(summary["dropped"]), 0)

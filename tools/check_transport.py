@@ -513,6 +513,9 @@ def verify_attempt(folder):
                 and settings["method"] == "POST", "HTTP settings")
     sessions = {(row["client_port"], row["server_port"]) for row in polls}
     require(len(sessions) == (2 if settings["connection"] == "two" else 1), "connections")
+    timing = request["timing"]
+    deadline = (timing["warmup_s"] + seconds + timing["drain_s"]) * 10**9
+    late_batches = []
     last = -1
     for i, (poll, handler) in enumerate(zip(polls, handlers, strict=True)):
         require(poll.get("compression", "off") == settings["compression"] == handler.get("compression", "off"), "compression")
@@ -543,11 +546,22 @@ def verify_attempt(folder):
         else:
             require(poll["http"] == "HTTP/1.1" and int(poll["request_http_bytes"]) > int(poll["request_bytes"])
                     and int(poll["response_http_bytes"]) > int(poll["response_bytes"]), "HTTP envelope")
-        require(poll["acknowledged"] and int(poll["finished_ns"]) >= int(poll["sent_ns"])
-                and 0 <= poll["events"] <= settings["batch_limit"], "exchange")
+        require(last >= int(poll["sent_ns"]) and 0 <= poll["events"] <= settings["batch_limit"], "exchange")
+        if "late_ack_ns" in poll:
+            verified = int(poll["late_ack_ns"])
+            require(grpc and not poll["acknowledged"] and i + 1 == len(polls)
+                    and int(poll["sent_ns"]) < deadline < verified and last <= verified, "late ACK timing")
+            if not reverse and poll["events"]:
+                late_batches.append((poll["snapshot"], poll["pending_id"]))
+        else:
+            require(poll["acknowledged"], "exchange acknowledgment")
         if reverse:
-            require(poll.get("result_id") == handler.get("result_id") and poll.get("command_id") == handler.get("command_id"),
-                    "command trace")
+            expected_command = handler.get("command_id") if poll["acknowledged"] else None
+            require(poll.get("result_id") == handler.get("result_id")
+                    and poll.get("command_id") == expected_command, "command trace")
+    require(late_batches == [(row["batch_id"], row["correlation_id"]) for row in sends
+                             if row["outcome"] == "timeout" and row.get("reason_code") == "ack_after_deadline"],
+            "late ACK journal")
     for key in ("request_bytes", "response_bytes"):
         require(sum(int(row[key]) for row in polls) == int(summary[key]), key)
     verify(report, read(folder / "report.json"), "report")

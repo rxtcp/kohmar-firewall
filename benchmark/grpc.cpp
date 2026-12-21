@@ -35,7 +35,8 @@ struct Grpc::State {
   void open(Clock::time_point end) {
     ++session;
     context = std::make_unique<grpc::ClientContext>();
-    auto timeout = ceil<milliseconds>(end - Clock::now());
+    // Reserve time for half-closing the HTTP/2 stream after the measurement and drain window.
+    auto timeout = ceil<milliseconds>(end - Clock::now()) + seconds(1);
     if (deadline && session == 1)
       timeout = std::min(timeout, milliseconds(1500));
     context->set_deadline(system_clock::now() + timeout);

@@ -97,6 +97,7 @@ struct Transmission {
   qsizetype bytes{};
   qint64 poll{};
   std::optional<qint64> confirmed;
+  bool replyAfterDeadline{};
 };
 
 struct Submission {
@@ -268,6 +269,11 @@ public:
     queueSample.store(depth, std::memory_order_relaxed);
   }
 
+  void lateReply(const QJsonArray &batch) {
+    for (const auto &event : batch)
+      record(event.toObject()).sends.back().replyAfterDeadline = true;
+  }
+
   QJsonObject apply(const QJsonObject &command, Clock::time_point start, Blocks &log, int &effects) {
     const auto received = ns(Clock::now() - start);
     const auto message = command["benchmark"].toObject();
@@ -352,7 +358,7 @@ public:
           row.insert("ack_received_ns", QString::number(*send.confirmed));
         } else {
           row.insert("outcome", "timeout");
-          row.insert("reason_code", "no_ack");
+          row.insert("reason_code", send.replyAfterDeadline ? "ack_after_deadline" : "no_ack");
         }
         blocks.append(row);
       }
@@ -476,6 +482,8 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
       throw std::runtime_error("body_limit");
     const auto sent = Clock::now();
 #ifdef KOHMAR_GRPC
+    if (sent >= end)
+      break;
     const bool last = plan.count > 0 && plan.scenario != "S06" &&
                       confirmed + quint64(reverse ? results.size() : events.size()) == quint64(plan.count);
     auto response = connection.post(body, end, last);
@@ -529,14 +537,21 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
     if (plan.scenario == "S03" || plan.scenario == "S06")
       trace.insert("queue_depth_before", load.queueDepth());
     const auto &reply = response.reply;
-    const bool acknowledged = reply && (*reply)["version"].toInt() == device::protocolVersion &&
-                              (*reply)["boot_id"].toString() == plan.attempt &&
-                              (*reply)["ack_sequence"].toString() == expected &&
-                              matchesReceipts(events, (*reply)["receipts"].toArray()) &&
-                              (*reply)["commands"].isArray() && (*reply)["commands"].toArray().size() <= 1;
+    const bool verified = reply && (*reply)["version"].toInt() == device::protocolVersion &&
+                          (*reply)["boot_id"].toString() == plan.attempt &&
+                          (*reply)["ack_sequence"].toString() == expected &&
+                          matchesReceipts(events, (*reply)["receipts"].toArray()) &&
+                          (*reply)["commands"].isArray() && (*reply)["commands"].toArray().size() <= 1;
+    const auto verifiedAt = Clock::now();
+    const bool late = plan.transport["protocol"] == "grpc" && verifiedAt > end;
+    const bool acknowledged = verified && !late;
+    if (verified && late) {
+      trace.insert("late_ack_ns", QString::number(ns(verifiedAt - start)));
+      load.lateReply(events);
+    }
     trace.insert("acknowledged", acknowledged);
     if (acknowledged) {
-      load.confirm(events, expected, ns(Clock::now() - origin));
+      load.confirm(events, expected, ns(verifiedAt - origin));
       confirmed += events.size();
       trace.insert("ack_ns", QString::number(ns(Clock::now() - sent)));
       if ((*reply)["result_ack"].toArray() == results) {
@@ -576,7 +591,7 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
                                      {"send_index", 0}});
         }
       }
-    } else {
+    } else if (!verified) {
       ++errors;
     }
     if (plan.scenario == "S03" || plan.scenario == "S06")

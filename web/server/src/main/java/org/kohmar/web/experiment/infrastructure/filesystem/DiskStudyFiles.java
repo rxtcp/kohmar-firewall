@@ -189,9 +189,13 @@ class DiskStudyFiles implements StudyFiles {
                 String reason = outcome.path("reason").asText();
                 return new Outcome(reason.matches("[a-z_0-9]{1,80}") ? reason : "agent_failed", null, files);
             }
-            boolean codec = manifest.path("request").path("level").asText().equals("codec");
-            if (codec && manifest.path("request").path("variants").path(0).path("adapter").asText().equals("K02"))
+            var request = manifest.path("request");
+            boolean codec = request.path("level").asText().equals("codec");
+            String adapter = request.path("variants").path(0).path("adapter").asText();
+            if (codec && adapter.equals("K02"))
                 files.add(describe(attempt, folder, "messages.proto"));
+            if (codec && adapter.equals("K05"))
+                files.add(describe(attempt, folder, "messages.fbs"));
             if (!codec && manifest.path("request").path("variants").path(0).path("codec").asText().equals("protobuf")) {
                 files.add(describe(attempt, folder, "messages.proto"));
                 files.add(describe(attempt, folder, "transport.proto"));

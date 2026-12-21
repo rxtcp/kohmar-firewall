@@ -78,6 +78,8 @@ public class StudyEnvironment {
         }
         if (codecs.contains("K02"))
             proof.put("proto_sha256", hash(root.resolve("contracts/benchmark/v1/codec/messages.proto")));
+        if (codecs.contains("K05"))
+            proof.put("flatbuffers_sha256", hash(root.resolve("contracts/benchmark/v1/codec/messages.fbs")));
         proof.put("codec_runner_sha256", hash(root.resolve("tools/interaction/codecs.py")));
         proof.put("codec_schema_sha256", hash(root.resolve("contracts/benchmark/v1/codec/schema.json")));
         proof.remove("t01_sha256");

@@ -12,7 +12,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 final class CodecMeasurement {
     private static final java.lang.management.ThreadMXBean THREADS = ManagementFactory.getThreadMXBean();
-    private enum Operation { LOOP, ENCODE, ENCODE_REUSE, DECODE }
+    private enum Operation { LOOP, ENCODE, ENCODE_REUSE, DECODE, VALIDATE, READ_FIELDS }
     private record Sample(Operation operation, int count, long elapsed, long allocated, long check) {}
 
     private CodecMeasurement() {}
@@ -32,6 +32,11 @@ final class CodecMeasurement {
                 case LOOP -> peer.token();
                 case ENCODE, ENCODE_REUSE -> codec.encode(operation == Operation.ENCODE_REUSE).token();
                 case DECODE -> codec.materialize(peer.data());
+                case VALIDATE -> {
+                    codec.validate(peer.data());
+                    yield peer.length();
+                }
+                case READ_FIELDS -> codec.readFields(peer.data());
             };
             check = check * 31 + value;
         }
@@ -59,14 +64,14 @@ final class CodecMeasurement {
     static byte[] measure(Codec codec, String id, byte[] input, ObjectNode logical) throws IOException {
         int count = Math.clamp(524288 / input.length, 8, 1024);
         var peer = new Codec.Frame(input, input.length);
-        var samples = new ArrayList<Sample>(40);
-        var operations = Operation.values();
+        var operations = codec.supportsInspection() ? Operation.values() : Arrays.copyOf(Operation.values(), 4);
+        var samples = new ArrayList<Sample>(operations.length * 10);
         for (var op : operations) samples.add(sample(codec, op, peer, 1));
         var own = codec.encode(false);
         // A subsequent write may reuse and overwrite the frame's backing array.
-        var bytes = Arrays.copyOf(own.data(), own.length());
+        var bytes = own.copy();
         var cached = codec.encode(true);
-        if (!Arrays.equals(bytes, Arrays.copyOf(cached.data(), cached.length()))
+        if (!Arrays.equals(bytes, cached.copy())
                 || !Arrays.equals(codec.logical(bytes), Contract.canonical(logical)))
             throw new IllegalArgumentException("roundtrip");
         long start = System.nanoTime();
@@ -87,6 +92,9 @@ final class CodecMeasurement {
                 case LOOP -> peer.token();
                 case ENCODE, ENCODE_REUSE -> new Codec.Frame(bytes, bytes.length).token();
                 case DECODE -> logical.path("content_sha256").asText().charAt(0);
+                case VALIDATE -> input.length;
+                case READ_FIELDS -> Long.parseUnsignedLong(logical.path("sequence").asText())
+                        ^ logical.path("payload_bytes").asLong() << 32 ^ logical.path("actual_bytes").asLong();
             };
             long checksum = 0;
             for (int i = 0; i < row.count(); ++i) checksum = checksum * 31 + token;

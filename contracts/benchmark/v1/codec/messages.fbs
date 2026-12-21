@@ -1,0 +1,35 @@
+namespace org.kohmar.agent.flat;
+
+enum Corpus : ubyte { unknown, empty, bytes, snapshot, alert, command, command_result, policy, som }
+
+// Every body field has a stable ID. A Value entry carries field presence.
+enum Field : ubyte {
+  unknown, alert_id, capture_active, column, command_id, cpu_milli_pct, detector,
+  enabled, expected_version, hex, label, packets, pad, policy_action, priority,
+  row, rule_id, score_milli, status, type, version, weights_milli
+}
+
+table Value {
+  field:Field;
+  // Signed rule IDs use two's complement. Boolean values use 0 or 1.
+  scalar:ulong;
+  text:string;
+  octets:[ubyte];
+  weights:[int];
+}
+
+table Envelope {
+  schema_version:uint = null;
+  corpus:Corpus = null;
+  source_id:string (required);
+  stream_id:string (required);
+  sequence:ulong = null;
+  correlation_id:string (required);
+  payload_bytes:uint = null;
+  actual_bytes:uint = null;
+  content_sha256:string (required);
+  body:[Value] (required);
+}
+
+root_type Envelope;
+file_identifier "K05A";

@@ -118,6 +118,26 @@ if (providers.environmentVariable('KOHMAR_CBOR').orElse('0').get() == '1') {
     }
 }
 
+def flatBuffersSdk = providers.environmentVariable('KOHMAR_FLATBUFFERS_SDK')
+if (flatBuffersSdk.isPresent()) {
+    def compiler = file("${flatBuffersSdk.get()}/bin/flatc")
+    def schema = file('../../contracts/benchmark/v1/codec/messages.fbs')
+    def generated = layout.buildDirectory.dir('generated/flatBuffersAgent')
+    def generate = tasks.register('generateAgentFlatBuffers', Exec) {
+        inputs.files(compiler, schema)
+        outputs.dir(generated)
+        commandLine compiler, '--java', '-o', generated.get().asFile, schema
+        doFirst {
+            if (providers.exec { commandLine compiler, '--version' }.standardOutput.asText.get().trim() != 'flatc version 25.2.10') {
+                throw new GradleException('FlatBuffers requires flatc 25.2.10')
+            }
+        }
+    }
+    sourceSets.agent.java.srcDir('src/flatBuffersAgent/java')
+    tasks.named('compileAgentJava') { source(generate) }
+    dependencies { agentImplementation 'com.google.flatbuffers:flatbuffers-java:25.2.10' }
+}
+
 // Keep the schema compiler and runtime out of the default server and agent builds.
 def protobufSdk = providers.environmentVariable('KOHMAR_PROTOBUF_SDK')
 if (providers.environmentVariable('KOHMAR_DEVICE_PROTOBUF').orElse('0').get() == '1') {
@@ -234,6 +254,7 @@ tasks.named('test') {
     inputs.property('protobufTests', providers.environmentVariable('KOHMAR_TEST_PROTOBUF').orElse(''))
     inputs.property('msgpackTests', providers.environmentVariable('KOHMAR_TEST_MSGPACK').orElse(''))
     inputs.property('cborTests', providers.environmentVariable('KOHMAR_TEST_CBOR').orElse(''))
+    inputs.property('flatBuffersTests', providers.environmentVariable('KOHMAR_TEST_FLATBUFFERS').orElse(''))
     inputs.property('nativeTests', providers.environmentVariable('KOHMAR_TEST_NATIVE').orElse(''))
     if (agentBuild.isPresent()) {
         dependsOn tasks.named('agentJar')

@@ -4,15 +4,17 @@
 #include <array>
 #include <chrono>
 #include <iostream>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
 namespace benchmark::codec {
 namespace {
 using Clock = std::chrono::steady_clock;
-enum class Operation { Loop, Encode, Reuse, Decode };
-constexpr std::array names{"loop", "encode", "encode_reuse", "decode"};
-constexpr std::array operations{Operation::Loop, Operation::Encode, Operation::Reuse, Operation::Decode};
+enum class Operation { Loop, Encode, Reuse, Decode, Validate, ReadFields };
+constexpr std::array names{"loop", "encode", "encode_reuse", "decode", "validate", "read_fields"};
+constexpr std::array supported{Operation::Loop,   Operation::Encode,   Operation::Reuse,
+                               Operation::Decode, Operation::Validate, Operation::ReadFields};
 
 quint64 token(QByteArrayView data) {
   if (data.empty())
@@ -44,6 +46,13 @@ Batch sample(Codec &codec, Operation op, const QByteArray &peer, int count) {
     case Operation::Decode:
       value = codec.materialize(peer);
       break;
+    case Operation::Validate:
+      codec.validate(peer);
+      value = peer.size();
+      break;
+    case Operation::ReadFields:
+      value = codec.readFields(peer);
+      break;
     }
     check = check * 31 + value;
   }
@@ -71,8 +80,9 @@ QByteArray serialize(const std::vector<Batch> &samples, const QString &id, int b
 
 QByteArray measure(Codec &codec, const QString &id, const QByteArray &peer, const QJsonObject &expected) {
   const int count = std::clamp(524288 / static_cast<int>(peer.size()), 8, 1024);
+  const auto operations = std::span(supported).first(codec.supportsInspection() ? supported.size() : 4);
   std::vector<Batch> samples;
-  samples.reserve(40);
+  samples.reserve(operations.size() * 10);
   for (auto op : operations)
     samples.push_back(sample(codec, op, peer, 1));
   const auto own = codec.encode(false).toByteArray();
@@ -87,9 +97,9 @@ QByteArray measure(Codec &codec, const QString &id, const QByteArray &peer, cons
     }
   } while (Clock::now() - start < std::chrono::seconds(1));
   std::cout << "measuring" << std::endl;
-  for (int round = 0; round < 9; ++round) {
-    for (int offset = 0; offset < 4; ++offset) {
-      auto op = operations[(round + offset) % 4];
+  for (size_t round = 0; round < 9; ++round) {
+    for (size_t offset = 0; offset < operations.size(); ++offset) {
+      auto op = operations[(round + offset) % operations.size()];
       samples.push_back(sample(codec, op, peer, count));
     }
   }
@@ -98,6 +108,12 @@ QByteArray measure(Codec &codec, const QString &id, const QByteArray &peer, cons
     quint64 value = token(batch.op == Operation::Loop ? peer : own);
     if (batch.op == Operation::Decode)
       value = expected["content_sha256"].toString().at(0).unicode();
+    else if (batch.op == Operation::Validate)
+      value = peer.size();
+    else if (batch.op == Operation::ReadFields)
+      value = expected["sequence"].toString().toULongLong() ^
+              (quint64(expected["payload_bytes"].toInteger()) << 32) ^
+              quint64(expected["actual_bytes"].toInteger());
     quint64 checksum = 0;
     for (int i = 0; i < batch.count; ++i)
       checksum = checksum * 31 + value;

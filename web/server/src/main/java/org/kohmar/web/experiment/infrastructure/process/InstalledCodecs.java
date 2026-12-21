@@ -12,6 +12,7 @@ import org.kohmar.web.experiment.domain.CodecFormat;
 final class InstalledCodecs {
     private static final Set<String> CBOR_RUNTIME = Set.of("agent-libs/cbor-4.5.5.jar",
             "agent-libs/numbers-1.8.2.jar", "agent-libs/datautilities-1.1.0.jar");
+    private static final String FLATBUFFERS_RUNTIME = "agent-libs/flatbuffers-java-25.2.10.jar";
     private final Path build;
     private final Path root;
 
@@ -32,6 +33,7 @@ final class InstalledCodecs {
                 if (format != CodecFormat.PROTOBUF && item.equals("agent-libs/protobuf-java.jar")) continue;
                 if (format != CodecFormat.MESSAGEPACK && item.startsWith("agent-libs/msgpack-core-")) continue;
                 if (format != CodecFormat.CBOR && CBOR_RUNTIME.contains(item)) continue;
+                if (format != CodecFormat.FLATBUFFERS && item.equals(FLATBUFFERS_RUNTIME)) continue;
                 if (!Files.isRegularFile(libs.resolve(item)) || !Files.isReadable(libs.resolve(item))) return false;
             }
             String prefix = "org/kohmar/web/experiment/infrastructure/benchmark/";
@@ -45,6 +47,9 @@ final class InstalledCodecs {
                 case MESSAGEPACK -> jar.getEntry(prefix + "MessagePackCodec.class") != null
                         && classpath.contains("agent-libs/msgpack-core-0.9.12.jar");
                 case CBOR -> jar.getEntry(prefix + "CborCodec.class") != null && entries.containsAll(CBOR_RUNTIME);
+                case FLATBUFFERS -> jar.getEntry(prefix + "FlatBuffersCodec.class") != null
+                        && jar.getEntry("org/kohmar/agent/flat/Envelope.class") != null && entries.contains(FLATBUFFERS_RUNTIME)
+                        && Files.isRegularFile(root.resolve("contracts/benchmark/v1/codec/messages.fbs"));
             };
         }
     }

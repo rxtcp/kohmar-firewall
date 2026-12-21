@@ -5,6 +5,7 @@ defineProps<{ report: CodecReport }>()
 const labels: Record<string, string> = {
   encode: 'Запись в новый буфер', encode_reuse: 'Повторное использование буфера',
   decode: 'Полный разбор', loop: 'Контрольный цикл',
+  validate: 'Проверка буфера', read_fields: 'Чтение полей',
 }
 const format = new Intl.NumberFormat('ru-RU', { maximumSignificantDigits: 5 })
 function display(value: number | null) { return value == null ? 'Нет данных' : format.format(value) }

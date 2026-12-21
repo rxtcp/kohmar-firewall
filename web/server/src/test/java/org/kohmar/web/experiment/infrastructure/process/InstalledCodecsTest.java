@@ -28,6 +28,9 @@ class InstalledCodecsTest {
         if (System.getenv("KOHMAR_TEST_CBOR") != null)
             tests.add(DynamicTest.dynamicTest("missing CBOR runtime leaves JSON usable",
                     () -> checkRuntime(CodecFormat.CBOR, "cbor-4.5.5.jar")));
+        if (System.getenv("KOHMAR_TEST_FLATBUFFERS") != null)
+            tests.add(DynamicTest.dynamicTest("missing FlatBuffers runtime leaves JSON usable",
+                    () -> checkRuntime(CodecFormat.FLATBUFFERS, "flatbuffers-java-25.2.10.jar")));
         return tests;
     }
 

@@ -45,6 +45,7 @@ public final class CodecTool {
             case "K01" -> new JsonCodec();
             case "K03" -> loadOptional("MessagePackCodec");
             case "K04" -> loadOptional("CborCodec");
+            case "K05" -> loadOptional("FlatBuffersCodec");
             default -> ServiceLoader.load(Codec.class).stream().map(ServiceLoader.Provider::get)
                     .filter(candidate -> candidate.id().equals(id)).findFirst()
                     .orElseThrow(() -> new IllegalArgumentException("codec"));
@@ -63,8 +64,14 @@ public final class CodecTool {
     private static void probe(Codec codec) throws IOException {
         var sample = Inputs.message(42, 0, 0, "alert", 256);
         codec.prepare(sample);
-        var frame = codec.encode(false);
-        if (!Arrays.equals(codec.logical(Arrays.copyOf(frame.data(), frame.length())), Contract.canonical(sample)))
+        var owned = codec.encode(false).copy();
+        if (codec.supportsInspection()) {
+            var other = Inputs.message(42, 0, 1, "bytes", 4096);
+            codec.prepare(other);
+            if (!Arrays.equals(codec.logical(codec.encode(true).copy()), Contract.canonical(other)))
+                throw new RejectedInput("buffer_lifetime");
+        }
+        if (!Arrays.equals(codec.logical(owned), Contract.canonical(sample)))
             throw new RejectedInput("roundtrip");
     }
 
@@ -75,7 +82,7 @@ public final class CodecTool {
         if (action.equals("encode")) {
             codec.prepare(checked(contract, data));
             var frame = codec.encode(false);
-            return Arrays.copyOf(frame.data(), frame.length());
+            return frame.copy();
         }
         if (id.equals("K01")) checked(contract, data);
         var logical = checked(contract, codec.logical(data));

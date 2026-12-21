@@ -1,5 +1,6 @@
 add_library(benchmark_contract STATIC contract.cpp inputs.cpp)
 target_link_libraries(benchmark_contract PUBLIC Qt6::Core)
+set(codec_contract "${KOHMAR_SOURCE_DIR}/contracts/benchmark/v1/codec")
 
 if(KOHMAR_BUILD_BENCHMARK)
     # Compile the same wire format without bringing the daemon runtime into the standalone agent.
@@ -45,9 +46,25 @@ if(KOHMAR_BUILD_CBOR)
     target_link_libraries(benchmark_codec_cbor PRIVATE benchmark_contract)
 endif()
 
+option(KOHMAR_BUILD_FLATBUFFERS "Enable the optional FlatBuffers benchmark" OFF)
+if(KOHMAR_BUILD_FLATBUFFERS)
+    if(NOT KOHMAR_BUILD_CODECS)
+        message(FATAL_ERROR "FlatBuffers requires the codec benchmark")
+    endif()
+    find_package(flatbuffers 25.2.10 EXACT CONFIG REQUIRED)
+    set(flat_schema "${codec_contract}/messages.fbs")
+    set(flat_header "${CMAKE_CURRENT_BINARY_DIR}/messages_generated.h")
+    add_custom_command(OUTPUT "${flat_header}"
+        COMMAND flatbuffers::flatc --cpp --scoped-enums -o "${CMAKE_CURRENT_BINARY_DIR}" "${flat_schema}"
+        DEPENDS flatbuffers::flatc "${flat_schema}" VERBATIM)
+    add_executable(benchmark_codec_flatbuffers codec/main.cpp codec/flatbuffers.cpp codec/measure.cpp "${flat_header}")
+    set_target_properties(benchmark_codec_flatbuffers PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+    target_include_directories(benchmark_codec_flatbuffers PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_link_libraries(benchmark_codec_flatbuffers PRIVATE benchmark_contract flatbuffers::flatbuffers)
+endif()
+
 if(KOHMAR_BUILD_PROTOBUF)
     find_package(Protobuf 33.5.0 EXACT CONFIG REQUIRED)
-    set(codec_contract "${KOHMAR_SOURCE_DIR}/contracts/benchmark/v1/codec")
     if(KOHMAR_BUILD_BENCHMARK)
         add_executable(benchmark_agent_pb agent.cpp https.cpp websocket.cpp proto_wire.cpp poll.cpp codec/protobuf.cpp
             ../ADS/daemon/device_protocol.cpp)

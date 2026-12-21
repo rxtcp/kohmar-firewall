@@ -636,6 +636,30 @@ ctest --test-dir "$b" -R '^test_benchmark_codec_(json|cbor)$' --no-tests=error -
 
 Для пары K01/K04 используйте `tools/check_codecs.py --paired --candidate K04`.
 
+Для K05 соберите [FlatBuffers 25.2.10](https://github.com/google/flatbuffers/releases/tag/v25.2.10).
+SHA-256 архива исходников `b9c2df49707c57a48fc0923d52b8c73beb72d675f9d44b2211e4569be40a7421`,
+Java JAR `587bd6c31cda747587493a113bec8602d3a0b0ca579b2b1b838ef71b19e6525d`.
+Укажите префикс установки заголовков и `bin/flatc`.
+
+```sh
+b="$PWD/build/codec-flatbuffers"
+sdk=/path/to/flatbuffers-25.2.10
+cmake -S ADS -B "$b" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_TESTING=ON -DKOHMAR_BUILD_BENCHMARK=ON -DKOHMAR_BUILD_CODECS=ON \
+  -DKOHMAR_BUILD_FLATBUFFERS=ON -Dflatbuffers_DIR="$sdk/lib/cmake/flatbuffers"
+cmake --build "$b" --target benchmark_agent benchmark_codec benchmark_codec_flatbuffers
+(cd web/server && KOHMAR_FLATBUFFERS_SDK="$sdk" ./gradlew --no-daemon agentJar bootJar)
+ctest --test-dir "$b" -R '^test_benchmark_codec_(json|flatbuffers)$' --no-tests=error --output-on-failure
+(cd web/server && KOHMAR_FLATBUFFERS_SDK="$sdk" KOHMAR_TEST_FLATBUFFERS=1 KOHMAR_TEST_INTERACTION_BUILD="$b" \
+  ./gradlew --no-daemon test --tests '*InstalledCodecsTest')
+(cd web/frontend && KOHMAR_TEST_CODECS=1 KOHMAR_TEST_FLATBUFFERS=1 KOHMAR_TEST_INTERACTION_BUILD="$b" \
+  npm test -- --grep 'K05 codec runs|FlatBuffers and JSON')
+```
+
+Для пары K01/K05 используйте `tools/check_codecs.py --paired --candidate K05`.
+Пары сравнивают общие операции. Данные `validate` и `read_fields` проверяются в
+отдельном отчёте K05.
+
 Понадобятся [сборки и тестовое окружение T01](#опрос-t01). Сборка кодеков
 включается отдельно. При включённом профиле укажите каталог заголовков RapidJSON
 в RAPIDJSON_INCLUDE_DIR. Для Fedora 45 можно извлечь заголовки из подписанного

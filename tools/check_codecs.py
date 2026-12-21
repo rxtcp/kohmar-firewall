@@ -58,11 +58,13 @@ def cbor_frame(source):
     return cbor2.dumps(binary_map(source, UNSIGNED | {"expected_version"}), canonical=True)
 
 
-def verify_operation(operation, samples, role, codec, encoded, other, source, check_byte, actual):
+def verify_operation(operation, samples, role, codec, encoded, other, source, logical, actual):
     cold, *steady = [row for row in samples if row["operation"] == operation]
     require(cold["phase"] == "cold" and cold["objects"] == 1 and len(steady) == 9, "missing cold or warm sample")
     count = min(1024, max(8, 524288 // len(other)))
-    expected = check_byte if operation == "decode" else token(other if operation == "loop" else encoded)
+    expected = {"decode": ord(logical["content_sha256"][0]), "validate": len(other),
+                "read_fields": int(logical["sequence"]) ^ (logical["payload_bytes"] << 32) ^ logical["actual_bytes"]}
+    value = expected.get(operation, token(other if operation == "loop" else encoded))
     for row in [cold, *steady]:
         require(row["language"] == role and row["codec"] == codec, "wrong measurement group")
         require(row["encoded_bytes"] == len(encoded) and int(row["elapsed_ns"]) >= 0, "bytes or time")
@@ -70,7 +72,7 @@ def verify_operation(operation, samples, role, codec, encoded, other, source, ch
             require(row["phase"] == "warm" and row["objects"] == count, "batch size")
         checksum = 0
         for _ in range(row["objects"]):
-            checksum = (31 * checksum + expected) % (1 << 64)
+            checksum = (31 * checksum + value) % (1 << 64)
         require(int(row["check"]) == checksum, "observation checksum")
     median = sorted(int(r["elapsed_ns"]) for r in steady)[4] / count
     allocated = [int(r["allocated_bytes"]) for r in steady if r["allocated_bytes"] is not None]
@@ -136,13 +138,16 @@ def verify(directory):
     require(result["plan"] == digest((directory / "plan.json").read_bytes()), "attempt plan")
     variant, = request["variants"]
     codec = variant["adapter"]
-    formats = {"K01": "json", "K02": "protobuf", "K03": "messagepack", "K04": "cbor"}
+    formats = {"K01": "json", "K02": "protobuf", "K03": "messagepack", "K04": "cbor", "K05": "flatbuffers"}
     require(variant["profile"] == "materialized-v1" and codec in formats
             and variant["codec"] == formats[codec], "format")
     require((directory / "schema.json").read_bytes() == (CONTRACT / "schema.json").read_bytes(), "logical schema")
     if codec == "K02":
         require((directory / "messages.proto").read_bytes() == (CONTRACT / "codec/messages.proto").read_bytes(),
                 "protobuf schema")
+    if codec == "K05":
+        require((directory / "messages.fbs").read_bytes() == (CONTRACT / "codec/messages.fbs").read_bytes(),
+                "flatbuffers schema")
     reference = {"K03": messagepack_frame, "K04": cbor_frame}.get(codec)
     expected_wire = reference(run["source"]) if reference else None
     require(result["attempt_id"] == run["attempt_id"], "attempt identity")
@@ -152,7 +157,8 @@ def verify(directory):
     if "corpus" in report or "payload_bytes" in report:
         require(report.get("corpus") == item["corpus"] and report.get("payload_bytes") == item["payload_bytes"],
                 "report input")
-    require("rtt" not in report and len(report["operations"]) == 8, "level")
+    groups = ("loop", "encode", "encode_reuse", "decode") + (("validate", "read_fields") if codec == "K05" else ())
+    require("rtt" not in report and len(report["operations"]) == 2 * len(groups), "level")
     verify_events(directory, read("events.json"), result, plan["repeat"], report)
     for side in ("before", "after"):
         environment = read(side + ".json")
@@ -171,14 +177,14 @@ def verify(directory):
                 and index["source_sha256"] == digest(source), "frame")
         require(index["process_ready_ns"] == report["process_ready_ns"][role], "startup")
         block, = index["blocks"]
-        require(block["name"] == "block-0.jsonl" and block["rows"] == 40, "block")
+        require(block["name"] == "block-0.jsonl" and block["rows"] == 10 * len(groups), "block")
         raw = (directory / role / "block-0.jsonl").read_bytes()
         require(block["sha256"] == digest(raw) and block["bytes"] == len(raw), "raw block")
         samples = [json.loads(row) for row in raw.splitlines()]
-        require(len(samples) == 40, "record count")
-        for op in ("loop", "encode", "encode_reuse", "decode"):
+        require(len(samples) == 10 * len(groups), "record count")
+        for op in groups:
             actual, = [entry for entry in report["operations"] if entry["language"] == role and entry["operation"] == op]
-            operations.append(verify_operation(op, samples, role, codec, frame, other, source, ord(content[0]), actual))
+            operations.append(verify_operation(op, samples, role, codec, frame, other, source, run["source"], actual))
     return dict(codec=codec, corpus=item["corpus"], payload_bytes=item["payload_bytes"], repeat=plan["repeat"],
                 study_id=manifest["study_id"], run_id=run["run_id"], attempt_id=run["attempt_id"],
                 seed=load["seed"], process_ready_ns=report["process_ready_ns"],
@@ -232,7 +238,7 @@ def compare_pairs(directories, candidate="K02"):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--paired", action="store_true", help="match K01 and the candidate in one study by repeat and stand")
-    parser.add_argument("--candidate", choices=("K02", "K03", "K04"), default="K02")
+    parser.add_argument("--candidate", choices=("K02", "K03", "K04", "K05"), default="K02")
     parser.add_argument("directories", type=Path, nargs="+")
     args = parser.parse_args()
     try:

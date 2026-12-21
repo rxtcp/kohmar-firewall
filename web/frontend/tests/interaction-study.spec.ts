@@ -627,6 +627,7 @@ async function checkCodecReport(page: Page, report: CodecReport) {
 const testedCodecs = process.env.KOHMAR_TEST_PROTOBUF ? ['K01', 'K02'] : ['K01']
 if (process.env.KOHMAR_TEST_MSGPACK) testedCodecs.push('K03')
 if (process.env.KOHMAR_TEST_CBOR) testedCodecs.push('K04')
+if (process.env.KOHMAR_TEST_FLATBUFFERS) testedCodecs.push('K05')
 if (process.env.KOHMAR_TEST_CODECS) for (const codec of testedCodecs) {
   test(codec + ' codec runs offline, downloads both logs, reproduces and cancels', async ({ browser }) => {
     test.setTimeout(220000)
@@ -655,7 +656,13 @@ if (process.env.KOHMAR_TEST_CODECS) for (const codec of testedCodecs) {
       const [accepted] = await attempts(first)
       expect(accepted.metrics.report.codec).toBe(codec)
       if (codec === 'K02') expect(accepted.files.map((file: { name: string }) => file.name)).toContain('messages.proto')
-      expect(accepted.metrics.report.operations).toHaveLength(8)
+      const operations = codec === 'K05' ? 6 : 4
+      if (codec === 'K05') {
+        expect(accepted.files.map((file: { name: string }) => file.name)).toContain('messages.fbs')
+        await expect(page.getByText('Проверка буфера', { exact: true })).toHaveCount(2)
+        await expect(page.getByText('Чтение полей', { exact: true })).toHaveCount(2)
+      }
+      expect(accepted.metrics.report.operations).toHaveLength(2 * operations)
       expect(accepted.metrics.report).not.toHaveProperty('rtt')
       await expect(page.getByText('Полный разбор', { exact: true })).toHaveCount(2)
       await expect(page.getByText(/RTT/)).toHaveCount(0)
@@ -671,7 +678,7 @@ if (process.env.KOHMAR_TEST_CODECS) for (const codec of testedCodecs) {
         const [download] = await Promise.all([page.waitForEvent('download'),
           page.getByRole('button', { name: 'Скачать ' + file.name, exact: true }).press('Enter', { delay: 250 })])
         const bytes = readFileSync(await download.path())
-        if (file.name.endsWith('block-0.jsonl')) expect(bytes.toString().trim().split('\n')).toHaveLength(40)
+        if (file.name.endsWith('block-0.jsonl')) expect(bytes.toString().trim().split('\n')).toHaveLength(10 * operations)
         if (file.name === 'report.json') {
           const report = JSON.parse(bytes.toString())
           expect(report).toEqual(accepted.metrics.report)
@@ -776,6 +783,7 @@ if (process.env.KOHMAR_TEST_CODECS) for (const codec of testedCodecs) {
 const binaryPairs: [string, string, string][] = []
 if (process.env.KOHMAR_TEST_MSGPACK) binaryPairs.push(['K03', 'messagepack', 'MessagePack'])
 if (process.env.KOHMAR_TEST_CBOR) binaryPairs.push(['K04', 'cbor', 'CBOR'])
+if (process.env.KOHMAR_TEST_FLATBUFFERS) binaryPairs.push(['K05', 'flatbuffers', 'FlatBuffers'])
 if (build) for (const [candidate, format, title] of binaryPairs)
 test(title + ' and JSON verify the same input independently', async ({ browser }) => {
   test.setTimeout(180000)
@@ -821,7 +829,8 @@ test(title + ' and JSON verify the same input independently', async ({ browser }
       const sizes = checked.filter((row: { K01: { operation: string } }) => row.K01.operation === 'encode')
       for (const row of sizes) {
         expect(row.independent_repeats).toBe(2)
-        expect(row[candidate].encoded_bytes).toBeLessThan(row.K01.encoded_bytes)
+        if (candidate === 'K05') expect(row[candidate].encoded_bytes).not.toBe(row.K01.encoded_bytes)
+        else expect(row[candidate].encoded_bytes).toBeLessThan(row.K01.encoded_bytes)
       }
       save(candidate + '-pair-verified', checked)
     } finally { rmSync(temporary, { recursive: true, force: true }) }

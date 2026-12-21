@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import struct
 import sys
 import tempfile
 import unittest
@@ -185,7 +186,7 @@ class Codecs(unittest.TestCase):
             cases = [
                 ("wrong_checksum", frame.replace(checksum, b"0" * 64, 1), b"checksum\n"),
                 ("truncated", frame[:-1],
-                 {"K01": b"syntax\n", "K02": b"protobuf\n", "K03": b"messagepack\n", "K04": b"cbor\n"}[args.codec]),
+                 {"K01": b"syntax\n", "K02": b"protobuf\n", "K03": b"messagepack\n", "K04": b"cbor\n"}.get(args.codec)),
             ]
             if args.codec == "K01":
                 cases += [
@@ -222,7 +223,7 @@ class Codecs(unittest.TestCase):
                     ("extension", frame.replace(version, version[:-1] + b"\xd4\x00\x01", 1),
                      None),
                 ]
-            else:
+            elif args.codec == "K04":
                 version = b"\x6eschema_version\x01"
                 self.assertIn(version, frame)
                 self.assertEqual(frame[0], 0xAA)
@@ -236,6 +237,26 @@ class Codecs(unittest.TestCase):
                     ("disallowed_tag", frame.replace(version, version[:-1] + b"\xc0\x01", 1), None),
                     ("excessive_items", b"\xb8\x11" + b"\x61a\x00" * 17, None),
                     ("excessive_depth", b"\xa1\x61a" + b"\x81" * 7 + b"\x00", None),
+                ]
+            else:
+                root, = struct.unpack_from("<I", frame)
+                vtable = root - struct.unpack_from("<i", frame, root)[0]
+                version = root + struct.unpack_from("<H", frame, vtable + 4)[0]
+                body = root + struct.unpack_from("<H", frame, vtable + 22)[0]
+                vector = body + struct.unpack_from("<I", frame, body)[0]
+
+                def changed(position, value, raw=frame):
+                    return raw[:position] + struct.pack("<I", value) + raw[position + 4:]
+
+                cases += [
+                    ("unknown_version", changed(version, 2), b"range\n"),
+                    ("root_offset", changed(0, 0xfffffff0), b"flatbuffers\n"),
+                    ("vtable_offset", changed(root, 0x7ffffff0), b"flatbuffers\n"),
+                    ("vector_offset", changed(body, 0x7ffffff0), b"flatbuffers\n"),
+                    ("vector_length", changed(vector, 0x7ffffff0), b"flatbuffers\n"),
+                    ("child_offset", changed(vector + 4, 0x7ffffff0), b"flatbuffers\n"),
+                    ("file_identifier", frame[:4] + b"K05B" + frame[8:], b"flatbuffers\n"),
+                    ("trailing_frame", frame + b"\x00", b"noncanonical_flatbuffers\n"),
                 ]
             for name, invalid, reason in cases:
                 with self.subTest(reader=reader, case=name):
@@ -281,7 +302,8 @@ class Codecs(unittest.TestCase):
         request["workload"].update(corpus=message["corpus"], payload_bytes=[message["payload_bytes"]])
         request["repetitions"] = 1
         request["variants"][0].update(
-            adapter=args.codec, codec={"K01": "json", "K02": "protobuf", "K03": "messagepack", "K04": "cbor"}[args.codec])
+            adapter=args.codec, codec={"K01": "json", "K02": "protobuf", "K03": "messagepack", "K04": "cbor",
+                                       "K05": "flatbuffers"}[args.codec])
         plan = dict(schema_version=1, parameters=request, settings=json.loads((CONTRACT / "codec/profile.json").read_bytes()))
         run = dict(attempt_id=identifier(), run_id=identifier(), repeat_index=0, source=message,
                    inputs_sha256=reference.digest(message), variant_id=reference.digest(plan))
@@ -308,7 +330,8 @@ class Codecs(unittest.TestCase):
         self.assertEqual(report["payload_bytes"], 65536)
         if "KOHMAR_CODEC_EVIDENCE" in os.environ:
             shutil.copytree(trial.path, Path(os.environ["KOHMAR_CODEC_EVIDENCE"]) / args.codec)
-        for name in ["events.json", "schema.json"] + (["messages.proto"] if args.codec == "K02" else []):
+        schema = {"K02": ["messages.proto"], "K05": ["messages.fbs"]}.get(args.codec, [])
+        for name in ["events.json", "schema.json"] + schema:
             path = trial.path / name
             with self.subTest(damaged=name):
                 original = path.read_bytes()
@@ -370,7 +393,8 @@ class Codecs(unittest.TestCase):
             payload = self.invoke(writer, "encode", source)
             rows = self.invoke(reader, "measure", payload)
             records = [json.loads(row) for row in rows.splitlines()]
-            for operation in ("loop", "encode", "encode_reuse", "decode"):
+            operations = ("loop", "encode", "encode_reuse", "decode") + (("validate", "read_fields") if args.codec == "K05" else ())
+            for operation in operations:
                 batch = [r for r in records if r["operation"] == operation]
                 self.assertEqual([r["phase"] for r in batch], ["cold"] + ["warm"] * 9)
                 self.assertEqual(batch[0]["objects"], 1)

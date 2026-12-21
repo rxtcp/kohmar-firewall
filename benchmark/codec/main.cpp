@@ -28,6 +28,19 @@ QJsonObject checked(const Contract &contract, const QByteArray &data) {
   return *logical;
 }
 
+void probe(codec::Codec &encoder) {
+  if (!encoder.supportsInspection())
+    return;
+  const auto first = message(42, 0, 0, "alert", 256);
+  const auto second = message(42, 0, 1, "bytes", 4096);
+  encoder.prepare(first);
+  const auto owned = encoder.encode(false).toByteArray();
+  encoder.prepare(second);
+  const auto current = encoder.encode(true).toByteArray();
+  if (encoder.logical(owned) != canonical(first) || encoder.logical(current) != canonical(second))
+    throw std::invalid_argument("buffer_lifetime");
+}
+
 QByteArray execute(const QString &id, const QString &action) {
   auto encoder = codec::makeCodec(id);
   const Contract contract(readFile("schema.json"));
@@ -55,7 +68,7 @@ int main(int argc, char **argv) {
     return 2;
   try {
     if (QByteArrayView(argv[2]) == "probe") {
-      benchmark::codec::makeCodec(QString::fromLatin1(argv[1]));
+      probe(*benchmark::codec::makeCodec(QString::fromLatin1(argv[1])));
       return 0;
     }
     std::cout << "ready" << std::endl;

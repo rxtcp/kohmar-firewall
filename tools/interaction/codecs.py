@@ -13,7 +13,8 @@ from .peer import Failure, ProcessGroup, resources
 
 
 EXECUTABLES = {"K01": "benchmark_codec", "K02": "benchmark_codec_pb",
-               "K03": "benchmark_codec_msgpack", "K04": "benchmark_codec_cbor"}
+               "K03": "benchmark_codec_msgpack", "K04": "benchmark_codec_cbor", "K05": "benchmark_codec_flatbuffers"}
+OPERATIONS = ("loop", "encode", "encode_reuse", "decode")
 
 
 def canonical(value):
@@ -32,18 +33,21 @@ def accumulated(value, count):
 
 
 def summarize(rows, role, codec, frame, source):
-    operations = []
-    if len(rows) != 40:
+    result = []
+    operations = OPERATIONS + (("validate", "read_fields") if codec == "K05" else ())
+    if len(rows) != len(operations) * 10:
         raise Failure("observation_count")
     count = min(1024, max(8, 524288 // len(frame)))
     # The writers have already produced identical canonical bytes.
     token = len(frame) + frame[0] + frame[len(frame) // 2] + frame[-1]
-    decoded = ord(json.loads(source)["content_sha256"][0])
-    for operation in ("loop", "encode", "encode_reuse", "decode"):
+    logical = json.loads(source)
+    checks = {"decode": ord(logical["content_sha256"][0]), "validate": len(frame),
+              "read_fields": int(logical["sequence"]) ^ (logical["payload_bytes"] << 32) ^ logical["actual_bytes"]}
+    for operation in operations:
         samples = [row for row in rows if row["operation"] == operation]
         if [row["phase"] for row in samples] != ["cold"] + ["warm"] * 9:
             raise Failure("observation_phase")
-        value = decoded if operation == "decode" else token
+        value = checks.get(operation, token)
         warm_check = accumulated(value, count)
         for index, sample in enumerate(samples):
             if (sample["codec"] != codec or sample["language"] != role or sample["encoded_bytes"] != len(frame)
@@ -57,11 +61,11 @@ def summarize(rows, role, codec, frame, source):
                        if row["allocated_bytes"] is not None]
         if len(allocations) not in (0, 9) or any(value < 0 for value in allocations):
             raise Failure("observation_allocation")
-        operations.append(dict(language=role, operation=operation, cold_ns=samples[0]["elapsed_ns"],
-                               ns_per_object=median, objects_per_second=1e9 / median if median else None,
-                               allocated_bytes=statistics.median(allocations) if allocations else None,
-                               encoded_bytes=len(frame), ratio_json=len(frame) / len(source)))
-    return operations
+        result.append(dict(language=role, operation=operation, cold_ns=samples[0]["elapsed_ns"],
+                           ns_per_object=median, objects_per_second=1e9 / median if median else None,
+                           allocated_bytes=statistics.median(allocations) if allocations else None,
+                           encoded_bytes=len(frame), ratio_json=len(frame) / len(source)))
+    return result
 
 
 class CodecAttempt(LocalAttempt):
@@ -151,6 +155,8 @@ class CodecAttempt(LocalAttempt):
         shutil.copy(ROOT / "contracts/benchmark/v1/schema.json", self.path)
         if self.codec == "K02":
             shutil.copy(ROOT / "contracts/benchmark/v1/codec/messages.proto", self.path)
+        if self.codec == "K05":
+            shutil.copy(ROOT / "contracts/benchmark/v1/codec/messages.fbs", self.path)
         (self.path / "source.json").write_bytes(self.source)
         for role in ("cpp", "java"):
             frame = self._execute(role, "encode", self.source, cancelled)

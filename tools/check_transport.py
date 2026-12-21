@@ -737,8 +737,8 @@ def format_pairs(folders, *, transports=False, local_ipc=False, uds_formats=Fals
         if uds_formats:
             group[adapter]["encoding_build"] = {key: environment[key] for key in ("artifacts", "compile_sha256", "dependencies")}
         if long_poll:
-            group[adapter].update(command_waits=sum(int(poll.get("poll_wait_ns", 0)) > 0 for poll in polls),
-                                  empty_timeouts=sum(poll.get("poll_outcome") == "timeout" for poll in polls),
+            waiting = long_poll_metrics(polls, settings.get("hold_ms", 0))
+            group[adapter].update(command_waits=waiting["command_waits"], empty_timeouts=waiting["empty_timeouts"],
                                   tls=conditions["tls"], artifacts=conditions["artifacts"])
         if adapter in ("T05", "T13"):
             # 5-byte gRPC message prefix. HTTP/2 headers, flow-control frames and TLS are excluded.

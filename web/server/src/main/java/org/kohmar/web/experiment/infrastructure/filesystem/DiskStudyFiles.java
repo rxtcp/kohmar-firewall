@@ -240,8 +240,9 @@ class DiskStudyFiles implements StudyFiles {
         var report = summary.path("report");
         var adapter = manifest.path("request").path("variants").path(0).path("adapter");
         var input = checksum(files, "source.json");
+        int operations = adapter.asText().equals("K05") ? 6 : 4;
         if (!adapter.equals(report.path("codec")) || !summary.path("inputs_sha256").asText().equals(input)
-                || report.path("operations").size() != 8 || report.has("rtt"))
+                || report.path("operations").size() != 2 * operations || report.has("rtt"))
             throw new IOException("codec_report");
         for (String role : List.of("cpp", "java")) {
             var index = json.readTree(bytes(folder, role + "/index.json"));
@@ -250,7 +251,7 @@ class DiskStudyFiles implements StudyFiles {
                     || !index.path("source_sha256").asText().equals(input)
                     || !index.path("frame_sha256").asText().equals(checksum(files, role + "/frame.bin"))
                     || !index.path("peer_sha256").asText().equals(checksum(files, other + "/frame.bin"))
-                    || index.path("blocks").size() != 1 || index.path("blocks").path(0).path("rows").asInt() != 40)
+                    || index.path("blocks").size() != 1 || index.path("blocks").path(0).path("rows").asInt() != 10 * operations)
                 throw new IOException("codec_index");
         }
     }

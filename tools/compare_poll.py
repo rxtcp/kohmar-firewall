@@ -38,6 +38,8 @@ def main(build, output, placement, protocol):
         raise ValueError("the MQTT broker requires same_host")
     variants = (tuple(dict(adapter="T10", qos=qos) for qos in range(3)) if protocol == "mqtt"
                 else tuple(dict(adapter=adapter) for adapter in pair))
+    if protocol == "grpc-unary":
+        variants = (dict(adapter="T05"), dict(adapter="T17", profile="unary-reuse"), dict(adapter="T17", profile="unary-cold"))
     for repeat, order in enumerate((variants, variants[::-1])):
         for direction in ("cpp_to_java", "java_to_cpp"):
             for variant in order:
@@ -45,11 +47,13 @@ def main(build, output, placement, protocol):
                 seconds = 4 if protocol == "mqtt" else 10 if alerts else 4
                 rate = 4 if protocol == "mqtt" else 10 if alerts else 1
                 period = 100 if protocol == "long-poll" and not alerts else 500
+                options = variant.copy()
+                profile = options.pop("profile", "controlled")
                 attempts.append(PollAttempt(output, build / "benchmark_agent",
                                             ROOT / "web/server/build/libs/benchmark-agent.jar",
-                                            "controlled", period, rate=rate, seconds=seconds,
+                                            profile, period, rate=rate, seconds=seconds,
                                             direction=direction, repeat=repeat, placement=placement,
-                                            warmup=2, drain=3, cooldown=1, **variant))
+                                            warmup=2, drain=3, cooldown=1, **options))
     store(output, "order.json", [dict(attempt=a.attempt_id, execution=a.plan_hash, adapter=a.plan["adapter"],
                                       profile=a.plan["manifest"]["request"]["variants"][0]["profile"])
                                  for a in attempts])
@@ -61,7 +65,7 @@ def main(build, output, placement, protocol):
     report = compare_mqtt_qos(paths) if protocol == "mqtt" else format_pairs(
         paths, transports=protocol == "transports", local_ipc=protocol in ("local-ipc", "ipc-with-ring"),
         uds_formats=protocol == "uds-formats", grpc_paths=protocol == "grpc-paths", long_poll=protocol == "long-poll",
-        sse_rest=protocol == "sse-rest", tcp_frames=protocol == "tcp-frames")
+        sse_rest=protocol == "sse-rest", tcp_frames=protocol == "tcp-frames", grpc_calls=protocol == "grpc-unary")
     store(output, "comparison.json", report)
     print(json.dumps(report, indent=2))
 
@@ -72,6 +76,6 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--placement", choices=("same_host", "two_hosts"), default="same_host")
     parser.add_argument("--protocol", choices=("https", "wss", "transports", "local-ipc", "ipc-with-ring", "uds-formats",
-                                               "grpc-paths", "long-poll", "sse-rest", "tcp-frames", "mqtt"), default="https")
+                                               "grpc-paths", "grpc-unary", "long-poll", "sse-rest", "tcp-frames", "mqtt"), default="https")
     args = parser.parse_args()
     main(args.build.resolve(), args.output.resolve(), args.placement, args.protocol)

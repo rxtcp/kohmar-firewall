@@ -138,13 +138,14 @@ public final class Contract {
             String adapter = value.path("adapter").asText();
             boolean nativeCall = NativeProfiles.supports(adapter);
             boolean local = nativeCall || java.util.Set.of("T06", "T07", "T12", "T13").contains(adapter);
-            boolean binary = java.util.Set.of("T02", "T04", "T05", "T06", "T07", "T10", "T13", "T16").contains(adapter);
+            boolean binary = java.util.Set.of("T02", "T04", "T05", "T06", "T07", "T10", "T13", "T16", "T17").contains(adapter);
             if (!value.path("codec").asText().equals(nativeCall ? "bytes" : binary ? "protobuf" : "json"))
                 throw new IllegalArgumentException("choice " + path + "/codec");
             String profile = value.path("profile").asText();
             boolean supported = adapter.equals("T10") ? profile.startsWith("mqtt-qos")
                     : adapter.equals("T14") ? profile.equals("long-poll")
                     : adapter.equals("T15") ? profile.equals("sse-rest")
+                    : adapter.equals("T17") ? java.util.Set.of("unary-reuse", "unary-cold").contains(profile)
                     : local ? profile.equals("local")
                     : profile.equals("controlled") || adapter.equals("T01") && profile.equals("poll-v1");
             if (!supported)

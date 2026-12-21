@@ -1502,3 +1502,19 @@ Java принимает TLS-записи с разделённым префик�
 повреждение, закрытие в середине, тайм-аут и повтор после восстановления.
 C++ получает ответ, принудительно разделённый стендом на несколько частей.
 Независимая сверка сопоставляет квитанции обработчика в обеих сторонах.
+
+### T17. gRPC Unary
+
+```bash
+cmake --build "$b" --target benchmark_agent_grpc
+ctest --test-dir "$b" -R 'test_benchmark_grpc_unary|test_benchmark_contract' --output-on-failure
+python3 tools/compare_poll.py --build "$b" --protocol grpc-unary --output "$run/unary"
+python3 tools/check_transport.py --grpc-unary "$run"/unary/*/
+KOHMAR_TEST_GRPC=1 KOHMAR_TEST_GRPC_UNARY=1 KOHMAR_TEST_INTERACTION_BUILD="$b" \
+  npm --prefix web/frontend test -- interaction-study.spec.ts -g 'T17|Unary RPC format pair'
+```
+
+Независимый клиент проверяет последовательные и четыре одновременно
+открытых RPC на одном TLS-канале с восемью точными квитанциями.
+Тест дедлайна сохраняет код `DEADLINE_EXCEEDED` и явный повтор по тому
+же ID. Тесты профилей сверяют число реальных TCP-соединений.

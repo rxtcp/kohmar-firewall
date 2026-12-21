@@ -272,7 +272,7 @@ if (build) test('idle scenario reports background exchanges and zero logical eve
 
 for (const adapter of build ? ['T01', ...(process.env.KOHMAR_TEST_UDS_JSON ? ['T12'] : []),
   ...(process.env.KOHMAR_TEST_GRPC_UDS ? ['T13'] : []), ...(process.env.KOHMAR_TEST_LONG_POLL ? ['T14'] : []),
-  ...(process.env.KOHMAR_TEST_SSE_REST ? ['T15'] : []), ...(process.env.KOHMAR_TEST_TCP ? ['T16'] : [])] : [])
+  ...(process.env.KOHMAR_TEST_SSE_REST ? ['T15'] : []), ...(process.env.KOHMAR_TEST_TCP ? ['T16'] : []), ...(process.env.KOHMAR_TEST_GRPC_UNARY ? ['T17'] : [])] : [])
   test((adapter === 'T01' ? '' : adapter + ' ') + 'coordinator interruption resumes and reproduces the same fault schedule', async ({ browser }) => {
   test.setTimeout(240000)
   const host = await fixture(browser, true)
@@ -285,7 +285,7 @@ for (const adapter of build ? ['T01', ...(process.env.KOHMAR_TEST_UDS_JSON ? ['T
     const prefix = adapter === 'T01' ? 'S07' : adapter + '-S07'
     await page.getByLabel('Сценарий нагрузки').selectOption('S07')
     await page.getByLabel('Управляемый останов').selectOption('stop_coordinator_after')
-    await page.getByLabel('Профиль обмена').selectOption(adapter === 'T14' ? 'long-poll' : adapter === 'T15' ? 'sse-rest' : ['T01', 'T16'].includes(adapter) ? 'controlled' : 'local')
+    await page.getByLabel('Профиль обмена').selectOption(adapter === 'T14' ? 'long-poll' : adapter === 'T15' ? 'sse-rest' : adapter === 'T17' ? 'unary-reuse' : ['T01', 'T16'].includes(adapter) ? 'controlled' : 'local')
     await page.getByLabel('Прогрев, с', { exact: true }).fill('2')
     await page.getByLabel('Скорость, событий/с').fill('8')
     const completed = []
@@ -1005,6 +1005,7 @@ if (process.env.KOHMAR_TEST_GRPC_UDS) transports.push('T13')
 if (process.env.KOHMAR_TEST_LONG_POLL) transports.push('T14')
 if (process.env.KOHMAR_TEST_SSE_REST) transports.push('T15')
 if (process.env.KOHMAR_TEST_TCP) transports.push('T16')
+if (process.env.KOHMAR_TEST_GRPC_UNARY) transports.push('T17')
 if (process.env.KOHMAR_TEST_MMAP) transports.push('T07')
 if (process.env.KOHMAR_TEST_MQTT) transports.push('T10')
 const placements = process.env.KOHMAR_TEST_NODES ? ['same_host', 'two_hosts'] : ['same_host']
@@ -1027,7 +1028,7 @@ for (const adapter of build ? transports : []) for (const placement of oneHostTr
       await page.getByLabel('Адаптер').selectOption(adapter)
       await page.getByLabel('Направление').selectOption('java_to_cpp')
       await page.getByLabel('Размещение').selectOption(placement)
-      const profile = adapter === 'T10' ? 'mqtt-qos1' : adapter === 'T14' ? 'long-poll' : adapter === 'T15' ? 'sse-rest' : oneHostTransports.includes(adapter) ? 'local' : 'controlled'
+      const profile = adapter === 'T10' ? 'mqtt-qos1' : adapter === 'T14' ? 'long-poll' : adapter === 'T15' ? 'sse-rest' : adapter === 'T17' ? 'unary-reuse' : oneHostTransports.includes(adapter) ? 'local' : 'controlled'
       await page.getByLabel('Профиль обмена').selectOption(profile)
       if (oneHostTransports.includes(adapter)) {
         await expect(page.getByLabel('Размещение').locator('option[value="two_hosts"]')).toHaveCount(0)
@@ -1057,7 +1058,7 @@ for (const adapter of build ? transports : []) for (const placement of oneHostTr
       }
       await complete(page)
       const [accepted] = await attempts(first)
-      expect(accepted.metrics).toMatchObject({ adapter, direction: 'java_to_cpp', poll_ms: ['T03', 'T04', 'T05', 'T14', 'T15', 'T16', ...oneHostTransports].includes(adapter) ? 0 : 100, commands: 8,
+      expect(accepted.metrics).toMatchObject({ adapter, direction: 'java_to_cpp', poll_ms: ['T03', 'T04', 'T05', 'T14', 'T15', 'T16', 'T17', ...oneHostTransports].includes(adapter) ? 0 : 100, commands: 8,
         report: { planned: '8', delivered: '8', acknowledged: '8', duplicates: '0' } })
       if (adapter === 'T10') {
         expect(accepted.metrics.broker).toMatchObject({ qos: 1, placement: 'same_host', persisted_bytes: 0 })
@@ -1070,6 +1071,10 @@ for (const adapter of build ? transports : []) for (const placement of oneHostTr
         await expect(page.getByText('Предел ожидания, мс', { exact: true }).locator('..').locator('dd')).toHaveText('750')
       }
       await expect(page.getByText('Подтверждено', { exact: true }).locator('..').locator('dd')).toHaveText('8')
+      if (adapter === 'T17') {
+        expect(accepted.metrics).toMatchObject({ protocol: 'grpc', profile: 'unary-reuse', stream_closed: true })
+        await expect(page.getByText('gRPC Unary с mTLS · Protobuf · один канал на серию', { exact: true })).toBeVisible()
+      }
       if (adapter === 'T16') {
         expect(accepted.metrics).toMatchObject({ protocol: 'tcp', security: 'mtls', stream_closed: true })
         await expect(page.getByText('TCP с mTLS · Protobuf · 4 байта длины', { exact: true })).toBeVisible()
@@ -1079,7 +1084,7 @@ for (const adapter of build ? transports : []) for (const placement of oneHostTr
         expect(accepted.metrics.http_requests).toBe(8)
         await expect(page.getByText('Прочитано уведомлений SSE', { exact: true }).locator('..').locator('dd')).toHaveText('8')
       }
-      if (oneHostTransports.includes(adapter) || ['T14', 'T15', 'T16'].includes(adapter)) {
+      if (oneHostTransports.includes(adapter) || ['T14', 'T15', 'T16', 'T17'].includes(adapter)) {
         await page.setViewportSize({ width: 1280, height: 900 })
         await shot(page, adapter + '-' + placement + '-1280')
       }
@@ -1098,7 +1103,7 @@ for (const adapter of build ? transports : []) for (const placement of oneHostTr
           writeFileSync(destination, bytes)
         }
       }
-      if (['T12', 'T13', 'T14', 'T15', 'T16'].includes(adapter)) {
+      if (['T12', 'T13', 'T14', 'T15', 'T16', 'T17'].includes(adapter)) {
         const [download] = await Promise.all([page.waitForEvent('download'),
           page.getByRole('link', { name: 'Скачать архив исследования', exact: true }).press('Enter')])
         const archive = await download.path()
@@ -1148,6 +1153,7 @@ for (const [protocol, selection] of [...(process.env.KOHMAR_TEST_PROTOBUF ? [['H
   ...(process.env.KOHMAR_TEST_LONG_POLL ? [['Long polling', 'T01+T14']] : []),
   ...(process.env.KOHMAR_TEST_SSE_REST ? [['SSE', 'T14+T15']] : []),
   ...(process.env.KOHMAR_TEST_TCP && process.env.KOHMAR_TEST_PROTOBUF ? [['TCP', 'T04+T16']] : []),
+  ...(process.env.KOHMAR_TEST_GRPC_UNARY && process.env.KOHMAR_TEST_GRPC ? [['Unary RPC', 'T05+T17']] : []),
 ]) test(protocol + (protocol === 'gRPC' ? ' path' : protocol === 'Long polling' ? ' request' : ' format') + ' pair shares inputs and handler boundary', async ({ browser }) => {
   test.setTimeout(180000)
   const host = await fixture(browser, true)
@@ -1422,20 +1428,23 @@ const localGroups = [
   ...(process.env.KOHMAR_TEST_JNA ? [['T08+T09+T11', 'in_process', 'local']] : []),
 ]
 
-if (build && process.env.KOHMAR_TEST_TCP_DISABLED) test('T16 remains unavailable without the Protobuf agent', async ({ browser }) => {
+for (const [adapter, dependency, profile] of [
+  ...(build && process.env.KOHMAR_TEST_TCP_DISABLED ? [['T16', 'Protobuf', 'controlled']] : []),
+  ...(build && process.env.KOHMAR_TEST_GRPC_UNARY_DISABLED ? [['T17', 'gRPC', 'unary-reuse']] : []),
+]) test(adapter + ' remains unavailable without the ' + dependency + ' agent', async ({ browser }) => {
   test.setTimeout(120000)
   const host = await fixture(browser, true)
   try {
     const page = await host.context.newPage()
     await open(page)
     const adapters = page.getByLabel('Адаптер')
-    await expect(adapters.locator('option[value="T16"]')).toHaveJSProperty('disabled', true, { timeout: 60000 })
+    await expect(adapters.locator(`option[value="${adapter}"]`)).toHaveJSProperty('disabled', true, { timeout: 60000 })
     await expect(adapters.locator('option[value="T01"]')).toHaveJSProperty('disabled', false)
     const api = host.context.request
     const session = await (await api.get('/api/session')).json()
     const { example } = await (await api.get(root + '/capabilities')).json()
     const headers = { [session.csrf_header]: session.csrf }
-    const data = { ...example, variants: [{ adapter: 'T16', codec: 'protobuf', profile: 'controlled' }] }
+    const data = { ...example, variants: [{ adapter, codec: 'protobuf', profile }] }
     const preview = await (await api.post(root + '/preview', { headers, data })).json()
     expect(preview.available).toBe(false)
     const draft = await (await api.post(root + '/studies', { data, headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() } })).json()
@@ -1445,7 +1454,7 @@ if (build && process.env.KOHMAR_TEST_TCP_DISABLED) test('T16 remains unavailable
     expect(start.status()).toBe(503)
     const rejection = await start.json()
     expect(rejection).toMatchObject({ reason: 'unavailable', field: 'stand_profile' })
-    save('T16-dependency-disabled', { status: start.status(), rejection })
+    save(adapter + '-dependency-disabled', { status: start.status(), rejection })
   } finally { await host.close() }
 })
 

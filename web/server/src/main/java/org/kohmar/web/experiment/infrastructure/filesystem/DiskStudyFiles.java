@@ -206,6 +206,8 @@ class DiskStudyFiles implements StudyFiles {
                 files.add(describe(attempt, folder, "transport.proto"));
                 if (adapter.equals("T05") || adapter.equals("T13"))
                     files.add(describe(attempt, folder, "service.proto"));
+                if (adapter.equals("T17"))
+                    files.add(describe(attempt, folder, "service_unary.proto"));
                 if (manifest.path("request").path("variants").path(0).path("adapter").asText().equals("T10"))
                     files.add(describe(attempt, folder, "broker.json"));
             }

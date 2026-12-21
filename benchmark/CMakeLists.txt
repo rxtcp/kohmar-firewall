@@ -131,9 +131,10 @@ if(KOHMAR_BUILD_GRPC)
     add_executable(benchmark_agent_grpc agent.cpp grpc.cpp proto_wire.cpp poll.cpp codec/protobuf.cpp
         ../ADS/daemon/device_protocol.cpp)
     protobuf_generate(TARGET benchmark_agent_grpc LANGUAGE cpp APPEND_PATH
-        PROTOS "${codec_contract}/messages.proto" "${codec_contract}/transport.proto" "${codec_contract}/service.proto")
+        PROTOS "${codec_contract}/messages.proto" "${codec_contract}/transport.proto" "${codec_contract}/service.proto"
+            "${codec_contract}/service_unary.proto")
     protobuf_generate(TARGET benchmark_agent_grpc LANGUAGE grpc APPEND_PATH
-        PROTOS "${codec_contract}/service.proto" GENERATE_EXTENSIONS .grpc.pb.h .grpc.pb.cc
+        PROTOS "${codec_contract}/service.proto" "${codec_contract}/service_unary.proto" GENERATE_EXTENSIONS .grpc.pb.h .grpc.pb.cc
         PLUGIN "protoc-gen-grpc=$<TARGET_FILE:gRPC::grpc_cpp_plugin>")
     set_target_properties(benchmark_agent_grpc PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
     target_compile_definitions(benchmark_agent_grpc PRIVATE KOHMAR_WIRE_PROTO KOHMAR_GRPC)

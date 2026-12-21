@@ -529,10 +529,11 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
                       confirmed + quint64(reverse ? results.size() : events.size()) == quint64(plan.count);
     auto response = connection.post(body, end, last);
     response.trace.insert("confirmed_before", QString::number(confirmed));
-    response.trace.insert(
-        "pending_id", reverse
-                          ? results.first().toObject()["command_id"].toString()
-                          : events.first().toObject()["benchmark"].toObject()["correlation_id"].toString());
+    if (reverse && !results.isEmpty())
+      response.trace.insert("pending_id", results.first().toObject()["command_id"]);
+    else if (!events.isEmpty())
+      response.trace.insert("pending_id",
+                            events.first().toObject()["benchmark"].toObject()["correlation_id"]);
 #elif defined(KOHMAR_MQTT)
     auto response = connection.post(body, end, frameId);
 #else

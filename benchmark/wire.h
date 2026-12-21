@@ -32,6 +32,10 @@ inline bool supports(const QByteArray &id) {
   if (id == "T13")
     return true;
 #endif
+#ifdef KOHMAR_GRPC
+  if (id == "T17")
+    return true;
+#endif
 #ifdef KOHMAR_TCP
   if (id == "T16")
     return true;

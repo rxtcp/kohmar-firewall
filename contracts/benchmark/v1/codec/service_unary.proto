@@ -1,0 +1,11 @@
+syntax = "proto3";
+
+package kohmar.transport.v1;
+option java_package = "org.kohmar.agent.proto";
+option java_outer_classname = "UnaryTransportService";
+
+import "transport.proto";
+
+service ExchangeUnary {
+  rpc Transfer(Request) returns (Reply);
+}

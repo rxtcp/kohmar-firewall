@@ -38,6 +38,7 @@ import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.TrustManagerFactory;
 import org.jspecify.annotations.Nullable;
 import org.kohmar.agent.proto.ExchangeGrpc;
+import org.kohmar.agent.proto.ExchangeUnaryGrpc;
 import org.kohmar.agent.proto.TransportFrames.Reply;
 import org.kohmar.agent.proto.TransportFrames.Request;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -107,15 +108,52 @@ public final class GrpcServer implements RpcServer {
 
     private static final class Exchange implements BindableService {
         private final PollServer handler;
+        private final boolean unary;
         private volatile @Nullable Thread reading;
 
-        Exchange(PollServer handler) { this.handler = handler; }
+        Exchange(PollServer handler, boolean unary) {
+            this.handler = handler;
+            this.unary = unary;
+        }
 
         @Override public ServerServiceDefinition bindService() {
+            if (unary) {
+                var rpc = ExchangeUnaryGrpc.getTransferMethod();
+                var method = rpc.toBuilder(new RequestBytes(), rpc.getResponseMarshaller()).build();
+                return ServerServiceDefinition.builder(ExchangeUnaryGrpc.SERVICE_NAME)
+                        .addMethod(method, ServerCalls.asyncUnaryCall(this::once)).build();
+            }
             var rpc = ExchangeGrpc.getTransferMethod();
             var method = rpc.toBuilder(new RequestBytes(), rpc.getResponseMarshaller()).build();
             return ServerServiceDefinition.builder(ExchangeGrpc.SERVICE_NAME)
                     .addMethod(method, ServerCalls.asyncBidiStreamingCall(this::transfer)).build();
+        }
+
+        private void once(byte[] request, StreamObserver<Reply> response) {
+            var output = (ServerCallStreamObserver<Reply>) response;
+            long admitted = System.nanoTime();
+            var meta = META.get().deepCopy().put("command_wait_ms", 750).put("rpc_admitted_ns", Long.toString(admitted));
+            try {
+                synchronized (handler) {
+                    if (output.isCancelled()) return;
+                    reading = Thread.currentThread();
+                    try {
+                        meta.put("rpc_wait_ns", Long.toString(System.nanoTime() - admitted));
+                        Request.parseFrom(request);
+                        var answer = Reply.parseFrom(handler.streamMessage(request, meta));
+                        if (output.isCancelled()) return;
+                        output.onNext(answer);
+                        output.onCompleted();
+                        handler.record(meta.put("rpc_finished_ns", Long.toString(System.nanoTime())));
+                    } finally {
+                        reading = null;
+                    }
+                }
+            } catch (InvalidProtocolBufferException malformed) {
+                if (!output.isCancelled()) output.onError(Status.INTERNAL.asRuntimeException());
+            } catch (IOException | IllegalArgumentException invalid) {
+                if (!output.isCancelled()) output.onError(Status.ABORTED.asRuntimeException());
+            }
         }
 
         private StreamObserver<byte[]> transfer(StreamObserver<Reply> response) {
@@ -171,10 +209,11 @@ public final class GrpcServer implements RpcServer {
                                 TrustManagerFactory trust) throws IOException {
         var tls = GrpcSslContexts.configure(SslContextBuilder.forServer(keys), SslProvider.JDK)
                 .trustManager(trust).clientAuth(ClientAuth.REQUIRE).build();
-        var service = new Exchange(handler);
+        boolean unary = handler.adapter().equals("T17");
+        var service = new Exchange(handler, unary);
         exchange = service;
         var endpoint = unixSocket ? new DomainSocketAddress(UnixSocketServer.SOCKET.toString()) : new InetSocketAddress(address, 0);
-        var builder = NettyServerBuilder.forAddress(endpoint).sslContext(tls).maxConcurrentCallsPerConnection(1)
+        var builder = NettyServerBuilder.forAddress(endpoint).sslContext(tls).maxConcurrentCallsPerConnection(unary ? 4 : 1)
                 .maxInboundMessageSize(1048576).flowControlWindow(65535)
                 .intercept(new Identity(client, unixSocket, new AtomicInteger())).addService(service);
         if (unixSocket) {

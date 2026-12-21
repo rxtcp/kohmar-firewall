@@ -44,9 +44,9 @@ def rows(path):
 
 UDS_ADAPTERS = ("T06", "T12")
 LOCAL_IPC = (*UDS_ADAPTERS, "T07")
-RPC_ADAPTERS = ("T05", "T13")
+RPC_ADAPTERS = ("T05", "T13", "T17")
 STREAM_PROTOCOLS = {"T03": "wss", "T04": "wss", "T05": "grpc", "T06": "uds", "T07": "mmap", "T10": "mqtt",
-                    "T12": "uds", "T13": "grpc", "T16": "tcp"}
+                    "T12": "uds", "T13": "grpc", "T16": "tcp", "T17": "grpc"}
 
 
 class PollAttempt(LocalAttempt):
@@ -55,7 +55,7 @@ class PollAttempt(LocalAttempt):
                  manifest=None, generation=1, fault="none", adapter="T01", controls=None, proof=None, qos=1, scenario=None,
                  resource_profile="smoke", scenario_fault="none", attempt_number=1, coordinator_process=False,
                  device_count=1, rate_basis="total"):
-        if profile not in ("poll-v1", "controlled", "local", "long-poll", "sse-rest") or period not in (100, 500, 2000) or qos not in (0, 1, 2):
+        if profile not in ("poll-v1", "controlled", "local", "long-poll", "sse-rest", "unary-reuse", "unary-cold") or period not in (100, 500, 2000) or qos not in (0, 1, 2):
             raise ValueError("profile")
         if profile == "poll-v1" and period != 2000:
             raise ValueError("period")
@@ -79,6 +79,8 @@ class PollAttempt(LocalAttempt):
                 request["placement"] = placement
                 if adapter in (*LOCAL_IPC, "T13"):
                     profile = "local"
+                if adapter == "T17" and profile not in ("unary-reuse", "unary-cold"):
+                    profile = "unary-reuse"
                 if adapter == "T10":
                     profile = f"mqtt-qos{qos}"
                 if adapter in ("T14", "T15"):
@@ -110,6 +112,8 @@ class PollAttempt(LocalAttempt):
                 if adapter in STREAM_PROTOCOLS:
                     settings["transport"].update(protocol=STREAM_PROTOCOLS[adapter], method="stream", poll_ms=0, batch_limit=1,
                                                  initial_poll="none", missed_tick="none")
+                if adapter == "T17":
+                    settings["transport"].update(method="unary", connection="cold" if profile == "unary-cold" else "reuse")
                 if adapter in LOCAL_IPC:
                     settings["transport"]["security"] = "same_uid"
                     del settings["transport"]["certificate_profile"]
@@ -243,11 +247,13 @@ class PollAttempt(LocalAttempt):
             shutil.copy(credentials / name, directory)
 
     def prepare(self, cancelled=lambda: False):
-        if self.plan["adapter"] in ("T14", "T15", "T16"):
+        if self.plan["adapter"] in ("T14", "T15", "T16", "T17"):
             verify_build(self.proof, java_sha256=self.jar, **{self.plan["adapter"] + "_sha256": self.cpp})
-        if self.plan["adapter"] == "T16":
+        if self.plan["adapter"] in ("T16", "T17"):
             verify_build(self.proof, messages_sha256=CONTRACT / "codec/messages.proto",
                          transport_sha256=CONTRACT / "codec/transport.proto")
+        if self.plan["adapter"] == "T17":
+            verify_build(self.proof, service_unary_sha256=CONTRACT / "codec/service_unary.proto")
         if self.resource_journal is not None:
             manifest = self.plan["manifest"]
             if manifest["request"]["scenario"]["duration_profile"] != "pilot":
@@ -386,7 +392,8 @@ class PollAttempt(LocalAttempt):
             for name in ("messages.proto", "transport.proto"):
                 shutil.copy(CONTRACT / "codec" / name, self.path)
         if self.plan["adapter"] in RPC_ADAPTERS:
-            shutil.copy(CONTRACT / "codec/service.proto", self.path)
+            service = "service_unary.proto" if self.plan["adapter"] == "T17" else "service.proto"
+            shutil.copy(CONTRACT / "codec" / service, self.path)
         self.phase = "validating"
         study_tool(self.java, self.jar, self.path, "analyze")
         report = read(self.path, "report.json")
@@ -491,7 +498,7 @@ class PollAttempt(LocalAttempt):
         store(self.path, "summary.json", summary)
         if not matched or not report["valid"] or sender["http_errors"] or run["inputs_sha256"] != sender["inputs_sha256"]:
             raise Failure("mismatch")
-        if settings["method"] == "stream" and not sender["stream_closed"]:
+        if settings["method"] in ("stream", "unary") and not sender["stream_closed"]:
             raise Failure("stream_close")
         if self.plan["command"] and not (sender["commands"] == 1 and any(h["applied"] for h in handlers)):
             raise Failure("command")

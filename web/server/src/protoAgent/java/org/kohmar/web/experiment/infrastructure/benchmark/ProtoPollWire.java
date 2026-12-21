@@ -19,14 +19,15 @@ public final class ProtoPollWire implements PollWire {
     private ProtoPollWire(String id) { this.id = id; }
 
     @Override public PollWire forAdapter(String adapter) {
-        if (!java.util.Set.of("T02", "T04", "T05", "T06", "T07", "T10", "T13", "T16").contains(adapter))
+        if (!java.util.Set.of("T02", "T04", "T05", "T06", "T07", "T10", "T13", "T16", "T17").contains(adapter))
             throw new IllegalArgumentException("adapter");
         return new ProtoPollWire(adapter);
     }
 
     @Override public String adapter() { return id; }
-    private boolean grpc() { return id.equals("T05") || id.equals("T13"); }
-    @Override public String route() { return grpc() ? "/kohmar.transport.v1.Exchange/Transfer" : id.equals("T04") ? "/benchmark/v1/stream" : "/benchmark/v1/protobuf"; }
+    private boolean grpc() { return id.equals("T05") || id.equals("T13") || id.equals("T17"); }
+    @Override public String route() { return id.equals("T17") ? "/kohmar.transport.v1.ExchangeUnary/Transfer"
+            : grpc() ? "/kohmar.transport.v1.Exchange/Transfer" : id.equals("T04") ? "/benchmark/v1/stream" : "/benchmark/v1/protobuf"; }
     @Override public String media() { return grpc() ? "application/grpc+proto" : "application/x-protobuf"; }
     @Override public int size(ObjectNode message) { return ProtoCodec.build(message).getSerializedSize(); }
 

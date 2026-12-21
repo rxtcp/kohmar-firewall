@@ -31,9 +31,9 @@ def passport(role, binary):
         agents["T04"] = agents["T16"] = agents["T02"]
     grpc = Path("/agent/benchmark_agent_grpc")
     if role == "cpp" and grpc.is_file():
-        agents["T05"] = hashlib.sha256(grpc.read_bytes()).hexdigest()
+        agents["T05"] = agents["T17"] = hashlib.sha256(grpc.read_bytes()).hexdigest()
     if role == "java" and next(Path("/agent/agent-libs").glob("grpc-stub-*.jar"), None):
-        agents["T05"] = agents["T01"]
+        agents["T05"] = agents["T17"] = agents["T01"]
     return dict(role=role, stand="local-test", version=1, agents=agents,
                 ip=socket.gethostbyname(socket.gethostname()), network=os.readlink("/proc/self/ns/net"),
                 host=socket.gethostname(), kernel=platform.release(), cpu=sorted(os.sched_getaffinity(0)),
@@ -61,7 +61,7 @@ def execute(channel, job, directory, role, binary, receipt):
     if adapter not in job["node"]["agents"] or adapter != plan["adapter"]:
         raise Failure("node_adapter")
     native = Path("/agent/benchmark_agent_pb") if adapter in ("T02", "T04", "T16") else binary
-    if adapter == "T05":
+    if adapter in ("T05", "T17"):
         native = Path("/agent/benchmark_agent_grpc")
     command = [str(native)] if role == "cpp" else ["/jdk/bin/java", *JAVA_FLAGS, "-jar", str(binary)]
     command = ["/usr/bin/prlimit", "--as=1073741824", "--core=0", "--nofile=64", f"--cpu={lease}",

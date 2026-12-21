@@ -210,14 +210,15 @@ if (protobufSdk.isPresent()) {
         }
         def plugin = new File(grpcSdk.get(), 'protoc-gen-grpc-java')
         def service = new File(schema.parentFile, 'service.proto')
+        def unaryService = new File(schema.parentFile, 'service_unary.proto')
         def stubs = layout.buildDirectory.dir('generated/sources/agentGrpc')
         def rpc = tasks.register('generateAgentGrpc', Exec) {
-            inputs.files(schema, transportSchema, service, plugin, new File(sdk, 'bin/protoc'))
+            inputs.files(schema, transportSchema, service, unaryService, plugin, new File(sdk, 'bin/protoc'))
             outputs.dir(stubs)
             doFirst { stubs.get().asFile.mkdirs() }
             commandLine new File(sdk, 'bin/protoc'), "--proto_path=${schema.parent}",
                     "--plugin=protoc-gen-grpc-java=${plugin}", "--grpc-java_out=${stubs.get().asFile}",
-                    "--java_out=${stubs.get().asFile}", service
+                    "--java_out=${stubs.get().asFile}", service, unaryService
         }
         sourceSets.agent.java.srcDir('src/grpcAgent/java')
         sourceSets.agent.resources.srcDir('src/grpcAgent/resources')

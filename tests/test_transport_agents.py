@@ -30,15 +30,39 @@ from interaction.t01 import PollAttempt, read, rows  # noqa: E402
 RPC_ADAPTERS = ("T05", "T13")
 
 
+def varint(value):
+    return bytes([value]) if value < 128 else bytes([128 | (value & 127)]) + varint(value >> 7)
+
+
 def protobuf_request(attempt, length=0, version=1, snapshot=1):
     """Independent minimal v1 wire fixture. The timestamp field carries the padding."""
-    def varint(value):
-        return bytes([value]) if value < 128 else bytes([128 | (value & 127)]) + varint(value >> 7)
-
     prefix = bytes([8, version, 18, 3]) + b"lab" + bytes([26, 36]) + attempt.encode() + bytes([32, snapshot, 42])
     suffix = bytes([48, 0, 56, 1, 74, 0])
     size = length - len(prefix) - len(suffix) - 3 if length else 0
     return prefix + varint(size) + b"x" * size + suffix
+
+
+def alert_rpc(attempt, ordinal):
+    def field(number, value):
+        if isinstance(value, int):
+            return varint(number << 3) + varint(value)
+        if isinstance(value, str):
+            value = value.encode()
+        return varint(number << 3 | 2) + varint(len(value)) + value
+
+    sample = REFERENCE["message"](42, 0, ordinal - 1, "alert", 256)
+    a = sample["body"]
+    rule = a["rule_id"]
+    body = (field(1, int(a["alert_id"])) + field(2, 1 if a["detector"] == "pst" else 2) + field(3, a["score_milli"])
+            + field(4, 2 * rule if rule >= 0 else -2 * rule - 1) + field(5, a["label"]) + field(6, a["pad"]))
+    benchmark = (field(1, 1) + field(2, sample["source_id"]) + field(3, sample["stream_id"]) + field(4, ordinal)
+                 + field(5, sample["correlation_id"]) + field(6, sample["payload_bytes"]) + field(7, sample["actual_bytes"])
+                 + field(8, sample["content_sha256"]) + field(13, body))
+    event = field(1, ordinal) + field(2, 0) + field(3, "") + field(4, "alert") + field(5, "measure") + field(6, benchmark)
+    request = protobuf_request(attempt, snapshot=ordinal)[:-2] + field(9, field(1, event))
+    receipt = field(1, sample["correlation_id"]) + field(2, sample["content_sha256"]) + field(3, 0)
+    reply = field(1, 1) + field(2, attempt) + field(3, ordinal) + field(4, receipt)
+    return request, reply
 
 
 class AgentCase(unittest.TestCase):
@@ -49,7 +73,8 @@ class AgentCase(unittest.TestCase):
 
     def attempt(self, **options):
         params = dict(seconds=1, rate=3, warmup=1, drain=2, cooldown=0, placement=args.placement, adapter=args.adapter)
-        return PollAttempt(self.directory, args.cpp, args.jar, "controlled", 100, **(params | options))
+        profile = options.pop("profile", "controlled")
+        return PollAttempt(self.directory, args.cpp, args.jar, profile, 100, **(params | options))
 
     def keep(self, attempt):
         self.assertFalse(attempt.quarantined())
@@ -934,13 +959,123 @@ class TlsTcp(AgentCase):
         self.keep(attempt)
 
 
+class UnaryRpc(AgentCase):
+    route = "/kohmar.transport.v1.ExchangeUnary/Transfer"
+
+    def channel(self, attempt, *, authenticated=True):
+        import grpc
+        credentials = attempt.work / "tls"
+        creds = grpc.ssl_channel_credentials((credentials / "ca.pem").read_bytes(),
+                                             (credentials / "device.key").read_bytes() if authenticated else None,
+                                             (credentials / "device.pem").read_bytes() if authenticated else None)
+        return grpc.secure_channel(f"127.0.0.1:{attempt.peers['java'].port}", creds, options=[("grpc.enable_retries", 0)])
+
+    def stop_probe(self, attempt):
+        java = attempt.peers["java"]
+        java.send("drop")
+        self.assertEqual(java.receive(time.monotonic() + 5), "disconnected")
+        attempt._both("stop", "stopped")
+        attempt.stop("cancelled")
+        return rows(attempt.work / "java/handler.jsonl")
+
+    def test_exact_unary_boundaries_and_client_authentication(self):
+        import grpc
+        attempt = self.attempt(warmup=2)
+        with attempt:
+            attempt.prepare()
+            empty = protobuf_request(attempt.attempt_id)
+            with self.channel(attempt, authenticated=False) as channel, self.assertRaises(grpc.RpcError) as rejected:
+                channel.unary_unary(self.route)(empty, timeout=4)
+            self.assertIn(rejected.exception.code(), (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.UNAUTHENTICATED))
+            with self.channel(attempt) as channel:
+                call = channel.unary_unary(self.route)
+                for data, code in ((protobuf_request(attempt.attempt_id, 1048577), grpc.StatusCode.RESOURCE_EXHAUSTED),
+                                   (protobuf_request(attempt.attempt_id, version=2), grpc.StatusCode.ABORTED),
+                                   (empty[:-1], grpc.StatusCode.INTERNAL)):
+                    with self.assertRaises(grpc.RpcError) as rejected:
+                        call(data, timeout=4)
+                    self.assertEqual(rejected.exception.code(), code)
+                with self.assertRaises(grpc.RpcError) as stream:
+                    list(channel.stream_stream("/kohmar.transport.v1.Exchange/Transfer")(iter([empty]), timeout=4))
+                self.assertEqual(stream.exception.code(), grpc.StatusCode.UNIMPLEMENTED)
+                for request in (protobuf_request(attempt.attempt_id, 1048576), empty):
+                    self.assertIn(attempt.attempt_id.encode(), call(request, timeout=5))
+            frames = self.stop_probe(attempt)
+            self.assertEqual([x["request_bytes"] for x in frames], ["1048576", str(len(empty))])
+            self.assertNotEqual(frames[0]["session"], frames[1]["session"])
+            self.assertEqual(frames[0]["client_port"], frames[1]["client_port"])
+            store(attempt.path, "unary-boundaries.json", {"handler": frames, "stream_status": stream.exception.code().name})
+        self.keep(attempt)
+        self.assertTrue((attempt.path / "unary-boundaries.json").is_file())
+
+    def test_sequential_and_four_parallel_actual_receipts(self):
+        for parallel in (1, 4):
+            with self.subTest(parallel=parallel):
+                attempt = self.attempt(rate=8, warmup=2, fault="slow")
+                with attempt:
+                    attempt.prepare()
+                    frames = [alert_rpc(attempt.attempt_id, index) for index in range(1, 9)]
+                    durations = []
+                    with self.channel(attempt) as channel:
+                        call = channel.unary_unary(self.route)
+                        self.assertIn(attempt.attempt_id.encode(), call(protobuf_request(attempt.attempt_id), timeout=4))
+                        for offset in range(0, len(frames), parallel):
+                            started = time.monotonic_ns()
+                            jobs = [(call.future(body, timeout=5), expected) for body, expected in frames[offset:offset + parallel]]
+                            for future, expected in jobs:
+                                self.assertEqual(future.result(), expected)
+                            durations.append(time.monotonic_ns() - started)
+                    stack = self.stop_probe(attempt)
+                    receipts = stack[1:]
+                    self.assertEqual(sorted(int(row["snapshot"]) for row in receipts), list(range(1, 9)))
+                    self.assertEqual(len({row["client_port"] for row in stack}), 1)
+                    markers = [(int(row[name]), delta) for row in receipts
+                               for name, delta in (("rpc_admitted_ns", 1), ("rpc_finished_ns", -1))]
+                    active = peak = 0
+                    for _, delta in sorted(markers):
+                        active += delta
+                        peak = max(active, peak)
+                    self.assertEqual(active, 0)
+                    self.assertEqual(peak, 1 if parallel == 1 else 4)
+                    store(attempt.path, "unary-concurrency.json", {"parallel": parallel, "peak": peak, "batch_ns": durations,
+                          "exact_receipts": len(receipts), "handler": receipts})
+                self.keep(attempt)
+                self.assertTrue((attempt.path / "unary-concurrency.json").is_file())
+
+    def test_per_call_deadline_then_explicit_same_id_retry(self):
+        attempt = self.attempt(fault="deadline", warmup=2, drain=5)
+        outcome = attempt.execute()
+        self.assertEqual((outcome["status"], outcome["reason"], outcome["clean"]), ("failed", "mismatch", True))
+        polls = rows(attempt.path / "polls.jsonl")
+        expired, = [row for row in polls if row["rpc_status"] == 4]
+        self.assertEqual(expired["deadline_ms"], 350)
+        self.assertFalse(expired["acknowledged"])
+        self.assertTrue(all(row["library_retries"] == 0 for row in polls))
+        self.assertTrue(any(row["acknowledged"] and row.get("pending_id") == expired["pending_id"]
+                            and row["channel"] == expired["channel"] for row in polls))
+        report = read(attempt.path, "report.json")
+        self.assertEqual((report["acknowledged"], report["duplicates"], report["transmissions"]), ("3", "0", "4"))
+        self.keep(attempt)
+
+    def test_primary_profiles_in_both_directions(self):
+        for profile in ("unary-reuse", "unary-cold"):
+            for direction in ("cpp_to_java", "java_to_cpp"):
+                with self.subTest(profile=profile, direction=direction):
+                    attempt = self.attempt(profile=profile, direction=direction, rate=25, seconds=4, warmup=2, drain=8)
+                    outcome = attempt.execute()
+                    self.assertEqual(outcome["status"], "complete", outcome)
+                    report = verify_attempt(attempt.path)
+                    self.assertEqual((report["planned"], report["acknowledged"], report["duplicates"]), ("100", "100", "0"))
+                    self.keep(attempt)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--cpp", type=Path, required=True)
     parser.add_argument("--jar", type=Path, required=True)
-    parser.add_argument("--adapter", choices=("T01", "T02", "T03", "T04", "T14", "T15", "T16", *RPC_ADAPTERS), default="T01")
+    parser.add_argument("--adapter", choices=("T01", "T02", "T03", "T04", "T14", "T15", "T16", "T17", *RPC_ADAPTERS), default="T01")
     parser.add_argument("--placement", choices=("same_host", "two_hosts"), default="same_host")
     parser.add_argument("--evidence", type=Path, default=os.environ.get("KOHMAR_TRANSPORT_EVIDENCE"))
     args, remaining = parser.parse_known_args()
-    default = {"T13": "GrpcUnix", "T14": "HttpsLongPoll", "T15": "SseRest", "T16": "TlsTcp"}.get(args.adapter, "Transport")
+    default = {"T13": "GrpcUnix", "T14": "HttpsLongPoll", "T15": "SseRest", "T16": "TlsTcp", "T17": "UnaryRpc"}.get(args.adapter, "Transport")
     unittest.main(argv=[sys.argv[0], *remaining], defaultTest=default, verbosity=2)

@@ -19,7 +19,8 @@ public enum Transport implements ValuedEnum<String> {
     GRPC_UDS("T13", "grpc_uds", CodecFormat.PROTOBUF, List.of("local")),
     HTTPS_LONG_POLL("T14", "https_long_poll", CodecFormat.JSON, List.of("long-poll")),
     SSE_REST("T15", "sse_rest", CodecFormat.JSON, List.of("sse-rest")),
-    TCP_PROTO("T16", "tcp", CodecFormat.PROTOBUF, List.of("controlled"));
+    TCP_PROTO("T16", "tcp", CodecFormat.PROTOBUF, List.of("controlled")),
+    GRPC_UNARY("T17", "grpc_unary", CodecFormat.PROTOBUF, List.of("unary-reuse", "unary-cold"));
 
     private final String id;
     private final String protocol;
@@ -43,7 +44,7 @@ public enum Transport implements ValuedEnum<String> {
     public List<String> profiles() { return profiles; }
     public boolean local() { return this == UDS || this == UDS_JSON || this == MMAP || this == GRPC_UDS || nativeCall(); }
 
-    public boolean grpc() { return this == GRPC || this == GRPC_UDS; }
+    public boolean grpc() { return this == GRPC || this == GRPC_UDS || this == GRPC_UNARY; }
 
     public boolean nativeCall() { return this == JNI || this == FFM || this == JNA; }
 

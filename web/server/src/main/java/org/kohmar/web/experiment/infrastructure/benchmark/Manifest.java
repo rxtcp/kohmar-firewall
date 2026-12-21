@@ -36,7 +36,9 @@ final class Manifest {
         boolean mmap = adapter.equals("T07");
         boolean mqtt = adapter.equals("T10");
         boolean local = mmap || adapter.equals("T06") || adapter.equals("T12");
-        boolean grpc = adapter.equals("T05") || adapter.equals("T13");
+        boolean unary = adapter.equals("T17");
+        boolean cold = unary && profile.equals("unary-cold");
+        boolean grpc = adapter.equals("T05") || adapter.equals("T13") || unary;
         boolean tcp = adapter.equals("T16");
         boolean stream = mqtt || local || grpc || tcp || adapter.equals("T03") || adapter.equals("T04");
         boolean longPoll = adapter.equals("T14");
@@ -48,6 +50,7 @@ final class Manifest {
                 || !transport.path("client").asText().equals(nativeCall ? "java" : "cpp")
                 || transport.has("mqtt_qos") != mqtt
                 || transport.has("hold_ms") != longPoll
+                || transport.path("connection").asText().equals("cold") != cold
                 || transport.has("notification") != sseRest
                 || mqtt && !profile.equals("mqtt-qos" + transport.path("mqtt_qos").asInt())
                 || transport.has("ring_abi") != mmap || transport.has("slot_capacity") != mmap
@@ -57,7 +60,7 @@ final class Manifest {
                     || transport.path("security").asText().equals("agent_process")))
             throw new IllegalArgumentException("combination " + path + "/settings/transport");
         if (!transport.path("protocol").asText().equals(protocol)
-                || !transport.path("method").asText().equals(nativeCall ? "call" : stream ? "stream" : "POST")
+                || !transport.path("method").asText().equals(nativeCall ? "call" : unary ? "unary" : stream ? "stream" : "POST")
                 || transport.path("batch_limit").asInt() != (nativeCall ? 4 : stream ? 1 : 64)
                 || !transport.path("initial_poll").asText().equals(stream || nativeCall ? "none" : "immediate")
                 || !transport.path("missed_tick").asText().equals(stream || nativeCall || waitingForCommand ? "none" : "skip")
@@ -68,7 +71,7 @@ final class Manifest {
         if (!nativeCall && !stream && !longPoll && !sseRest && interval != 2000 && (!profile.equals("controlled") || (interval != 100 && interval != 500)))
             throw new IllegalArgumentException("combination " + path + "/settings/transport/poll_ms");
         if ((stream || longPoll || sseRest || profile.equals("poll-v1")) && (!transport.path("security").asText().equals(local ? "same_uid" : "mtls")
-                || !transport.path("connection").asText().equals("reuse")
+                || !transport.path("connection").asText().equals(cold ? "cold" : "reuse")
                 || !transport.path("compression").asText().equals("off")))
             throw new IllegalArgumentException("combination " + path + "/settings/transport");
         int rate = Inputs.offeredRate(load);

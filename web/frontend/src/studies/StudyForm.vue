@@ -10,7 +10,8 @@ const sizes = ref(draft.value.workload.payload_bytes.join(', '))
 const rates = ref(draft.value.workload.rate_per_second.join(', '))
 const devices = ref(draft.value.workload.devices.join(', '))
 const selection = ref([...new Set(draft.value.variants.map(item => item.adapter))].join('+'))
-const profile = ref(draft.value.variants.filter(item => item.adapter === 'T01').length === 2 ? 'both' : draft.value.variants[0].profile)
+const pairedProfiles = draft.value.variants.length === 2 && ['T01', 'T17'].includes(selection.value)
+const profile = ref(pairedProfiles ? 'both' : draft.value.variants[0].profile)
 const scenario = ref(draft.value.scenario?.id ?? '')
 const scenarioProfile = computed(() => props.capabilities.scenario_catalog?.scenarios.find(item => item.id === scenario.value))
 const resourceProfiles: Record<string, string> = { smoke: 'Короткая проверка', validation: 'Приёмка', research: 'Исследование' }
@@ -25,13 +26,14 @@ const ipc = computed(() => selected.value.some(item => ['uds', 'mmap', 'grpc_uds
 const mqtt = computed(() => selection.value === 'T10')
 const longPoll = computed(() => selection.value === 'T14')
 const sseRest = computed(() => selection.value === 'T15')
+const unary = computed(() => selection.value === 'T17')
 function installed(ids: string[]) {
   return ids.every(id => props.capabilities.variants?.some(item => item.adapter === id && item.available))
 }
 watch(selection, () => {
   if (native.value) scenario.value = ''
   if (!single.value) profile.value = mqtt.value ? 'mqtt-qos1' : longPoll.value ? 'long-poll'
-    : sseRest.value ? 'sse-rest' : native.value || ipc.value ? 'local' : 'controlled'
+    : sseRest.value ? 'sse-rest' : unary.value ? 'unary-reuse' : native.value || ipc.value ? 'local' : 'controlled'
   if (native.value) {
     draft.value.placement = 'in_process'
     draft.value.workload.direction = 'java_native'
@@ -149,6 +151,7 @@ async function preview() {
             <option value="T01+T14" :disabled="!installed(['T01', 'T14'])">T01 и T14 · обычный и длительный опрос HTTPS</option>
             <option value="T14+T15" :disabled="!installed(['T14', 'T15'])">T14 и T15 · длительный опрос и SSE</option>
             <option value="T04+T16" :disabled="!installed(['T04', 'T16'])">T04 и T16 · Protobuf через WSS и TCP</option>
+            <option value="T05+T17" :disabled="!installed(['T05', 'T17'])">T05 и T17 · поток и отдельные вызовы gRPC</option>
             <option value="T03+T04" :disabled="!installed(['T03', 'T04'])">T03 и T04 · сравнить JSON и Protobuf по WSS</option>
             <option value="T02+T04+T05" :disabled="!installed(['T02', 'T04', 'T05'])">T02, T04, T05 · три транспорта Protobuf</option>
             <option value="T01+T02+T03+T04+T05" :disabled="!installed(['T01', 'T02', 'T03', 'T04', 'T05'])">Сравнить все пять вариантов</option>
@@ -206,8 +209,12 @@ async function preview() {
             <option v-else-if="native || ipc" value="local">local · {{ native ? 'C ABI' : 'локальный IPC' }}</option>
             <option v-else-if="longPoll" value="long-poll">long-poll · ожидание команд до 750 мс</option>
             <option v-else-if="sseRest" value="sse-rest">sse-rest · уведомления SSE и результаты через HTTPS</option>
+            <template v-else-if="unary">
+              <option value="unary-reuse">unary-reuse · повторно используемый канал</option>
+              <option value="unary-cold">unary-cold · новый канал на вызов</option>
+            </template>
             <option v-else value="controlled">controlled · управляемый</option>
-            <option v-if="single" value="both">Оба профиля · парное сравнение</option>
+            <option v-if="single || unary" value="both">Оба профиля · парное сравнение</option>
           </select>
         </label>
         <label v-if="!idle">Размер события, байт

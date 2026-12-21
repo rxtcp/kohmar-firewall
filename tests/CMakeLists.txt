@@ -431,6 +431,10 @@ if(KOHMAR_BUILD_GRPC)
         COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_transport_agents.py"
         --cpp "$<TARGET_FILE:benchmark_agent_grpc>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar" --adapter T05)
     set_tests_properties(test_benchmark_grpc PROPERTIES LABELS integration TIMEOUT 600)
+    add_test(NAME test_benchmark_grpc_unary
+        COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_transport_agents.py"
+        --cpp "$<TARGET_FILE:benchmark_agent_grpc>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar" --adapter T17)
+    set_tests_properties(test_benchmark_grpc_unary PROPERTIES LABELS integration TIMEOUT 600)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_test(NAME test_benchmark_grpc_uds
             COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_transport_agents.py"
@@ -464,7 +468,7 @@ if(TARGET benchmark_agent)
         list(APPEND scenario_adapters T07)
     endif()
     if(TARGET benchmark_agent_grpc)
-        list(APPEND scenario_adapters T05)
+        list(APPEND scenario_adapters T05 T17)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             list(APPEND scenario_adapters T13)
         endif()

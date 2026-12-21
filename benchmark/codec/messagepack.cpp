@@ -85,20 +85,24 @@ QJsonValue read(const msgpack::object &value, QStringView field = {}) {
       result.append(read(entry));
     return result;
   }
-  case msgpack::type::BOOLEAN: return value.via.boolean;
-  case msgpack::type::STR: return text(value);
+  case msgpack::type::BOOLEAN:
+    return value.via.boolean;
+  case msgpack::type::STR:
+    return text(value);
   case msgpack::type::BIN:
     if (field != u"hex")
       throw std::invalid_argument("messagepack_binary");
     return QString::fromLatin1(QByteArrayView(value.via.bin.ptr, value.via.bin.size).toByteArray().toHex());
-  case msgpack::type::NEGATIVE_INTEGER: return qint64(value.via.i64);
+  case msgpack::type::NEGATIVE_INTEGER:
+    return qint64(value.via.i64);
   case msgpack::type::POSITIVE_INTEGER:
     if (unsignedField(field))
       return QString::number(value.via.u64);
     if (value.via.u64 <= quint64(std::numeric_limits<qint64>::max()))
       return qint64(value.via.u64);
     break;
-  default: break;
+  default:
+    break;
   }
   throw std::invalid_argument("messagepack_type");
 }

@@ -215,6 +215,7 @@ class Codecs(unittest.TestCase):
                     ("nonminimal_integer", frame.replace(version, version[:-1] + b"\xcc\x01", 1),
                      b"noncanonical_messagepack\n"),
                     ("duplicate_key", extended + version, b"duplicate\n"),
+                    ("unknown_key", extended + b"\xa1z\x00", None),
                     ("trailing_frame", frame + b"\x00", b"messagepack\n"),
                     ("extension", frame.replace(version, version[:-1] + b"\xd4\x00\x01", 1),
                      None),

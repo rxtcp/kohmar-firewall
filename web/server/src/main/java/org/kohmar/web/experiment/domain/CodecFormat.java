@@ -5,7 +5,8 @@ import org.kohmar.web.shared.domain.ValuedEnum;
 public enum CodecFormat implements ValuedEnum<String> {
     JSON("K01", "json", "benchmark_codec"),
     PROTOBUF("K02", "protobuf", "benchmark_codec_pb"),
-    MESSAGEPACK("K03", "messagepack", "benchmark_codec_msgpack");
+    MESSAGEPACK("K03", "messagepack", "benchmark_codec_msgpack"),
+    CBOR("K04", "cbor", "benchmark_codec_cbor");
 
     private final String id;
     private final String codec;

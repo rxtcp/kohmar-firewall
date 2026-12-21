@@ -27,12 +27,15 @@ def token(data):
     return len(data) + data[0] + data[len(data) // 2] + data[-1]
 
 
-def messagepack_value(value, field=""):
+UNSIGNED = {"sequence", "packets", "alert_id", "version"}
+
+
+def binary_map(value, unsigned, field=""):
     if isinstance(value, dict):
-        return {key: messagepack_value(value[key], key) for key in sorted(value)}
+        return {key: binary_map(value[key], unsigned, key) for key in sorted(value)}
     if isinstance(value, list):
-        return [messagepack_value(child) for child in value]
-    if field in ("sequence", "packets", "alert_id", "version"):
+        return [binary_map(child, unsigned) for child in value]
+    if field in unsigned:
         return int(value)
     if field == "hex":
         return bytes.fromhex(value)
@@ -44,7 +47,15 @@ def messagepack_frame(source):
         import msgpack
     except ImportError as missing:
         raise ValueError("K03 verification requires Python msgpack==1.2.4") from missing
-    return msgpack.packb(messagepack_value(source), use_bin_type=True)
+    return msgpack.packb(binary_map(source, UNSIGNED), use_bin_type=True)
+
+
+def cbor_frame(source):
+    try:
+        import cbor2
+    except ImportError as missing:
+        raise ValueError("K04 verification requires Python cbor2==5.9.0") from missing
+    return cbor2.dumps(binary_map(source, UNSIGNED | {"expected_version"}), canonical=True)
 
 
 def verify_operation(operation, samples, role, codec, encoded, other, source, check_byte, actual):
@@ -125,14 +136,15 @@ def verify(directory):
     require(result["plan"] == digest((directory / "plan.json").read_bytes()), "attempt plan")
     variant, = request["variants"]
     codec = variant["adapter"]
-    formats = {"K01": "json", "K02": "protobuf", "K03": "messagepack"}
+    formats = {"K01": "json", "K02": "protobuf", "K03": "messagepack", "K04": "cbor"}
     require(variant["profile"] == "materialized-v1" and codec in formats
             and variant["codec"] == formats[codec], "format")
     require((directory / "schema.json").read_bytes() == (CONTRACT / "schema.json").read_bytes(), "logical schema")
     if codec == "K02":
         require((directory / "messages.proto").read_bytes() == (CONTRACT / "codec/messages.proto").read_bytes(),
                 "protobuf schema")
-    expected_messagepack = messagepack_frame(run["source"]) if codec == "K03" else None
+    reference = {"K03": messagepack_frame, "K04": cbor_frame}.get(codec)
+    expected_wire = reference(run["source"]) if reference else None
     require(result["attempt_id"] == run["attempt_id"], "attempt identity")
     require(plan["adapter"] == codec == summary["adapter"] and summary["level"] == "codec", "adapter")
     report = read("report.json")
@@ -151,8 +163,8 @@ def verify(directory):
         frame = (directory / role / "frame.bin").read_bytes()
         other = (directory / peer / "frame.bin").read_bytes()
         require(0 < len(frame) <= 262144 and frame == other and (codec != "K01" or frame == source), "wire form")
-        if expected_messagepack is not None:
-            require(frame == expected_messagepack, "messagepack wire form")
+        if expected_wire is not None:
+            require(frame == expected_wire, "binary wire form")
         index = read(role + "/index.json")
         require(index["missing"] == "0" and index["decoded_from"] == peer, "direction")
         require(index["frame_sha256"] == digest(frame) and index["peer_sha256"] == digest(other)
@@ -220,7 +232,7 @@ def compare_pairs(directories, candidate="K02"):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--paired", action="store_true", help="match K01 and the candidate in one study by repeat and stand")
-    parser.add_argument("--candidate", choices=("K02", "K03"), default="K02")
+    parser.add_argument("--candidate", choices=("K02", "K03", "K04"), default="K02")
     parser.add_argument("directories", type=Path, nargs="+")
     args = parser.parse_args()
     try:

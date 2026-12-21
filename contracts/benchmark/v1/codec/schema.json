@@ -3,7 +3,7 @@
     "schema_version": [1,1], "level": "codec", "placement": "same_host", "stand_profile": "local-test",
     "variants": [1,2,"variant"], "workload": "workload", "repetitions": [1,16], "order_seed": "u64"
   },
-  "variant": {"adapter": "K01|K02|K03", "codec": "json|protobuf|messagepack", "profile": "materialized-v1"},
+  "variant": {"adapter": "K01|K02|K03|K04", "codec": "json|protobuf|messagepack|cbor", "profile": "materialized-v1"},
   "workload": {
     "generator_version": [1,1], "corpus": "empty|bytes|snapshot|alert|command|command_result|policy|som",
     "seed": "u64", "payload_bytes": [1,16,"size"]

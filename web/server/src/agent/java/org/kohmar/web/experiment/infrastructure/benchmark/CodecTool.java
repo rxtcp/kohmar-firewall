@@ -43,16 +43,17 @@ public final class CodecTool {
     private static Codec load(String id) {
         return switch (id) {
             case "K01" -> new JsonCodec();
-            case "K03" -> loadMessagePack();
+            case "K03" -> loadOptional("MessagePackCodec");
+            case "K04" -> loadOptional("CborCodec");
             default -> ServiceLoader.load(Codec.class).stream().map(ServiceLoader.Provider::get)
                     .filter(candidate -> candidate.id().equals(id)).findFirst()
                     .orElseThrow(() -> new IllegalArgumentException("codec"));
         };
     }
 
-    private static Codec loadMessagePack() {
+    private static Codec loadOptional(String name) {
         try {
-            var provider = Class.forName(CodecTool.class.getPackageName() + ".MessagePackCodec");
+            var provider = Class.forName(CodecTool.class.getPackageName() + "." + name);
             return provider.asSubclass(Codec.class).getConstructor().newInstance();
         } catch (ReflectiveOperationException | LinkageError unavailable) {
             throw new RejectedInput("codec");

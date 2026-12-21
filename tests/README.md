@@ -615,6 +615,27 @@ ctest --test-dir "$b" -R '^test_benchmark_codec_(json|msgpack)$' --no-tests=erro
 каталоги K01 и K03 из одного исследования. Сравнение использует одинаковый
 вход, номер повтора, условия стенда, язык и операцию.
 
+Для K04 требуется Qt Core с потоковым CBOR. Java использует CBOR 4.5.5
+(SHA-256 `fcf4af95ac51c64553387aeb67ea51ed52b8782595ef8bdb3618fec0f322e8ff`),
+numbers 1.8.2 (`ed894dcb68b9aa22320d6813950d8321d4f82c2c78e68770a443df33e36bdd4e`)
+и datautilities 1.1.0 (`9afa371db3083782216e63e706d83a50d19c7e8db74af47e7339c419380f82bb`).
+Для независимой сверки установите Python `cbor2==5.9.0`.
+
+```sh
+b="$PWD/build/codec-cbor"
+cmake -S ADS -B "$b" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_TESTING=ON -DKOHMAR_BUILD_BENCHMARK=ON -DKOHMAR_BUILD_CODECS=ON -DKOHMAR_BUILD_CBOR=ON
+cmake --build "$b" --target benchmark_agent benchmark_codec benchmark_codec_cbor
+(cd web/server && KOHMAR_CBOR=1 ./gradlew --no-daemon agentJar bootJar)
+ctest --test-dir "$b" -R '^test_benchmark_codec_(json|cbor)$' --no-tests=error --output-on-failure
+(cd web/server && KOHMAR_CBOR=1 KOHMAR_TEST_CBOR=1 KOHMAR_TEST_INTERACTION_BUILD="$b" \
+  ./gradlew --no-daemon test --tests '*InstalledCodecsTest')
+(cd web/frontend && KOHMAR_TEST_CODECS=1 KOHMAR_TEST_CBOR=1 KOHMAR_TEST_INTERACTION_BUILD="$b" \
+  npm test -- --grep 'K04 codec runs|CBOR and JSON')
+```
+
+Для пары K01/K04 используйте `tools/check_codecs.py --paired --candidate K04`.
+
 Понадобятся [сборки и тестовое окружение T01](#опрос-t01). Сборка кодеков
 включается отдельно. При включённом профиле укажите каталог заголовков RapidJSON
 в RAPIDJSON_INCLUDE_DIR. Для Fedora 45 можно извлечь заголовки из подписанного

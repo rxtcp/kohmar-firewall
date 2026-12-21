@@ -183,7 +183,8 @@ class Codecs(unittest.TestCase):
             checksum = source["content_sha256"].encode("ascii")
             cases = [
                 ("wrong_checksum", frame.replace(checksum, b"0" * 64, 1), b"checksum\n"),
-                ("truncated", frame[:-1], {"K01": b"syntax\n", "K02": b"protobuf\n", "K03": b"messagepack\n"}[args.codec]),
+                ("truncated", frame[:-1],
+                 {"K01": b"syntax\n", "K02": b"protobuf\n", "K03": b"messagepack\n", "K04": b"cbor\n"}[args.codec]),
             ]
             if args.codec == "K01":
                 cases += [
@@ -205,7 +206,7 @@ class Codecs(unittest.TestCase):
                     ("unknown_field", frame + b"\xf8\x01\x00", b"noncanonical_protobuf\n"),
                     ("unknown_enum", frame.replace(b"\x10\x01", b"\x10\x7f", 1), b"enum\n"),
                 ]
-            else:
+            elif args.codec == "K03":
                 version = b"\xaeschema_version\x01"
                 self.assertIn(version, frame)
                 self.assertEqual(frame[0], 0x8A)
@@ -219,6 +220,21 @@ class Codecs(unittest.TestCase):
                     ("trailing_frame", frame + b"\x00", b"messagepack\n"),
                     ("extension", frame.replace(version, version[:-1] + b"\xd4\x00\x01", 1),
                      None),
+                ]
+            else:
+                version = b"\x6eschema_version\x01"
+                self.assertIn(version, frame)
+                self.assertEqual(frame[0], 0xAA)
+                cases += [
+                    ("unknown_version", frame.replace(version, version[:-1] + b"\x02", 1), b"range\n"),
+                    ("nonminimal_integer", frame.replace(version, version[:-1] + b"\x18\x01", 1), None),
+                    ("duplicate_key", b"\xab" + frame[1:] + version, None),
+                    ("unknown_key", b"\xab\x61z\x00" + frame[1:], None),
+                    ("trailing_frame", frame + b"\x00", b"cbor\n"),
+                    ("indefinite_map", b"\xbf" + frame[1:] + b"\xff", None),
+                    ("disallowed_tag", frame.replace(version, version[:-1] + b"\xc0\x01", 1), None),
+                    ("excessive_items", b"\xb8\x11" + b"\x61a\x00" * 17, None),
+                    ("excessive_depth", b"\xa1\x61a" + b"\x81" * 7 + b"\x00", None),
                 ]
             for name, invalid, reason in cases:
                 with self.subTest(reader=reader, case=name):
@@ -263,8 +279,8 @@ class Codecs(unittest.TestCase):
         request = json.loads((CONTRACT / "codec/request.json").read_bytes())
         request["workload"].update(corpus=message["corpus"], payload_bytes=[message["payload_bytes"]])
         request["repetitions"] = 1
-        request["variants"][0].update(adapter=args.codec,
-                                      codec={"K01": "json", "K02": "protobuf", "K03": "messagepack"}[args.codec])
+        request["variants"][0].update(
+            adapter=args.codec, codec={"K01": "json", "K02": "protobuf", "K03": "messagepack", "K04": "cbor"}[args.codec])
         plan = dict(schema_version=1, parameters=request, settings=json.loads((CONTRACT / "codec/profile.json").read_bytes()))
         run = dict(attempt_id=identifier(), run_id=identifier(), repeat_index=0, source=message,
                    inputs_sha256=reference.digest(message), variant_id=reference.digest(plan))

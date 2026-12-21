@@ -3,11 +3,15 @@ package org.kohmar.web.experiment.infrastructure.process;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.jar.JarFile;
 import org.kohmar.web.experiment.domain.CodecFormat;
 
 final class InstalledCodecs {
+    private static final Set<String> CBOR_RUNTIME = Set.of("agent-libs/cbor-4.5.5.jar",
+            "agent-libs/numbers-1.8.2.jar", "agent-libs/datautilities-1.1.0.jar");
     private final Path build;
     private final Path root;
 
@@ -23,9 +27,11 @@ final class InstalledCodecs {
             if (manifest == null) return false;
             var classpath = manifest.getMainAttributes().getValue("Class-Path");
             if (classpath == null) return false;
-            for (String item : classpath.split(" ")) {
+            var entries = List.of(classpath.split(" "));
+            for (String item : entries) {
                 if (format != CodecFormat.PROTOBUF && item.equals("agent-libs/protobuf-java.jar")) continue;
                 if (format != CodecFormat.MESSAGEPACK && item.startsWith("agent-libs/msgpack-core-")) continue;
+                if (format != CodecFormat.CBOR && CBOR_RUNTIME.contains(item)) continue;
                 if (!Files.isRegularFile(libs.resolve(item)) || !Files.isReadable(libs.resolve(item))) return false;
             }
             String prefix = "org/kohmar/web/experiment/infrastructure/benchmark/";
@@ -38,6 +44,7 @@ final class InstalledCodecs {
                         && Files.isRegularFile(root.resolve("contracts/benchmark/v1/codec/messages.proto"));
                 case MESSAGEPACK -> jar.getEntry(prefix + "MessagePackCodec.class") != null
                         && classpath.contains("agent-libs/msgpack-core-0.9.12.jar");
+                case CBOR -> jar.getEntry(prefix + "CborCodec.class") != null && entries.containsAll(CBOR_RUNTIME);
             };
         }
     }

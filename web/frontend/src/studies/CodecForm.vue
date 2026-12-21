@@ -5,11 +5,12 @@ import { explain, root, type CodecCatalog, type CodecRequest, type Preview } fro
 
 const props = defineProps<{ catalog: CodecCatalog, example: CodecRequest, operator: boolean }>()
 const emit = defineEmits<{ checked: [request: CodecRequest, preview: Preview], change: [] }>()
-const titles: Record<string, string> = { K01: 'JSON', K02: 'Protocol Buffers', K03: 'MessagePack' }
+const titles: Record<string, string> = { K01: 'JSON', K02: 'Protocol Buffers', K03: 'MessagePack', K04: 'CBOR' }
 const dependencies: Record<string, string> = {
   K01: 'benchmark_codec и Jackson',
   K02: 'benchmark_codec_pb, libprotobuf и protobuf-java.jar',
   K03: 'benchmark_codec_msgpack и msgpack-core.jar',
+  K04: 'benchmark_codec_cbor и cbor.jar',
 }
 const corpora = [
   ['alert', 'Тревога'], ['snapshot', 'Снимок устройства'], ['command', 'Команда'],

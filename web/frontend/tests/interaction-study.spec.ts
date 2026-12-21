@@ -626,6 +626,7 @@ async function checkCodecReport(page: Page, report: CodecReport) {
 
 const testedCodecs = process.env.KOHMAR_TEST_PROTOBUF ? ['K01', 'K02'] : ['K01']
 if (process.env.KOHMAR_TEST_MSGPACK) testedCodecs.push('K03')
+if (process.env.KOHMAR_TEST_CBOR) testedCodecs.push('K04')
 if (process.env.KOHMAR_TEST_CODECS) for (const codec of testedCodecs) {
   test(codec + ' codec runs offline, downloads both logs, reproduces and cancels', async ({ browser }) => {
     test.setTimeout(220000)
@@ -772,7 +773,11 @@ if (process.env.KOHMAR_TEST_CODECS) for (const codec of testedCodecs) {
   })
 }
 
-if (build && process.env.KOHMAR_TEST_MSGPACK) test('MessagePack and JSON verify the same input independently', async ({ browser }) => {
+const binaryPairs: [string, string, string][] = []
+if (process.env.KOHMAR_TEST_MSGPACK) binaryPairs.push(['K03', 'messagepack', 'MessagePack'])
+if (process.env.KOHMAR_TEST_CBOR) binaryPairs.push(['K04', 'cbor', 'CBOR'])
+if (build) for (const [candidate, format, title] of binaryPairs)
+test(title + ' and JSON verify the same input independently', async ({ browser }) => {
   test.setTimeout(180000)
   const host = await fixture(browser, true)
   try {
@@ -783,7 +788,7 @@ if (build && process.env.KOHMAR_TEST_MSGPACK) test('MessagePack and JSON verify 
     const data = structuredClone(codecs.example)
     data.variants = [
       { adapter: 'K01', codec: 'json', profile: 'materialized-v1' },
-      { adapter: 'K03', codec: 'messagepack', profile: 'materialized-v1' },
+      { adapter: candidate, codec: format, profile: 'materialized-v1' },
     ]
     data.repetitions = 2
     const preview = await (await api.post(root + '/preview', { data, headers })).json()
@@ -800,25 +805,25 @@ if (build && process.env.KOHMAR_TEST_MSGPACK) test('MessagePack and JSON verify 
     await page.goto('/?study=' + draft.id)
     await complete(page)
     const runs = await (await api.get(url + '/runs')).json()
-    const temporary = mkdtempSync(resolve(tmpdir(), 'kohmar-msgpack-pair-'))
+    const temporary = mkdtempSync(resolve(tmpdir(), 'kohmar-codec-pair-'))
     try {
       const directories = []
       for (const run of runs) {
         const [attempt] = run.attempts.filter((entry: { selected: boolean }) => entry.selected)
-        const directory = resolve(evidence ?? temporary, 'msgpack-pair', attempt.id)
+        const directory = resolve(evidence ?? temporary, candidate + '-pair', attempt.id)
         await saveAttempt(api, url, attempt.files, directory)
         directories.push(directory)
       }
       const checked = JSON.parse(execFileSync('python3', [
-        '../../tools/check_codecs.py', '--paired', '--candidate', 'K03', ...directories,
+        '../../tools/check_codecs.py', '--paired', '--candidate', candidate, ...directories,
       ], { encoding: 'utf8' }))
       expect(checked).toHaveLength(16)
       const sizes = checked.filter((row: { K01: { operation: string } }) => row.K01.operation === 'encode')
       for (const row of sizes) {
         expect(row.independent_repeats).toBe(2)
-        expect(row.K03.encoded_bytes).toBeLessThan(row.K01.encoded_bytes)
+        expect(row[candidate].encoded_bytes).toBeLessThan(row.K01.encoded_bytes)
       }
-      save('msgpack-pair-verified', checked)
+      save(candidate + '-pair-verified', checked)
     } finally { rmSync(temporary, { recursive: true, force: true }) }
   } finally { await host.close() }
 })

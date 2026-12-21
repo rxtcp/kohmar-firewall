@@ -15,7 +15,7 @@ from interaction import passport
 
 CORE_PROGRAMS = ('benchmark_agent', 'benchmark_codec')
 OPTIONAL_PROGRAMS = ('benchmark_agent_pb', 'benchmark_agent_grpc', 'benchmark_agent_mqtt',
-                     'benchmark_codec_pb', 'benchmark_codec_msgpack')
+                     'benchmark_codec_pb', 'benchmark_codec_msgpack', 'benchmark_codec_cbor')
 OPTIONAL_LIBRARIES = ('libbenchmark_ipc_ring.so', 'libbenchmark_native.so')
 SYSTEM = {'libc.so.6', 'libm.so.6', 'libpthread.so.0', 'libdl.so.2', 'librt.so.1', 'libresolv.so.2'}
 

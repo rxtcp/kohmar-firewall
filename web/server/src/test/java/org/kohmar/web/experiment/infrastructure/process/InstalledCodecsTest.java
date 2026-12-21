@@ -25,6 +25,9 @@ class InstalledCodecsTest {
         if (System.getenv("KOHMAR_TEST_MSGPACK") != null)
             tests.add(DynamicTest.dynamicTest("missing MessagePack runtime leaves JSON usable",
                     () -> checkRuntime(CodecFormat.MESSAGEPACK, "msgpack-core-0.9.12.jar")));
+        if (System.getenv("KOHMAR_TEST_CBOR") != null)
+            tests.add(DynamicTest.dynamicTest("missing CBOR runtime leaves JSON usable",
+                    () -> checkRuntime(CodecFormat.CBOR, "cbor-4.5.5.jar")));
         return tests;
     }
 

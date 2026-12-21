@@ -1136,7 +1136,7 @@ export KOHMAR_TEST_ADS_EVAL="$b/ads_eval" KOHMAR_TEST_DEVICE_LINK="$b/tests/test
 
 Нужны Protobuf из [сборки K02](#дополнительная-сборка-k02), Qt 6, JDK 25,
 Linux и OpenSSL. Mosquitto 2.0.21 и Eclipse Paho Java 1.2.5 распространяются
-под EPL и EDL. Цель `benchmark_agent_mqtt` включается отдельно. Приёмка
+под EPL 2.0 и EDL 1.0. Цель `benchmark_agent_mqtt` включается отдельно. Приёмка
 использует реальный брокер по пути `mqtt-broker` в каталоге сборки и клиенты
 `mosquitto_pub` и `mosquitto_sub`. Готовность экземпляра проверяется перед
 запуском агентов.

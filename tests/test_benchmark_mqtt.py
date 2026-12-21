@@ -105,11 +105,24 @@ class MqttTransport(unittest.TestCase):
 
     def test_namespace_rejects_unauthenticated_clients_and_foreign_topics(self):
         attempt = self.attempt()
+        foreign = self.attempt()
         with attempt:
             attempt.prepare()
             unrelated = attempt.broker.topic.replace(attempt.attempt_id, "00000000-0000-7000-8000-000000000001")
             invalid = self.publish(attempt, "", attempt.broker.topic + "/cpp/to-java/1", b"test")
             self.assertNotEqual(invalid.returncode, 0)
+            with foreign:
+                foreign.prepare()
+                self.assertNotEqual(foreign.plan["manifest"]["study_id"], attempt.plan["manifest"]["study_id"])
+                forbidden_topic = attempt.broker.topic + "/cpp/to-java/1"
+                command, directory = self.client(attempt, "pub", "cpp", forbidden_topic, "-s")
+                for option, name in (("--cert", "cpp.pem"), ("--key", "cpp.key")):
+                    command[command.index(option) + 1] = str(foreign.work / "tls" / name)
+                denied = subprocess.run(command, cwd=directory, input=b"foreign", capture_output=True, timeout=7)
+                self.assertNotEqual(denied.returncode, 0)
+                self.stop_agents(foreign)
+                foreign.stop("foreign_certificate_checked")
+            self.keep(foreign)
             forbidden = self.receive(attempt, "cpp", unrelated + "/java/to-cpp/1", seconds=2)
             self.publish(attempt, "java", unrelated + "/java/to-cpp/1", b"foreign")
             contents, _ = forbidden.communicate(timeout=5)

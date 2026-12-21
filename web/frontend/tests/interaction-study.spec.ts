@@ -502,6 +502,40 @@ if (build) test('same short input completes with open and closed tabs', async ({
   } finally { await host.close() }
 })
 
+if (build) test('a saved study opens while the stand is checking installed agents', async ({ browser }) => {
+  test.setTimeout(120000)
+  const host = await fixture(browser, true)
+  let releaseCatalog = () => {}
+  const pendingCatalog = new Promise<void>(resolve => { releaseCatalog = resolve })
+  try {
+    const api = host.context.request
+    const session = await (await api.get('/api/session')).json()
+    const example = JSON.parse(readFileSync('../../contracts/benchmark/v1/request.json', 'utf8'))
+    const creation = await api.post(root + '/studies', { data: example, headers: {
+      [session.csrf_header]: session.csrf, 'Idempotency-Key': crypto.randomUUID(),
+    } })
+    expect(creation.status()).toBe(200)
+    const study = await creation.json()
+    const page = await host.context.newPage()
+    const catalogUrl = '**/api/experiments/interaction/capabilities'
+    let requested = false
+    await page.route(catalogUrl, async route => {
+      requested = true
+      await pendingCatalog
+      await route.continue()
+    })
+    await page.goto('/?study=' + study.id, { waitUntil: 'domcontentloaded' })
+    await expect.poll(() => requested, { timeout: 15000 }).toBe(true)
+    await expect(page.getByRole('heading', { name: 'Исследование', exact: true })).toBeVisible({ timeout: 10000 })
+    await expect(page.locator('#study-card').locator('..').getByText('Черновик')).toBeVisible()
+    releaseCatalog()
+    await expect(page.getByText('Агенты готовы', { exact: true })).toBeVisible({ timeout: 60000 })
+  } finally {
+    releaseCatalog()
+    await host.close()
+  }
+})
+
 if (build) test('matrix pauses and resumes twelve runs after shutdown during attempt six', async ({ browser }) => {
   test.setTimeout(360000)
   const host = await fixture(browser, true)
@@ -549,6 +583,7 @@ if (build) test('matrix pauses and resumes twelve runs after shutdown during att
     await expect(page.locator('#study-card').locator('..').getByText('Завершено')).toBeVisible({ timeout: 12000 })
     const done = await attempts()
     const final = await card()
+    save('matrix-summary', { done, final })
     expect(final.summary).toEqual({ runs: 12, accepted: 12, acknowledged: '90' })
     expect(done).toHaveLength(12)
     expect(done.slice(0, 5)).toEqual(first.slice(0, 5))

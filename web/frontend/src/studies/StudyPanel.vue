@@ -50,11 +50,11 @@ async function openComparisonAttempt(study: string, runId: string, attempt: stri
 
 async function load() {
   warning.value = ''
+  const query = new URLSearchParams(location.search).get('study')
+  if (query && query !== 'new') void select(query)
   try {
     stand.value = await api<Capabilities>(root + '/capabilities')
     if (stand.value.reason === 'stand_forbidden') return
-    const query = new URLSearchParams(location.search).get('study')
-    if (query && query !== 'new') void select(query)
     await historyPage()
   } catch (reason) { warning.value = explain(reason) }
 }
@@ -136,11 +136,11 @@ async function prepareArchive(request: Request) {
         <button v-if="selected || origin" :disabled="busy" @click="reset">Новое исследование</button>
       </div>
       <p v-if="warning" class="error" role="alert">{{ warning }}</p>
-      <p v-if="error" class="error" role="alert">{{ error }}</p>
-      <button v-if="error || (!stand && warning)" @click="load">Повторить запрос</button>
-      <template v-if="stand">
-        <p v-if="stand.reason === 'stand_forbidden'" role="status">Нет разрешённых стендов. Обратитесь к администратору.</p>
-        <template v-else>
+      <p v-if="stand?.reason === 'stand_forbidden'" role="status">Нет разрешённых стендов. Обратитесь к администратору.</p>
+      <template v-else>
+        <p v-if="error" class="error" role="alert">{{ error }}</p>
+        <button v-if="error || (!stand && warning)" @click="load">Повторить запрос</button>
+        <template v-if="stand">
           <div class="actions">
             <span class="tag" :class="stand.available ? 'complete' : 'failed'">
               {{ stand.available ? 'Агенты готовы' : 'Агенты недоступны' }}
@@ -151,33 +151,33 @@ async function prepareArchive(request: Request) {
           <StudyArchivePanel v-if="stand.operator" @prepare="prepareArchive" />
           <StudyComparison v-if="comparison.length" :studies="comparison" @remove="toggleComparison"
             @open-study="select" @open-attempt="openComparisonAttempt" />
-          <template v-if="selected">
-            <StudyStatus v-if="card" :key="card.id" :card="card" :connected="connected" :busy="busy" :operator="stand.operator"
-              @control="control" @copy="copy" />
-            <a v-if="card?.total" :href="path(card.id) + '/archive'" download>Скачать архив исследования</a>
-            <p v-else-if="!error" role="status">Загрузка исследования…</p>
-            <StudyResult v-if="card && runs.length" :key="selected" :id="selected" :runs="runs"
-              :offset="runOffset" :total="card.total" @page="runPage" />
-          </template>
-          <template v-else-if="stand.example">
-            <p v-if="origin?.relation === 'derive'">Измените параметры исследования {{ origin.study.id }} и проверьте отличия.</p>
-            <div class="actions" v-if="stand.codecs && !origin" role="group" aria-label="Уровень исследования">
-              <button :disabled="busy" :aria-pressed="level === 'transport'" @click="changeLevel('transport')">Передача</button>
-              <button :disabled="busy" :aria-pressed="level === 'codec'" @click="changeLevel('codec')">Сериализация</button>
-            </div>
-            <template v-if="origin?.relation !== 'reproduce'">
-              <CodecForm v-if="level === 'codec' && stand.codecs" :key="origin?.study.id ?? imported?.order_seed" :catalog="stand.codecs"
-                :example="imported?.level === 'codec' ? imported : origin?.study.request.level === 'codec' ? origin.study.request : stand.codecs.example"
-                :operator="stand.operator" @checked="preview" @change="checked = undefined" />
-              <StudyForm v-else :key="'transport-' + (origin?.study.id ?? imported?.order_seed)"
-                :example="imported?.level === 'transport' ? imported : origin?.study.request.level === 'transport' ? origin.study.request : stand.example"
-                :capabilities="stand" @checked="preview" @change="checked = undefined" />
-            </template>
-            <StudyPreview v-if="checked" :key="checked.createKey" :plan="checked.plan" :origin="origin" :busy="busy" @launch="launch" />
-          </template>
         </template>
+        <template v-if="selected">
+          <StudyStatus v-if="card" :key="card.id" :card="card" :connected="connected" :busy="busy" :operator="stand?.operator ?? false"
+            @control="control" @copy="copy" />
+          <a v-if="card?.total" :href="path(card.id) + '/archive'" download>Скачать архив исследования</a>
+          <p v-else-if="!error" role="status">Загрузка исследования…</p>
+          <StudyResult v-if="card && runs.length" :key="selected" :id="selected" :runs="runs"
+            :offset="runOffset" :total="card.total" @page="runPage" />
+        </template>
+        <template v-else-if="stand?.example">
+          <p v-if="origin?.relation === 'derive'">Измените параметры исследования {{ origin.study.id }} и проверьте отличия.</p>
+          <div class="actions" v-if="stand.codecs && !origin" role="group" aria-label="Уровень исследования">
+            <button :disabled="busy" :aria-pressed="level === 'transport'" @click="changeLevel('transport')">Передача</button>
+            <button :disabled="busy" :aria-pressed="level === 'codec'" @click="changeLevel('codec')">Сериализация</button>
+          </div>
+          <template v-if="origin?.relation !== 'reproduce'">
+            <CodecForm v-if="level === 'codec' && stand.codecs" :key="origin?.study.id ?? imported?.order_seed" :catalog="stand.codecs"
+              :example="imported?.level === 'codec' ? imported : origin?.study.request.level === 'codec' ? origin.study.request : stand.codecs.example"
+              :operator="stand.operator" @checked="preview" @change="checked = undefined" />
+            <StudyForm v-else :key="'transport-' + (origin?.study.id ?? imported?.order_seed)"
+              :example="imported?.level === 'transport' ? imported : origin?.study.request.level === 'transport' ? origin.study.request : stand.example"
+              :capabilities="stand" @checked="preview" @change="checked = undefined" />
+          </template>
+          <StudyPreview v-if="checked" :key="checked.createKey" :plan="checked.plan" :origin="origin" :busy="busy" @launch="launch" />
+        </template>
+        <p v-else-if="!stand && !warning" role="status">Проверка стенда…</p>
       </template>
-      <p v-else-if="!warning" role="status">Проверка стенда…</p>
     </section>
     <StudyHistory v-if="stand && stand.reason !== 'stand_forbidden'" :rows="rows" :offset="offset" :selected="selected"
       :busy="busy" :loading="loading" :comparison="comparison.map(study => study.id)"

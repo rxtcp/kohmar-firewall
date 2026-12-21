@@ -111,7 +111,7 @@ public final class PollServer implements AutoCloseable {
     }
 
     public static void probe(String adapter) throws IOException {
-        if (adapter.equals("T06")) UnixSocketServer.probe();
+        if (adapter.equals("T06") || adapter.equals("T12")) UnixSocketServer.probe();
         PollWire.load(adapter).size(JSON.createObjectNode());
     }
 
@@ -143,7 +143,7 @@ public final class PollServer implements AutoCloseable {
         if (!sample.scheduleHash().equals(run.path("schedule_sha256").asText())) throw new IOException("schedule_hash");
         warmupNs = manifest.path("request").path("timing").path("warmup_s").asLong() * 1_000_000_000L;
         urgentDueNs = sample.scenario().equals("S06") ? sample.scheduledNs(sample.count() / 4) : -1;
-        boolean local = wire.adapter().equals("T06") || wire.adapter().equals("T07");
+        boolean local = wire.adapter().equals("T06") || wire.adapter().equals("T07") || wire.adapter().equals("T12");
         boolean brokered = wire.adapter().equals("T10");
         this.generation = local || brokered ? generation : 0;
         if (this.generation != 0 && plan.path("generation").asInt() != generation)
@@ -164,7 +164,8 @@ public final class PollServer implements AutoCloseable {
         if (local) {
             server = null;
             stream = null;
-            unix = wire.adapter().equals("T06") ? new UnixSocketServer(this, attempt, generation) : null;
+            unix = settings.path("protocol").asText().equals("uds")
+                    ? new UnixSocketServer(this, attempt, generation, wire.adapter().equals("T06")) : null;
             mapped = wire.adapter().equals("T07") ? new MappedServer(this, attempt, generation) : null;
             return;
         }

@@ -28,7 +28,7 @@ final class UnixSocketServer implements AutoCloseable {
     private final Thread worker;
     private volatile boolean closed;
 
-    UnixSocketServer(PollServer handler, String attempt, int generation) throws IOException {
+    UnixSocketServer(PollServer handler, String attempt, int generation, boolean protobuf) throws IOException {
         var permissions = Files.readAttributes(Path.of(".."), PosixFileAttributes.class);
         if (!permissions.permissions().equals(PosixFilePermissions.fromString("rwx------")))
             throw new IOException("directory_permissions");
@@ -44,7 +44,8 @@ final class UnixSocketServer implements AutoCloseable {
             listener.close();
             throw failure;
         }
-        worker = Thread.ofPlatform().daemon().name("benchmark-uds").start(() -> serve(handler, attempt, generation, permissions));
+        worker = Thread.ofPlatform().daemon().name("benchmark-uds")
+                .start(() -> serve(handler, attempt, generation, permissions, protobuf));
     }
 
     static void probe() throws IOException {
@@ -54,7 +55,7 @@ final class UnixSocketServer implements AutoCloseable {
         }
     }
 
-    private void serve(PollServer handler, String attempt, int generation, PosixFileAttributes permissions) {
+    private void serve(PollServer handler, String attempt, int generation, PosixFileAttributes permissions, boolean protobuf) {
         int session = 0;
         while (!closed) {
             try (var socket = listener.accept()) {
@@ -64,7 +65,7 @@ final class UnixSocketServer implements AutoCloseable {
                 if (peer == null || !permissions.owner().equals(peer.user()) || !permissions.group().equals(peer.group()))
                     throw new IOException("peer_credentials");
                 session++;
-                for (byte[] body; (body = read(socket)) != null;) {
+                for (byte[] body; (body = read(socket, protobuf)) != null;) {
                     var trace = JsonNodeFactory.instance.objectNode().put("protocol", "uds").put("session", session)
                             .put("attempt_id", attempt).put("generation", generation)
                             .put("request_frame_bytes", Integer.toString(body.length + Integer.BYTES));
@@ -88,17 +89,20 @@ final class UnixSocketServer implements AutoCloseable {
         }
     }
 
-    private static byte @Nullable [] read(SocketChannel socket) throws IOException {
+    private static byte @Nullable [] read(SocketChannel socket, boolean protobuf) throws IOException {
         var header = ByteBuffer.allocate(Integer.BYTES);
         if (socket.read(header) < 0) return null;
         fill(socket, header, "truncated_header");
         int length = header.flip().getInt();
         if (length < 2 || length > LIMIT) throw new IOException("body_limit");
-        var version = ByteBuffer.allocate(2);
-        fill(socket, version, "truncated_body");
-        // Canonical v1 requests start with the varint tag and schema version.
-        if (version.get(0) != 8 || version.get(1) != 1) throw new IOException("protocol_version");
-        var body = ByteBuffer.allocate(length).put(version.flip());
+        var body = ByteBuffer.allocate(length);
+        if (protobuf) {
+            var version = ByteBuffer.allocate(2);
+            fill(socket, version, "truncated_body");
+            // Canonical v1 requests start with the varint tag and schema version.
+            if (version.get(0) != 8 || version.get(1) != 1) throw new IOException("protocol_version");
+            body.put(version.flip());
+        }
         fill(socket, body, "truncated_body");
         return body.array();
     }

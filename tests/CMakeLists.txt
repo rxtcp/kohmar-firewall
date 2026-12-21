@@ -332,6 +332,12 @@ if(KOHMAR_BUILD_BENCHMARK)
         COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_transport_agents.py"
         --cpp "$<TARGET_FILE:benchmark_agent>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar" --adapter T03)
     set_tests_properties(test_benchmark_wss PROPERTIES LABELS integration TIMEOUT 600)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(NAME test_benchmark_uds_json
+            COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_local_transport.py"
+            --adapter T12 --cpp "$<TARGET_FILE:benchmark_agent>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar")
+        set_tests_properties(test_benchmark_uds_json PROPERTIES LABELS integration TIMEOUT 600)
+    endif()
 endif()
 
 if(KOHMAR_BUILD_CODECS)
@@ -427,6 +433,9 @@ endif()
 
 if(TARGET benchmark_agent)
     set(scenario_adapters T01 T03)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        list(APPEND scenario_adapters T12)
+    endif()
     if(TARGET benchmark_agent_pb)
         list(APPEND scenario_adapters T02 T04)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

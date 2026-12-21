@@ -188,6 +188,11 @@ def generate():
     local = plan | {"parameters": request | {"variants": [uds]}, "settings": local_profile}
     case("plan", local)
     case("plan", local | {"settings": profile}, "combination /settings/transport")
+    uds_json = uds | {"adapter": "T12", "codec": "json"}
+    case("request", request | {"variants": [uds, uds_json]})
+    case("request", request | {"placement": "two_hosts", "variants": [uds_json]}, "combination /placement")
+    case("request", request | {"variants": [uds_json | {"codec": "protobuf"}]}, "choice /variants/0/codec")
+    case("plan", local | {"parameters": request | {"variants": [uds_json]}})
     mapped = uds | {"adapter": "T07"}
     case("request", request | {"variants": [uds, mapped]})
     case("request", reverse | {"placement": "two_hosts", "variants": [mapped]}, "combination /placement")

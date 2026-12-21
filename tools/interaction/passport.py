@@ -165,7 +165,7 @@ def snapshot(run, side):
                     "ring_abi": 1, "native_access": True}} if run.plan.get("adapter") == "T07" else {}),
         "network": {"transport": "tcp", "placement": "two_hosts", "nodes": getattr(run, "nodes", {})}
         if run.plan.get("manifest", {}).get("request", {}).get("placement") == "two_hosts"
-        else None if run.cpp.name.startswith("benchmark_codec") or run.plan.get("adapter") in ("T06", "T07", "T08", "T09", "T11") else {
+        else None if run.cpp.name.startswith("benchmark_codec") or run.plan.get("adapter") in ("T06", "T07", "T08", "T09", "T11", "T12") else {
             "transport": "tcp", "interface": "lo", "mtu": read("mtu", lambda: int(text("/sys/class/net/lo/mtu")))},
         "issues": issues,
     }

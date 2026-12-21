@@ -124,7 +124,7 @@ class LocalAttempt:
                                             self.cpp.parent / "nodes", self.nodes)
             else:
                 self.peers[role] = Peer(role, artifact, self.java, directory, identity, self.lease, self.idle,
-                                        private=self.plan["adapter"] in ("T06", "T07", "T10"),
+                                        private=self.plan["adapter"] in ("T06", "T07", "T10", "T12"),
                                         native_access=self.plan["adapter"] == "T07", drop_caps=self.drop_peer_caps)
                 self.track(role, self.peers[role].pid)
         for peer in self.peers.values():
@@ -277,7 +277,7 @@ class LocalAttempt:
         record = {"status": status, "reason": self.reason, "attempt_id": self.attempt_id,
                   "generation": self.generation, "plan": self.plan_hash, "last_phase": self.phase, "clean": clean,
                   "processes": {} if self.nodes else {k: peer.pid for k, peer in self.peers.items()}, "agents": self.agents}
-        if self.plan["adapter"] in ("T06", "T07", "T08", "T09", "T10", "T11"):
+        if self.plan["adapter"] in ("T06", "T07", "T08", "T09", "T10", "T11", "T12"):
             record["complete"] = self.reason == "ok"
         if self.plan["adapter"] in ("T08", "T09", "T11"):
             record["agent_exit"] = {role: peer.process.returncode for role, peer in self.peers.items()}

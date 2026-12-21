@@ -35,7 +35,7 @@ final class Manifest {
         boolean nativeCall = NativeProfiles.supports(adapter);
         boolean mmap = adapter.equals("T07");
         boolean mqtt = adapter.equals("T10");
-        boolean local = mmap || adapter.equals("T06");
+        boolean local = mmap || adapter.equals("T06") || adapter.equals("T12");
         boolean stream = mqtt || local || java.util.Set.of("T03", "T04", "T05").contains(adapter);
         String protocol = mqtt ? "mqtt" : nativeCall ? NativeProfiles.protocol(adapter)
                 : mmap ? "mmap" : local ? "uds" : adapter.equals("T05") ? "grpc" : stream ? "wss" : "https";

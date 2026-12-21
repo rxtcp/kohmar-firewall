@@ -29,7 +29,11 @@ constexpr auto media = "application/json";
 
 inline bool supports(const QByteArray &id) {
 #ifdef KOHMAR_UDS
+#ifdef KOHMAR_WIRE_PROTO
   if (id == "T06")
+#else
+  if (id == "T12")
+#endif
     return true;
 #endif
 #ifdef KOHMAR_MMAP

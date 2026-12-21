@@ -26,6 +26,14 @@ def frame(body):
     return struct.pack(">I", len(body)) + body
 
 
+def json_request(attempt, length=0, version=1):
+    prefix = json.dumps({"version": version, "device_id": "lab", "boot_id": attempt,
+                         "snapshot_sequence": "1", "events": [], "results": []}, separators=(",", ":")).encode()
+    prefix = prefix[:-1] + ',"observed_at":"Ж🙂'.encode()
+    suffix = b'"}'
+    return prefix + (b"x" * (length - len(prefix) - len(suffix)) if length else b"") + suffix
+
+
 class LocalTransport(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -95,14 +103,19 @@ class LocalTransport(unittest.TestCase):
                 self.assertIn(size, range(1, 1048577))
                 self.assertEqual(len(stream.read(size)), size)
 
-            good = frame(protobuf_request(attempt.attempt_id))
+            request = json_request if args.adapter == "T12" else protobuf_request
+            good = frame(request(attempt.attempt_id))
             for incomplete in (good[:3], good[:-1]):
                 with connect() as peer:
                     peer.sendall(incomplete)
                     peer.shutdown(socket.SHUT_WR)
                     self.assertEqual(peer.recv(1), b"")
-            for invalid in (b"\0" * 4, struct.pack(">I", 1048577),
-                            frame(protobuf_request(attempt.attempt_id, version=2))):
+            invalid_frames = [b"\0" * 4, struct.pack(">I", 1048577), frame(request(attempt.attempt_id, version=2))]
+            if args.adapter == "T12":
+                document = request(attempt.attempt_id)
+                invalid_frames.extend((frame(b'{"version":1,' + document[1:]),
+                                       frame(document.replace("Ж🙂".encode(), b"\xff"))))
+            for invalid in invalid_frames:
                 with connect() as peer, suppress(BrokenPipeError, ConnectionResetError):
                     peer.sendall(invalid)
                     self.assertEqual(peer.recv(1), b"")
@@ -113,7 +126,7 @@ class LocalTransport(unittest.TestCase):
                 peer.sendall(good[4:] + good)
                 response(stream)
                 response(stream)
-                peer.sendall(frame(protobuf_request(attempt.attempt_id, 1048576)))
+                peer.sendall(frame(request(attempt.attempt_id, 1048576)))
                 response(stream)
             attempt._both("stop", "stopped")
             attempt.stop("ok")
@@ -129,7 +142,7 @@ class LocalTransport(unittest.TestCase):
 
     def test_busy_path_preserves_existing_entry(self):
         attempt = self.attempt()
-        channel = "socket" if args.adapter == "T06" else "ring"
+        channel = "ring" if args.adapter == "T07" else "socket"
         owner = attempt.work / ("ipc.sock" if channel == "socket" else "ipc.ring")
         with attempt:
             owner.write_bytes(b"occupied")
@@ -150,7 +163,7 @@ class LocalTransport(unittest.TestCase):
 
     def test_cleanup_preserves_replaced_channel(self):
         attempt = self.attempt()
-        channel = attempt.work / ("ipc.sock" if args.adapter == "T06" else "ipc.ring")
+        channel = attempt.work / ("ipc.ring" if args.adapter == "T07" else "ipc.sock")
         original = attempt.work / "original"
         with attempt:
             attempt.prepare()
@@ -217,7 +230,7 @@ class LocalTransport(unittest.TestCase):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--adapter", choices=("T06", "T07"), default="T06")
+    parser.add_argument("--adapter", choices=("T06", "T07", "T12"), default="T06")
     parser.add_argument("--cpp", type=Path, required=True)
     parser.add_argument("--jar", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, default=os.environ.get("KOHMAR_UDS_EVIDENCE"))

@@ -147,7 +147,7 @@ public:
       QFile file("plan.json");
       if (file.open(QFile::ReadOnly))
         adapter = QJsonDocument::fromJson(file.readAll()).object()["adapter"].toString().toLatin1();
-      poll.emplace(std::move(attempt), adapter == "T06" || adapter == "T07");
+      poll.emplace(std::move(attempt), adapter == "T06" || adapter == "T07" || adapter == "T12");
     }
   }
 
@@ -247,11 +247,11 @@ int main(int argc, char **argv) {
     return 1;
   }
 #endif
-  if (argc == 3 && QByteArray(argv[1]) == "probe")
-    return benchmark::wire::supports(argv[2]) &&
-                   (QByteArray(argv[2]) == "T06" || QByteArray(argv[2]) == "T07" || QSslSocket::supportsSsl())
-               ? 0
-               : 1;
+  if (argc == 3 && QByteArray(argv[1]) == "probe") {
+    const QByteArray id(argv[2]);
+    const bool local = id == "T06" || id == "T07" || id == "T12";
+    return benchmark::wire::supports(id) && (local || QSslSocket::supportsSsl()) ? 0 : 1;
+  }
   if (argc != 5)
     return 1;
   const auto lease = QByteArray(argv[4]).toUInt();

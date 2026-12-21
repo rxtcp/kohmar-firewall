@@ -394,9 +394,10 @@ def verify_attempt(folder):
                 "T04": ("protobuf", "application/x-protobuf", "/benchmark/v1/stream"),
                 "T03": ("json", "application/json", "/benchmark/v1/stream"),
                 "T02": ("protobuf", "application/x-protobuf", "/benchmark/v1/protobuf")}
-    adapters.update(T06=("protobuf", None, None), T07=("protobuf", None, None), T10=("protobuf", None, None))
+    adapters.update(T06=("protobuf", None, None), T07=("protobuf", None, None), T10=("protobuf", None, None),
+                    T12=("json", None, None))
     adapter = config["adapter"]
-    local = adapter in ("T06", "T07")
+    local = adapter in ("T06", "T07", "T12")
     mqtt = adapter == "T10"
     require(adapter in adapters and adapter == choice["adapter"] == summary["adapter"], "adapter")
     codec, media, route = adapters[adapter]
@@ -599,7 +600,7 @@ def compare_mqtt_qos(folders):
     return dict(groups=len(groups), results=[dict(conditions=key, observations=group) for key, group in groups.items()])
 
 
-def format_pairs(folders, *, transports=False, local_ipc=False):
+def format_pairs(folders, *, transports=False, local_ipc=False, uds_formats=False):
     groups = {}
     seen = set()
     for folder in folders:
@@ -612,7 +613,8 @@ def format_pairs(folders, *, transports=False, local_ipc=False):
         seen.add(run["attempt_id"])
         plan = manifest["plan"]
         variant, = plan["parameters"].pop("variants")
-        profile = "local" if local_ipc and config["adapter"] in ("T06", "T07") else "controlled"
+        adapter = config["adapter"]
+        profile = "local" if uds_formats or local_ipc and adapter in ("T06", "T07") else "controlled"
         require(variant["profile"] == profile, "control profile")
         environment = read(folder / "before.json")
         conditions = {name: environment[name] for name in ("source_sha256", "kernel", "cpu", "affinity", "cgroup", "jvm")}
@@ -620,6 +622,14 @@ def format_pairs(folders, *, transports=False, local_ipc=False):
             nodes = read(folder / "result.json")["agents"]
             conditions["nodes"] = {role: entry["node"]["before"]["network"] for role, entry in nodes.items()}
         settings = plan["settings"]["transport"].copy()
+        if uds_formats:
+            require(adapter in ("T06", "T12") and variant["codec"] == ("protobuf" if adapter == "T06" else "json")
+                    and settings["protocol"] == "uds" and settings["security"] == "same_uid"
+                    and plan["parameters"]["placement"] == "same_host" and environment["network"] is None
+                    and report["planned"] == report["acknowledged"] and report["duplicates"] == "0", "UDS format control")
+            conditions["artifacts"] = {name: environment["artifacts"][name] for name in ("java", "jdk", "jvm")}
+            conditions["compiler"] = environment["compiler"]
+            conditions["flags"] = environment["flags"]
         if local_ipc:
             require(config["adapter"] in ("T04", "T06", "T07") and variant["codec"] == "protobuf"
                     and plan["parameters"]["placement"] == "same_host" and settings["ack"] == "handler"
@@ -643,17 +653,17 @@ def format_pairs(folders, *, transports=False, local_ipc=False):
                 del plan["settings"]["transport"][field]
         key = digest([plan, run["inputs_sha256"], run["schedule_sha256"], config["repeat"], conditions])
         group = groups.setdefault(key, {})
-        adapter = config["adapter"]
         require(adapter not in group, "ambiguous pair")
         polls = rows(folder / "polls.jsonl")
         stream = adapter in ("T03", "T04")
-        envelope = "frame_bytes" if stream or adapter in ("T06", "T07") else "http_bytes"
+        ipc = adapter in ("T06", "T07", "T12")
+        envelope = "frame_bytes" if stream or ipc else "http_bytes"
         group[adapter] = dict(attempt=run["attempt_id"], repeat=config["repeat"],
                               direction=manifest["request"]["workload"]["direction"],
                               inputs=run["inputs_sha256"], schedule=run["schedule_sha256"],
                               p95_ns=int(report["scheduledRtt"]["p95"]),
                               body_bytes=sum(int(p["request_bytes"]) + int(p["response_bytes"]) for p in polls),
-                              messages=len(polls), frames=len(polls) * 3 if stream else len(polls) * 2 if adapter in ("T06", "T07") else None,
+                              messages=len(polls), frames=len(polls) * 3 if stream else len(polls) * 2 if ipc else None,
                               settings=settings, planned=report["planned"], acknowledged=report["acknowledged"],
                               rtt_count=report["rtt"]["count"], errors=report["errors"], timeouts=report["timeouts"],
                               retransmissions=int(report["transmissions"]) - int(report["submitted"]),
@@ -661,6 +671,8 @@ def format_pairs(folders, *, transports=False, local_ipc=False):
         if local_ipc:
             group[adapter]["jvm"] = environment["jvm"]
             group[adapter]["artifacts"] = conditions["artifacts"]
+        if uds_formats:
+            group[adapter]["encoding_build"] = {key: environment[key] for key in ("artifacts", "compile_sha256", "dependencies")}
         if adapter == "T05":
             # 5-byte gRPC message prefix. HTTP/2 headers, flow-control frames and TLS are excluded.
             group[adapter]["grpc_message_bytes"] = group[adapter]["body_bytes"] + 10 * len(polls)
@@ -691,8 +703,9 @@ def format_pairs(folders, *, transports=False, local_ipc=False):
                 }
             output.append(dict(control=key, observations=group, changes=changes))
             continue
-        stream = "T03" in group or local_ipc
-        pair = ("T04", "T06") if local_ipc else ("T03", "T04") if stream else ("T01", "T02")
+        stream = "T03" in group or local_ipc or uds_formats
+        pair = (("T06", "T12") if uds_formats else ("T04", "T06") if local_ipc
+                else ("T03", "T04") if stream else ("T01", "T02"))
         require(group.keys() == set(pair), "unmatched format or conditions")
         left, right = (group[id_] for id_ in pair)
         changes = {metric: dict(delta=right[metric]-left[metric],
@@ -709,12 +722,13 @@ if __name__ == "__main__":
     mode.add_argument("--format-pairs", action="store_true")
     mode.add_argument("--transports", action="store_true")
     mode.add_argument("--local-ipc", action="store_true")
+    mode.add_argument("--uds-formats", action="store_true")
     mode.add_argument("--mqtt-qos", action="store_true")
     args = parser.parse_args()
     if args.mqtt_qos:
         print(json.dumps(compare_mqtt_qos(args.folders), sort_keys=True, indent=2))
-    elif args.format_pairs or args.transports or args.local_ipc:
-        report = format_pairs(args.folders, transports=args.transports, local_ipc=args.local_ipc)
+    elif args.format_pairs or args.transports or args.local_ipc or args.uds_formats:
+        report = format_pairs(args.folders, transports=args.transports, local_ipc=args.local_ipc, uds_formats=args.uds_formats)
         print(json.dumps(report, sort_keys=True, indent=2))
     else:
         for path in args.folders:

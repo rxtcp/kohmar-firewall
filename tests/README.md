@@ -1201,6 +1201,30 @@ python3 tools/check_transport.py "$run/browser/T06-same_host"
 останавливает временную PostgreSQL. Каталог `run` содержит первичные материалы
 проверки и может быть удалён после архивации.
 
+### T12 и сравнение форматов UDS
+
+На Linux базовая цель `benchmark_agent` и `agentJar` с JDK 25 включают T12
+без дополнительных библиотек формата. Тест `test_benchmark_uds_json`
+проверяет 100 событий и 100 команд, фрагментированный префикс, два кадра
+в одной записи, точный предел тела, неверную версию, дубли полей и
+повреждённый UTF-8. После отклонения проверяется новое подключение.
+Варианты T06 и T12 совместно проверяются после [сборки K02](#дополнительная-сборка-k02).
+
+```sh
+b="$PWD/build/interaction-release"
+mkdir -p build/interaction-evidence/17
+run=$(mktemp -d "$PWD/build/interaction-evidence/17/uds-json.XXXXXX")
+export KOHMAR_UDS_EVIDENCE="$run/agents"
+ctest --test-dir "$b" -R '^test_benchmark_uds_json$' --no-tests=error --output-on-failure
+python3 tools/compare_poll.py --build "$b" --protocol uds-formats --output "$run/control"
+python3 tools/check_transport.py --uds-formats "$run"/control/*/
+export KOHMAR_TEST_INTERACTION_BUILD="$b" KOHMAR_TEST_PROTOBUF=1 KOHMAR_TEST_UDS=1
+export KOHMAR_TEST_UDS_JSON=1 KOHMAR_UI_EVIDENCE="$run/browser"
+(cd web/frontend && npm test -- interaction-study.spec.ts -g 'T12 transport commands|UDS format pair')
+python3 tools/check_transport.py "$run/browser/T12-same_host"
+python3 tools/check_study_archive.py "$run/browser/T12-study.zip"
+```
+
 ### T07 и очереди mmap
 
 В Linux x86-64 на glibc включите дополнительные цели [сборки K02](#дополнительная-сборка-k02).

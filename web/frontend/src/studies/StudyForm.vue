@@ -141,6 +141,7 @@ async function preview() {
             <option value="T08+T09+T11" :disabled="!installed(['T08', 'T09', 'T11'])">T08, T09 и T11 · JNI, FFM и JNA</option>
             <option value="T04+T06+T07" :disabled="!installed(['T04', 'T06', 'T07'])">T04, T06 и T07 · WSS и локальный IPC</option>
             <option value="T04+T06" :disabled="!installed(['T04', 'T06'])">T04 и T06 · WSS и UDS</option>
+            <option value="T06+T12" :disabled="!installed(['T06', 'T12'])">T06 и T12 · Protobuf и JSON через UDS</option>
             <option value="T03+T04" :disabled="!installed(['T03', 'T04'])">T03 и T04 · сравнить JSON и Protobuf по WSS</option>
             <option value="T02+T04+T05" :disabled="!installed(['T02', 'T04', 'T05'])">T02, T04, T05 · три транспорта Protobuf</option>
             <option value="T01+T02+T03+T04+T05" :disabled="!installed(['T01', 'T02', 'T03', 'T04', 'T05'])">Сравнить все пять вариантов</option>

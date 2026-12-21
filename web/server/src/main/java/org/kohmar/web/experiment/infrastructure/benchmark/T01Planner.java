@@ -136,10 +136,10 @@ final class T01Planner {
                 if (request.path("variants").size() == 1) normalized.set("settings", settings);
                 else normalized.withObjectProperty("transports").set(variant.transport(), transportSettings);
             }
-            if (java.util.Set.of("T03", "T04", "T05", "T06", "T07", "T10").contains(adapter)) {
+            if (java.util.Set.of("T03", "T04", "T05", "T06", "T07", "T10", "T12").contains(adapter)) {
                 var transportSettings = (ObjectNode) settings.path("transport");
                 boolean mmap = variant.transport().equals("T07");
-                boolean local = mmap || variant.transport().equals("T06");
+                boolean local = mmap || adapter.equals("T06") || adapter.equals("T12");
                 boolean mqtt = adapter.equals("T10");
                 String protocol = mqtt ? "mqtt" : mmap ? "mmap" : local ? "uds" : adapter.equals("T05") ? "grpc" : "wss";
                 transportSettings.put("protocol", protocol).put("method", "stream")

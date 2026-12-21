@@ -137,7 +137,7 @@ public final class Contract {
         if (value.has("adapter") && value.path("adapter").asText().startsWith("T")) {
             String adapter = value.path("adapter").asText();
             boolean nativeCall = NativeProfiles.supports(adapter);
-            boolean local = nativeCall || adapter.equals("T06") || adapter.equals("T07");
+            boolean local = nativeCall || adapter.equals("T06") || adapter.equals("T07") || adapter.equals("T12");
             boolean binary = java.util.Set.of("T02", "T04", "T05", "T06", "T07", "T10").contains(adapter);
             if (!value.path("codec").asText().equals(nativeCall ? "bytes" : binary ? "protobuf" : "json"))
                 throw new IllegalArgumentException("choice " + path + "/codec");
@@ -152,7 +152,7 @@ public final class Contract {
         if (value.has("runs")) Manifest.validate(value, path);
         if (value.has("variants") && !value.path("level").asText().equals("codec")) {
             if (!value.path("placement").asText().equals("same_host") && value.path("variants").valueStream()
-                    .anyMatch(variant -> java.util.Set.of("T06", "T07", "T10").contains(variant.path("adapter").asText())))
+                    .anyMatch(variant -> java.util.Set.of("T06", "T07", "T10", "T12").contains(variant.path("adapter").asText())))
                 throw new IllegalArgumentException("combination " + path + "/placement");
             int count = value.path("variants").size();
             var load = value.path("workload");
@@ -197,7 +197,7 @@ public final class Contract {
                 boolean nativeCall = NativeProfiles.supports(adapter);
                 if (fault.startsWith("stop_broker_") && !adapter.equals("T10"))
                     throw new IllegalArgumentException("combination " + path + "/fault_profile");
-                if (network && (nativeCall || adapter.equals("T06") || adapter.equals("T07")))
+                if (network && (nativeCall || java.util.Set.of("T06", "T07", "T12").contains(adapter)))
                     throw new IllegalArgumentException("combination " + path + "/variants");
                 if (value.path("placement").asText().equals("in_process") != nativeCall)
                     throw new IllegalArgumentException("combination " + path + "/placement");

@@ -994,10 +994,11 @@ if (process.env.KOHMAR_TEST_PROTOBUF) test('paired formats use the same source w
 
 const transports = process.env.KOHMAR_TEST_GRPC ? ['T01', 'T02', 'T03', 'T04', 'T05'] : process.env.KOHMAR_TEST_PROTOBUF ? ['T01', 'T02', 'T03', 'T04'] : ['T01', 'T03']
 if (process.env.KOHMAR_TEST_UDS) transports.push('T06')
+if (process.env.KOHMAR_TEST_UDS_JSON) transports.push('T12')
 if (process.env.KOHMAR_TEST_MMAP) transports.push('T07')
 if (process.env.KOHMAR_TEST_MQTT) transports.push('T10')
 const placements = process.env.KOHMAR_TEST_NODES ? ['same_host', 'two_hosts'] : ['same_host']
-const oneHostTransports = ['T06', 'T07', 'T10']
+const oneHostTransports = ['T06', 'T07', 'T10', 'T12']
 for (const adapter of build ? transports : []) for (const placement of oneHostTransports.includes(adapter) ? ['same_host'] : placements) {
   test(adapter + ' transport commands, replay and cancellation ' + placement, async ({ browser }) => {
     test.setTimeout(180000)
@@ -1025,7 +1026,7 @@ for (const adapter of build ? transports : []) for (const placement of oneHostTr
         const { example } = await (await api.get(root + '/capabilities')).json()
         const response = await api.post(root + '/preview', {
           headers: { [session.csrf_header]: session.csrf },
-          data: { ...example, placement: 'two_hosts', variants: [{ adapter, codec: 'protobuf', profile }] },
+          data: { ...example, placement: 'two_hosts', variants: [{ adapter, codec: adapter === 'T12' ? 'json' : 'protobuf', profile }] },
         })
         expect(response.status()).toBe(400)
         expect(await response.json()).toMatchObject({ reason: 'invalid', field: 'placement' })
@@ -1073,6 +1074,15 @@ for (const adapter of build ? transports : []) for (const placement of oneHostTr
           writeFileSync(destination, bytes)
         }
       }
+      if (adapter === 'T12') {
+        const [download] = await Promise.all([page.waitForEvent('download'),
+          page.getByRole('link', { name: 'Скачать архив исследования', exact: true }).press('Enter')])
+        const archive = await download.path()
+        const verified = JSON.parse(execFileSync('python3', ['../../tools/check_study_archive.py', archive], { encoding: 'utf8' }))
+        expect(verified.attempts).toBe(1)
+        if (evidence) writeFileSync(resolve(evidence, 'T12-study.zip'), readFileSync(archive))
+        save('T12-archive-verified', verified)
+      }
       async function replay() {
         await page.getByRole('button', { name: 'Воспроизвести', exact: true }).press('Enter')
         await expect(page.getByText('Проверенные условия совпадают')).toBeVisible({ timeout: 25000 })
@@ -1108,7 +1118,9 @@ for (const adapter of build ? transports : []) for (const placement of oneHostTr
 }
 
 if (build && process.env.KOHMAR_TEST_PROTOBUF)
-for (const [protocol, selection] of [['HTTPS', 'T01+T02'], ['WSS', 'T03+T04']]) test(protocol + ' format pair shares inputs and handler boundary', async ({ browser }) => {
+for (const [protocol, selection] of [['HTTPS', 'T01+T02'], ['WSS', 'T03+T04'],
+  ...(process.env.KOHMAR_TEST_UDS_JSON && process.env.KOHMAR_TEST_UDS ? [['UDS', 'T06+T12']] : []),
+]) test(protocol + ' format pair shares inputs and handler boundary', async ({ browser }) => {
   test.setTimeout(180000)
   const host = await fixture(browser, true)
   try {

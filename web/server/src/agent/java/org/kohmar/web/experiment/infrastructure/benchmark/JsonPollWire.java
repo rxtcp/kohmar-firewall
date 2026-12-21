@@ -11,7 +11,13 @@ final class JsonPollWire implements PollWire {
     JsonPollWire(String id) { this.id = id; }
 
     @Override public String adapter() { return id; }
-    @Override public String route() { return id.equals("T03") ? "/benchmark/v1/stream" : "/device/v1/exchange"; }
+    @Override public String route() {
+        return switch (id) {
+            case "T03" -> "/benchmark/v1/stream";
+            case "T12" -> "uds";
+            default -> "/device/v1/exchange";
+        };
+    }
     @Override public String media() { return "application/json"; }
     @Override public ObjectNode decode(byte[] input) { return Contract.parse(input); }
     @Override public byte[] encode(ObjectNode reply) { return JSON.writeValueAsBytes(reply); }

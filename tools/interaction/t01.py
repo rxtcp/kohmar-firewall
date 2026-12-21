@@ -42,6 +42,11 @@ def rows(path):
     return [json.loads(line) for line in path.read_bytes().splitlines()]
 
 
+UDS_ADAPTERS = ("T06", "T12")
+LOCAL_IPC = (*UDS_ADAPTERS, "T07")
+STREAM_PROTOCOLS = {"T03": "wss", "T04": "wss", "T05": "grpc", "T06": "uds", "T07": "mmap", "T10": "mqtt", "T12": "uds"}
+
+
 class PollAttempt(LocalAttempt):
     def __init__(self, base, cpp, jar, profile="poll-v1", period=2000, *, repeat=0, rate=10, seconds=10,
                  warmup=2, drain=6, cooldown=1, command=False, direction="cpp_to_java", placement="same_host",
@@ -56,7 +61,7 @@ class PollAttempt(LocalAttempt):
             raise ValueError("scenario")
         if manifest is not None:
             adapter = manifest["request"]["variants"][0]["adapter"]
-        if adapter not in ("T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10"):
+        if adapter not in ("T01", "T02", *STREAM_PROTOCOLS):
             raise ValueError("adapter")
         if adapter in ("T02", "T04", "T05", "T06", "T07", "T10"):
             cpp = cpp.with_name({"T05": "benchmark_agent_grpc", "T10": "benchmark_agent_mqtt"}.get(adapter, "benchmark_agent_pb"))
@@ -68,7 +73,7 @@ class PollAttempt(LocalAttempt):
                 settings = read(CONTRACT, "profile.json")
                 request["resource_profile"] = settings["resource_profile"] = resource_profile
                 request["placement"] = placement
-                if adapter in ("T06", "T07"):
+                if adapter in LOCAL_IPC:
                     profile = "local"
                 if adapter == "T10":
                     profile = f"mqtt-qos{qos}"
@@ -96,11 +101,10 @@ class PollAttempt(LocalAttempt):
                 if scenario == "S10":
                     request["scenario"]["duration_profile"] = "pilot"
                 settings["transport"]["poll_ms"] = period
-                if adapter in ("T03", "T04", "T05", "T06", "T07", "T10"):
-                    protocol = {"T05": "grpc", "T06": "uds", "T07": "mmap", "T10": "mqtt"}.get(adapter, "wss")
-                    settings["transport"].update(protocol=protocol, method="stream", poll_ms=0, batch_limit=1,
+                if adapter in STREAM_PROTOCOLS:
+                    settings["transport"].update(protocol=STREAM_PROTOCOLS[adapter], method="stream", poll_ms=0, batch_limit=1,
                                                  initial_poll="none", missed_tick="none")
-                if adapter in ("T06", "T07"):
+                if adapter in LOCAL_IPC:
                     settings["transport"]["security"] = "same_uid"
                     del settings["transport"]["certificate_profile"]
                 if adapter == "T07":
@@ -108,7 +112,7 @@ class PollAttempt(LocalAttempt):
                 if adapter == "T10":
                     settings["transport"]["mqtt_qos"] = qos
                 if controls:
-                    if adapter in ("T03", "T04", "T05", "T06", "T07", "T10") or profile != "controlled" or set(controls) - {"compression", "connection", "security"}:
+                    if adapter in STREAM_PROTOCOLS or profile != "controlled" or set(controls) - {"compression", "connection", "security"}:
                         raise ValueError("controls")
                     settings["transport"].update(controls)
                 store(directory, "profile.json", settings)
@@ -140,7 +144,7 @@ class PollAttempt(LocalAttempt):
         if self.scenario == "S07":
             self.plan["attempt_number"] = attempt_number
         self.broker = None
-        if adapter in ("T06", "T07", "T10"):
+        if adapter in (*LOCAL_IPC, "T10"):
             self.plan["generation"] = generation
             if manifest["request"]["placement"] != "same_host":
                 raise ValueError("placement")
@@ -208,7 +212,7 @@ class PollAttempt(LocalAttempt):
     def _provision(self, role, directory):
         super()._provision(role, directory)
         shutil.copy(CONTRACT / "schema.json", directory)
-        if self.plan["adapter"] in ("T06", "T07"):
+        if self.plan["adapter"] in LOCAL_IPC:
             return
         credentials = self.work / "tls"
         if self.plan["adapter"] == "T10":
@@ -236,12 +240,12 @@ class PollAttempt(LocalAttempt):
                 raise Failure("disk_limit")
         if self.network is not None:
             self.network.prepare()
-        if self.plan["adapter"] in ("T06", "T07"):
+        if self.plan["adapter"] in LOCAL_IPC:
             adapter = self.plan["adapter"]
             verify_build(self.proof, java_sha256=self.jar, **{adapter + "_sha256": self.cpp})
-            channel = self.work / ("ipc.sock" if adapter == "T06" else "ipc.ring")
+            channel = self.work / ("ipc.ring" if adapter == "T07" else "ipc.sock")
             if self._channel_identity(channel) is not None:
-                raise Failure("socket_occupied" if adapter == "T06" else "ring_occupied")
+                raise Failure("ring_occupied" if adapter == "T07" else "socket_occupied")
             if adapter == "T07":
                 target = self.work / "ipc-ring.so"
                 try:
@@ -307,19 +311,19 @@ class PollAttempt(LocalAttempt):
                 self.resource_journal.flush()
             except (OSError, Failure):
                 self.reason = "disk_limit"
-        if self.scenario == "S07" and self.reason != "ok" and adapter not in ("T06", "T07", "T10"):
+        if self.scenario == "S07" and self.reason != "ok" and adapter not in (*LOCAL_IPC, "T10"):
             self.preserve_incomplete(("cpp", "java"))
         if adapter == "T10":
             if self.reason != "ok":
                 self.preserve_incomplete(("cpp", "java"))
             broker_clean = self._stop_broker() if self.broker is not None else Broker.cleaned(self.work / "tls")
             return broker_clean and network_clean
-        if adapter not in ("T06", "T07"):
+        if adapter not in LOCAL_IPC:
             return network_clean
         if self.reason != "ok":
             self.preserve_incomplete(("cpp", "java"))
-        channel = self.work / ("ipc.sock" if adapter == "T06" else "ipc.ring")
-        owner = self.work / ("java/uds-owner" if adapter == "T06" else "ring-owner")
+        channel = self.work / ("ipc.ring" if adapter == "T07" else "ipc.sock")
+        owner = self.work / ("ring-owner" if adapter == "T07" else "java/uds-owner")
         try:
             identity = self._channel_identity(channel)
             if identity is None:

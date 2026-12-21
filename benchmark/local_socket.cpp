@@ -126,19 +126,29 @@ HttpResult LocalSocket::post(const QByteArray &body, Clock::time_point end) {
       if (responseHeader.size() == header.size()) {
         const auto length = qFromBigEndian<quint32>(responseHeader.constData());
         if (length >= 2 && length <= limit) {
+#ifdef KOHMAR_WIRE_PROTO
           auto response = read(2, until);
           if (response.size() == 2 && response != QByteArray("\x08\x01", 2))
             failure = "protocol_version";
           else if (response.size() == 2 && length > 2)
             response += read(length - 2, until);
+#else
+          const auto response = read(length, until);
+#endif
           if (failure.isEmpty() && response.size() == length) {
             trace.insert("response_bytes", QString::number(length));
             trace.insert("response_frame_bytes", QString::number(length + header.size()));
             auto decoded = wire::decode(response);
-            if (!decoded.isEmpty())
-              reply = std::move(decoded);
-            else
+            if (decoded.isEmpty()) {
+#ifdef KOHMAR_WIRE_PROTO
               failure = "protobuf_reply";
+#else
+              failure = "json_reply";
+#endif
+            } else if (decoded["version"] != 1)
+              failure = "protocol_version";
+            else
+              reply = std::move(decoded);
           } else if (failure.isEmpty())
             failure = "truncated_body";
         } else

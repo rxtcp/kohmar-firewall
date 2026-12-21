@@ -21,7 +21,7 @@ from interaction.t01 import PollAttempt, read, rows  # noqa: E402
 
 
 def network_cases(adapters):
-    cases = [(adapter, "network_delay", False) for adapter in adapters if adapter not in ("T06", "T07")]
+    cases = [(adapter, "network_delay", False) for adapter in adapters if adapter not in ("T06", "T07", "T12")]
     cases.extend(("T01", "network_" + profile, False) for profile in ("jitter", "loss", "rate", "outage"))
     cases.append(("T01", "network_outage", True))
     return cases
@@ -44,7 +44,7 @@ class Scenarios(unittest.TestCase):
     def test_endurance_pilot_rotates_verifies_and_recovers_within_budget(self):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work)
-            attempt = PollAttempt(path, args.cpp, args.jar, profile="controlled", period=100,
+            attempt = PollAttempt(path, args.cpp, args.jar, profile="controlled", period=100, adapter=args.adapters[0],
                                   scenario="S10", rate=64, seconds=10, warmup=1, drain=5, cooldown=0)
             outcome = attempt.execute()
             if args.evidence:
@@ -157,7 +157,7 @@ class Scenarios(unittest.TestCase):
                     for pid in outcome["processes"].values():
                         self.assertIsNone(process_identity(pid))
                     self.assertFalse(attempt.work.exists() or attempt.quarantined())
-                    if (adapter, fault) in (("T01", "stop_java_after"), ("T10", "stop_broker_after")):
+                    if (adapter, fault) in (("T01", "stop_java_after"), ("T10", "stop_broker_after"), ("T12", "stop_java_after")):
                         self._check_restart(attempt, proof)
 
     def _check_restart(self, original, proof):
@@ -182,7 +182,7 @@ class Scenarios(unittest.TestCase):
 
     def test_coordinator_crash_requires_lease_proof_before_retry(self):
         with tempfile.TemporaryDirectory() as work:
-            attempt = PollAttempt(Path(work), args.cpp, args.jar, profile="controlled", period=100,
+            attempt = PollAttempt(Path(work), args.cpp, args.jar, profile="controlled", period=100, adapter=args.adapters[0],
                                   scenario="S07", scenario_fault="stop_coordinator_after", rate=8,
                                   seconds=2, warmup=2, drain=5, cooldown=0)
             job = {"attempt": attempt.attempt_id, "generation": attempt.generation, "ordinal": 0,

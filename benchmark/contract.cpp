@@ -159,7 +159,12 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
   const bool mmap = adapter == "T07";
   const bool local = mmap || adapter == "T06";
   const bool stream = mqtt || local || adapter == "T03" || adapter == "T04" || adapter == "T05";
-  const auto protocol = mqtt ? "mqtt" : mmap ? "mmap" : local ? "uds" : adapter == "T05" ? "grpc" : stream ? "wss" : "https";
+  const auto protocol = mqtt               ? "mqtt"
+                        : mmap             ? "mmap"
+                        : local            ? "uds"
+                        : adapter == "T05" ? "grpc"
+                        : stream           ? "wss"
+                                           : "https";
   if (transport.contains("native_abi") != native || transport["ack"] != (native ? "local" : "handler") ||
       transport["client"] != (native ? "java" : "cpp"))
     return "combination " + path + "/settings/transport";
@@ -280,8 +285,8 @@ QString semantic(const QJsonObject &object, const QString &path) {
     const auto profile = object.value("profile").toString();
     const bool local = adapter == "T06" || adapter == "T07" || adapter == "T08" || adapter == "T09";
     const bool supported = adapter == "T10" ? profile.startsWith("mqtt-qos")
-                           : local        ? profile == "local"
-                                          : profile == "controlled" || (adapter == "T01" && profile == "poll-v1");
+                           : local          ? profile == "local"
+                                   : profile == "controlled" || (adapter == "T01" && profile == "poll-v1");
     if (!supported)
       return "choice " + path + "/profile";
   }
@@ -297,8 +302,7 @@ QString semantic(const QJsonObject &object, const QString &path) {
         return "combination " + path + "/placement";
       if ((workload["direction"] == "java_native") != native || (native && workload["corpus"] != "bytes"))
         return "choice " + path + "/workload/direction";
-      if ((adapter == "T06" || adapter == "T07" || adapter == "T10") &&
-          object["placement"] != "same_host")
+      if ((adapter == "T06" || adapter == "T07" || adapter == "T10") && object["placement"] != "same_host")
         return "combination " + path + "/placement";
     }
     auto count = variants.size();

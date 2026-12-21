@@ -1158,12 +1158,14 @@ SUMS
 tar -xzf "$mqtt/source/mosquitto-2.0.21.tar.gz" -C "$mqtt/source"
 cmake -S "$mqtt/source/mosquitto-2.0.21" -B "$mqtt/broker-build" \
   -DCMAKE_BUILD_TYPE=Release -DDOCUMENTATION=OFF -DWITH_WEBSOCKETS=OFF \
-  -DWITH_CJSON=OFF -DWITH_SRV=OFF -DWITH_PLUGINS=OFF -DWITH_APPS=OFF
+  -DWITH_CJSON=OFF -DWITH_SRV=OFF -DWITH_PLUGINS=OFF -DWITH_APPS=OFF \
+  -DWITH_DLT=OFF -DWITH_SYSTEMD=OFF
 cmake --build "$mqtt/broker-build" --target mosquitto mosquitto_pub mosquitto_sub
 cp "$mqtt/broker-build/src/mosquitto" "$mqtt/broker-build/client/mosquitto_pub" \
   "$mqtt/broker-build/client/mosquitto_sub" "$mqtt/bin/"
 cmake -S ADS -B "$b" -DKOHMAR_BUILD_BENCHMARK=ON -DKOHMAR_BUILD_CODECS=ON -DKOHMAR_BUILD_PROTOBUF=ON \
   -DKOHMAR_BUILD_MQTT=ON -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$KOHMAR_PROTOBUF_SDK${CMAKE_PREFIX_PATH:+;$CMAKE_PREFIX_PATH}" \
   -DMOSQUITTO_INCLUDE_DIR="$mqtt/source/mosquitto-2.0.21/include" \
   -DMOSQUITTO_LIBRARY="$mqtt/broker-build/lib/libmosquitto.so" \
   -DMOSQUITTO_EXECUTABLE="$mqtt/bin/mosquitto" -DMOSQUITTO_PUB_EXECUTABLE="$mqtt/bin/mosquitto_pub"

@@ -402,7 +402,7 @@ class PollAttempt(LocalAttempt):
         if self.plan["adapter"] == "T13":
             fields += ("socket_family", "socket_path", "socket_driver")
         if self.plan["adapter"] == "T14":
-            fields += ("poll_wait_ns", "poll_outcome")
+            fields += ("poll_budget_ms", "poll_wait_ns", "poll_outcome")
         if settings["protocol"] == "mmap":
             fields += ("request_publication", "response_publication")
         if settings["protocol"] == "mqtt":

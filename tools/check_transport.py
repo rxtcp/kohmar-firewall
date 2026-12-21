@@ -574,12 +574,14 @@ def verify_attempt(folder):
         if long_poll:
             hold = int(poll["poll_wait_ns"])
             outcome = poll["poll_outcome"]
-            require(poll["poll_wait_ns"] == handler["poll_wait_ns"] and outcome == handler["poll_outcome"]
+            budget = poll["poll_budget_ms"]
+            require(budget == handler["poll_budget_ms"] and 0 <= budget <= settings["hold_ms"]
+                    and poll["poll_wait_ns"] == handler["poll_wait_ns"] and outcome == handler["poll_outcome"]
                     and not handler.get("reply_write_failed") and 0 <= hold <= int(poll["response_ns"]), "long-poll hold")
             if not reverse or poll["results"]:
                 require(outcome == "immediate" and hold == 0, "immediate exchange")
             elif outcome == "timeout":
-                require(hold >= settings["hold_ms"] * 10**6 and handler["commands"] == 0, "long-poll timeout")
+                require(budget > 0 and hold >= budget * 10**6 and handler["commands"] == 0, "long-poll timeout")
             elif outcome == "command":
                 require(handler["commands"] == 1, "command arrived")
             else:

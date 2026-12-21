@@ -45,7 +45,7 @@ QByteArray credential(const QString &name) {
 
 Https::Https(quint16 port, const QJsonObject &transport, std::stop_token stop)
     : port(port), compressed(transport["compression"] == "deflate_request"),
-      stream(transport["protocol"] == "wss"), longPoll(transport.contains("hold_ms")), stop(stop) {
+      stream(transport["protocol"] == "wss"), holdMs(transport["hold_ms"].toInt()), stop(stop) {
   QSslConfiguration config = QSslConfiguration::defaultConfiguration();
   config.setProtocol(transport["security"] == "mtls12" ? QSsl::TlsV1_2 : QSsl::TlsV1_2OrLater);
   config.setPeerVerifyMode(QSslSocket::VerifyPeer);
@@ -66,6 +66,7 @@ Https::Https(quint16 port, const QJsonObject &transport, std::stop_token stop)
 }
 
 QByteArray Https::readBody(QJsonObject &trace, Clock::time_point end) {
+  const bool longPoll = holdMs > 0;
   QByteArray bytes;
   qsizetype start = -1;
   int length = -1;
@@ -162,7 +163,7 @@ HttpResult Https::post(const QByteArray &body, Clock::time_point end) {
   trace.insert("tls", socket.sessionCipher().protocolString());
   trace.insert("compression", compressed ? "deflate_request" : "off");
   trace.insert("media", wire::media);
-  const auto route = stream ? "/benchmark/v1/stream" : longPoll ? "/benchmark/v1/long-poll" : wire::route;
+  const auto route = stream ? "/benchmark/v1/stream" : holdMs > 0 ? "/benchmark/v1/long-poll" : wire::route;
   trace.insert("route", route);
   QByteArray raw;
   if (stream) {
@@ -172,8 +173,15 @@ HttpResult Https::post(const QByteArray &body, Clock::time_point end) {
       raw = websocket::exchange(socket, body, trace, end);
     }
   } else {
+    QByteArray waitHeader;
+    if (holdMs > 0) {
+      const auto budget = std::clamp(remaining(end) - longPollReplyReserveMs, 0, holdMs);
+      trace.insert("poll_budget_ms", budget);
+      waitHeader = "\r\nX-Benchmark-Poll-Budget-Ms: " + QByteArray::number(budget);
+    }
     const auto request = QByteArray("POST ") + route + " HTTP/1.1\r\nHost: " + host.toLatin1() + ":" +
                          QByteArray::number(port) + (compressed ? "\r\nContent-Encoding: deflate" : "") +
+                         waitHeader +
                          "\r\nConnection: keep-alive\r\nContent-Type: " + QByteArray(wire::media) +
                          "\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body;
     trace.insert("request_http_bytes", QString::number(request.size()));

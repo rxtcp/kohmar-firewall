@@ -453,12 +453,14 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
   bool discardResult = plan.discardFirstCommandResult || plan.scenarioFault == "command_retry";
   quint64 confirmed = 0;
   const bool immediate = plan.interval.count() == 0;
-  const bool stream = immediate && !plan.transport.contains("hold_ms");
+  const bool longPoll = plan.transport.contains("hold_ms");
+  const bool stream = immediate && !longPoll;
   auto due = start;
   while (due < end && wait(token, due)) {
     auto now = Clock::now();
     // Drain outstanding work only. An idle tick near the deadline cannot be completed reliably.
     if (now >= end ||
+        (longPoll && reverse && results.isEmpty() && end - now <= milliseconds(longPollReplyReserveMs)) ||
         (now >= origin + plan.duration && confirmed == quint64(plan.count) && results.isEmpty()))
       break;
     const bool waiting = stream && frameId && !reverse && results.isEmpty();

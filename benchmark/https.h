@@ -8,6 +8,7 @@
 
 namespace benchmark {
 using Clock = std::chrono::steady_clock;
+constexpr int longPollReplyReserveMs = 100;
 
 struct HttpResult {
   QJsonObject trace;
@@ -27,7 +28,7 @@ private:
   quint16 port;
   bool compressed;
   bool stream;
-  bool longPoll;
+  int holdMs;
   std::stop_token stop;
   QString host{"127.0.0.1"};
 };

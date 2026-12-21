@@ -174,14 +174,19 @@ class Transport(unittest.TestCase):
                 self.keep(attempt)
                 summary = read(attempt.path, "summary.json")
                 self.assertEqual(summary["report"]["acknowledged"], "3")
-                self.assertEqual(summary["report"]["duplicates"], "1" if fault == "after" else "0")
+                self.assertEqual(summary["report"]["delivered"], "3")
                 self.assertEqual(summary["max_in_flight"], 1)
                 ticks = rows(attempt.path / "polls.jsonl")
                 if fault == "slow":
                     self.assertTrue(any(int(t.get("response_ns", 0)) > 300000000 for t in ticks if t["events"]))
+                    self.assertEqual(summary["report"]["duplicates"], "0")
                 else:
+                    failed, = [tick for tick in ticks if not tick["acknowledged"]]
+                    batch = failed["events"]
+                    self.assertGreater(batch, 0)
+                    self.assertEqual(summary["report"]["duplicates"], str(batch if fault == "after" else 0))
                     self.assertEqual(summary.get("http_errors", summary.get("stream_errors")), 1)
-                    self.assertEqual(summary["report"]["transmissions"], "4")
+                    self.assertEqual(summary["report"]["transmissions"], str(3 + batch))
                     self.assertEqual(sum(not t["reused"] for t in ticks), 2)
                 self.assertEqual(result["reason"], "ok" if fault == "slow" else "mismatch")
 
@@ -647,6 +652,16 @@ class HttpsLongPoll(Transport):
         report = verify_attempt(attempt.path)
         self.assertEqual((report["acknowledged"], report["duplicates"]), ("1", "1"))
         self.assertEqual(read(attempt.path, "summary.json")["commands"], 1)
+        self.keep(attempt)
+
+    def test_command_timeout_leaves_no_exchange_at_the_run_deadline(self):
+        attempt = self.attempt(direction="java_to_cpp", rate=1, warmup=2, scenario="S04", scenario_fault="command_timeout")
+        self.assertEqual(attempt.execute()["status"], "complete")
+        report = verify_attempt(attempt.path)
+        self.assertEqual((report["planned"], report["acknowledged"], report["errors"]), ("1", "0", "1"))
+        polls = rows(attempt.path / "polls.jsonl")
+        self.assertTrue(all(row["acknowledged"] for row in polls))
+        self.assertTrue(any(0 < row["poll_budget_ms"] < 750 for row in polls))
         self.keep(attempt)
 
 

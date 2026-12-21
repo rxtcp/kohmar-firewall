@@ -278,7 +278,7 @@ public final class PollServer implements AutoCloseable {
         if (source != null) {
             var answer = JSON.createObjectNode().put("version", 1).put("boot_id", attempt).put("ack_sequence", "0");
             answer.putArray("commands");
-            source.exchange(frame, answer, trace, holdMs);
+            source.exchange(frame, answer, trace, trace.path("poll_budget_ms").asInt());
             return answer;
         }
         for (var entry : frame.path("events")) validate(entry);
@@ -427,6 +427,12 @@ public final class PollServer implements AutoCloseable {
             long decoded;
             var meta = JSON.createObjectNode();
             try {
+                if (holdMs != 0) {
+                    var header = exchange.getRequestHeaders().getFirst("X-Benchmark-Poll-Budget-Ms");
+                    int budget = header == null ? holdMs : Integer.parseInt(header);
+                    if (budget < 0 || budget > holdMs) throw new IOException("poll_budget");
+                    meta.put("poll_budget_ms", budget);
+                }
                 frame = wire.decode(raw);
                 decoded = System.nanoTime() - origin;
                 String action = "none";

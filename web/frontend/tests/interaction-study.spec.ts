@@ -544,6 +544,7 @@ if (build) test('matrix pauses and resumes twelve runs after shutdown during att
     let page = await host.context.newPage()
     await open(page)
     await shortPlan(page)
+    await page.getByLabel('Прогрев, с', { exact: true }).fill('2')
     await page.getByLabel('Измерение, с', { exact: true }).fill('1')
     await page.getByLabel('Ожидание подтверждений, с').fill('3')
     await page.getByLabel('Повторы', { exact: true }).fill('3')
@@ -559,7 +560,8 @@ if (build) test('matrix pauses and resumes twelve runs after shutdown during att
     const card = async () => (await control.get(url)).json()
     const attempts = async () => (await control.get(url + '/runs')).json()
     await page.getByRole('button', { name: 'Приостановить' }).press('Enter')
-    await expect(page.getByRole('button', { name: 'Продолжить', exact: true })).toBeVisible({ timeout: 30000 })
+    await expect.poll(async () => (await card()).status, { timeout: 75000, intervals: [1000] }).toBe('paused')
+    await expect(page.getByRole('button', { name: 'Продолжить', exact: true })).toBeVisible()
     expect((await card()).accepted).toBe(1)
     await page.getByRole('button', { name: 'Продолжить', exact: true }).press('Enter')
     await expect.poll(async () => (await card()).accepted, { timeout: 75000, intervals: [1000] }).toBe(4)
@@ -870,7 +872,8 @@ if (process.env.KOHMAR_TEST_CODECS) for (const codec of testedCodecs) {
           expect(run.parameters.workload.corpus).toBe(corpus)
           expect(run.parameters.workload.payload_bytes).toEqual([sizes[index]])
           expect(attempt.metrics.report).toMatchObject({ codec, corpus, payload_bytes: sizes[index] })
-          expect(attempt.metrics.report.operations).toHaveLength(8)
+          const operations = codec === 'K05' || codec === 'K06' ? 12 : 8
+          expect(attempt.metrics.report.operations).toHaveLength(operations)
           expect(attempt.selected).toBe(true)
           await saveAttempt(api, url, attempt.files, evidence && resolve(evidence, 'corpus', codec, corpus + '-' + sizes[index]))
         }

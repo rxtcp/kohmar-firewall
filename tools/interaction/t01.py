@@ -141,7 +141,6 @@ class PollAttempt(LocalAttempt):
         self.coordinator_process = coordinator_process
         self.network = None
         self.network_origin_ns = 0
-        self.network_acknowledged = 0
         self.network_saved = False
         self.resource_journal = None
         if self.scenario == "S08":
@@ -501,7 +500,7 @@ class PollAttempt(LocalAttempt):
         if self.network is None or self.network_saved:
             return True
         try:
-            self.network_saved = self.network.finish(time.monotonic_ns() - self.network_origin_ns, self.network_acknowledged)
+            self.network_saved = self.network.finish(self.network_origin_ns)
         except (Failure, OSError):
             return False
         return self.network_saved
@@ -554,8 +553,8 @@ class PollAttempt(LocalAttempt):
             if self.network is not None:
                 peer = self.peers["cpp"]
                 peer.send("progress")
-                self.network_acknowledged = int(peer.receive(min(self.deadline, time.monotonic() + self.idle)).split()[0])
-                self.network.tick(time.monotonic_ns() - origin_ns, self.network_acknowledged)
+                acknowledged = int(peer.receive(min(self.deadline, time.monotonic() + self.idle)).split()[0])
+                self.network.tick(origin_ns, acknowledged)
             states = self.status()
             for role, state in states.items():
                 if state.startswith("failed"):

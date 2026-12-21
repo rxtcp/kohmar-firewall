@@ -284,10 +284,24 @@ def network_metrics(evidence, polls, manifest):
             window = "baseline" if finished < start else "recovery" if sent > end else "affected"
             windows[window].append(finished - sent)
     require(windows["baseline"] and windows["affected"] and windows["recovery"], "network observations")
-    return {"profile": profile, "packets": packets, "dropped": dropped, "bytes": traffic,
-            "planned_start_ns": expected_start, "actual_start_ns": start, "duration_ns": end - start,
-            "recovery_ns": recovered["recovery_ns"], "exchanges": {name: len(samples) for name, samples in windows.items()},
-            "exchange_ns": {name: distribution(samples) for name, samples in windows.items()}}
+    result = {"profile": profile, "packets": packets, "dropped": dropped, "bytes": traffic,
+              "planned_start_ns": expected_start, "actual_start_ns": start, "duration_ns": end - start,
+              "recovery_ns": recovered["recovery_ns"], "exchanges": {name: len(samples) for name, samples in windows.items()},
+              "exchange_ns": {name: distribution(samples) for name, samples in windows.items()}}
+    if "requested_ns" in applied or "requested_ns" in restored:
+        require(all({"requested_ns", "progress_sample_ns"} <= row.keys() for row in (applied, restored)),
+                "qdisc transition timestamps")
+        restore_start = restored["requested_ns"]
+        require(expected_start <= applied["progress_sample_ns"] <= applied["requested_ns"] <= start
+                and start + duration <= restored["progress_sample_ns"] <= restore_start <= end, "qdisc command bounds")
+        # Progress replies precede tc and can lag actual handler confirmations from a fast sender.
+        confirmations = [row for row in polls if row["acknowledged"] and row["events"]]
+        require(all("handler_ack_ns" in row and int(row["sent_ns"]) <= int(row["finished_ns"]) <= int(row["handler_ack_ns"])
+                    for row in confirmations), "network handler timestamp")
+        during = sum(row["events"] for row in confirmations if start <= int(row["handler_ack_ns"]) < restore_start)
+        require(profile != "network_outage" or during == 0, "handler confirmation during outage")
+        result.update(handler_confirmations_during=during, restore_requested_ns=restore_start)
+    return result
 
 
 def scale_metrics(sends, receipts, polls, events, process, workload):

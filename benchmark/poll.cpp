@@ -606,6 +606,8 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
     if (acknowledged) {
       load.confirm(events, expected, ns(verifiedAt - origin));
       confirmed += events.size();
+      if (plan.scenario == "S08" && !events.isEmpty())
+        trace.insert("handler_ack_ns", QString::number(ns(verifiedAt - start)));
       trace.insert("ack_ns", QString::number(ns(Clock::now() - sent)));
       if ((*reply)["result_ack"].toArray() == results) {
         if (reverse)

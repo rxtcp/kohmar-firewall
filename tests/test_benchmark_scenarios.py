@@ -136,7 +136,7 @@ class Scenarios(unittest.TestCase):
                         summary = read(attempt.path, "summary.json")["network"]
                         self.assertGreater(summary["recovery_ns"], 0)
                         if fault == "network_outage":
-                            self.assertEqual(observed["applied"]["acknowledged"], observed["restored"]["acknowledged"])
+                            self.assertEqual(summary["handler_confirmations_during"], 0)
 
     def test_participant_faults_prove_confirmation_boundary_cleanup_and_restart(self):
         profiles = [(adapter, "stop_java_after") for adapter in args.adapters]

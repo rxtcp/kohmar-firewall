@@ -141,6 +141,8 @@ def generate():
     case("request", network | {"timing": network["timing"] | {"measure_s": 4}}, "capacity /timing")
     case("request", network | {"variants": [{"adapter": "T06", "codec": "protobuf", "profile": "local"}]},
          "combination /variants")
+    case("request", network | {"variants": [{"adapter": "T12", "codec": "json", "profile": "local"}]},
+         "combination /variants")
     scale = request | {"scenario": {"version": 1, "id": "S09"},
                        "workload": request["workload"] | {"rate_basis": "per_device", "devices": [10]}}
     case("request", scale)

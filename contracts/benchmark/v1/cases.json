@@ -1446,6 +1446,53 @@
       "stand_profile": "local-test",
       "variants": [
         {
+          "adapter": "T12",
+          "codec": "json",
+          "profile": "local"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "network_delay",
+      "resource_profile": "smoke",
+      "scenario": {
+        "version": 1,
+        "id": "S08"
+      }
+    },
+    "error": "combination /variants"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
           "adapter": "T01",
           "codec": "json",
           "profile": "poll-v1"

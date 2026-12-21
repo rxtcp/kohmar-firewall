@@ -1,4 +1,4 @@
-"""Run two matched pairs of JNI and FFM attempts against one native library."""
+"""Run matched JNI, FFM and optional JNA attempts against one native library."""
 
 import argparse
 import json
@@ -6,21 +6,22 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from check_native import pairs
+from check_native import PROTOCOLS, pairs
 from interaction.executor import store
 from interaction.native import NativeAttempt
 from interaction.passport import ROOT
 from interaction.t01 import CONTRACT, read, study_tool
 
 
-def main(build, output):
+def main(build, output, jna=False):
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     jar = ROOT / "web/server/build/libs/benchmark-agent.jar"
     java = shutil.which("java")
     if not java:
         raise RuntimeError("java")
     attempts = []
-    for repeat, adapters in enumerate((("T08", "T09"), ("T09", "T08"))):
+    order = ("T08", "T09", "T11") if jna else ("T08", "T09")
+    for repeat, adapters in enumerate((order, order[::-1])):
         for adapter in adapters:
             with tempfile.TemporaryDirectory(dir=output) as work:
                 directory = Path(work)
@@ -29,7 +30,7 @@ def main(build, output):
                 request["workload"].update(direction="java_native", corpus="bytes", rate_per_second=[100])
                 request["timing"].update(warmup_s=2, measure_s=1, drain_s=2, cooldown_s=0)
                 settings = read(CONTRACT, "profile.json")
-                settings["transport"].update(protocol="jni" if adapter == "T08" else "ffm", client="java", method="call",
+                settings["transport"].update(protocol=PROTOCOLS[adapter], client="java", method="call",
                                             security="agent_process", ack="local", native_abi=1, poll_ms=0, batch_limit=4,
                                             initial_poll="none", missed_tick="none")
                 del settings["transport"]["certificate_profile"]
@@ -53,5 +54,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--jna", action="store_true", help="Include T11 in both matched repetitions")
     args = parser.parse_args()
-    main(args.build.resolve(), args.output.resolve())
+    main(args.build.resolve(), args.output.resolve(), args.jna)

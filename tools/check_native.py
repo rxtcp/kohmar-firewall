@@ -10,6 +10,7 @@ from check_interaction import distribution, verify
 from check_transport import REFERENCE, checksum, digest, read, require
 
 MODES = ("empty", "array", "buffer", "batch")
+PROTOCOLS = {"T08": "jni", "T09": "ffm", "T11": "jna"}
 
 
 def analyze(folder, plan, plan_hash):
@@ -87,10 +88,10 @@ def verify_attempt(folder):
     manifest = plan["manifest"]
     run = manifest["runs"][plan["repeat"]]
     settings = manifest["plan"]["settings"]["transport"]
-    require(plan["adapter"] in ("T08", "T09") and
+    require(plan["adapter"] in PROTOCOLS and
             plan["adapter"] == summary["adapter"] == manifest["request"]["variants"][0]["adapter"]
             and settings["ack"] == "local" and settings["native_abi"] == plan["abi"]
-            and settings["protocol"] == ("jni" if plan["adapter"] == "T08" else "ffm")
+            and settings["protocol"] == PROTOCOLS[plan["adapter"]]
             and manifest["request"]["placement"] == "in_process" and manifest["request"]["workload"]["direction"] == "java_native"
             and summary["ack"] == "local" and plan["abi"] == 1, "native boundary")
     require(result["clean"] and result["status"] == "complete" and result["attempt_id"] == run["attempt_id"]
@@ -101,6 +102,9 @@ def verify_attempt(folder):
         proof = read(folder / name)
         require(proof["artifacts"]["native"] == plan["library_sha256"]
                 and all(proof[key] == result[key] for key in ("attempt_id", "generation", "plan")), "native build")
+        if plan["adapter"] == "T11":
+            require(proof["artifacts"]["jna"] == proof["dependencies"]["jna-5.19.1.jar"] == plan["jna_sha256"]
+                    and re.fullmatch(r"[a-f0-9]{64}", plan["jna_sha256"]), "JNA build")
     events = read(folder / "events.json")
     require([e["command"] for e in events if e["command"] != "status"] == ["link", "start", "drain", "report", "stop"],
             "control order")
@@ -110,6 +114,17 @@ def verify_attempt(folder):
     verify(report, read(folder / "report.json"), "native report")
     verify(report, summary["report"], "native summary")
     return report
+
+
+def differences(group, baseline, candidate):
+    results = {}
+    for mode in MODES:
+        left, right = (group[adapter]["operations"][mode] for adapter in (baseline, candidate))
+        require(all(left[factor] == right[factor] for factor in ("transitions", "elements", "copy_bytes")),
+                "call comparison modes")
+        results[mode] = dict(p50_ns=int(right["duration"]["p50"]) - int(left["duration"]["p50"]),
+                             ns_per_element=right["ns_per_element"] - left["ns_per_element"])
+    return results
 
 
 def pairs(folders):
@@ -137,17 +152,15 @@ def pairs(folders):
         require(adapter not in group, "ambiguous pair")
         group[adapter] = dict(attempt=run["attempt_id"], repeat=plan["repeat"], ack=report["ackLevel"],
                               library=plan["library_sha256"], operations=report["operations"])
+    matched = {"T08", "T09", "T11"} if any("T11" in group for group in groups.values()) else {"T08", "T09"}
     results = []
     for key, group in groups.items():
-        require(group.keys() == {"T08", "T09"}, "unmatched conditions")
-        differences = {}
-        for mode in MODES:
-            left, right = (group[adapter]["operations"][mode] for adapter in ("T08", "T09"))
-            require(all(left[factor] == right[factor] for factor in ("transitions", "elements", "copy_bytes")),
-                    "call comparison modes")
-            differences[mode] = dict(p50_ns=int(right["duration"]["p50"]) - int(left["duration"]["p50"]),
-                                     ns_per_element=right["ns_per_element"] - left["ns_per_element"])
-        results.append(dict(conditions=key, observations=group, differences=differences))
+        require(group.keys() == matched, "unmatched conditions")
+        result = dict(conditions=key, observations=group, differences=differences(group, "T08", "T09"))
+        if "T11" in group:
+            result["jna_minus_jni"] = differences(group, "T08", "T11")
+            result["jna_minus_ffm"] = differences(group, "T09", "T11")
+        results.append(result)
     require(len(results) == 2 and {r["observations"]["T08"]["repeat"] for r in results} == {0, 1}, "two repeats")
     return dict(pairs=len(results), results=results)
 

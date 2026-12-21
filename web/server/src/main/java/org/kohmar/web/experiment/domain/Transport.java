@@ -13,7 +13,8 @@ public enum Transport implements ValuedEnum<String> {
     MMAP("T07", "mmap", CodecFormat.PROTOBUF, List.of("local")),
     JNI("T08", "jni", "bytes", List.of("local")),
     FFM("T09", "ffm", "bytes", List.of("local")),
-    MQTT("T10", "mqtt", CodecFormat.PROTOBUF, List.of("mqtt-qos0", "mqtt-qos1", "mqtt-qos2"));
+    MQTT("T10", "mqtt", CodecFormat.PROTOBUF, List.of("mqtt-qos0", "mqtt-qos1", "mqtt-qos2")),
+    JNA("T11", "jna", "bytes", List.of("local"));
 
     private final String id;
     private final String protocol;
@@ -37,7 +38,7 @@ public enum Transport implements ValuedEnum<String> {
     public List<String> profiles() { return profiles; }
     public boolean local() { return this == UDS || this == MMAP || nativeCall(); }
 
-    public boolean nativeCall() { return this == JNI || this == FFM; }
+    public boolean nativeCall() { return this == JNI || this == FFM || this == JNA; }
 
     public static Transport require(String id, String codec, String profile) {
         return ValuedEnum.fromValue(Transport.class, id)

@@ -136,7 +136,7 @@ public final class Contract {
     private static void semantic(ObjectNode value, String path) {
         if (value.has("adapter") && value.path("adapter").asText().startsWith("T")) {
             String adapter = value.path("adapter").asText();
-            boolean nativeCall = adapter.equals("T08") || adapter.equals("T09");
+            boolean nativeCall = NativeProfiles.supports(adapter);
             boolean local = nativeCall || adapter.equals("T06") || adapter.equals("T07");
             boolean binary = java.util.Set.of("T02", "T04", "T05", "T06", "T07", "T10").contains(adapter);
             if (!value.path("codec").asText().equals(nativeCall ? "bytes" : binary ? "protobuf" : "json"))
@@ -193,11 +193,12 @@ public final class Contract {
                     || !load.path("direction").asText().equals("java_to_cpp")))
                 throw new IllegalArgumentException("combination " + path + "/workload/corpus");
             for (var variant : value.path("variants")) {
-                if (fault.startsWith("stop_broker_") && !variant.path("adapter").asText().equals("T10"))
+                String adapter = variant.path("adapter").asText();
+                boolean nativeCall = NativeProfiles.supports(adapter);
+                if (fault.startsWith("stop_broker_") && !adapter.equals("T10"))
                     throw new IllegalArgumentException("combination " + path + "/fault_profile");
-                if (network && java.util.Set.of("T06", "T07", "T08", "T09").contains(variant.path("adapter").asText()))
+                if (network && (nativeCall || adapter.equals("T06") || adapter.equals("T07")))
                     throw new IllegalArgumentException("combination " + path + "/variants");
-                boolean nativeCall = java.util.Set.of("T08", "T09").contains(variant.path("adapter").asText());
                 if (value.path("placement").asText().equals("in_process") != nativeCall)
                     throw new IllegalArgumentException("combination " + path + "/placement");
                 if (load.path("direction").asText().equals("java_native") != nativeCall

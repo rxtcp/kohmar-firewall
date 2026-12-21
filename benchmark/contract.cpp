@@ -165,6 +165,16 @@ QString scalar(const QString &type, const QJsonValue &value, const QString &path
   return valid ? QString{} : type + " " + path;
 }
 
+const char *nativeProtocol(const QJsonValue &adapter) {
+  if (adapter == "T08")
+    return "jni";
+  if (adapter == "T09")
+    return "ffm";
+  if (adapter == "T11")
+    return "jna";
+  return nullptr;
+}
+
 QString validatePlan(const QJsonObject &plan, const QString &path) {
   const auto params = plan["parameters"].toObject();
   const auto prefix = path + "/parameters/";
@@ -186,7 +196,8 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
   const auto interval = transport["poll_ms"].toInt();
   const auto profile = params["variants"].toArray().first().toObject()["profile"].toString();
   const auto adapter = params["variants"].toArray().first().toObject().value("adapter");
-  const bool native = adapter == "T08" || adapter == "T09";
+  const auto nativeBinding = nativeProtocol(adapter);
+  const bool native = nativeBinding != nullptr;
   const bool mqtt = adapter == "T10";
   const bool mmap = adapter == "T07";
   const bool local = mmap || adapter == "T06";
@@ -209,8 +220,8 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
                : (transport["security"] != "mtls" && transport["security"] != "mtls12")))
     return "combination " + path + "/settings/transport";
   if (native) {
-    if (transport["protocol"] != (adapter == "T08" ? "jni" : "ffm") || transport["method"] != "call" ||
-        interval != 0 || transport["batch_limit"].toInt() != 4 || transport["initial_poll"] != "none" ||
+    if (transport["protocol"] != nativeBinding || transport["method"] != "call" || interval != 0 ||
+        transport["batch_limit"].toInt() != 4 || transport["initial_poll"] != "none" ||
         transport["missed_tick"] != "none" || transport["compression"] != "off" ||
         transport["connection"] != "reuse")
       return "combination " + path + "/settings/transport";
@@ -319,16 +330,14 @@ QString semantic(const QJsonObject &object, const QString &path) {
   if (object.contains("parameters"))
     return validatePlan(object, path);
   if (object.contains("adapter")) {
-    const bool binary = object["adapter"] == "T02" || object["adapter"] == "T04" ||
-                        object["adapter"] == "T05" || object["adapter"] == "T06" ||
-                        object["adapter"] == "T07" || object["adapter"] == "T10";
-    if (object["codec"] != ((object["adapter"] == "T08" || object["adapter"] == "T09") ? "bytes"
-                            : binary                                                   ? "protobuf"
-                                                                                       : "json"))
-      return "choice " + path + "/codec";
     const auto adapter = object.value("adapter");
+    const bool native = nativeProtocol(adapter) != nullptr;
+    const bool binary = adapter == "T02" || adapter == "T04" || adapter == "T05" || adapter == "T06" ||
+                        adapter == "T07" || adapter == "T10";
+    if (object["codec"] != (native ? "bytes" : binary ? "protobuf" : "json"))
+      return "choice " + path + "/codec";
     const auto profile = object.value("profile").toString();
-    const bool local = adapter == "T06" || adapter == "T07" || adapter == "T08" || adapter == "T09";
+    const bool local = adapter == "T06" || adapter == "T07" || native;
     const bool supported = adapter == "T10" ? profile.startsWith("mqtt-qos")
                            : local          ? profile == "local"
                                    : profile == "controlled" || (adapter == "T01" && profile == "poll-v1");
@@ -384,11 +393,11 @@ QString semantic(const QJsonObject &object, const QString &path) {
     const auto variants = object["variants"].toArray();
     for (const auto &variant : variants) {
       const auto adapter = variant.toObject().value("adapter");
+      const bool native = nativeProtocol(adapter) != nullptr;
       if (fault.startsWith("stop_broker_") && adapter != "T10")
         return "combination " + path + "/fault_profile";
-      if (network && (adapter == "T06" || adapter == "T07" || adapter == "T08" || adapter == "T09"))
+      if (network && (adapter == "T06" || adapter == "T07" || native))
         return "combination " + path + "/variants";
-      const bool native = adapter == "T08" || adapter == "T09";
       if ((object["placement"] == "in_process") != native)
         return "combination " + path + "/placement";
       if ((workload["direction"] == "java_native") != native || (native && workload["corpus"] != "bytes"))

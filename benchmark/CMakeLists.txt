@@ -162,7 +162,7 @@ if(KOHMAR_BUILD_MQTT)
         Threads::Threads protobuf::libprotobuf "${MOSQUITTO_LIBRARY}")
 endif()
 
-option(KOHMAR_BUILD_NATIVE "Enable the optional JNI and FFM benchmark library" OFF)
+option(KOHMAR_BUILD_NATIVE "Enable the optional native call benchmark library" OFF)
 if(KOHMAR_BUILD_NATIVE)
     if(NOT KOHMAR_BUILD_BENCHMARK OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
         message(FATAL_ERROR "Native benchmark calls require the Linux benchmark agent build")

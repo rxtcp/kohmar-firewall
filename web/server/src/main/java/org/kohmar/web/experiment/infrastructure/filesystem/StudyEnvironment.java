@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import org.kohmar.web.experiment.domain.CodecFormat;
+import org.kohmar.web.experiment.infrastructure.benchmark.NativeProfiles;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -101,10 +102,12 @@ public class StudyEnvironment {
             proof.put("broker_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "mqtt-broker")));
             proof.put("broker_runner_sha256", hash(root.resolve("tools/interaction/broker.py")));
         }
-        if (variants.contains("T08") || variants.contains("T09")) {
+        if (variants.stream().anyMatch(NativeProfiles::supports)) {
             proof.put("native_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "libbenchmark_native.so")));
             proof.put("native_runner_sha256", hash(root.resolve("tools/interaction/native.py")));
         }
+        if (variants.contains("T11"))
+            proof.put("jna_sha256", hash(root.resolve("web/server/build/libs/agent-libs/jna-5.19.1.jar")));
         boolean protobuf = variants.stream().anyMatch(id -> List.of("T02", "T04", "T05", "T06", "T07", "T10").contains(id));
         if (protobuf) {
             String binary = build.isBlank() ? "unavailable" : hash(Path.of(build, "benchmark_agent_pb"));

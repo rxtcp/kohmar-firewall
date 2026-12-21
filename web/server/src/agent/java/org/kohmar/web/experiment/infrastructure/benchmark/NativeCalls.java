@@ -3,6 +3,7 @@ package org.kohmar.web.experiment.infrastructure.benchmark;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
+import java.util.ServiceLoader;
 import org.kohmar.agent.NativeJni;
 
 interface NativeCalls extends AutoCloseable {
@@ -18,8 +19,23 @@ interface NativeCalls extends AutoCloseable {
         return switch (adapter) {
             case "T08" -> new JniCalls(library);
             case "T09" -> new ForeignCalls(library);
+            case "T11" -> ServiceLoader.load(JnaProvider.class).findFirst()
+                    .orElseThrow(() -> new IOException("jna_unavailable")).open(library);
             default -> throw new IOException("native_adapter");
         };
+    }
+
+    interface JnaProvider {
+        NativeCalls open(Path library) throws IOException;
+    }
+
+    static boolean inputBounds(int offset, int width, int elements, int capacity) {
+        return offset >= 0 && width >= 0 && width <= 65536 && elements >= 1 && elements <= 64
+                && offset <= capacity - width * elements;
+    }
+
+    static boolean outputBounds(ByteBuffer output, int offset, int elements) {
+        return output.isDirect() && !output.isReadOnly() && offset >= 0 && offset <= output.capacity() - Long.BYTES * elements;
     }
 
     final class JniCalls implements NativeCalls {

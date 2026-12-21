@@ -1230,6 +1230,7 @@ if (build && process.env.KOHMAR_TEST_GRPC) test('transport start rechecks execut
 
 for (const adapter of build ? [
   ...(process.env.KOHMAR_TEST_NATIVE ? ['T08'] : []), ...(process.env.KOHMAR_TEST_FFM ? ['T09'] : []),
+  ...(process.env.KOHMAR_TEST_JNA ? ['T11'] : []),
 ] : []) test(adapter + ' uses only the agent JVM and publishes call metrics', async ({ browser }) => {
   test.setTimeout(220000)
   const host = await fixture(browser, true)
@@ -1268,6 +1269,15 @@ for (const adapter of build ? [
     await page.setViewportSize({ width: 360, height: 900 })
     await shot(page, adapter + '-360')
     await saveAttempt(api, url, accepted.files, evidence && resolve(evidence, adapter))
+    if (adapter === 'T11') {
+      const [download] = await Promise.all([page.waitForEvent('download'),
+        page.getByRole('link', { name: 'Скачать архив исследования', exact: true }).press('Enter')])
+      const archive = await download.path()
+      const verified = JSON.parse(execFileSync('python3', ['../../tools/check_study_archive.py', archive], { encoding: 'utf8' }))
+      expect(verified.attempts).toBe(1)
+      if (evidence) writeFileSync(resolve(evidence, 'T11-study.zip'), readFileSync(archive))
+      save('T11-archive-verified', verified)
+    }
     await page.getByRole('button', { name: 'Воспроизвести', exact: true }).press('Enter')
     await expect(page.getByText('Проверенные условия совпадают')).toBeVisible({ timeout: 20000 })
     await page.getByRole('button', { name: 'Запустить исследование' }).press('Enter')
@@ -1288,8 +1298,66 @@ for (const adapter of build ? [
   } finally { await host.close() }
 })
 
-if (build && process.env.KOHMAR_TEST_UDS && process.env.KOHMAR_TEST_MMAP &&
-    process.env.KOHMAR_TEST_NATIVE && process.env.KOHMAR_TEST_FFM)
+if (build && process.env.KOHMAR_TEST_JNA) test('T11 rejects transport workload scenarios before starting', async ({ browser }) => {
+  test.setTimeout(120000)
+  const host = await fixture(browser, true)
+  try {
+    const api = host.context.request
+    const session = await (await api.get('/api/session')).json()
+    const headers = { [session.csrf_header]: session.csrf }
+    const cases = JSON.parse(readFileSync('../../contracts/benchmark/v1/cases.json', 'utf8'))
+    const results = []
+    for (let number = 1; number <= 10; number++) {
+      const id = 'S' + String(number).padStart(2, '0')
+      const control = cases.find((entry: { kind: string, value?: { scenario?: { id: string } }, error?: string }) =>
+        entry.kind === 'request' && !entry.error && entry.value?.scenario?.id === id)
+      expect(control, id).toBeDefined()
+      const response = await api.post(root + '/preview', { headers, data: {
+        ...control.value, placement: 'in_process', variants: [{ adapter: 'T11', codec: 'bytes', profile: 'local' }],
+      } })
+      expect(response.status(), id).toBe(400)
+      const rejection = await response.json()
+      expect(rejection.reason).toBe('invalid')
+      results.push({ scenario: id, status: response.status(), rejection })
+    }
+    save('T11-scenario-rejections', results)
+  } finally { await host.close() }
+})
+
+if (build && process.env.KOHMAR_TEST_JNA_DISABLED) test('T11 remains unavailable when the agent has no JNA runtime', async ({ browser }) => {
+  test.setTimeout(120000)
+  const host = await fixture(browser, true)
+  try {
+    const page = await host.context.newPage()
+    await open(page)
+    const adapters = page.getByLabel('Адаптер')
+    await expect(adapters.locator('option[value="T11"]')).toBeDisabled({ timeout: 60000 })
+    await expect(adapters.locator('option[value="T08"]')).toBeEnabled()
+    const api = host.context.request
+    const session = await (await api.get('/api/session')).json()
+    const { example } = await (await api.get(root + '/capabilities')).json()
+    const headers = { [session.csrf_header]: session.csrf }
+    const data = { ...example, placement: 'in_process', variants: [{ adapter: 'T11', codec: 'bytes', profile: 'local' }],
+      workload: { ...example.workload, direction: 'java_native', corpus: 'bytes' } }
+    const preview = await (await api.post(root + '/preview', { headers, data })).json()
+    expect(preview.available).toBe(false)
+    const draft = await (await api.post(root + '/studies', { data, headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() } })).json()
+    const start = await api.post(root + '/studies/' + draft.id + '/start', { headers: {
+      ...headers, 'If-Match': String(draft.version), 'X-Plan-SHA256': preview.plan_sha256, 'Idempotency-Key': crypto.randomUUID(),
+    } })
+    expect(start.status()).toBe(503)
+    const rejection = await start.json()
+    expect(rejection).toMatchObject({ reason: 'unavailable', field: 'stand_profile' })
+    save('T11-dependency-disabled', { status: start.status(), rejection })
+  } finally { await host.close() }
+})
+
+const localGroups = [
+  ...(process.env.KOHMAR_TEST_UDS && process.env.KOHMAR_TEST_MMAP && process.env.KOHMAR_TEST_NATIVE && process.env.KOHMAR_TEST_FFM
+    ? [['T04+T06+T07', 'same_host', 'handler'], ['T08+T09', 'in_process', 'local']] : []),
+  ...(process.env.KOHMAR_TEST_JNA ? [['T08+T09+T11', 'in_process', 'local']] : []),
+]
+if (build && localGroups.length)
 test('local comparisons keep handler delivery and native calls separate', async ({ browser }) => {
   test.setTimeout(240000)
   const host = await fixture(browser, true)
@@ -1310,10 +1378,7 @@ test('local comparisons keep handler delivery and native calls separate', async 
     const reason = await rejected.json()
     expect(reason).toMatchObject({ field: 'placement' })
 
-    for (const [selection, placement, boundary] of [
-      ['T04+T06+T07', 'same_host', 'handler'],
-      ['T08+T09', 'in_process', 'local'],
-    ]) {
+    for (const [selection, placement, boundary] of localGroups) {
       await open(page)
       await shortPlan(page)
       await page.getByLabel('Прогрев, с', { exact: true }).fill('3')
@@ -1330,9 +1395,10 @@ test('local comparisons keep handler delivery and native calls separate', async 
       expect(new Set(results.map(result => result?.inputs_sha256)).size).toBe(1)
       for (const result of results) expect(result).toMatchObject({ ack: boundary, report: { acknowledged: '20' } })
       await expect(page.getByText('Медиана RTT, нс')).toHaveCount(boundary === 'handler' ? 3 : 0)
-      await expect(page.getByText('Медиана вызова, нс')).toHaveCount(boundary === 'local' ? 8 : 0)
-      await shot(page, 'comparison-' + boundary)
-      save('comparison-' + boundary, { reason, runs })
+      await expect(page.getByText('Медиана вызова, нс')).toHaveCount(boundary === 'local' ? 4 * results.length : 0)
+      const name = selection.includes('T11') ? 'comparison-jna' : 'comparison-' + boundary
+      await shot(page, name)
+      save(name, { reason, runs })
     }
   } finally { await host.close() }
 })

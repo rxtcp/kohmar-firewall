@@ -118,6 +118,12 @@ if (providers.environmentVariable('KOHMAR_CBOR').orElse('0').get() == '1') {
     }
 }
 
+if (providers.environmentVariable('KOHMAR_JNA').orElse('0').get() == '1') {
+    sourceSets.agent.java.srcDir('src/jnaAgent/java')
+    sourceSets.agent.resources.srcDir('src/jnaAgent/resources')
+    dependencies { agentImplementation 'net.java.dev.jna:jna:5.19.1' }
+}
+
 def flatBuffersSdk = providers.environmentVariable('KOHMAR_FLATBUFFERS_SDK')
 if (flatBuffersSdk.isPresent()) {
     def compiler = file("${flatBuffersSdk.get()}/bin/flatc")
@@ -253,6 +259,7 @@ tasks.register('agentJar', Jar) {
     from(sourceSets.main.output) {
         include 'org/kohmar/web/experiment/infrastructure/benchmark/Contract*.class'
         include 'org/kohmar/web/experiment/infrastructure/benchmark/Manifest*.class'
+        include 'org/kohmar/web/experiment/infrastructure/benchmark/NativeProfiles.class'
         include 'org/kohmar/web/experiment/infrastructure/benchmark/Inputs*.class'
         include 'org/kohmar/web/experiment/infrastructure/benchmark/Analysis*.class'
         include 'org/kohmar/web/experiment/infrastructure/filesystem/ObservationLog*.class'
@@ -282,6 +289,7 @@ tasks.named('test') {
     inputs.property('capnpTests', providers.environmentVariable('KOHMAR_TEST_CAPNP').orElse(''))
     inputs.property('binaryTests', providers.environmentVariable('KOHMAR_TEST_BINARY').orElse(''))
     inputs.property('nativeTests', providers.environmentVariable('KOHMAR_TEST_NATIVE').orElse(''))
+    inputs.property('jnaTests', providers.environmentVariable('KOHMAR_TEST_JNA').orElse(''))
     if (agentBuild.isPresent()) {
         dependsOn tasks.named('agentJar')
         outputs.upToDateWhen { false }

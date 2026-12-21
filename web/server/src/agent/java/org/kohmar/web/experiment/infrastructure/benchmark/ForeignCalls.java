@@ -2,6 +2,8 @@ package org.kohmar.web.experiment.infrastructure.benchmark;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
+import static org.kohmar.web.experiment.infrastructure.benchmark.NativeCalls.inputBounds;
+import static org.kohmar.web.experiment.infrastructure.benchmark.NativeCalls.outputBounds;
 
 import java.io.IOException;
 import java.lang.foreign.Arena;
@@ -55,15 +57,6 @@ final class ForeignCalls implements NativeCalls {
         } catch (Throwable problem) {
             throw failure(problem);
         }
-    }
-
-    private static boolean inputBounds(int offset, int width, int elements, int capacity) {
-        return offset >= 0 && width >= 0 && width <= 65536 && elements >= 1 && elements <= 64
-                && offset <= capacity - width * elements;
-    }
-
-    private static boolean outputBounds(ByteBuffer output, int offset, int elements) {
-        return output.isDirect() && !output.isReadOnly() && offset >= 0 && offset <= output.capacity() - 8 * elements;
     }
 
     private static MemorySegment segment(ByteBuffer buffer, int offset) {

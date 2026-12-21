@@ -1312,6 +1312,38 @@ export KOHMAR_TEST_ADS_EVAL="$b/ads_eval" KOHMAR_TEST_DEVICE_LINK="$b/tests/test
 браузерной фикстуры удаляется. В `run` сохраняются снимки, разрешённые к
 загрузке файлы и ответы с результатами.
 
+### T11 и JNA
+
+Используйте [нативную сборку](#t08-и-jni) и JDK 25. Дополнительный параметр
+`-DKOHMAR_TEST_JNA=ON` регистрирует CTest для JAR, собранного с `KOHMAR_JNA=1`.
+Проверка допуска нативных вызовов охватывает разрешённый запуск, несовместимый
+ABI и запрет нативного доступа. При `-Xcheck:jni` встроенный загрузчик JNA
+5.19.1 печатает один известный диагностический вывод при старте. В JUnit
+проверяются точный текст и стек загрузчика. В измерениях всех трёх привязок
+`-Xcheck:jni` выключен.
+
+```sh
+b="$PWD/build/interaction-release"
+cmake -S ADS -B "$b" -DKOHMAR_TEST_JNA=ON -DKOHMAR_BUILD_NATIVE=ON -DBUILD_TESTING=ON
+cmake --build "$b" --target benchmark_agent benchmark_native benchmark_native_wrong_abi benchmark_native_crash_fixture
+export KOHMAR_JNA=1 KOHMAR_TEST_NATIVE=1 KOHMAR_TEST_JNA=1 KOHMAR_TEST_INTERACTION_BUILD="$b"
+(cd web/server && ./gradlew --no-daemon check agentJar bootJar)
+mkdir -p build/interaction-evidence/17
+run=$(mktemp -d "$PWD/build/interaction-evidence/17/jna.XXXXXX")
+export KOHMAR_NATIVE_EVIDENCE="$run/agents" KOHMAR_UI_EVIDENCE="$run/browser"
+ctest --test-dir "$b" -R '^test_benchmark_jna_calls$' --no-tests=error --output-on-failure
+python3 tools/compare_native.py --jna --build "$b" --output "$run/controls"
+python3 tools/check_native.py --pairs "$run"/controls/*/
+(cd web/frontend && npm test -- interaction-study.spec.ts -g 'T11 uses only|T11 rejects transport workload')
+python3 tools/check_native.py "$run/browser/T11"
+python3 tools/check_study_archive.py "$run/browser/T11-study.zip"
+```
+
+Проверка с `KOHMAR_TEST_JNA_DISABLED=1` запускается с базовым `agentJar`,
+собранным без `KOHMAR_JNA`. Она подтверждает недоступный T11 в браузере и
+отказ старта через API при доступном JNI. Возвращайте JAR с JNA перед
+повторным запуском T11.
+
 ### T10 и выделенный брокер MQTT
 
 Нужны Protobuf из [сборки K02](#дополнительная-сборка-k02), Qt 6, JDK 25,

@@ -470,4 +470,11 @@ if(TARGET benchmark_native)
         COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_native_calls.py"
         --adapter T09 --cpp "$<TARGET_FILE:benchmark_agent>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar")
     set_tests_properties(test_benchmark_native_calls test_benchmark_ffm_calls PROPERTIES LABELS integration TIMEOUT 300)
+    option(KOHMAR_TEST_JNA "Register tests for an agent JAR built with KOHMAR_JNA=1" OFF)
+    if(KOHMAR_TEST_JNA)
+        add_test(NAME test_benchmark_jna_calls
+            COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_native_calls.py"
+            --adapter T11 --cpp "$<TARGET_FILE:benchmark_agent>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar")
+        set_tests_properties(test_benchmark_jna_calls PROPERTIES LABELS integration TIMEOUT 300)
+    endif()
 endif()

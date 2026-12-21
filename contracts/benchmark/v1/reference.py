@@ -210,6 +210,14 @@ def generate():
     case("request", ffm_request | {"placement": "same_host"}, "combination /placement")
     case("plan", local | {"parameters": ffm_request, "settings": native_profile | {
         "transport": native_profile["transport"] | {"protocol": "ffm"}}})
+    jna = jni | {"adapter": "T11"}
+    jna_request = native_request | {"variants": [jna]}
+    jna_profile = native_profile | {"transport": native_profile["transport"] | {"protocol": "jna"}}
+    case("request", native_request | {"variants": [jni, ffm, jna]})
+    case("request", jna_request | {"placement": "two_hosts"}, "combination /placement")
+    case("request", jna_request | {"variants": [jna | {"codec": "protobuf"}]}, "choice /variants/0/codec")
+    case("plan", local | {"parameters": jna_request, "settings": jna_profile})
+    case("plan", local | {"parameters": jna_request, "settings": native_profile}, "combination /settings/transport")
     for qos in range(3):
         mqtt = binary | {"adapter": "T10", "profile": f"mqtt-qos{qos}"}
         mqtt_request = reverse | {"variants": [mqtt]}

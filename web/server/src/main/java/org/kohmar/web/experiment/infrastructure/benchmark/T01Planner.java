@@ -128,9 +128,9 @@ final class T01Planner {
             adapters.add(adapter);
             if (!variant.transport().equals("poll-v1"))
                 ((ObjectNode) settings.path("transport")).put("poll_ms", commands ? 100 : 500);
-            if (java.util.Set.of("T08", "T09").contains(variant.transport())) {
+            if (NativeProfiles.supports(adapter)) {
                 var transportSettings = (ObjectNode) settings.path("transport");
-                transportSettings.put("protocol", variant.transport().equals("T08") ? "jni" : "ffm").put("method", "call").put("security", "agent_process")
+                transportSettings.put("protocol", NativeProfiles.protocol(adapter)).put("method", "call").put("security", "agent_process")
                         .put("client", "java").put("ack", "local").put("native_abi", 1).put("poll_ms", 0)
                         .put("batch_limit", 4).put("initial_poll", "none").put("missed_tick", "none").remove("certificate_profile");
                 if (request.path("variants").size() == 1) normalized.set("settings", settings);

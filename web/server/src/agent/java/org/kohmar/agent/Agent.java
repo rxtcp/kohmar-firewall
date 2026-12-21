@@ -8,6 +8,7 @@ import org.jspecify.annotations.Nullable;
 import org.kohmar.web.experiment.infrastructure.benchmark.CodecTool;
 import org.kohmar.web.experiment.infrastructure.benchmark.PollServer;
 import org.kohmar.web.experiment.infrastructure.benchmark.NativeMeasure;
+import org.kohmar.web.experiment.infrastructure.benchmark.NativeProfiles;
 
 public final class Agent {
     private final String prefix;
@@ -147,7 +148,7 @@ public final class Agent {
             PollServer.probeMapped(Path.of(args[2]));
             return;
         }
-        if (args.length == 3 && args[0].equals("probe") && (args[1].equals("T08") || args[1].equals("T09"))) {
+        if (args.length == 3 && args[0].equals("probe") && NativeProfiles.supports(args[1])) {
             NativeMeasure.probe(args[1], Path.of(args[2]));
             return;
         }

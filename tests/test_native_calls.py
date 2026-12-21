@@ -1,4 +1,4 @@
-"""Check the C ABI and isolated JNI agent against independent byte sums."""
+"""Check the C ABI and isolated Java agent against independent byte sums."""
 
 import argparse
 import ctypes as c
@@ -18,6 +18,8 @@ from interaction.executor import store  # noqa: E402
 from interaction.native import NativeAttempt  # noqa: E402
 from interaction.t01 import CONTRACT, read, study_tool  # noqa: E402
 
+PROTOCOLS = {"T08": "jni", "T09": "ffm", "T11": "jna"}
+
 
 class NativeCalls(unittest.TestCase):
     def setUp(self):
@@ -25,15 +27,15 @@ class NativeCalls(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name)
 
-    def attempt(self, *, count=100, fixture=None, generation=1, check_jni=False, proof=None):
+    def attempt(self, *, count=100, fixture=None, generation=1, check_jni=False, proof=None, seed="42"):
         with tempfile.TemporaryDirectory() as path:
             source = Path(path)
             request = read(CONTRACT, "request.json")
             request.update(variants=[dict(adapter=args.adapter, codec="bytes", profile="local")], placement="in_process", repetitions=1)
-            request["workload"].update(direction="java_native", corpus="bytes", rate_per_second=[count])
+            request["workload"].update(direction="java_native", corpus="bytes", rate_per_second=[count], seed=seed)
             request["timing"].update(warmup_s=1, measure_s=1, drain_s=2, cooldown_s=0)
             settings = read(CONTRACT, "profile.json")
-            settings["transport"].update(protocol="jni" if args.adapter == "T08" else "ffm", method="call", client="java", security="agent_process", ack="local",
+            settings["transport"].update(protocol=PROTOCOLS[args.adapter], method="call", client="java", security="agent_process", ack="local",
                                          poll_ms=0, batch_limit=4, initial_poll="none", missed_tick="none", native_abi=1)
             del settings["transport"]["certificate_profile"]
             shutil.copy(CONTRACT / "schema.json", source)
@@ -51,7 +53,7 @@ class NativeCalls(unittest.TestCase):
             shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
 
     def test_probe_with_denied_native_access(self):
-        if args.adapter != "T09":
+        if args.adapter == "T08":
             return
         outcome = subprocess.run([shutil.which("java"), "--illegal-native-access=deny", "-jar", str(args.jar),
                                   "probe", args.adapter, str(args.cpp.with_name("libbenchmark_native.so"))],
@@ -86,6 +88,28 @@ class NativeCalls(unittest.TestCase):
         self.assertEqual(result["processes"], {})
         self.assertFalse(result["complete"])
 
+    def test_jna_dependency_hash_is_checked_before_starting_agent(self):
+        if args.adapter != "T11":
+            return
+        from interaction.passport import digest
+
+        proof = dict(java_sha256=digest(args.jar), native_sha256=digest(args.cpp.with_name("libbenchmark_native.so")),
+                     jna_sha256="0" * 64)
+        attempt = self.attempt(count=4, proof=proof)
+        result = attempt.execute()
+        self.check_clean(attempt, result)
+        self.assertEqual(result["reason"], "build_changed")
+        self.assertEqual(result["processes"], {})
+
+    def test_jna_preserves_the_unsigned_seed_boundary(self):
+        if args.adapter != "T11":
+            return
+        attempt = self.attempt(count=4, seed="18446744073709551615")
+        result = attempt.execute()
+        self.check_clean(attempt, result)
+        self.assertEqual(result["status"], "complete", result)
+        self.assertEqual(verify_attempt(attempt.path)["acknowledged"], "4")
+
     def test_cancel_preserves_incomplete_index_after_stopping_agent(self):
         attempt = self.attempt()
         result = attempt.execute(lambda: attempt.phase == "measuring")
@@ -99,7 +123,7 @@ class NativeCalls(unittest.TestCase):
 
     def test_all_modes_repeat_in_a_new_jvm(self):
         for generation in (1, 2):
-            attempt = self.attempt(generation=generation, check_jni=True)
+            attempt = self.attempt(generation=generation, check_jni=args.adapter != "T11")
             result = attempt.execute()
             self.check_clean(attempt, result)
             self.assertEqual(result["status"], "complete", result)
@@ -126,7 +150,7 @@ class NativeCalls(unittest.TestCase):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--adapter", choices=("T08", "T09"), default="T08")
+    parser.add_argument("--adapter", choices=PROTOCOLS, default="T08")
     parser.add_argument("--cpp", type=lambda value: Path(value).resolve(), required=True)
     parser.add_argument("--jar", type=lambda value: Path(value).resolve(), required=True)
     parser.add_argument("--evidence", type=Path, default=os.environ.get("KOHMAR_NATIVE_EVIDENCE"))

@@ -17,7 +17,7 @@ class NativeAttempt(LocalAttempt):
         run = manifest["runs"][repeat]
         super().__init__(base, cpp.resolve(), jar.resolve(), attempt_id=run["attempt_id"], generation=generation, lease_s=120)
         adapter = manifest["request"]["variants"][0]["adapter"]
-        if adapter not in ("T08", "T09") or manifest["request"]["placement"] != "in_process":
+        if adapter not in ("T08", "T09", "T11") or manifest["request"]["placement"] != "in_process":
             raise ValueError("native_placement")
         if fixture not in (None, "wrong_abi", "crash_fixture"):
             raise ValueError("fixture")
@@ -27,6 +27,9 @@ class NativeAttempt(LocalAttempt):
         expected = digest(self.library) if proof is None else proof.get("native_sha256")
         self.plan = dict(adapter=adapter, manifest=manifest, repeat=repeat, generation=generation, abi=1,
                          library_sha256=expected)
+        if adapter == "T11":
+            self.jna = self.jar.parent / "agent-libs/jna-5.19.1.jar"
+            self.plan["jna_sha256"] = digest(self.jna) if proof is None else proof.get("jna_sha256")
         if fixture == "crash_fixture":
             self.plan["test_fault"] = "crash"
         self.encoded = json.dumps(self.plan, sort_keys=True, separators=(",", ":")).encode()
@@ -36,6 +39,8 @@ class NativeAttempt(LocalAttempt):
 
     def prepare(self, cancelled=lambda: False):
         verify_build(self.proof, java_sha256=self.jar, native_sha256=self.library)
+        if self.plan["adapter"] == "T11":
+            verify_build(self.plan, jna_sha256=self.jna)
         location = self.work / "java"
         location.mkdir(mode=0o700)
         self._provision("java", location)

@@ -33,9 +33,33 @@ public final class NativeMeasure implements AutoCloseable {
     private boolean closed;
 
     public static void probe(String adapter, Path library) throws IOException {
-        try (var calls = NativeCalls.open(adapter, library)) {
+        var calls = NativeCalls.open(adapter, library);
+        try (calls) {
             check(calls);
+            if (adapter.equals("T11")) checkJnaBounds(calls);
         }
+        if (adapter.equals("T11")) {
+            try {
+                calls.empty(ABI);
+                throw new IllegalStateException("native_call_after_close");
+            } catch (IOException expected) {
+                if (!"native_closed".equals(expected.getMessage())) throw expected;
+            }
+        }
+    }
+
+    private static void checkJnaBounds(NativeCalls calls) throws IOException {
+        var bytes = new byte[65536];
+        java.util.Arrays.fill(bytes, (byte) 255);
+        var output = ByteBuffer.allocateDirect(Long.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+        byte[] text = "Ж🙂".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        long sum = 0;
+        for (byte value : text) sum += Byte.toUnsignedInt(value);
+        if (calls.array(ABI, bytes, 0, bytes.length, output, 0) != 0 || output.getLong(0) != 65536L * 255
+                || calls.array(ABI, bytes, 0, bytes.length + 1, output, 0) != 2
+                || calls.array(ABI, text, 0, text.length, output.asReadOnlyBuffer(), 0) != 3
+                || calls.array(ABI, text, 0, text.length, output, 0) != 0 || output.getLong(0) != sum)
+            throw new IOException("jna_vector");
     }
 
     private static void check(NativeCalls calls) throws IOException {
@@ -43,10 +67,12 @@ public final class NativeMeasure implements AutoCloseable {
         if (calls instanceof ForeignCalls foreign) foreign.verifyClosedSegment();
         var direct = ByteBuffer.allocateDirect(16).order(ByteOrder.LITTLE_ENDIAN);
         direct.put(0, (byte) 0xff).put(1, (byte) 1);
+        direct.put(2, (byte) 0xfe);
         var out = ByteBuffer.allocateDirect(16).order(ByteOrder.LITTLE_ENDIAN);
         if (calls.empty(ABI) != 0 || calls.empty(ABI + 1) != 1
                 || calls.array(ABI, new byte[]{-1, 1}, 0, 2, out, 0) != 0 || out.getLong(0) != 256
                 || calls.buffer(ABI, direct, 0, 2, 1, out, 8) != 0 || out.getLong(8) != 256
+                || calls.buffer(ABI, direct, 1, 2, 1, out, 3) != 0 || out.getLong(3) != 255
                 || calls.array(ABI, new byte[0], 0, 0, out, 0) != 0 || out.getLong(0) != 0
                 || calls.buffer(ABI, direct, 15, 2, 1, out, 0) != 2
                 || calls.array(ABI, new byte[0], 0, 0, out, 9) != 3

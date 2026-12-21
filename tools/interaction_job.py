@@ -124,7 +124,7 @@ def main():
     if manifest["request"]["level"] == "codec":
         adapter = manifest["request"]["variants"][0]["adapter"]
         attempt = CodecAttempt(output, build / EXECUTABLES[adapter], jar, manifest, job["ordinal"], job["generation"])
-    elif manifest["request"]["variants"][0]["adapter"] in ("T08", "T09"):
+    elif manifest["request"]["variants"][0]["adapter"] in ("T08", "T09", "T11"):
         attempt = NativeAttempt(output, build / "benchmark_agent", jar, manifest, job["ordinal"], job["generation"],
                                 notify=lambda phase: print(phase, flush=True), proof=job.get("proof"))
     else:

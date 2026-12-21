@@ -751,6 +751,8 @@ class StudyApiTest extends PostgresTest {
             tests.add(DynamicTest.dynamicTest("K02 measurements published from both agents", () -> codec("K02", "protobuf")));
             tests.add(DynamicTest.dynamicTest("paired codec measurements preserve matching batch inputs", this::compareCodecs));
         }
+        if (System.getenv("KOHMAR_TEST_FLATBUFFERS") != null)
+            tests.add(DynamicTest.dynamicTest("K05 publishes separate verification and direct reads", () -> codec("K05", "flatbuffers")));
         return tests;
     }
 
@@ -796,7 +798,12 @@ class StudyApiTest extends PostgresTest {
         assertThat(report.path("codec").asText()).isEqualTo(adapter);
         if (adapter.equals("K02"))
             assertThat(attempt.path("files").valueStream().map(f -> f.path("name").asText())).contains("messages.proto");
-        assertThat(report.path("operations").size()).isEqualTo(8);
+        if (adapter.equals("K05")) {
+            assertThat(attempt.path("files").valueStream().map(f -> f.path("name").asText())).contains("messages.fbs");
+            assertThat(report.path("operations").valueStream().map(f -> f.path("operation").asText()))
+                    .contains("decode", "validate", "read_fields");
+        }
+        assertThat(report.path("operations").size()).isEqualTo(adapter.equals("K05") ? 12 : 8);
         assertThat(report.path("valid").asBoolean()).isTrue();
         assertThat(report.has("rtt")).isFalse();
         assertThat(attempt.path("files").valueStream().map(f -> f.path("name").asText()))

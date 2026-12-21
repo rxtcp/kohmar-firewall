@@ -539,6 +539,8 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
       return (second && frameId % 2 == 0 ? *second : *connection).post(body, end);
     };
 #ifdef KOHMAR_SSE
+    const auto pushedCommands =
+        !reverse && notification.reply ? (*notification.reply)["commands"].toArray() : QJsonArray{};
     auto response = notificationOnly ? std::move(notification) : post();
 #else
     auto response = post();
@@ -599,8 +601,8 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
       }
       auto incoming = (*reply)["commands"].toArray();
 #ifdef KOHMAR_SSE
-      if (!reverse && notification.reply)
-        incoming = (*notification.reply)["commands"].toArray();
+      if (!pushedCommands.isEmpty())
+        incoming = pushedCommands;
 #endif
       for (const auto &item : incoming) {
         auto command = item.toObject();
@@ -645,7 +647,7 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
     } else if (!verified) {
       ++errors;
 #ifdef KOHMAR_SSE
-      if (!reverse && notification.reply)
+      if (!pushedCommands.isEmpty())
         feed->reconnect();
 #endif
     }

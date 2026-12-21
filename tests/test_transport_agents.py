@@ -756,6 +756,8 @@ class SseRest(AgentCase):
             stale, too_old = subscribe(0)
             self.assertEqual((too_old.status, too_old.getheader("X-Benchmark-SSE-Error")), (409, "position"))
             stale.close()
+            java.send("drop")
+            self.assertEqual(java.receive(time.monotonic() + 4), "disconnected")
             attempt._both("stop", "stopped")
             attempt.stop("cancelled")
             handler = rows(attempt.work / "java/handler.jsonl")
@@ -767,6 +769,8 @@ class SseRest(AgentCase):
                   "next_position": next_id, "gap_status": rejected.status, "old_status": too_old.status,
                   "concurrent_status": busy.status, "handler": handler, "observations": journal})
         self.keep(attempt)
+        self.assertEqual(read(attempt.path, "result.json")["reason"], "cancelled")
+        self.assertTrue((attempt.path / "sse-recovery.json").is_file())
 
     def test_receipt_replay_does_not_repeat_the_cpp_effect(self):
         attempt = self.attempt(direction="java_to_cpp", rate=1, warmup=2, scenario="S04", scenario_fault="command_retry")

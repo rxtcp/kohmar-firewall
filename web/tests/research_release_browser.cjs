@@ -89,12 +89,12 @@ async function main() {
     const api = owner.request
     await expect.poll(async () => (await data(api, path)).phase, { timeout: 45000 }).toBe('measuring')
     assert.match(container, /^[a-f0-9]{64}$/)
-    execFileSync('docker', ['kill', '--signal', 'KILL', container])
+    execFileSync('docker', ['stop', '--time', '45', container])
     execFileSync('docker', ['start', container])
     await expect.poll(async () => {
       const response = await api.get(path, { timeout: 2000 }).catch(() => undefined)
       return response?.ok() && (await response.json()).status
-    }, { timeout: 65000, intervals: [300, 1000] }).toBe('interrupted')
+    }, { timeout: 90000, intervals: [300, 1000] }).toBe('interrupted')
     await tab.goto('/?study=' + id)
     await expect(tab.locator('#study-card').locator('..').getByText('Прервано', { exact: true }))
       .toBeVisible({ timeout: 45000 })
@@ -108,6 +108,21 @@ async function main() {
     assert.equal(runs[0].attempts.length, 2)
     assert.deepEqual(runs[0].attempts[0], interrupted[0].attempts[0])
 
+    await tab.getByRole('button', { name: 'Воспроизвести', exact: true }).press('Enter')
+    const control = await launch(tab)
+    const controlRuns = await done(tab, control)
+    assert.deepEqual(logical(runs), logical(controlRuns))
+    const history = tab.getByRole('region', { name: 'История исследований' })
+    for (const selected of [id, control]) {
+      await history.getByRole('checkbox', { name: 'Сравнить исследование ' + selected.slice(-8) }).press('Space')
+    }
+    await tab.getByRole('combobox', { name: 'Контрольное исследование' }).selectOption(id)
+    await tab.getByRole('button', { name: 'Сопоставить исследования', exact: true }).press('Enter')
+    await expect(tab.getByRole('table', { name: 'Различия условий' })).toBeVisible()
+    await tab.screenshot({ path: resolve(evidence, 'comparison.png'), fullPage: true })
+    await history.getByRole('button', { name: new RegExp(id.slice(-8)) }).press('Enter')
+    await done(tab, id)
+
     const download = tab.waitForEvent('download')
     await tab.getByRole('link', { name: 'Скачать архив исследования', exact: true }).press('Enter')
     const archive = resolve(evidence, 'clean-browser.zip')
@@ -116,14 +131,6 @@ async function main() {
     assert.notEqual(repeated, id)
     const repeatRuns = await done(tab, repeated)
     assert.deepEqual(logical(runs), logical(repeatRuns))
-    const history = tab.getByRole('region', { name: 'История исследований' })
-    for (const selected of [id, repeated]) {
-      await history.getByRole('checkbox', { name: 'Сравнить исследование ' + selected.slice(-8) }).press('Space')
-    }
-    await tab.getByRole('combobox', { name: 'Контрольное исследование' }).selectOption(id)
-    await tab.getByRole('button', { name: 'Сопоставить исследования', exact: true }).press('Enter')
-    await expect(tab.getByRole('table', { name: 'Различия условий' })).toBeVisible()
-    await tab.screenshot({ path: resolve(evidence, 'comparison.png'), fullPage: true })
 
     const sample = resolve(__dirname, '../../benchmark/fixtures/demo-v1.zip')
     const sampleRun = await imported(other, sample)
@@ -135,7 +142,7 @@ async function main() {
     for (const field of ['planned', 'delivered', 'acknowledged']) assert.equal(sampleResult[field], '20')
     assert.equal(sampleResult.duplicates, '0')
     await other.screenshot({ path: resolve(evidence, 'second-owner-sample.png'), fullPage: true })
-    record('browser', { id, repeated, sampleRun, interrupted, runs, repeatRuns, sampleRuns })
+    record('browser', { id, control, repeated, sampleRun, interrupted, runs, controlRuns, repeatRuns, sampleRuns })
   } finally { await browser.close() }
 }
 

@@ -44,7 +44,7 @@ class Installation:
         self.project = project
         self.files = files
         self.secrets = secret_directory
-        # Pin the loopback port so the browser reconnects to the same origin after a hard restart.
+        # Pin the loopback port so the browser reconnects to the same origin after restarting the service.
         with socket.socket() as selection:
             selection.bind(('127.0.0.1', 0))
             port = selection.getsockname()[1]
@@ -176,7 +176,8 @@ def test(args, work):
                                          'KOHMAR_RELEASE_TEST_CONTAINER': container})
         ids = json.loads((evidence / 'browser.json').read_bytes())
         start.owner_checks(ids['id'], ids['sampleRun'])
-        accepted = 5 + demo(start.client(), start.base(), evidence / 'demos')
+        accepted = sum(len(ids[group]) for group in ('runs', 'controlRuns', 'repeatRuns', 'sampleRuns'))
+        accepted += demo(start.client(), start.base(), evidence / 'demos')
         evaluation = fixture_data(start, work)
         restored_data(start, evaluation)
         before = start.snapshot()

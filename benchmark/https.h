@@ -26,6 +26,7 @@ private:
   quint16 port;
   bool compressed;
   bool stream;
+  bool longPoll;
   QString host{"127.0.0.1"};
 };
 } // namespace benchmark

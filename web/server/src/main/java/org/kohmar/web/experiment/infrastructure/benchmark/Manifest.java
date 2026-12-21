@@ -38,11 +38,14 @@ final class Manifest {
         boolean local = mmap || adapter.equals("T06") || adapter.equals("T12");
         boolean grpc = adapter.equals("T05") || adapter.equals("T13");
         boolean stream = mqtt || local || grpc || adapter.equals("T03") || adapter.equals("T04");
+        boolean longPoll = adapter.equals("T14");
+        boolean waitingForCommand = longPoll && load.path("direction").asText().equals("java_to_cpp");
         String protocol = mqtt ? "mqtt" : nativeCall ? NativeProfiles.protocol(adapter)
                 : mmap ? "mmap" : local ? "uds" : grpc ? "grpc" : stream ? "wss" : "https";
         if (transport.has("native_abi") != nativeCall || !transport.path("ack").asText().equals(nativeCall ? "local" : "handler")
                 || !transport.path("client").asText().equals(nativeCall ? "java" : "cpp")
                 || transport.has("mqtt_qos") != mqtt
+                || transport.has("hold_ms") != longPoll
                 || mqtt && !profile.equals("mqtt-qos" + transport.path("mqtt_qos").asInt())
                 || transport.has("ring_abi") != mmap || transport.has("slot_capacity") != mmap
                 || transport.has("certificate_profile") == (local || nativeCall)
@@ -54,12 +57,14 @@ final class Manifest {
                 || !transport.path("method").asText().equals(nativeCall ? "call" : stream ? "stream" : "POST")
                 || transport.path("batch_limit").asInt() != (nativeCall ? 4 : stream ? 1 : 64)
                 || !transport.path("initial_poll").asText().equals(stream || nativeCall ? "none" : "immediate")
-                || !transport.path("missed_tick").asText().equals(stream || nativeCall ? "none" : "skip")
+                || !transport.path("missed_tick").asText().equals(stream || nativeCall || waitingForCommand ? "none" : "skip")
                 || ((stream || nativeCall) && interval != 0))
             throw new IllegalArgumentException("combination " + path + "/settings/transport");
-        if (!nativeCall && !stream && interval != 2000 && (!profile.equals("controlled") || (interval != 100 && interval != 500)))
+        if (longPoll && interval != (waitingForCommand ? 0 : 500))
             throw new IllegalArgumentException("combination " + path + "/settings/transport/poll_ms");
-        if ((stream || profile.equals("poll-v1")) && (!transport.path("security").asText().equals(local ? "same_uid" : "mtls")
+        if (!nativeCall && !stream && !longPoll && interval != 2000 && (!profile.equals("controlled") || (interval != 100 && interval != 500)))
+            throw new IllegalArgumentException("combination " + path + "/settings/transport/poll_ms");
+        if ((stream || longPoll || profile.equals("poll-v1")) && (!transport.path("security").asText().equals(local ? "same_uid" : "mtls")
                 || !transport.path("connection").asText().equals("reuse")
                 || !transport.path("compression").asText().equals("off")))
             throw new IllegalArgumentException("combination " + path + "/settings/transport");

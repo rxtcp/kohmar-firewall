@@ -143,6 +143,7 @@ public final class Contract {
                 throw new IllegalArgumentException("choice " + path + "/codec");
             String profile = value.path("profile").asText();
             boolean supported = adapter.equals("T10") ? profile.startsWith("mqtt-qos")
+                    : adapter.equals("T14") ? profile.equals("long-poll")
                     : local ? profile.equals("local")
                     : profile.equals("controlled") || adapter.equals("T01") && profile.equals("poll-v1");
             if (!supported)

@@ -18,7 +18,7 @@ public interface PollWire {
     static PollWire load(String adapter) {
         if (adapter.equals("T05") || adapter.equals("T13")) RpcServer.load();
         if (adapter.equals("T10")) MqttServer.load().probe();
-        if (adapter.equals("T01") || adapter.equals("T03") || adapter.equals("T12")) return new JsonPollWire(adapter);
+        if (adapter.equals("T01") || adapter.equals("T03") || adapter.equals("T12") || adapter.equals("T14")) return new JsonPollWire(adapter);
         return ServiceLoader.load(PollWire.class).stream().map(ServiceLoader.Provider::get)
                 .findFirst().orElseThrow().forAdapter(adapter);
     }

@@ -106,7 +106,7 @@ final class CommandSource {
         completed++;
     }
 
-    synchronized void exchange(JsonNode frame, ObjectNode reply, ObjectNode trace) throws IOException {
+    synchronized void exchange(JsonNode frame, ObjectNode reply, ObjectNode trace, int holdMs) throws IOException {
         var results = frame.path("results");
         if (!frame.path("events").isEmpty() || results.size() > 1) throw new IOException("direction");
         for (var result : results) {
@@ -116,15 +116,32 @@ final class CommandSource {
                     .put("result_ns", Long.toString(System.nanoTime() - origin));
             if (policy != null) trace.set("policy_result", result);
         }
-        // The producer initiates the next WebSocket command as soon as its scheduled ID is ready.
-        if (trace.has("session")) {
+        // Stream transports remain open. A long poll has its own bounded wait and only waits for an empty request.
+        boolean stream = trace.has("session");
+        boolean canWait = holdMs > 0 && results.isEmpty();
+        if (stream || canWait) {
+            long start = System.nanoTime();
+            long budget = TimeUnit.MILLISECONDS.toNanos(holdMs);
+            boolean parked = false;
             while (queue.isEmpty() && completed + dropped < sample.count()) {
                 try {
-                    wait();
+                    if (stream) {
+                        wait();
+                    } else {
+                        long remaining = budget - (System.nanoTime() - start);
+                        if (remaining <= 0) break;
+                        parked = true;
+                        TimeUnit.NANOSECONDS.timedWait(this, remaining);
+                    }
                 } catch (InterruptedException stopped) {
                     Thread.currentThread().interrupt();
                     throw new IOException(stopped);
                 }
+            }
+            if (canWait) {
+                long waited = parked ? System.nanoTime() - start : 0;
+                trace.put("poll_wait_ns", Long.toString(waited))
+                        .put("poll_outcome", !queue.isEmpty() ? "command" : waited >= budget ? "timeout" : "immediate");
             }
         }
         trace.put("queued", queue.size());

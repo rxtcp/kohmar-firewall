@@ -1249,6 +1249,28 @@ python3 tools/check_transport.py "$run/browser/T13-same_host"
 python3 tools/check_study_archive.py "$run/browser/T13-study.zip"
 ```
 
+### T14 и длительный опрос HTTPS
+
+Нужны базовые `benchmark_agent` и `agentJar`, JDK 25 и TLS Qt. Дополнительный
+SDK отсутствует. `test_benchmark_long_poll` проверяет 100 сообщений в каждом
+направлении, предел ожидания 750 мс, немедленный ответ на готовую команду,
+разрыв ожидающего запроса, повтор идентификатора с одним эффектом и очистку.
+В S08 сетевое воздействие запускают только внутри выделенного стенда.
+
+```sh
+b="$PWD/build/interaction-release"
+mkdir -p build/interaction-evidence/17
+run=$(mktemp -d "$PWD/build/interaction-evidence/17/long-poll.XXXXXX")
+export KOHMAR_TRANSPORT_EVIDENCE="$run/agents"
+ctest --test-dir "$b" -R '^test_benchmark_(long_poll|transport)$' --no-tests=error --output-on-failure
+python3 tools/compare_poll.py --build "$b" --protocol long-poll --output "$run/control"
+python3 tools/check_transport.py --long-poll "$run"/control/*/
+export KOHMAR_TEST_INTERACTION_BUILD="$b" KOHMAR_TEST_LONG_POLL=1 KOHMAR_UI_EVIDENCE="$run/browser"
+(cd web/frontend && npm test -- interaction-study.spec.ts -g 'T14 transport commands|T14 coordinator interruption|Long polling request pair')
+python3 tools/check_transport.py "$run/browser/T14-same_host"
+python3 tools/check_study_archive.py "$run/browser/T14-study.zip"
+```
+
 ### T07 и очереди mmap
 
 В Linux x86-64 на glibc включите дополнительные цели [сборки K02](#дополнительная-сборка-k02).

@@ -45,7 +45,7 @@ QByteArray credential(const QString &name) {
 
 Https::Https(quint16 port, const QJsonObject &transport)
     : port(port), compressed(transport["compression"] == "deflate_request"),
-      stream(transport["protocol"] == "wss") {
+      stream(transport["protocol"] == "wss"), longPoll(transport.contains("hold_ms")) {
   QSslConfiguration config = QSslConfiguration::defaultConfiguration();
   config.setProtocol(transport["security"] == "mtls12" ? QSsl::TlsV1_2 : QSsl::TlsV1_2OrLater);
   config.setPeerVerifyMode(QSslSocket::VerifyPeer);
@@ -98,8 +98,23 @@ QByteArray Https::readBody(QJsonObject &trace, Clock::time_point end) {
           if (!ok || length <= 0 || length > device::maxBodyBytes)
             return {};
         }
+        if (longPoll && line.startsWith("x-benchmark-poll-wait-ns:")) {
+          bool ok = false;
+          const auto duration = line.sliced(25).trimmed().toULongLong(&ok);
+          if (!ok || trace.contains("poll_wait_ns"))
+            return {};
+          trace.insert("poll_wait_ns", QString::number(duration));
+        }
+        if (longPoll && line.startsWith("x-benchmark-poll-outcome:")) {
+          const auto outcome = line.sliced(25).trimmed();
+          if (trace.contains("poll_outcome") ||
+              (outcome != "command" && outcome != "timeout" && outcome != "immediate"))
+            return {};
+          trace.insert("poll_outcome", QString::fromLatin1(outcome));
+        }
       }
-      if (length < 0 || !media)
+      if (length < 0 || !media ||
+          (longPoll && (!trace.contains("poll_wait_ns") || !trace.contains("poll_outcome"))))
         return {};
       start = boundary + 4;
     }
@@ -142,7 +157,8 @@ HttpResult Https::post(const QByteArray &body, Clock::time_point end) {
   trace.insert("tls", socket.sessionCipher().protocolString());
   trace.insert("compression", compressed ? "deflate_request" : "off");
   trace.insert("media", wire::media);
-  trace.insert("route", stream ? "/benchmark/v1/stream" : wire::route);
+  const auto route = stream ? "/benchmark/v1/stream" : longPoll ? "/benchmark/v1/long-poll" : wire::route;
+  trace.insert("route", route);
   QByteArray raw;
   if (stream) {
     const auto hostPort = host.toLatin1() + ":" + QByteArray::number(port);
@@ -151,7 +167,7 @@ HttpResult Https::post(const QByteArray &body, Clock::time_point end) {
       raw = websocket::exchange(socket, body, trace, end);
     }
   } else {
-    const auto request = QByteArray("POST ") + wire::route + " HTTP/1.1\r\nHost: " + host.toLatin1() + ":" +
+    const auto request = QByteArray("POST ") + route + " HTTP/1.1\r\nHost: " + host.toLatin1() + ":" +
                          QByteArray::number(port) + (compressed ? "\r\nContent-Encoding: deflate" : "") +
                          "\r\nConnection: keep-alive\r\nContent-Type: " + QByteArray(wire::media) +
                          "\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body;

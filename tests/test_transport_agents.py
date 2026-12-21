@@ -10,6 +10,7 @@ import os
 import shutil
 import ssl
 import stat
+import struct
 import sys
 import tempfile
 import time
@@ -58,7 +59,7 @@ class Transport(unittest.TestCase):
             shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
 
     def test_controls_have_unique_verified_variant_ids(self):
-        if args.adapter in ("T03", "T04", *RPC_ADAPTERS):
+        if args.adapter in ("T03", "T04", "T14", *RPC_ADAPTERS):
             with self.assertRaises((ValueError, Failure)):
                 self.attempt(controls={"connection": "two"})
             return
@@ -420,7 +421,7 @@ class Transport(unittest.TestCase):
 
             binary = args.adapter == "T02"
             media_type = "application/x-protobuf" if binary else "application/json"
-            route = "/benchmark/v1/protobuf" if binary else "/device/v1/exchange"
+            route = "/benchmark/v1/protobuf" if binary else "/benchmark/v1/long-poll" if args.adapter == "T14" else "/device/v1/exchange"
 
             def post(body, client=True, trusted=True, media=media_type):
                 context = ssl.create_default_context(cafile=str(credentials / "ca.pem") if trusted else None)
@@ -552,13 +553,93 @@ class GrpcUnix(Transport):
         self.keep(following)
 
 
+class HttpsLongPoll(Transport):
+    def test_idle_wait_disconnect_ready_command_and_idempotent_result(self):
+        attempt = self.attempt(direction="java_to_cpp", rate=1, warmup=6, drain=3)
+        with attempt:
+            attempt.prepare()
+            java = attempt.peers["java"]
+            java.send("start")
+            self.assertEqual(java.receive(time.monotonic() + 3), "running")
+            start = time.monotonic()
+            credentials = attempt.work / "tls"
+            context = ssl.create_default_context(cafile=str(credentials / "ca.pem"))
+            context.load_cert_chain(credentials / "device.pem", credentials / "device.key")
+
+            def open_poll(index, results=()):
+                session = http.client.HTTPSConnection("127.0.0.1", java.port, context=context, timeout=4)
+                self.addCleanup(session.close)
+                body = dict(version=1, device_id="lab", boot_id=attempt.attempt_id, snapshot_sequence=str(index),
+                            events=[], results=results)
+                session.request("POST", "/benchmark/v1/long-poll", json.dumps(body).encode(), {"Content-Type": "application/json"})
+                return session
+
+            def response(session):
+                reply = session.getresponse()
+                self.assertEqual(reply.status, 200)
+                return (reply.getheader("X-Benchmark-Poll-Outcome"), int(reply.getheader("X-Benchmark-Poll-Wait-Ns")),
+                        json.loads(reply.read()))
+
+            timeout, waited, empty = response(open_poll(1))
+            self.assertEqual((timeout, empty["commands"]), ("timeout", []))
+            self.assertGreaterEqual(waited, 750_000_000)
+            abandoned = open_poll(2)
+            time.sleep(0.1)
+            self.assertLess(time.monotonic() - start, 4)
+            abandoned.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            abandoned.close()
+
+            time.sleep(max(0, start + 6.2 - time.monotonic()))
+            first = response(open_poll(3))
+            second = response(open_poll(4))
+            self.assertEqual(first[:2], ("command", 0))
+            self.assertEqual(second[:2], ("command", 0))
+            command, = first[2]["commands"]
+            resent, = second[2]["commands"]
+            self.assertEqual(command["command_id"], resent["command_id"])
+            self.assertEqual(resent["send_index"], command["send_index"] + 1)
+            result = dict(command_id=resent["command_id"], correlation_id=resent["command_id"], status="applied",
+                          content_sha256=resent["benchmark"]["content_sha256"], send_index=resent["send_index"])
+            for index in (5, 6):
+                outcome, duration, body = response(open_poll(index, [result]))
+                self.assertEqual((outcome, duration, body["result_ack"]), ("immediate", 0, [result]))
+            attempt._both("stop", "stopped")
+            attempt.stop("cancelled")
+            handler = rows(attempt.work / "java/handler.jsonl")
+            failed, = [row for row in handler if row["snapshot"] == "2"]
+            self.assertTrue(failed["reply_write_failed"], failed)
+            index = read(attempt.work / "java", "index.json")
+            journal = [row for block in index["blocks"] for row in rows(attempt.work / "java" / block["name"])]
+            self.assertEqual(sum(row["ack_level"] == "handler" for row in journal), 1)
+            store(attempt.path, "long-poll-reconnect.json", {"wait_ns": waited, "handler": handler, "observations": journal})
+        self.keep(attempt)
+
+    def test_stream_overload_and_return_path(self):
+        attempt = self.attempt(rate=1000, drain=8, fault="slow")
+        self.assertEqual(attempt.execute()["status"], "complete")
+        summary = read(attempt.path, "summary.json")
+        report = verify_attempt(attempt.path)
+        self.assertEqual(summary["queue_peak"], 512)
+        self.assertGreater(int(report["unsent"]), 0)
+        self.assertEqual(report["submitted"], report["acknowledged"])
+        self.keep(attempt)
+
+    def test_lost_command_result_does_not_repeat_the_effect(self):
+        attempt = self.attempt(direction="java_to_cpp", rate=1, warmup=2, scenario="S04", scenario_fault="command_retry")
+        self.assertEqual(attempt.execute()["status"], "complete")
+        report = verify_attempt(attempt.path)
+        self.assertEqual((report["acknowledged"], report["duplicates"]), ("1", "1"))
+        self.assertEqual(read(attempt.path, "summary.json")["commands"], 1)
+        self.keep(attempt)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--cpp", type=Path, required=True)
     parser.add_argument("--jar", type=Path, required=True)
-    parser.add_argument("--adapter", choices=("T01", "T02", "T03", "T04", *RPC_ADAPTERS), default="T01")
+    parser.add_argument("--adapter", choices=("T01", "T02", "T03", "T04", "T14", *RPC_ADAPTERS), default="T01")
     parser.add_argument("--placement", choices=("same_host", "two_hosts"), default="same_host")
     parser.add_argument("--evidence", type=Path, default=os.environ.get("KOHMAR_TRANSPORT_EVIDENCE"))
     args, remaining = parser.parse_known_args()
-    default = "GrpcUnix" if args.adapter == "T13" else "Transport"
+    default = {"T13": "GrpcUnix", "T14": "HttpsLongPoll"}.get(args.adapter, "Transport")
     unittest.main(argv=[sys.argv[0], *remaining], defaultTest=default, verbosity=2)

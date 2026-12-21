@@ -15,6 +15,7 @@ final class JsonPollWire implements PollWire {
         return switch (id) {
             case "T03" -> "/benchmark/v1/stream";
             case "T12" -> "uds";
+            case "T14" -> "/benchmark/v1/long-poll";
             default -> "/device/v1/exchange";
         };
     }

@@ -163,6 +163,15 @@ def generate():
     case("request", request | {"variants": [{"adapter": "T01", "codec": "protobuf", "profile": "poll-v1"}]},
          "choice /variants/0/codec")
     reverse = request | {"workload": request["workload"] | {"direction": "java_to_cpp", "corpus": "command"}}
+    long_poll = {"adapter": "T14", "codec": "json", "profile": "long-poll"}
+    case("request", request | {"variants": [long_poll]})
+    case("request", reverse | {"variants": [long_poll | {"profile": "controlled"}]}, "choice /variants/0/profile")
+    long_settings = profile | {"transport": profile["transport"] | dict(hold_ms=750, poll_ms=500)}
+    case("plan", plan | {"parameters": request | {"variants": [long_poll]}, "settings": long_settings})
+    wait_settings = long_settings | {"transport": long_settings["transport"] | dict(poll_ms=0, missed_tick="none")}
+    case("plan", plan | {"parameters": reverse | {"variants": [long_poll]}, "settings": wait_settings})
+    case("plan", plan | {"parameters": reverse | {"variants": [long_poll]}, "settings": long_settings},
+         "combination /settings/transport")
     binary = {"adapter": "T02", "codec": "protobuf", "profile": "controlled"}
     case("request", request | {"variants": [binary]})
     case("request", reverse | {"variants": [*request["variants"], binary]})

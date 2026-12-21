@@ -94,6 +94,7 @@ public class StudyEnvironment {
     public Map<String, String> transport(List<String> variants) {
         var proof = describe();
         if (variants.contains("T12")) proof.put("T12_sha256", proof.getOrDefault("cpp_sha256", "unavailable"));
+        if (variants.contains("T14")) proof.put("T14_sha256", proof.getOrDefault("cpp_sha256", "unavailable"));
         if (variants.contains("T05") || variants.contains("T13")) {
             var binary = build.isBlank() ? "unavailable" : hash(Path.of(build, "benchmark_agent_grpc"));
             if (variants.contains("T05")) proof.put("T05_sha256", binary);

@@ -80,6 +80,8 @@ onMounted(() => title.value?.focus())
         <template v-else-if="['T03', 'T04'].includes(item.adapter)">WSS с mTLS · отправка без опроса · одно сообщение</template>
         <template v-else-if="item.adapter === 'T05'">gRPC с mTLS · HTTP/2 · один двунаправленный поток</template>
         <template v-else-if="item.adapter === 'T13'">gRPC с mTLS через UDS · HTTP/2 · один двунаправленный поток</template>
+        <template v-else-if="item.adapter === 'T14'">HTTPS с mTLS · {{ plan.plan.parameters.workload.direction === 'java_to_cpp'
+          ? 'ожидание команды до 750 мс' : 'телеметрия каждые 500 мс' }}</template>
         <template v-else>HTTPS с mTLS · {{ item.profile === 'poll-v1' ? 2000 : plan.plan.parameters.workload.direction === 'java_to_cpp' ? 100 : 500 }} мс.</template>
       </span>
     </p>

@@ -369,6 +369,12 @@ def verify_mqtt(folder, polls, handlers, summary, result, manifest, reverse, eve
     return order
 
 
+def long_poll_metrics(polls, hold_ms):
+    return dict(hold_ms=hold_ms, empty_timeouts=sum(row.get("poll_outcome") == "timeout" for row in polls),
+                command_waits=sum(row.get("poll_outcome") == "command" and int(row["poll_wait_ns"]) > 0 for row in polls),
+                max_wait_ns=str(max((int(row.get("poll_wait_ns", 0)) for row in polls), default=0)))
+
+
 def verify_attempt(folder):
     config = read(folder / "plan.json")
     manifest = config["manifest"]
@@ -395,10 +401,11 @@ def verify_attempt(folder):
                 "T03": ("json", "application/json", "/benchmark/v1/stream"),
                 "T02": ("protobuf", "application/x-protobuf", "/benchmark/v1/protobuf")}
     adapters.update(T06=("protobuf", None, None), T07=("protobuf", None, None), T10=("protobuf", None, None),
-                    T12=("json", None, None), T13=adapters["T05"])
+                    T12=("json", None, None), T13=adapters["T05"], T14=("json", "application/json", "/benchmark/v1/long-poll"))
     adapter = config["adapter"]
     local = adapter in ("T06", "T07", "T12")
     unix_rpc = adapter == "T13"
+    long_poll = adapter == "T14"
     mqtt = adapter == "T10"
     require(adapter in adapters and adapter == choice["adapter"] == summary["adapter"], "adapter")
     codec, media, route = adapters[adapter]
@@ -514,6 +521,11 @@ def verify_attempt(folder):
         expected = dict(connection="reuse", security="mtls", compression="off", method="stream", batch_limit=1,
                         initial_poll="none", missed_tick="none")
         require(all(settings[key] == value for key, value in expected.items()), "stream settings")
+    elif long_poll:
+        require(choice["profile"] == "long-poll" and settings["hold_ms"] == 750
+                and settings["poll_ms"] == (0 if reverse else 500) and settings["batch_limit"] == 64
+                and settings["connection"] == "reuse" and settings["security"] == "mtls"
+                and settings["method"] == "POST", "long-poll settings")
     else:
         require(settings["poll_ms"] in (100, 500, 2000) and settings["batch_limit"] == 64
                 and settings["method"] == "POST", "HTTP settings")
@@ -559,6 +571,19 @@ def verify_attempt(folder):
         else:
             require(poll["http"] == "HTTP/1.1" and int(poll["request_http_bytes"]) > int(poll["request_bytes"])
                     and int(poll["response_http_bytes"]) > int(poll["response_bytes"]), "HTTP envelope")
+        if long_poll:
+            hold = int(poll["poll_wait_ns"])
+            outcome = poll["poll_outcome"]
+            require(poll["poll_wait_ns"] == handler["poll_wait_ns"] and outcome == handler["poll_outcome"]
+                    and not handler.get("reply_write_failed") and 0 <= hold <= int(poll["response_ns"]), "long-poll hold")
+            if not reverse or poll["results"]:
+                require(outcome == "immediate" and hold == 0, "immediate exchange")
+            elif outcome == "timeout":
+                require(hold >= settings["hold_ms"] * 10**6 and handler["commands"] == 0, "long-poll timeout")
+            elif outcome == "command":
+                require(handler["commands"] == 1, "command arrived")
+            else:
+                require(outcome == "immediate" and hold == 0 and handler["commands"] == 0, "completed command series")
         require(last >= int(poll["sent_ns"]) and 0 <= poll["events"] <= settings["batch_limit"], "exchange")
         if "late_ack_ns" in poll:
             verified = int(poll["late_ack_ns"])
@@ -577,6 +602,8 @@ def verify_attempt(folder):
             "late ACK journal")
     for key in ("request_bytes", "response_bytes"):
         require(sum(int(row[key]) for row in polls) == int(summary[key]), key)
+    if long_poll:
+        verify(long_poll_metrics(polls, settings["hold_ms"]), summary["long_poll"], "long-poll summary")
     verify(report, read(folder / "report.json"), "report")
     verify(report, summary["report"], "summary")
     return report
@@ -612,7 +639,7 @@ def compare_mqtt_qos(folders):
     return dict(groups=len(groups), results=[dict(conditions=key, observations=group) for key, group in groups.items()])
 
 
-def format_pairs(folders, *, transports=False, local_ipc=False, uds_formats=False, grpc_paths=False):
+def format_pairs(folders, *, transports=False, local_ipc=False, uds_formats=False, grpc_paths=False, long_poll=False):
     groups = {}
     seen = set()
     for folder in folders:
@@ -627,7 +654,7 @@ def format_pairs(folders, *, transports=False, local_ipc=False, uds_formats=Fals
         variant, = plan["parameters"].pop("variants")
         adapter = config["adapter"]
         local_profile = uds_formats or local_ipc and adapter in ("T06", "T07") or grpc_paths and adapter == "T13"
-        profile = "local" if local_profile else "controlled"
+        profile = "long-poll" if long_poll and adapter == "T14" else "local" if local_profile else "controlled"
         require(variant["profile"] == profile, "control profile")
         environment = read(folder / "before.json")
         conditions = {name: environment[name] for name in ("source_sha256", "kernel", "cpu", "affinity", "cgroup", "jvm")}
@@ -646,6 +673,17 @@ def format_pairs(folders, *, transports=False, local_ipc=False, uds_formats=Fals
             if adapter == "T13":
                 require(conditions["jvm"].count(native_access) == 1, "Netty native access")
                 conditions["jvm"] = [flag for flag in conditions["jvm"] if flag != native_access]
+        if long_poll:
+            require(adapter in ("T01", "T14") and variant["codec"] == "json" and settings["protocol"] == "https"
+                    and settings["security"] == "mtls" and settings["connection"] == "reuse"
+                    and report["planned"] == report["acknowledged"] and report["duplicates"] == "0", "HTTPS poll control")
+            conditions.update({k: environment[k] for k in ("artifacts", "compile_sha256", "dependencies")})
+            conditions["tls"] = sorted({(row["tls"], row["cipher"]) for row in polls})
+            if plan["parameters"]["workload"]["direction"] == "java_to_cpp":
+                require(settings["poll_ms"] == (100 if adapter == "T01" else 0), "command poll cadence")
+                for field in ("poll_ms", "missed_tick"):
+                    del plan["settings"]["transport"][field]
+            plan["settings"]["transport"].pop("hold_ms", None)
         if uds_formats:
             require(adapter in ("T06", "T12") and variant["codec"] == ("protobuf" if adapter == "T06" else "json")
                     and settings["protocol"] == "uds" and settings["security"] == "same_uid"
@@ -696,6 +734,10 @@ def format_pairs(folders, *, transports=False, local_ipc=False, uds_formats=Fals
             group[adapter]["artifacts"] = conditions["artifacts"]
         if uds_formats:
             group[adapter]["encoding_build"] = {key: environment[key] for key in ("artifacts", "compile_sha256", "dependencies")}
+        if long_poll:
+            group[adapter].update(command_waits=sum(int(poll.get("poll_wait_ns", 0)) > 0 for poll in polls),
+                                  empty_timeouts=sum(poll.get("poll_outcome") == "timeout" for poll in polls),
+                                  tls=conditions["tls"], artifacts=conditions["artifacts"])
         if adapter in ("T05", "T13"):
             # 5-byte gRPC message prefix. HTTP/2 headers, flow-control frames and TLS are excluded.
             group[adapter]["grpc_message_bytes"] = group[adapter]["body_bytes"] + 10 * len(polls)
@@ -731,7 +773,7 @@ def format_pairs(folders, *, transports=False, local_ipc=False, uds_formats=Fals
             output.append(dict(control=key, observations=group, changes=changes))
             continue
         stream = "T03" in group or local_ipc or uds_formats
-        pair = (("T05", "T13") if grpc_paths else ("T06", "T12") if uds_formats else ("T04", "T06") if local_ipc
+        pair = (("T01", "T14") if long_poll else ("T05", "T13") if grpc_paths else ("T06", "T12") if uds_formats else ("T04", "T06") if local_ipc
                 else ("T03", "T04") if stream else ("T01", "T02"))
         require(group.keys() == set(pair), "unmatched format or conditions")
         left, right = (group[id_] for id_ in pair)
@@ -751,13 +793,14 @@ if __name__ == "__main__":
     mode.add_argument("--local-ipc", action="store_true")
     mode.add_argument("--uds-formats", action="store_true")
     mode.add_argument("--grpc-paths", action="store_true")
+    mode.add_argument("--long-poll", action="store_true")
     mode.add_argument("--mqtt-qos", action="store_true")
     args = parser.parse_args()
     if args.mqtt_qos:
         print(json.dumps(compare_mqtt_qos(args.folders), sort_keys=True, indent=2))
-    elif args.format_pairs or args.transports or args.local_ipc or args.uds_formats or args.grpc_paths:
+    elif args.format_pairs or args.transports or args.local_ipc or args.uds_formats or args.grpc_paths or args.long_poll:
         report = format_pairs(args.folders, transports=args.transports, local_ipc=args.local_ipc,
-                              uds_formats=args.uds_formats, grpc_paths=args.grpc_paths)
+                              uds_formats=args.uds_formats, grpc_paths=args.grpc_paths, long_poll=args.long_poll)
         print(json.dumps(report, sort_keys=True, indent=2))
     else:
         for path in args.folders:

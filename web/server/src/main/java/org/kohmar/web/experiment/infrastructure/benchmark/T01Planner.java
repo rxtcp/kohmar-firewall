@@ -128,6 +128,12 @@ final class T01Planner {
             adapters.add(adapter);
             if (!variant.transport().equals("poll-v1"))
                 ((ObjectNode) settings.path("transport")).put("poll_ms", commands ? 100 : 500);
+            if (adapter.equals("T14")) {
+                var transport = (ObjectNode) settings.path("transport");
+                transport.put("hold_ms", 750).put("poll_ms", commands ? 0 : 500).put("missed_tick", commands ? "none" : "skip");
+                if (request.path("variants").size() == 1) normalized.set("settings", settings);
+                else normalized.withObjectProperty("transports").set(variant.transport(), transport);
+            }
             if (NativeProfiles.supports(adapter)) {
                 var transportSettings = (ObjectNode) settings.path("transport");
                 transportSettings.put("protocol", NativeProfiles.protocol(adapter)).put("method", "call").put("security", "agent_process")

@@ -16,7 +16,8 @@ public enum Transport implements ValuedEnum<String> {
     MQTT("T10", "mqtt", CodecFormat.PROTOBUF, List.of("mqtt-qos0", "mqtt-qos1", "mqtt-qos2")),
     JNA("T11", "jna", "bytes", List.of("local")),
     UDS_JSON("T12", "uds", CodecFormat.JSON, List.of("local")),
-    GRPC_UDS("T13", "grpc_uds", CodecFormat.PROTOBUF, List.of("local"));
+    GRPC_UDS("T13", "grpc_uds", CodecFormat.PROTOBUF, List.of("local")),
+    HTTPS_LONG_POLL("T14", "https_long_poll", CodecFormat.JSON, List.of("long-poll"));
 
     private final String id;
     private final String protocol;

@@ -23,12 +23,13 @@ const single = computed(() => selection.value === 'T01')
 const native = computed(() => selected.value.some(item => item.codec === 'bytes'))
 const ipc = computed(() => selected.value.some(item => ['uds', 'mmap', 'grpc_uds'].includes(item.protocol)))
 const mqtt = computed(() => selection.value === 'T10')
+const longPoll = computed(() => selection.value === 'T14')
 function installed(ids: string[]) {
   return ids.every(id => props.capabilities.variants?.some(item => item.adapter === id && item.available))
 }
 watch(selection, () => {
   if (native.value) scenario.value = ''
-  if (!single.value) profile.value = mqtt.value ? 'mqtt-qos1' : native.value || ipc.value ? 'local' : 'controlled'
+  if (!single.value) profile.value = mqtt.value ? 'mqtt-qos1' : longPoll.value ? 'long-poll' : native.value || ipc.value ? 'local' : 'controlled'
   if (native.value) {
     draft.value.placement = 'in_process'
     draft.value.workload.direction = 'java_native'
@@ -143,6 +144,7 @@ async function preview() {
             <option value="T04+T06" :disabled="!installed(['T04', 'T06'])">T04 и T06 · WSS и UDS</option>
             <option value="T06+T12" :disabled="!installed(['T06', 'T12'])">T06 и T12 · Protobuf и JSON через UDS</option>
             <option value="T05+T13" :disabled="!installed(['T05', 'T13'])">T05 и T13 · gRPC через TCP и UDS</option>
+            <option value="T01+T14" :disabled="!installed(['T01', 'T14'])">T01 и T14 · обычный и длительный опрос HTTPS</option>
             <option value="T03+T04" :disabled="!installed(['T03', 'T04'])">T03 и T04 · сравнить JSON и Protobuf по WSS</option>
             <option value="T02+T04+T05" :disabled="!installed(['T02', 'T04', 'T05'])">T02, T04, T05 · три транспорта Protobuf</option>
             <option value="T01+T02+T03+T04+T05" :disabled="!installed(['T01', 'T02', 'T03', 'T04', 'T05'])">Сравнить все пять вариантов</option>
@@ -198,6 +200,7 @@ async function preview() {
               <option v-for="qos in [0, 1, 2]" :key="qos" :value="'mqtt-qos' + qos">MQTT QoS {{ qos }}</option>
             </template>
             <option v-else-if="native || ipc" value="local">local · {{ native ? 'C ABI' : 'локальный IPC' }}</option>
+            <option v-else-if="longPoll" value="long-poll">long-poll · ожидание команд до 750 мс</option>
             <option v-else value="controlled">controlled · управляемый</option>
             <option v-if="single" value="both">Оба профиля · парное сравнение</option>
           </select>

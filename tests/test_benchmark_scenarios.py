@@ -24,6 +24,8 @@ def network_cases(adapters):
     cases = [(adapter, "network_delay", False) for adapter in adapters if adapter not in ("T06", "T07", "T12", "T13")]
     cases.extend(("T01", "network_" + profile, False) for profile in ("jitter", "loss", "rate", "outage"))
     cases.append(("T01", "network_outage", True))
+    if "T14" in adapters:
+        cases.extend(("T14", "network_outage", cancel) for cancel in (False, True))
     return cases
 
 
@@ -157,7 +159,7 @@ class Scenarios(unittest.TestCase):
                     for pid in outcome["processes"].values():
                         self.assertIsNone(process_identity(pid))
                     self.assertFalse(attempt.work.exists() or attempt.quarantined())
-                    if (adapter in ("T01", "T12", "T13") and fault == "stop_java_after") or (adapter, fault) == ("T10", "stop_broker_after"):
+                    if (adapter in ("T01", "T12", "T13", "T14") and fault == "stop_java_after") or (adapter, fault) == ("T10", "stop_broker_after"):
                         self._check_restart(attempt, proof)
 
     def _check_restart(self, original, proof):

@@ -52,6 +52,7 @@ public final class PollServer implements AutoCloseable {
     private static final ObjectNode CONTROL = new Inputs.Sample(42, 0, "command", 256, 1, 1).at(0);
     private final String attempt;
     private final boolean compressed;
+    private final int holdMs;
     private final PollWire wire;
     private final long origin = System.nanoTime();
     private final @Nullable HttpsServer server;
@@ -154,6 +155,7 @@ public final class PollServer implements AutoCloseable {
         if (remote != Files.exists(Path.of("node.ip"))) throw new IOException("placement");
         String address = remote ? Files.readString(Path.of("node.ip")) : "127.0.0.1";
         var settings = manifest.path("plan").path("settings").path("transport");
+        holdMs = settings.path("hold_ms").asInt();
         compressed = settings.path("compression").asText().equals("deflate_request");
         boolean tls12 = settings.path("security").asText().equals("mtls12");
         frames = Files.newBufferedWriter(Path.of("handler.jsonl"));
@@ -269,7 +271,7 @@ public final class PollServer implements AutoCloseable {
         if (source != null) {
             var answer = JSON.createObjectNode().put("version", 1).put("boot_id", attempt).put("ack_sequence", "0");
             answer.putArray("commands");
-            source.exchange(frame, answer, trace);
+            source.exchange(frame, answer, trace, holdMs);
             return answer;
         }
         for (var entry : frame.path("events")) validate(entry);
@@ -443,8 +445,11 @@ public final class PollServer implements AutoCloseable {
             var bytes = wire.encode(reply);
             long ready = System.nanoTime() - origin;
             exchange.getResponseHeaders().set("Content-Type", wire.media());
-            exchange.sendResponseHeaders(200, bytes.length);
-            exchange.getResponseBody().write(bytes);
+            if (holdMs != 0) {
+                if (!meta.has("poll_wait_ns")) meta.put("poll_wait_ns", "0").put("poll_outcome", "immediate");
+                exchange.getResponseHeaders().set("X-Benchmark-Poll-Wait-Ns", meta.path("poll_wait_ns").asText());
+                exchange.getResponseHeaders().set("X-Benchmark-Poll-Outcome", meta.path("poll_outcome").asText());
+            }
             meta.put("compression", compressed ? "deflate_request" : "off").put("uncompressed_bytes", Integer.toString(raw.length))
                     .put("media", wire.media()).put("route", wire.route()).put("request_bytes", Integer.toString(length))
                     .put("response_bytes", Integer.toString(bytes.length)).put("http", exchange.getProtocol())
@@ -455,6 +460,13 @@ public final class PollServer implements AutoCloseable {
                     .put("tls", exchange.getSSLSession().getProtocol()).put("decode_ns", Long.toString(decoded - received))
                     .put("handle_ns", Long.toString(ready - decoded)).put("commands", reply.path("commands").size())
                     .put("applied", applied).put("snapshot", frame.path("snapshot_sequence").asText());
+            try {
+                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.getResponseBody().write(bytes);
+            } catch (IOException disconnected) {
+                if (holdMs == 0) throw disconnected;
+                meta.put("reply_write_failed", true);
+            }
             record(meta);
         } catch (RuntimeException | IOException problem) {
             failed = true;

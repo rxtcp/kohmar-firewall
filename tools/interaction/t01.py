@@ -55,7 +55,7 @@ class PollAttempt(LocalAttempt):
                  manifest=None, generation=1, fault="none", adapter="T01", controls=None, proof=None, qos=1, scenario=None,
                  resource_profile="smoke", scenario_fault="none", attempt_number=1, coordinator_process=False,
                  device_count=1, rate_basis="total"):
-        if profile not in ("poll-v1", "controlled", "local") or period not in (100, 500, 2000) or qos not in (0, 1, 2):
+        if profile not in ("poll-v1", "controlled", "local", "long-poll") or period not in (100, 500, 2000) or qos not in (0, 1, 2):
             raise ValueError("profile")
         if profile == "poll-v1" and period != 2000:
             raise ValueError("period")
@@ -63,7 +63,7 @@ class PollAttempt(LocalAttempt):
             raise ValueError("scenario")
         if manifest is not None:
             adapter = manifest["request"]["variants"][0]["adapter"]
-        if adapter not in ("T01", "T02", *STREAM_PROTOCOLS):
+        if adapter not in ("T01", "T02", "T14", *STREAM_PROTOCOLS):
             raise ValueError("adapter")
         if adapter in RPC_ADAPTERS:
             cpp = cpp.with_name("benchmark_agent_grpc")
@@ -81,6 +81,8 @@ class PollAttempt(LocalAttempt):
                     profile = "local"
                 if adapter == "T10":
                     profile = f"mqtt-qos{qos}"
+                if adapter == "T14":
+                    profile = "long-poll"
                 request["variants"][0].update(adapter=adapter, profile=profile,
                                               codec="protobuf" if adapter in ("T02", "T04", "T06", "T07", "T10", *RPC_ADAPTERS) else "json")
                 request["timing"].update(warmup_s=warmup, measure_s=seconds, drain_s=drain, cooldown_s=cooldown)
@@ -115,6 +117,9 @@ class PollAttempt(LocalAttempt):
                     settings["transport"].update(ring_abi=1, slot_capacity=8)
                 if adapter == "T10":
                     settings["transport"]["mqtt_qos"] = qos
+                if adapter == "T14":
+                    commands = request["workload"]["direction"] == "java_to_cpp"
+                    settings["transport"].update(hold_ms=750, poll_ms=0 if commands else 500, missed_tick="none" if commands else "skip")
                 if controls:
                     if adapter in STREAM_PROTOCOLS or profile != "controlled" or set(controls) - {"compression", "connection", "security"}:
                         raise ValueError("controls")
@@ -236,6 +241,8 @@ class PollAttempt(LocalAttempt):
             shutil.copy(credentials / name, directory)
 
     def prepare(self, cancelled=lambda: False):
+        if self.plan["adapter"] == "T14":
+            verify_build(self.proof, java_sha256=self.jar, T14_sha256=self.cpp)
         if self.resource_journal is not None:
             manifest = self.plan["manifest"]
             if manifest["request"]["scenario"]["duration_profile"] != "pilot":
@@ -394,6 +401,8 @@ class PollAttempt(LocalAttempt):
                                   "media", "route", "compression"))
         if self.plan["adapter"] == "T13":
             fields += ("socket_family", "socket_path", "socket_driver")
+        if self.plan["adapter"] == "T14":
+            fields += ("poll_wait_ns", "poll_outcome")
         if settings["protocol"] == "mmap":
             fields += ("request_publication", "response_publication")
         if settings["protocol"] == "mqtt":
@@ -431,6 +440,9 @@ class PollAttempt(LocalAttempt):
         if settings["protocol"] == "mqtt":
             from check_transport import broker_metrics
             summary["broker"] = broker_metrics(settings["mqtt_qos"], polls, handlers, self.broker.report())
+        if self.plan["adapter"] == "T14":
+            from check_transport import long_poll_metrics
+            summary["long_poll"] = long_poll_metrics(polls, settings["hold_ms"])
         if manifest["request"].get("scenario", {}).get("id") == "S01":
             from check_transport import idle_metrics
             processes = {role: peer.pid for role, peer in self.peers.items()}
@@ -464,7 +476,7 @@ class PollAttempt(LocalAttempt):
         store(self.path, "summary.json", summary)
         if not matched or not report["valid"] or sender["http_errors"] or run["inputs_sha256"] != sender["inputs_sha256"]:
             raise Failure("mismatch")
-        if settings["poll_ms"] == 0 and not sender["stream_closed"]:
+        if settings["method"] == "stream" and not sender["stream_closed"]:
             raise Failure("stream_close")
         if self.plan["command"] and not (sender["commands"] == 1 and any(h["applied"] for h in handlers)):
             raise Failure("command")

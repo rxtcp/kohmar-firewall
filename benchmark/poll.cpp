@@ -452,7 +452,8 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
   int errors = 0;
   bool discardResult = plan.discardFirstCommandResult || plan.scenarioFault == "command_retry";
   quint64 confirmed = 0;
-  const bool stream = plan.interval.count() == 0;
+  const bool immediate = plan.interval.count() == 0;
+  const bool stream = immediate && !plan.transport.contains("hold_ms");
   auto due = start;
   while (due < end && wait(token, due)) {
     auto now = Clock::now();
@@ -599,7 +600,7 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
     // One snapshot per exchange. Both values are bounded by the manifest's message limit.
     counts.store((confirmed << 32) | load.dropped().toUInt(), std::memory_order_relaxed);
     traces.append(canonical(trace) + '\n');
-    if (stream) {
+    if (immediate) {
       if (plan.transport["protocol"] == "mmap" && !acknowledged)
         break;
       if (plan.count > 0 && confirmed == quint64(plan.count) && results.isEmpty())

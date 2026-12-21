@@ -32,6 +32,10 @@ inline bool supports(const QByteArray &id) {
   if (id == "T13")
     return true;
 #endif
+#ifndef KOHMAR_WIRE_PROTO
+  if (id == "T14")
+    return true;
+#endif
 #ifdef KOHMAR_UDS
 #ifdef KOHMAR_WIRE_PROTO
   if (id == "T06")

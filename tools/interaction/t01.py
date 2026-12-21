@@ -476,25 +476,26 @@ class PollAttempt(LocalAttempt):
                                           link_up=link_up, queue=queue, disk_bytes=snapshot["disk"], gc_count=gc_count,
                                           gc_ns=gc_ms * 10**6, collector_cpu_ns=time.process_time_ns(), participants=participants))
 
-    def network_origin(self, fallback):
+    def network_origin(self, barrier_start):
         peer = self.peers["cpp"]
         until = min(self.deadline, time.monotonic() + self.idle)
         while time.monotonic() < until:
             peer.send("origin")
             origin = int(peer.receive(until))
-            if origin > 0 and fallback - 10**9 <= origin <= time.monotonic_ns():
+            if barrier_start <= origin <= time.monotonic_ns():
                 return origin
             time.sleep(0.05)
         raise Failure("network_barrier")
 
     def _run(self, cancelled):
         self.prepare(cancelled)
+        barrier_start = time.monotonic_ns()
         self.start()
         timing = self.plan["manifest"]["request"]["timing"]
         idle = self.scenario == "S01"
         origin_ns = time.monotonic_ns()
         if self.network is not None:
-            origin_ns = self.network_origin(origin_ns)
+            origin_ns = self.network_origin(barrier_start)
         self.network_origin_ns = origin_ns
         origin = origin_ns / 10**9
         while True:

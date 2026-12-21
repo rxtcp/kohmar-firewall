@@ -127,8 +127,8 @@ def projection(duration, rate, pilot, budget):
     seconds = profiles()[duration]["seconds"]
     samples = profiles()[duration]["sample_ms"]
     count = int(summary["report"]["planned"])
-    if count <= 0:
-        raise Failure("pilot_required")
+    if count <= 0 or any(int(summary["report"][key]) != count for key in ("submitted", "delivered", "acknowledged")):
+        raise Failure("pilot_incomplete")
     measurements = {}
     for role in ("cpp", "java"):
         index = document(pilot / role / "index.json")

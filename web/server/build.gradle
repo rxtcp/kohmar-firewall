@@ -197,6 +197,15 @@ if (protobufSdk.isPresent()) {
     def generated = layout.buildDirectory.dir('generated/sources/agentProto')
     def grpcSdk = providers.environmentVariable('KOHMAR_GRPC_SDK')
     def mqttSdk = providers.environmentVariable('KOHMAR_MQTT_SDK')
+    def zmqSdk = providers.environmentVariable('KOHMAR_ZMQ_SDK')
+    if (zmqSdk.isPresent()) {
+        sourceSets.agent.java.srcDir('src/zmqAgent/java')
+        sourceSets.agent.resources.srcDir('src/zmqAgent/resources')
+        dependencies {
+            agentImplementation files(new File(zmqSdk.get(), 'share/java/jeromq-0.6.0.jar'),
+                    new File(zmqSdk.get(), 'share/java/jnacl-1.0.0.jar'))
+        }
+    }
     if (mqttSdk.isPresent()) {
         sourceSets.agent.java.srcDir('src/mqttAgent/java')
         sourceSets.agent.resources.srcDir('src/mqttAgent/resources')

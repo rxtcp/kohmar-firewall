@@ -959,6 +959,127 @@ class TlsTcp(AgentCase):
         self.keep(attempt)
 
 
+class CurveRouter(AgentCase):
+    def test_multiple_identities_limits_and_unreachable_recipient(self):
+        import zmq
+
+        sample = REFERENCE["message"](42, 0, 0, "alert", 256)["body"]
+        self.assertEqual((sample["alert_id"], sample["label"]), ("13679457532755275413", "Тревога"))
+        attempt = self.attempt(warmup=2, rate=8, fault="missing_route")
+        rejected = []
+        with attempt:
+            attempt.prepare()
+            keys = attempt.work / "curve"
+            address = f"tcp://127.0.0.1:{attempt.peers['java'].port}"
+            with zmq.Context() as context:
+                def dealer(identity, security="allowlisted"):
+                    sock = context.socket(zmq.DEALER)
+                    sock.linger = 0
+                    sock.immediate = 1
+                    sock.sndtimeo = 750
+                    sock.rcvtimeo = 5000
+                    sock.routing_id = identity.encode()
+                    if security != "plain":
+                        sock.curve_publickey, sock.curve_secretkey = (
+                            zmq.curve_keypair() if security == "unknown" else
+                            ((keys / "dealer.pub").read_bytes(), (keys / "dealer.key").read_bytes()))
+                        sock.curve_serverkey = (zmq.curve_keypair()[0] if security == "wrong_server"
+                                                else (keys / "router.pub").read_bytes())
+                    sock.connect(address)
+                    return sock
+
+                with dealer("client-a") as a, dealer("client-b") as b:
+                    for first in range(1, 9, 2):
+                        expected = []
+                        for socket_, index in ((a, first), (b, first + 1)):
+                            body, reply = alert_rpc(attempt.attempt_id, index)
+                            snapshot = struct.pack(">Q", index)
+                            socket_.send_multipart([snapshot, body])
+                            expected.append((socket_, [snapshot, reply]))
+                        for socket_, frames in reversed(expected):
+                            self.assertEqual(socket_.recv_multipart(), frames)
+                    body = protobuf_request(attempt.attempt_id, 1048576, snapshot=11)
+                    a.send_multipart([struct.pack(">Q", 11), body])
+                    snapshot, reply = a.recv_multipart()
+                    self.assertEqual(snapshot, struct.pack(">Q", 11))
+                    self.assertIn(attempt.attempt_id.encode(), reply)
+                    for name, envelope in (
+                        ("mismatched_snapshot", [struct.pack(">Q", 9), protobuf_request(attempt.attempt_id)]),
+                        ("extra_part", [struct.pack(">Q", 1), protobuf_request(attempt.attempt_id), b"extra"]),
+                        ("version", [struct.pack(">Q", 1), protobuf_request(attempt.attempt_id, version=2)]),
+                    ):
+                        a.send_multipart(envelope)
+                        self.assertFalse(a.poll(250))
+                        rejected.append(name)
+                for security in ("plain", "unknown", "wrong_server"):
+                    with dealer("client-denied", security) as denied:
+                        with self.assertRaises(zmq.Again):
+                            denied.send_multipart([struct.pack(">Q", 1), protobuf_request(attempt.attempt_id)])
+                        self.assertFalse(denied.poll(100))
+                        rejected.append(security)
+                with dealer("client-limit") as oversized:
+                    oversized.send_multipart([struct.pack(">Q", 12), protobuf_request(attempt.attempt_id, 1048577, snapshot=12)])
+                    self.assertFalse(oversized.poll(300))
+                    rejected.append("oversized")
+                with dealer("client-retry") as retry:
+                    body, expected = alert_rpc(attempt.attempt_id, 8)
+                    snapshot = struct.pack(">Q", 8)
+                    retry.send_multipart([snapshot, body])
+                    self.assertEqual(retry.recv_multipart(), [snapshot, expected])
+
+            java = attempt.peers["java"]
+            java.send("drop")
+            self.assertEqual(java.receive(time.monotonic() + 5), "disconnected")
+            attempt._both("stop", "stopped")
+            attempt.stop("cancelled")
+            observed = rows(attempt.work / "java/handler.jsonl")
+            receiver = attempt.work / "java"
+            journal = read(receiver, "index.json")
+            errors = journal["zmq_errors"]
+            receipts = [row for block in journal["blocks"] for row in rows(receiver / block["name"])]
+            self.assertEqual(errors, ["unreachable", "snapshot_frame", "multipart", "protocol_version", "body_limit"])
+            self.assertEqual(len(observed), 10)
+            self.assertEqual((len({row["correlation_id"] for row in receipts}), sum(row["duplicate"] for row in receipts)), (8, 1))
+            self.assertEqual({row["routing_id"] for row in observed}, {"client-a", "client-b", "client-retry"})
+            self.assertEqual([row["request_bytes"] for row in observed if row["snapshot"] == "11"], ["1048576"])
+            store(attempt.path, "zmq-routing.json", {"pattern": "router-dealer", "security": "curve", "hwm": 8,
+                  "body_limit": 1048576, "linger_ms": 0, "route_error": "EHOSTUNREACH", "rejected": rejected,
+                  "errors": errors, "rows": observed, "receipts": receipts})
+        self.keep(attempt)
+        self.assertTrue((attempt.path / "zmq-routing.json").is_file(), read(attempt.path, "result.json"))
+
+    def test_primary_in_both_directions(self):
+        for direction in ("cpp_to_java", "java_to_cpp"):
+            with self.subTest(direction=direction):
+                attempt = self.attempt(direction=direction, rate=25, seconds=4, warmup=2, drain=5)
+                outcome = attempt.execute()
+                self.keep(attempt)
+                self.assertEqual(outcome["status"], "complete", outcome)
+                report = verify_attempt(attempt.path)
+                self.assertEqual((report["planned"], report["acknowledged"], report["duplicates"]), ("100", "100", "0"))
+
+    def test_slow_consumer_bounds_the_producer_queue(self):
+        attempt = self.attempt(warmup=2, rate=1000, drain=10, fault="slow_reader")
+        outcome = attempt.execute()
+        self.keep(attempt)
+        self.assertEqual(outcome["status"], "complete", outcome)
+        summary = read(attempt.path, "summary.json")
+        report = verify_attempt(attempt.path)
+        self.assertEqual(summary["queue_peak"], 512)
+        self.assertGreater(int(report["unsent"]), 0)
+        self.assertEqual(report["submitted"], report["acknowledged"])
+        self.assertEqual(report["duplicates"], "0")
+        slow, = [row for row in rows(attempt.path / "handler.jsonl") if row.get("read_pause_ms")]
+        self.assertEqual(slow["read_pause_ms"], 750)
+        self.assertTrue(any(int(row["response_ns"]) >= 650_000_000 for row in rows(attempt.path / "polls.jsonl")))
+
+    def test_placement_and_incompatible_settings_rejected(self):
+        with self.assertRaises(Failure):
+            self.attempt(placement="two_hosts")
+        with self.assertRaises(ValueError):
+            self.attempt(controls={"security": "mtls12"})
+
+
 class UnaryRpc(AgentCase):
     route = "/kohmar.transport.v1.ExchangeUnary/Transfer"
 
@@ -1074,9 +1195,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--cpp", type=Path, required=True)
     parser.add_argument("--jar", type=Path, required=True)
-    parser.add_argument("--adapter", choices=("T01", "T02", "T03", "T04", "T14", "T15", "T16", "T17", *RPC_ADAPTERS), default="T01")
+    parser.add_argument("--adapter", choices=("T01", "T02", "T03", "T04", "T14", "T15", "T16", "T17", "T18", *RPC_ADAPTERS), default="T01")
     parser.add_argument("--placement", choices=("same_host", "two_hosts"), default="same_host")
     parser.add_argument("--evidence", type=Path, default=os.environ.get("KOHMAR_TRANSPORT_EVIDENCE"))
     args, remaining = parser.parse_known_args()
-    default = {"T13": "GrpcUnix", "T14": "HttpsLongPoll", "T15": "SseRest", "T16": "TlsTcp", "T17": "UnaryRpc"}.get(args.adapter, "Transport")
+    default = {"T13": "GrpcUnix", "T14": "HttpsLongPoll", "T15": "SseRest", "T16": "TlsTcp", "T17": "UnaryRpc",
+               "T18": "CurveRouter"}.get(args.adapter, "Transport")
     unittest.main(argv=[sys.argv[0], *remaining], defaultTest=default, verbosity=2)

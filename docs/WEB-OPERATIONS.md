@@ -269,24 +269,28 @@ protoc 33.5, libprotobuf 6.33.5, protobuf-java 4.33.5, gRPC 1.78.0, Mosquitto 2.
 `package-lock.json`. Gradle Wrapper проверяет контрольную сумму дистрибутива.
 
 Подготовьте Qt, CMake, Ninja, GCC, RapidJSON, OpenSSL, Java и patchelf 0.18.0.
-Для полного профиля подготовьте два SDK. CMake должен находить экспортированные
+Для расширенного профиля подготовьте SDK. CMake должен находить экспортированные
 `protobuf-config.cmake`, `gRPCConfig.cmake` и `mosquitto.h`. В SDK Protobuf положите
 `bin/protoc` и `share/java/protobuf/protobuf-java.jar`. Для gRPC нужен
 `bin/protoc-gen-grpc-java` 1.78.0. В SDK MQTT положите
 `share/java/paho-mqtt.jar` и соберите официальный Mosquitto, включая
 `libmosquitto` и исполняемый брокер. Для исходников и SDK зафиксируйте версию и
-проверьте контрольные суммы дистрибутивов. [Руководство по сборке](BUILDING.md)
+проверьте контрольные суммы дистрибутивов. Для ZeroMQ T18 используйте libzmq
+4.3.5 с включённым CURVE и положите JeroMQ 0.6.0 и jnacl 1.0.0 в каталог
+`share/java` SDK под именами `jeromq-0.6.0.jar` и `jnacl-1.0.0.jar`.
+[Руководство по сборке](BUILDING.md)
 
 ```sh
 export KOHMAR_PROTOBUF_SDK=/opt/kohmar-sdk/protobuf-grpc
 export KOHMAR_GRPC_SDK="$KOHMAR_PROTOBUF_SDK"
 export KOHMAR_MQTT_SDK=/opt/kohmar-sdk/mosquitto
+export KOHMAR_ZMQ_SDK=/opt/kohmar-sdk/zeromq
 cmake -S ADS -B build/research -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CXX_COMPILER=g++-14 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
   -DCMAKE_PREFIX_PATH="$KOHMAR_PROTOBUF_SDK;$KOHMAR_MQTT_SDK" \
   -DKOHMAR_BUILD_BENCHMARK=ON -DKOHMAR_BUILD_CODECS=ON \
   -DKOHMAR_BUILD_PROTOBUF=ON -DKOHMAR_BUILD_GRPC=ON \
-  -DKOHMAR_BUILD_MQTT=ON -DKOHMAR_BUILD_NATIVE=ON
+  -DKOHMAR_BUILD_MQTT=ON -DKOHMAR_BUILD_ZMQ=ON -DKOHMAR_BUILD_NATIVE=ON
 cmake --build build/research --parallel 2
 (cd web/server && ./gradlew --no-daemon agentJar)
 python3 tools/install_research.py --build build/research \
@@ -296,11 +300,23 @@ python3 tools/install_research.py --build build/research \
 ```
 
 Для минимального профиля отключите CMake и переменные SDK для Protobuf, gRPC,
-MQTT и native, сохраните `KOHMAR_BUILD_BENCHMARK` и `KOHMAR_BUILD_CODECS` и уберите
+MQTT, ZeroMQ и native, сохраните `KOHMAR_BUILD_BENCHMARK` и `KOHMAR_BUILD_CODECS` и уберите
 `--broker`. Брокер запускается отдельным процессом только на время T10. Каждому
 прогону выделяются временные CA и ключи, порт loopback, каталог и отдельные журналы
 доставки до брокера и прикладного подтверждения. Не включайте broker-профиль в
 обычную производственную конфигурацию устройства.
+
+В T18 C++ DEALER и Java ROUTER используют loopback TCP и отдельные ключи
+CURVE на каждую попытку. ROUTER допускает только выданный ключ DEALER. Профиль
+`controlled` допускает два направления на одном хосте. Конверт состоит из
+номера обмена uint64 в сетевом порядке и тела Protobuf v1 до
+1 МиБ. ROUTER получает отдельный кадр адреса для ответа. Лимит очереди сокета
+составляет восемь сообщений на участника в каждом направлении, очередь
+приложения ограничена 512, одновременно выполняется один обмен. Ожидание
+обмена ограничено пятью секундами, сокеты закрываются с `LINGER=0`. Успешная
+запись в сокет не считается подтверждением обработчика. В тесте маршрутизации
+используется PyZMQ 27.1.0. При отсутствии SDK предпросмотр показывает
+недоступность адаптера.
 
 Копируйте готовый каталог как единое дерево. Убедитесь, что каталог и файлы
 доступны для чтения и исполнения пользователю UID 10001, а родитель назначения

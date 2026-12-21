@@ -56,6 +56,7 @@ async function save(file: { id: string, name: string }) {
             <p v-else-if="attempt.metrics.long_poll">HTTPS Long Polling с mTLS · JSON</p>
             <p v-else-if="attempt.metrics.sse">SSE и HTTPS REST с mTLS · JSON</p>
             <p v-else-if="run.parameters.variants[0].adapter === 'T16'">TCP с mTLS · Protobuf · 4 байта длины</p>
+            <p v-else-if="run.parameters.variants[0].adapter === 'T18'">ZeroMQ ROUTER/DEALER · CURVE · Protobuf</p>
             <p v-else-if="run.parameters.variants[0].adapter === 'T17'">gRPC Unary с mTLS · Protobuf · {{ run.parameters.variants[0].profile === 'unary-cold' ? 'новый канал на вызов' : 'один канал на серию' }}</p>
             <p v-else-if="attempt.metrics.broker">MQTT 3.1.1 · Protobuf · Mosquitto {{ attempt.metrics.broker.version }} · QoS {{ attempt.metrics.broker.qos }}</p>
             <p v-else><template v-if="attempt.metrics.poll_ms">Период {{ attempt.metrics.poll_ms }} мс · HTTPS</template>

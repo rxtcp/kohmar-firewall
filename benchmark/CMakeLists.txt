@@ -170,6 +170,25 @@ if(KOHMAR_BUILD_MQTT)
         Threads::Threads protobuf::libprotobuf "${MOSQUITTO_LIBRARY}")
 endif()
 
+option(KOHMAR_BUILD_ZMQ "Enable the optional ZeroMQ benchmark agent" OFF)
+if(KOHMAR_BUILD_ZMQ)
+    if(NOT KOHMAR_BUILD_BENCHMARK OR NOT KOHMAR_BUILD_PROTOBUF OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR "ZeroMQ requires the Linux benchmark and Protobuf targets")
+    endif()
+    find_path(ZMQ_INCLUDE_DIR zmq.h HINTS "$ENV{KOHMAR_ZMQ_SDK}/include" REQUIRED)
+    find_library(ZMQ_LIBRARY zmq HINTS "$ENV{KOHMAR_ZMQ_SDK}/lib" REQUIRED)
+    add_executable(benchmark_agent_zmq agent.cpp zmq_link.cpp proto_wire.cpp poll.cpp codec/protobuf.cpp
+        ../ADS/daemon/device_protocol.cpp)
+    protobuf_generate(TARGET benchmark_agent_zmq LANGUAGE cpp APPEND_PATH
+        PROTOS "${codec_contract}/messages.proto" "${codec_contract}/transport.proto")
+    set_target_properties(benchmark_agent_zmq PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+    target_compile_definitions(benchmark_agent_zmq PRIVATE KOHMAR_WIRE_PROTO KOHMAR_ZMQ)
+    target_include_directories(benchmark_agent_zmq PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_include_directories(benchmark_agent_zmq SYSTEM PRIVATE "${ZMQ_INCLUDE_DIR}")
+    target_link_libraries(benchmark_agent_zmq PRIVATE benchmark_contract Qt6::Core Qt6::Network
+        Threads::Threads protobuf::libprotobuf "${ZMQ_LIBRARY}")
+endif()
+
 option(KOHMAR_BUILD_NATIVE "Enable the optional native call benchmark library" OFF)
 if(KOHMAR_BUILD_NATIVE)
     if(NOT KOHMAR_BUILD_BENCHMARK OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")

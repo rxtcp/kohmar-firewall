@@ -205,7 +205,8 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
   const bool cold = unary && profile == "unary-cold";
   const bool grpc = adapter == "T05" || adapter == "T13" || unary;
   const bool tcp = adapter == "T16";
-  const bool stream = mqtt || local || grpc || tcp || adapter == "T03" || adapter == "T04";
+  const bool curve = adapter == "T18";
+  const bool stream = mqtt || local || grpc || tcp || curve || adapter == "T03" || adapter == "T04";
   const bool longPoll = adapter == "T14";
   const bool sseRest = adapter == "T15";
   const bool waitingForCommand = (longPoll || sseRest) && load["direction"] == "java_to_cpp";
@@ -214,6 +215,7 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
                         : local  ? "uds"
                         : grpc   ? "grpc"
                         : tcp    ? "tcp"
+                        : curve  ? "zmq"
                         : stream ? "wss"
                                  : "https";
   if (transport.contains("native_abi") != native || transport["ack"] != (native ? "local" : "handler") ||
@@ -223,9 +225,11 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
       transport.contains("hold_ms") != longPoll || transport.contains("notification") != sseRest ||
       (mqtt && profile != "mqtt-qos" + QString::number(transport["mqtt_qos"].toInt())) ||
       transport.contains("ring_abi") != mmap || transport.contains("slot_capacity") != mmap ||
-      transport.contains("certificate_profile") == (local || native) ||
+      transport.contains("certificate_profile") == (local || native || curve) ||
+      transport.contains("key_profile") != curve ||
       (native  ? transport["security"] != "agent_process"
        : local ? transport["security"] != "same_uid"
+       : curve ? transport["security"] != "curve"
                : (transport["security"] != "mtls" && transport["security"] != "mtls12")))
     return "combination " + path + "/settings/transport";
   if (native) {
@@ -237,7 +241,10 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
   } else if (stream) {
     if (transport["protocol"] != protocol || transport["method"] != (unary ? "unary" : "stream") ||
         interval != 0 || transport["batch_limit"].toInt() != 1 || transport["initial_poll"] != "none" ||
-        transport["missed_tick"] != "none" || transport["security"] != (local ? "same_uid" : "mtls") ||
+        transport["missed_tick"] != "none" ||
+        transport["security"] != (local   ? "same_uid"
+                                  : curve ? "curve"
+                                          : "mtls") ||
         transport["compression"] != "off" || transport["connection"] != (cold ? "cold" : "reuse"))
       return "combination " + path + "/settings/transport";
   } else if (transport["protocol"] != "https" || transport["method"] != "POST" ||
@@ -346,7 +353,7 @@ QString semantic(const QJsonObject &object, const QString &path) {
     const bool native = nativeProtocol(adapter) != nullptr;
     const bool binary = adapter == "T02" || adapter == "T04" || adapter == "T05" || adapter == "T06" ||
                         adapter == "T07" || adapter == "T10" || adapter == "T13" || adapter == "T16" ||
-                        adapter == "T17";
+                        adapter == "T17" || adapter == "T18";
     if (object["codec"] != (native ? "bytes" : binary ? "protobuf" : "json"))
       return "choice " + path + "/codec";
     const auto profile = object.value("profile").toString();
@@ -418,8 +425,8 @@ QString semantic(const QJsonObject &object, const QString &path) {
         return "combination " + path + "/placement";
       if ((workload["direction"] == "java_native") != native || (native && workload["corpus"] != "bytes"))
         return "choice " + path + "/workload/direction";
-      if ((adapter == "T06" || adapter == "T07" || adapter == "T10" || adapter == "T12" ||
-           adapter == "T13") &&
+      if ((adapter == "T06" || adapter == "T07" || adapter == "T10" || adapter == "T12" || adapter == "T13" ||
+           adapter == "T18") &&
           object["placement"] != "same_host")
         return "combination " + path + "/placement";
     }

@@ -76,6 +76,7 @@ public final class PollServer implements AutoCloseable {
     private final @Nullable UnixSocketServer unix;
     private final @Nullable MappedServer mapped;
     private final @Nullable MqttServer mqtt;
+    private final @Nullable ZmqServer zmq;
     private final @Nullable TlsFrameServer tcp;
     private final int generation;
     private final Inputs.Sample sample;
@@ -162,10 +163,11 @@ public final class PollServer implements AutoCloseable {
         urgentDueNs = sample.scenario().equals("S06") ? sample.scheduledNs(sample.count() / 4) : -1;
         boolean local = wire.adapter().equals("T06") || wire.adapter().equals("T07") || wire.adapter().equals("T12");
         boolean brokered = wire.adapter().equals("T10");
+        boolean curve = wire.adapter().equals("T18");
         this.generation = local || brokered ? generation : 0;
         if (this.generation != 0 && plan.path("generation").asInt() != generation)
             throw new IOException("generation");
-        client = local || brokered ? null : certificate("device.pem");
+        client = local || brokered || curve ? null : certificate("device.pem");
         boolean remote = manifest.path("request").path("placement").asText().equals("two_hosts");
         if (remote != Files.exists(Path.of("node.ip"))) throw new IOException("placement");
         String address = remote ? Files.readString(Path.of("node.ip")) : "127.0.0.1";
@@ -181,6 +183,7 @@ public final class PollServer implements AutoCloseable {
                 ? new CommandSource(sample, observations, manifest, run, wire, this.generation) : null;
         rpc = settings.path("protocol").asText().equals("grpc") ? RpcServer.load() : null;
         mqtt = brokered ? MqttServer.load() : null;
+        zmq = curve ? ZmqServer.load() : null;
         if (local) {
             tcp = null;
             server = null;
@@ -192,6 +195,14 @@ public final class PollServer implements AutoCloseable {
         }
         unix = null;
         mapped = null;
+        if (zmq != null) {
+            tcp = null;
+            server = null;
+            stream = null;
+            if (remote) throw new IOException("placement");
+            zmq.start(this, fault.equals("missing_route"));
+            return;
+        }
         var credentials = credentials();
         if (mqtt != null) {
             tcp = null;
@@ -251,6 +262,7 @@ public final class PollServer implements AutoCloseable {
     public String adapter() { return wire.adapter(); }
 
     public int port() {
+        if (zmq != null) return zmq.port();
         if (mqtt != null) return mqtt.port();
         if (tcp != null) return tcp.port();
         if (unix != null || mapped != null || wire.adapter().equals("T13")) return 0;
@@ -260,7 +272,8 @@ public final class PollServer implements AutoCloseable {
     }
 
     public boolean failed() {
-        return failed || mapped != null && !mapped.reason().equals("ok") || mqtt != null && mqtt.failed();
+        return failed || mapped != null && !mapped.reason().equals("ok") || mqtt != null && mqtt.failed()
+                || zmq != null && zmq.failed();
     }
 
     private void validate(JsonNode event) throws IOException {
@@ -469,6 +482,8 @@ public final class PollServer implements AutoCloseable {
         var frame = wire.decode(raw);
         if (meta.has("mqtt_snapshot") && !meta.path("mqtt_snapshot").equals(frame.path("snapshot_sequence")))
             throw new IOException("snapshot_topic");
+        if (meta.has("zmq_snapshot") && !meta.path("zmq_snapshot").equals(frame.path("snapshot_sequence")))
+            throw new IOException("snapshot_frame");
         long decoded = System.nanoTime() - origin;
         if (frame.path("events").size() > 1 || frame.path("results").size() > 1) throw new IOException("batch_limit");
         String action = "none";
@@ -632,7 +647,8 @@ public final class PollServer implements AutoCloseable {
     public void close() throws IOException {
         if (closed) return;
         closed = true;
-        if ((holdMs != 0 || notifications != null || tcp != null) && source != null) source.stopWaiting();
+        if ((holdMs != 0 || notifications != null || tcp != null || zmq != null) && source != null) source.stopWaiting();
+        if (zmq != null) zmq.close();
         if (tcp != null) tcp.close();
         if (server != null) server.stop(0);
         if (notifications != null) {
@@ -658,6 +674,7 @@ public final class PollServer implements AutoCloseable {
         var index = JSON.createObjectNode().put("missing", Long.toString(observations.missing()));
         if (unix != null) index.set("ipc_errors", JSON.valueToTree(unix.errors()));
         if (tcp != null) index.set("tcp_errors", JSON.valueToTree(tcp.errors()));
+        if (zmq != null) index.set("zmq_errors", JSON.valueToTree(zmq.errors()));
         if (mapped != null) index.put("ipc_status", mapped.reason());
         index.set("blocks", JSON.valueToTree(observations.blocks()));
         var runtime = index.putObject("runtime").put("scope", "server_lifetime");

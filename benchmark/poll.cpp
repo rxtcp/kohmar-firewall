@@ -22,6 +22,9 @@
 #ifdef KOHMAR_TCP
 #include "tcp_tls.h"
 #endif
+#ifdef KOHMAR_ZMQ
+#include "zmq_link.h"
+#endif
 #include "wire.h"
 
 #include <QCryptographicHash>
@@ -426,6 +429,8 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
   Grpc connection(port, token);
 #elif defined(KOHMAR_MQTT)
   Mqtt connection(port, token, plan.identity, plan.transport["mqtt_qos"].toInt());
+#elif defined(KOHMAR_ZMQ)
+  ZmqLink connection(port, token);
 #else
   std::optional<Https> connection;
   std::optional<Https> second;
@@ -534,7 +539,7 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
     else if (!events.isEmpty())
       response.trace.insert("pending_id",
                             events.first().toObject()["benchmark"].toObject()["correlation_id"]);
-#elif defined(KOHMAR_MQTT)
+#elif defined(KOHMAR_MQTT) || defined(KOHMAR_ZMQ)
     auto response = connection.post(body, end, frameId);
 #else
     const auto post = [&] {
@@ -700,7 +705,7 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
     if (mmapProfile)
       return mmap.closeStream();
 #endif
-#if defined(KOHMAR_GRPC) || defined(KOHMAR_MQTT)
+#if defined(KOHMAR_GRPC) || defined(KOHMAR_MQTT) || defined(KOHMAR_ZMQ)
     return connection.closeStream();
 #else
     return connection->closeStream();

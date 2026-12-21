@@ -1,5 +1,8 @@
 #include "poll.h"
 #include "wire.h"
+#ifdef KOHMAR_ZMQ
+#include "zmq_link.h"
+#endif
 #ifdef KOHMAR_MMAP
 #include "ipc_ring.h"
 #endif
@@ -237,6 +240,10 @@ int main(int argc, char **argv) {
   std::signal(SIGPIPE, SIG_IGN);
 #endif
   QCoreApplication app(argc, argv);
+#ifdef KOHMAR_ZMQ
+  if (argc == 3 && QByteArray(argv[1]) == "keys")
+    return benchmark::issueCurveKeys(QString::fromLocal8Bit(argv[2])) ? 0 : 1;
+#endif
 #ifdef KOHMAR_MMAP
   if (argc == 4 && QByteArray(argv[1]) == "ring") {
     const QByteArray operation(argv[2]);
@@ -250,8 +257,12 @@ int main(int argc, char **argv) {
 #endif
   if (argc == 3 && QByteArray(argv[1]) == "probe") {
     const QByteArray id(argv[2]);
+#ifdef KOHMAR_ZMQ
+    return benchmark::wire::supports(id) && benchmark::curveAvailable() ? 0 : 1;
+#else
     const bool local = id == "T06" || id == "T07" || id == "T12";
     return benchmark::wire::supports(id) && (local || QSslSocket::supportsSsl()) ? 0 : 1;
+#endif
   }
   if (argc != 5)
     return 1;

@@ -9,7 +9,7 @@
     {
       "id": "S01",
       "name": "Простой",
-      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10", "T12", "T13", "T14", "T15", "T16", "T17"],
+      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10", "T12", "T13", "T14", "T15", "T16", "T17", "T18"],
       "placements": ["same_host"],
       "resource_profiles": ["smoke", "validation", "research"],
       "timeline": []
@@ -17,7 +17,7 @@
     {
       "id": "S02",
       "name": "Штатная телеметрия",
-      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10", "T12", "T13", "T14", "T15", "T16", "T17"],
+      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10", "T12", "T13", "T14", "T15", "T16", "T17", "T18"],
       "placements": ["same_host", "two_hosts"],
       "resource_profiles": ["smoke", "validation", "research"],
       "timeline": []
@@ -25,7 +25,7 @@
     {
       "id": "S03",
       "name": "Поток тревог",
-      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10", "T12", "T13", "T14", "T15", "T16", "T17"],
+      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10", "T12", "T13", "T14", "T15", "T16", "T17", "T18"],
       "placements": ["same_host", "two_hosts"],
       "resource_profiles": ["smoke", "validation", "research"],
       "timeline": ["baseline", "burst", "recovery"]
@@ -33,7 +33,7 @@
     {
       "id": "S04",
       "name": "Команды",
-      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10", "T12", "T13", "T14", "T15", "T16", "T17"],
+      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10", "T12", "T13", "T14", "T15", "T16", "T17", "T18"],
       "placements": ["same_host", "two_hosts"],
       "resource_profiles": ["smoke", "validation", "research"],
       "timeline": ["seeded_phase", "result", "result_ack"]
@@ -42,7 +42,7 @@
       "id": "S05",
       "name": "Правила и модели",
       "max_messages": 512,
-      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10", "T12", "T13", "T14", "T15", "T16", "T17"],
+      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10", "T12", "T13", "T14", "T15", "T16", "T17", "T18"],
       "placements": ["same_host", "two_hosts"],
       "resource_profiles": ["smoke", "validation", "research"],
       "timeline": ["create", "create", "edit", "reorder", "version_conflict", "delete", "model_snapshot", "model_cell"]
@@ -50,7 +50,7 @@
     {
       "id": "S06",
       "name": "Смешанная нагрузка",
-      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10", "T12", "T13", "T14", "T15", "T16", "T17"],
+      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10", "T12", "T13", "T14", "T15", "T16", "T17", "T18"],
       "placements": ["same_host", "two_hosts"],
       "resource_profiles": ["smoke", "validation", "research"],
       "timeline": ["baseline", "burst", "urgent_command", "recovery"]
@@ -58,7 +58,7 @@
     {
       "id": "S07",
       "name": "Отказ участников",
-      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10", "T12", "T13", "T14", "T15", "T16", "T17"],
+      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10", "T12", "T13", "T14", "T15", "T16", "T17", "T18"],
       "placements": ["same_host"],
       "resource_profiles": ["smoke", "validation", "research"],
       "timeline": ["before_ack", "after_ack", "cleanup", "resume"]
@@ -66,7 +66,7 @@
     {
       "id": "S08",
       "name": "Сетевые условия",
-      "adapters": ["T01", "T02", "T03", "T04", "T05", "T10", "T14", "T15", "T16", "T17"],
+      "adapters": ["T01", "T02", "T03", "T04", "T05", "T10", "T14", "T15", "T16", "T17", "T18"],
       "placements": ["same_host"],
       "resource_profiles": ["smoke", "validation", "research"],
       "timeline": ["baseline", "apply", "restore", "recovery"],
@@ -84,7 +84,7 @@
     {
       "id": "S09",
       "name": "Масштаб",
-      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10", "T12", "T13", "T14", "T15", "T16", "T17"],
+      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10", "T12", "T13", "T14", "T15", "T16", "T17", "T18"],
       "placements": ["same_host"],
       "resource_profiles": ["smoke", "validation", "research"],
       "devices": [1, 10, 100, 1000],
@@ -94,7 +94,7 @@
     {
       "id": "S10",
       "name": "Длительность",
-      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10", "T12", "T13", "T14", "T15", "T16", "T17"],
+      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10", "T12", "T13", "T14", "T15", "T16", "T17", "T18"],
       "placements": ["same_host"],
       "resource_profiles": ["smoke", "validation", "research"],
       "timeline": ["start", "periodic_samples", "rotate", "validate"],

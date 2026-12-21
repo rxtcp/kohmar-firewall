@@ -320,12 +320,13 @@ def scale_metrics(sends, receipts, polls, events, process, workload):
                     scheduled_p95_ns=distribution(elapsed[source])["p95"]) for source, count in planned.items()]
     records.sort(key=lambda row: (-row["missing"], -int(row["scheduled_p95_ns"] or 0), int(row["source_id"])))
     sessions = {(row["client_port"], row["server_port"]) for row in polls if "client_port" in row and "server_port" in row}
+    routing_ids = sorted({row["routing_id"] for row in polls if row.get("protocol") == "zmq"})
     points = [event["resources"]["groups"][str(process)] for event in events if "resources" in event]
     require(len(points) > 1, "scale resource samples")
     return dict(logical_sources=len(planned), observed_sources=len(received), rate_basis=basis, offered_rate=offered,
                 endpoints=len(sessions) if sessions else None,
                 generator=dict(cpu_ns=points[-1]["cpu_ns"] - points[0]["cpu_ns"], rss_peak_bytes=max(p["rss"] for p in points)),
-                worst=records[:10])
+                worst=records[:10], **({"routing_ids": routing_ids} if routing_ids else {}))
 
 
 def verify_mqtt(folder, polls, handlers, summary, result, manifest, reverse, events):
@@ -457,7 +458,8 @@ def verify_attempt(folder):
     adapters.update(T06=("protobuf", None, None), T07=("protobuf", None, None), T10=("protobuf", None, None),
                     T12=("json", None, None), T13=adapters["T05"], T14=("json", "application/json", "/benchmark/v1/long-poll"),
                     T15=("json", "application/json", "/benchmark/v1/sse/results"), T16=("protobuf", None, None),
-                    T17=("protobuf", "application/grpc+proto", "/kohmar.transport.v1.ExchangeUnary/Transfer"))
+                    T17=("protobuf", "application/grpc+proto", "/kohmar.transport.v1.ExchangeUnary/Transfer"),
+                    T18=("protobuf", None, None))
     adapter = config["adapter"]
     local = adapter in ("T06", "T07", "T12")
     unix_rpc = adapter == "T13"
@@ -465,6 +467,7 @@ def verify_attempt(folder):
     sse = adapter == "T15"
     tcp = adapter == "T16"
     unary = adapter == "T17"
+    curve = adapter == "T18"
     mqtt = adapter == "T10"
     require(adapter in adapters and adapter == choice["adapter"] == summary["adapter"], "adapter")
     codec, media, route = adapters[adapter]
@@ -473,7 +476,7 @@ def verify_attempt(folder):
         require((folder / "service.proto").read_bytes() == (REFERENCE["ROOT"] / "codec/service.proto").read_bytes(), "service")
     if unary:
         require((folder / "unary.proto").read_bytes() == (REFERENCE["ROOT"] / "codec/service_unary.proto").read_bytes(), "unary service")
-    if adapter in ("T02", "T04", "T05", "T06", "T07", "T10", "T13", "T16", "T17"):
+    if codec == "protobuf":
         for name in ("messages.proto", "transport.proto"):
             require((folder / name).read_bytes() == (REFERENCE["ROOT"] / "codec" / name).read_bytes(), "schema")
     require(summary["profile"] == choice["profile"] and request == plan["parameters"], "profile")
@@ -572,19 +575,29 @@ def verify_attempt(folder):
         verify(report, summary["report"], "summary")
         return report
     grpc = adapter == "T05" or unix_rpc or unary
-    stream = grpc or tcp or adapter in ("T03", "T04")
-    protocol = "grpc" if grpc else "tcp" if tcp else "wss" if stream else "https"
+    stream = grpc or tcp or curve or adapter in ("T03", "T04")
+    protocol = "grpc" if grpc else "tcp" if tcp else "zmq" if curve else "wss" if stream else "https"
     require(len(polls) == len(handlers) == summary["messages" if stream else "http_requests"]
             and (bool(polls) or (sse and reverse and report["acknowledged"] == "0")), "frames")
     if stream:
         require(summary["protocol"] == protocol and summary["poll_ms"] == 0, "stream profile")
         require(summary["stream_closed"] and not summary["stream_errors"], "stream close")
     settings = plan["settings"]["transport"]
-    require(settings["security"] in ("mtls", "mtls12") and settings["protocol"] == protocol and settings["ack"] == "handler"
+    security = ("curve",) if curve else ("mtls", "mtls12")
+    require(settings["security"] in security and settings["protocol"] == protocol and settings["ack"] == "handler"
             and settings["poll_ms"] == summary["poll_ms"], "settings")
     addresses = {"client": "127.0.0.1", "server": "127.0.0.1"}
     if unix_rpc:
         require(request["placement"] == "same_host" and choice["profile"] == "local", "local RPC placement")
+    if curve:
+        require(request["placement"] == "same_host" and choice["profile"] == "controlled"
+                and settings.get("key_profile") == "curve-fixture" and "certificate_profile" not in settings
+                and summary["security"] == "curve" and summary["kind"] == "agents-zmq", "CURVE placement and keys")
+        for side in ("before", "after"):
+            passport = read(folder / (side + ".json"))
+            require(passport["network"]["interface"] == "lo" and passport["network"]["transport"] == "tcp"
+                    and all(name in passport["dependencies"] for name in ("jeromq-0.6.0.jar", "jnacl-1.0.0.jar"))
+                    and any(name.startswith("libzmq.so.") for name in passport["dependencies"]), "ZeroMQ runtime")
     if request["placement"] == "two_hosts":
         for key, role in (("client", "cpp"), ("server", "java")):
             node = result["agents"][role]["node"]
@@ -593,7 +606,7 @@ def verify_attempt(folder):
         require(addresses["client"] != addresses["server"], "node separation")
     if stream:
         expected = dict(connection="cold" if unary and choice["profile"] == "unary-cold" else "reuse",
-                        security="mtls", compression="off", method="unary" if unary else "stream", batch_limit=1,
+                        security="curve" if curve else "mtls", compression="off", method="unary" if unary else "stream", batch_limit=1,
                         initial_poll="none", missed_tick="none")
         require(all(settings[key] == value for key, value in expected.items()), "stream settings")
     elif long_poll:
@@ -611,7 +624,7 @@ def verify_attempt(folder):
                 and settings["method"] == "POST", "HTTP settings")
     tcp_fields = ("client", "server", "client_port", "server_port")
     unix_fields = {"socket_family": "AF_UNIX", "socket_path": "../ipc.sock", "socket_driver": "netty-epoll"}
-    sessions = {row["transport_id"] if unary else row["session"] if unix_rpc else (row["client_port"], row["server_port"]) for row in polls}
+    sessions = {row["transport_id"] if unary else row["session"] if unix_rpc or curve else (row["client_port"], row["server_port"]) for row in polls}
     expected_sessions = {"two": 2, "cold": len(polls)}.get(settings["connection"], int(bool(polls)))
     require(len(sessions) == expected_sessions, "connections")
     timing = request["timing"]
@@ -620,23 +633,31 @@ def verify_attempt(folder):
     last = -1
     for i, (poll, handler) in enumerate(zip(polls, handlers, strict=True)):
         require(poll.get("compression", "off") == settings["compression"] == handler.get("compression", "off"), "compression")
-        if "uncompressed_bytes" in poll or "uncompressed_bytes" in handler or settings["compression"] != "off":
+        if not curve and ("uncompressed_bytes" in poll or "uncompressed_bytes" in handler or settings["compression"] != "off"):
             require(poll["uncompressed_bytes"] == handler["uncompressed_bytes"], "inflated size")
             if settings["compression"] == "off":
                 require(poll["uncompressed_bytes"] == poll["request_bytes"], "body size")
         if settings["security"] == "mtls12":
             require(poll["tls"] == "TLSv1.2", "TLS restriction")
-        if not tcp and (adapter != "T01" or "media" in poll or "media" in handler):
+        if not (tcp or curve) and (adapter != "T01" or "media" in poll or "media" in handler):
             require(poll["media"] == handler["media"] == media and poll["route"] == handler["route"] == route, "protocol")
         require(poll["snapshot"] == str(i+1) and int(poll["sent_ns"]) >= last, "overlap")
         last = int(poll["finished_ns"])
-        protocol_fields = ("protocol", "framing", "session", "request_sha256", "response_sha256") if tcp else ("http",)
-        require(all(poll[k] == handler[k] for k in ("snapshot", "cipher", "tls", "request_bytes", "response_bytes", *protocol_fields)), "path")
-        require(poll["tls"] in ("TLSv1.2", "TLSv1.3"), "TLS")
+        require(all(poll[k] == handler[k] for k in ("snapshot", "request_bytes", "response_bytes")), "path")
+        if curve:
+            require(all(poll[k] == handler[k] == v for k, v in
+                        {"protocol": "zmq", "security": "curve", "mode": "router-dealer", "routing_id": "client-cpp"}.items())
+                    and handler["zmq_snapshot"] == poll["snapshot"] and poll["session"] == 1
+                    and poll["reused"] == (i > 0) and not any("http" in row or "tls" in row for row in (poll, handler)),
+                    "ZeroMQ routing")
+        else:
+            protocol_fields = ("protocol", "framing", "session") if tcp else ("http",)
+            require(all(poll[k] == handler[k] for k in ("cipher", "tls", *protocol_fields))
+                    and poll["tls"] in ("TLSv1.2", "TLSv1.3"), "TLS")
         if unix_rpc:
             require(not any(k in poll or k in handler for k in tcp_fields)
                     and all(poll[k] == handler[k] == v for k, v in unix_fields.items()), "AF_UNIX path")
-        else:
+        elif not curve:
             require(all(poll[k] == handler[k] for k in tcp_fields)
                     and all(poll[k] == v for k, v in addresses.items()), "TCP path")
         if unary:
@@ -654,13 +675,14 @@ def verify_attempt(folder):
                     and poll["library_retries"] == 0 and poll["peer"] == peer, "RPC")
             if count and scenario != "S06" and i + 1 == len(polls) and report["acknowledged"] == report["planned"]:
                 require(poll["half_closed"] and poll["rpc_status"] == 0, "half-close")
-        elif tcp:
-            require(poll["protocol"] == "tcp" and poll["framing"] == "uint32be:protobuf-v1" and poll["session"] == 1
-                    and not any("http" in row or "route" in row for row in (poll, handler)), "TCP framing")
+        elif tcp or curve:
+            require(curve or (poll["protocol"] == "tcp" and poll["framing"] == "uint32be:protobuf-v1" and poll["session"] == 1
+                    and not any("http" in row or "route" in row for row in (poll, handler))), "TCP framing")
             for kind in ("request", "response"):
                 require(re.fullmatch(r"[a-f0-9]{64}", poll[kind + "_sha256"]) is not None
-                        and int(poll[kind + "_frame_bytes"]) == int(handler[kind + "_frame_bytes"]) == int(poll[kind + "_bytes"]) + 4
-                        and 2 <= int(poll[kind + "_bytes"]) <= settings["body_limit"], "TCP wire bytes")
+                        and poll[kind + "_sha256"] == handler[kind + "_sha256"]
+                        and int(poll[kind + "_frame_bytes"]) == int(handler[kind + "_frame_bytes"]) == int(poll[kind + "_bytes"]) + (8 if curve else 4)
+                        and 2 <= int(poll[kind + "_bytes"]) <= settings["body_limit"], "wire bytes")
         elif stream:
             require(poll["http"] == "WebSocket/13" and handler["session"] == 1 and handler["fragments"] == 2
                     and poll["upgrade"] == handler["upgrade"] == 101 and poll["opcode"] == handler["opcode"] == (2 if adapter == "T04" else 1)
@@ -702,7 +724,7 @@ def verify_attempt(folder):
             "late ACK journal")
     for key in ("request_bytes", "response_bytes"):
         require(sum(int(row[key]) for row in polls) == int(summary[key]), key)
-    if tcp:
+    if tcp or curve:
         for key in ("request_frame_bytes", "response_frame_bytes"):
             require(sum(int(row[key]) for row in polls) == int(summary[key]), key)
     if long_poll:

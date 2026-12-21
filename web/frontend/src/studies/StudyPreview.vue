@@ -84,6 +84,7 @@ onMounted(() => title.value?.focus())
           ? 'ожидание команды до 750 мс' : 'телеметрия каждые 500 мс' }}</template>
         <template v-else-if="item.adapter === 'T15'">mTLS · команды через SSE · результаты и телеметрия через HTTPS REST</template>
         <template v-else-if="item.adapter === 'T16'">TCP с mTLS · 4 байта длины · кадр Protobuf до 1 МиБ</template>
+        <template v-else-if="item.adapter === 'T18'">ZeroMQ ROUTER/DEALER · CURVE · TCP на одном хосте</template>
         <template v-else-if="item.adapter === 'T17'">gRPC Unary с mTLS · {{ item.profile === 'unary-cold' ? 'новый канал на вызов' : 'один канал на серию' }}</template>
         <template v-else>HTTPS с mTLS · {{ item.profile === 'poll-v1' ? 2000 : plan.plan.parameters.workload.direction === 'java_to_cpp' ? 100 : 500 }} мс.</template>
       </span>

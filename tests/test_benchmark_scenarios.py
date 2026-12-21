@@ -24,7 +24,7 @@ def network_cases(adapters):
     cases = [(adapter, "network_delay", False) for adapter in adapters if adapter not in ("T06", "T07", "T12", "T13")]
     cases.extend(("T01", "network_" + profile, False) for profile in ("jitter", "loss", "rate", "outage"))
     cases.append(("T01", "network_outage", True))
-    for adapter in sorted(set(adapters).intersection(("T14", "T15", "T16", "T17"))):
+    for adapter in sorted(set(adapters).intersection(("T14", "T15", "T16", "T17", "T18"))):
         cases.extend((adapter, "network_outage", cancel) for cancel in (False, True))
     return cases
 
@@ -109,6 +109,8 @@ class Scenarios(unittest.TestCase):
                     self.assertGreater(summary["generator"]["rss_peak_bytes"], 0)
                     if controls:
                         self.assertEqual(summary["endpoints"], 2)
+                    if adapter == "T18":
+                        self.assertEqual(summary["routing_ids"], ["client-cpp"])
 
     def test_isolated_network_profiles_measure_effect_recovery_and_cancellation(self):
         profiles = network_cases(args.adapters)
@@ -159,7 +161,7 @@ class Scenarios(unittest.TestCase):
                     for pid in outcome["processes"].values():
                         self.assertIsNone(process_identity(pid))
                     self.assertFalse(attempt.work.exists() or attempt.quarantined())
-                    if (adapter in ("T01", "T12", "T13", "T14", "T15", "T16", "T17") and fault == "stop_java_after") or (adapter, fault) == ("T10", "stop_broker_after"):
+                    if (adapter in ("T01", "T12", "T13", "T14", "T15", "T16", "T17", "T18") and fault == "stop_java_after") or (adapter, fault) == ("T10", "stop_broker_after"):
                         self._check_restart(attempt, proof)
 
     def _check_restart(self, original, proof):

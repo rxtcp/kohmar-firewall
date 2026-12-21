@@ -94,7 +94,7 @@ def resources(peers, work, *, measure_idle=False, measure_descriptors=False):
 
 class ProcessGroup:
     def __init__(self, role, artifact, java, directory, arguments, lease, *, private=False, native_access=False, check_jni=False,
-                 drop_caps=False):
+                 drop_caps=False, file_limit=64):
         access = ["--enable-native-access=ALL-UNNAMED"] if native_access else []
         access += ["-Xcheck:jni"] if check_jni else []
         binary = [str(artifact)] if role == "cpp" else [java, *JAVA_FLAGS, *access, "-jar", str(artifact)]
@@ -105,7 +105,7 @@ class ProcessGroup:
             ["/usr/bin/readelf", "-d", str(artifact)], timeout=5)
         address_space = [] if diagnostic else [f"--as={limit * 1024**2}"]
         command = ["/usr/bin/taskset", "-c", cpus, "/usr/bin/prlimit", *address_space,
-                   "--nofile=64", "--core=0", f"--cpu={lease}", "--fsize=268435456", "--",
+                   f"--nofile={file_limit}", "--core=0", f"--cpu={lease}", "--fsize=268435456", "--",
                    *binary, *arguments]
         if drop_caps:
             command = [*DROP_CAPS, *command]
@@ -138,9 +138,10 @@ class ProcessGroup:
 
 class Peer(ProcessGroup):
     def __init__(self, role, artifact, java, directory, identity, lease, idle, *, private=False, native_access=False, check_jni=False,
-                 drop_caps=False):
+                 drop_caps=False, file_limit=64):
         super().__init__(role, artifact, java, directory, [*identity, str(lease)], lease,
-                         private=private, native_access=native_access, check_jni=check_jni, drop_caps=drop_caps)
+                         private=private, native_access=native_access, check_jni=check_jni, drop_caps=drop_caps,
+                         file_limit=file_limit)
         self.initialize(role, identity, idle)
 
     def initialize(self, role, identity, idle):

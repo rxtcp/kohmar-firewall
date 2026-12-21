@@ -6,7 +6,8 @@ import type { Preview, Origin, Request } from './studies'
 const props = defineProps<{ plan: Preview, busy: boolean, origin?: Origin }>()
 const codec = computed(() => props.plan.plan.parameters.level === 'codec')
 const native = computed(() => props.plan.plan.parameters.placement === 'in_process')
-const ipc = computed(() => props.plan.plan.parameters.variants.some(item => ['T06', 'T07'].includes(item.adapter)))
+const unixSocket = (adapter: string) => adapter === 'T06' || adapter === 'T12'
+const ipc = computed(() => props.plan.plan.parameters.variants.some(item => unixSocket(item.adapter) || item.adapter === 'T07'))
 const names: Record<string, string> = {
   direction: 'Направление', placement: 'Размещение', seed: 'Seed данных', order_seed: 'Seed порядка', repetitions: 'Повторы', variants: 'Профили',
   scenario: 'Сценарий нагрузки',
@@ -70,7 +71,7 @@ onMounted(() => title.value?.focus())
       подтверждение тестового обработчика · без сжатия.
       <span v-for="item in plan.plan.parameters.variants" :key="item.adapter + item.profile">
         {{ item.adapter }} / {{ item.codec }} / {{ item.profile }} ·
-        <template v-if="item.adapter === 'T06'">UDS · C++ и Java с общим UID · префикс 4 байта · тело до 1 МиБ</template>
+        <template v-if="unixSocket(item.adapter)">UDS · C++ и Java с общим UID · префикс 4 байта · тело до 1 МиБ</template>
         <template v-else-if="item.adapter === 'T07'">mmap · две очереди по 8 слотов · семафоры POSIX · тело до 1 МиБ</template>
         <template v-else-if="item.adapter === 'T10'">
           MQTT · два соединения с локальным брокером · QoS {{ item.profile.at(-1) }} ·

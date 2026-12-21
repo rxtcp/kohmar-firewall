@@ -1130,7 +1130,17 @@ for (const [protocol, selection] of [['HTTPS', 'T01+T02'], ['WSS', 'T03+T04'],
     await shortPlan(page)
     await page.getByLabel('Адаптер').selectOption(selection)
     await page.getByLabel('Повторы', { exact: true }).fill('2')
-    const first = await launch(page)
+    let first: string
+    if (protocol === 'UDS') {
+      await page.getByRole('button', { name: 'Проверить план' }).press('Enter')
+      const preview = page.getByRole('region', { name: 'Предварительный план' })
+      await expect(preview.getByText('Два процесса на одном хосте', { exact: false })).toBeVisible()
+      for (const [adapter, codec] of [['T06', 'protobuf'], ['T12', 'json']])
+        await expect(preview.getByText(new RegExp(`${adapter} / ${codec} / local · UDS.*префикс 4 байта`))).toBeVisible()
+      await preview.getByRole('button', { name: 'Запустить исследование' }).press('Enter')
+      await expect(page.getByRole('heading', { name: 'Исследование', exact: true })).toBeVisible()
+      first = new URL(page.url()).searchParams.get('study')!
+    } else first = await launch(page)
     await complete(page)
     const runs = await (await host.context.request.get(root + '/studies/' + first + '/runs')).json()
     expect(runs).toHaveLength(4)

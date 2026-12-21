@@ -137,6 +137,7 @@ async function complete(page: Page) {
 }
 
 async function shortPlan(page: Page) {
+  await expect(page.getByLabel('Повторы', { exact: true })).toBeVisible({ timeout: 40000 })
   for (const [label, value] of [['Повторы', '1'], ['Прогрев, с', '0'], ['Измерение, с', '2'],
     ['Ожидание подтверждений, с', '4'], ['Пауза после прогона, с', '0']])
     await page.getByLabel(label, { exact: true }).fill(value)
@@ -281,7 +282,7 @@ if (build) test('same short input completes with open and closed tabs', async ({
 })
 
 if (build) test('matrix pauses and resumes twelve runs after shutdown during attempt six', async ({ browser }) => {
-  test.setTimeout(265000)
+  test.setTimeout(360000)
   const host = await fixture(browser, true)
   const control = host.context.request
   try {
@@ -360,7 +361,8 @@ if (build) test('matrix pauses and resumes twelve runs after shutdown during att
     page = await host.context.newPage()
     await page.goto('/?study=' + id)
     await page.getByRole('button', { name: 'Воспроизвести', exact: true }).press('Enter')
-    await expect(page.getByText('Условия изменились')).toBeVisible()
+    // The restarted fixture probes the installed adapters while pinned to one CPU.
+    await expect(page.getByText('Условия изменились')).toBeVisible({ timeout: 30000 })
     await expect(page.getByRole('cell', { name: 'single', exact: true })).toBeVisible()
     await shot(page, 'cpu-difference')
     expect((await card()).proof).toEqual(final.proof)

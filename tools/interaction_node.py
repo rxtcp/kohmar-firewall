@@ -20,8 +20,8 @@ from interaction.peer import Failure, JAVA_FLAGS, group, resources
 
 
 def passport(role, binary):
-    agents = {"T01": hashlib.sha256(binary.read_bytes()).hexdigest()}
-    agents["T03"] = agents["T01"]
+    base = hashlib.sha256(binary.read_bytes()).hexdigest()
+    agents = dict.fromkeys(("T01", "T03", "T14", "T15"), base)
     alternate = Path("/agent/benchmark_agent_pb")
     if role == "cpp" and alternate.is_file():
         agents["T02"] = hashlib.sha256(alternate.read_bytes()).hexdigest()

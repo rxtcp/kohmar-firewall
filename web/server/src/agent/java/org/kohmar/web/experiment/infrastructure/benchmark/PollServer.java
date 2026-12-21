@@ -112,6 +112,7 @@ public final class PollServer implements AutoCloseable {
 
     public static void probe(String adapter) throws IOException {
         if (adapter.equals("T06") || adapter.equals("T12")) UnixSocketServer.probe();
+        if (adapter.equals("T13")) RpcServer.load().probeUnix();
         PollWire.load(adapter).size(JSON.createObjectNode());
     }
 
@@ -184,7 +185,7 @@ public final class PollServer implements AutoCloseable {
         if (rpc != null) {
             server = null;
             stream = null;
-            rpc.start(this, address, certificate, credentials.keys(), credentials.trust());
+            rpc.start(this, address, wire.adapter().equals("T13"), certificate, credentials.keys(), credentials.trust());
         } else if (settings.path("protocol").asText().equals("wss")) {
             server = null;
             stream = new WebSocketServer(credentials.context(), address, certificate, wire.media().equals("application/json") ? 1 : 2, this);
@@ -214,7 +215,7 @@ public final class PollServer implements AutoCloseable {
 
     public int port() {
         if (mqtt != null) return mqtt.port();
-        if (unix != null || mapped != null) return 0;
+        if (unix != null || mapped != null || wire.adapter().equals("T13")) return 0;
         if (rpc != null) return rpc.port();
         if (stream != null) return stream.port();
         return java.util.Objects.requireNonNull(server).getAddress().getPort();

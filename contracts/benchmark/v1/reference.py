@@ -143,6 +143,8 @@ def generate():
          "combination /variants")
     case("request", network | {"variants": [{"adapter": "T12", "codec": "json", "profile": "local"}]},
          "combination /variants")
+    case("request", network | {"variants": [{"adapter": "T13", "codec": "protobuf", "profile": "local"}]},
+         "combination /variants")
     scale = request | {"scenario": {"version": 1, "id": "S09"},
                        "workload": request["workload"] | {"rate_basis": "per_device", "devices": [10]}}
     case("request", scale)
@@ -179,6 +181,13 @@ def generate():
     case("request", request | {"variants": [rpc, binary, stream_binary]})
     case("request", reverse | {"variants": [rpc | {"codec": "json"}]}, "choice /variants/0/codec")
     case("request", reverse | {"variants": [rpc | {"profile": "poll-v1"}]}, "choice /variants/0/profile")
+    rpc_unix = rpc | {"adapter": "T13", "profile": "local"}
+    case("request", request | {"variants": [rpc, rpc_unix]})
+    case("request", request | {"variants": [rpc_unix], "placement": "two_hosts"}, "combination /placement")
+    case("request", request | {"variants": [rpc_unix | {"profile": "controlled"}]}, "choice /variants/0/profile")
+    rpc_settings = profile | {"transport": profile["transport"] | dict(protocol="grpc", method="stream", poll_ms=0,
+                            batch_limit=1, initial_poll="none", missed_tick="none")}
+    case("plan", plan | {"parameters": request | {"variants": [rpc_unix]}, "settings": rpc_settings})
     uds = binary | {"adapter": "T06", "profile": "local"}
     case("request", request | {"variants": [uds]})
     case("request", reverse | {"variants": [uds, stream_binary]})

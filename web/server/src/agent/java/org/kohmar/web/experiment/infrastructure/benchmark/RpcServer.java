@@ -11,7 +11,8 @@ public interface RpcServer extends AutoCloseable {
         return ServiceLoader.load(RpcServer.class).findFirst().orElseThrow();
     }
 
-    void start(PollServer handler, String address, Certificate client, KeyManagerFactory keys,
+    void probeUnix() throws IOException;
+    void start(PollServer handler, String address, boolean unixSocket, Certificate client, KeyManagerFactory keys,
                TrustManagerFactory trust) throws IOException;
     int port();
     @Override void close() throws IOException;

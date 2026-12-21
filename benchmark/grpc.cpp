@@ -29,6 +29,7 @@ struct Grpc::State {
   std::string endpoint;
   std::stop_token token;
   int session{};
+  bool unixSocket{};
   bool deadline{};
   bool done{};
 
@@ -56,6 +57,7 @@ Grpc::Grpc(quint16 port, std::stop_token token) : state(std::make_unique<State>(
   state->token = token;
   auto plan = QJsonDocument::fromJson(QByteArray::fromStdString(read("plan.json"))).object();
   state->deadline = plan["test_fault"] == "deadline";
+  state->unixSocket = plan["adapter"] == "T13";
   QString host = "127.0.0.1";
   if (QFile::exists("node.ip")) {
     host = QString::fromStdString(read("node.ip"));
@@ -64,7 +66,6 @@ Grpc::Grpc(quint16 port, std::stop_token token) : state(std::make_unique<State>(
         address.toString() != host)
       throw std::runtime_error("credential");
   }
-  state->endpoint = host.toStdString() + ":" + std::to_string(port);
   grpc::SslCredentialsOptions credentials;
   credentials.pem_root_certs = read("ca.pem");
   credentials.pem_private_key = read("device.key");
@@ -74,8 +75,17 @@ Grpc::Grpc(quint16 port, std::stop_token token) : state(std::make_unique<State>(
   options.SetInt(GRPC_ARG_ENABLE_HTTP_PROXY, 0);
   options.SetMaxReceiveMessageSize(1048576);
   options.SetMaxSendMessageSize(1048576);
+  if (state->unixSocket) {
+    if (port != 0 || QFile::exists("node.ip"))
+      throw std::runtime_error("grpc_unix_placement");
+    state->endpoint = "unix:../ipc.sock";
+    // Both local profiles verify the same lab IP SAN, independently of the address family.
+    options.SetSslTargetNameOverride("127.0.0.1");
+  } else {
+    state->endpoint = "ipv4:" + host.toStdString() + ":" + std::to_string(port);
+  }
   state->stub = rpc::Exchange::NewStub(
-      grpc::CreateCustomChannel("ipv4:" + state->endpoint, grpc::SslCredentials(credentials), options));
+      grpc::CreateCustomChannel(state->endpoint, grpc::SslCredentials(credentials), options));
 }
 
 Grpc::~Grpc() {
@@ -124,18 +134,27 @@ HttpResult Grpc::post(const QByteArray &body, Clock::time_point end, bool last) 
   }
   const auto auth = s.context->auth_context();
   const auto peer = s.context->peer();
-  if (!auth || !auth->IsPeerAuthenticated() || peer != "ipv4:" + s.endpoint)
+  if (!auth || !auth->IsPeerAuthenticated() || peer != s.endpoint)
     throw std::runtime_error("credential");
   trace.insert("peer", QString::fromStdString(peer));
   trace.insert("http", "HTTP/2");
   const auto &headers = s.context->GetServerInitialMetadata();
-  for (auto key : {"client", "server", "client_port", "server_port", "cipher", "tls"}) {
+  const auto collect = [&](const char *key) {
     const auto header = "x-benchmark-" + QByteArray(key).replace('_', '-');
     auto found = headers.find(grpc::string_ref(header.constData(), size_t(header.size())));
     if (found == headers.end())
       throw std::runtime_error("credential");
     auto value = QString::fromLatin1(found->second.data(), qsizetype(found->second.size()));
     trace.insert(key, header.endsWith("-port") ? QJsonValue(value.toInt()) : QJsonValue(value));
+  };
+  for (auto key : {"cipher", "tls"})
+    collect(key);
+  if (s.unixSocket) {
+    for (auto key : {"socket_family", "socket_path", "socket_driver"})
+      collect(key);
+  } else {
+    for (auto key : {"client", "server", "client_port", "server_port"})
+      collect(key);
   }
   if (!reused)
     trace.insert("setup_and_first_reply_ns", elapsed(started));

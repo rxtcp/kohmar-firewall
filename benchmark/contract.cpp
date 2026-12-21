@@ -201,13 +201,14 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
   const bool mqtt = adapter == "T10";
   const bool mmap = adapter == "T07";
   const bool local = mmap || adapter == "T06" || adapter == "T12";
-  const bool stream = mqtt || local || adapter == "T03" || adapter == "T04" || adapter == "T05";
-  const auto protocol = mqtt               ? "mqtt"
-                        : mmap             ? "mmap"
-                        : local            ? "uds"
-                        : adapter == "T05" ? "grpc"
-                        : stream           ? "wss"
-                                           : "https";
+  const bool grpc = adapter == "T05" || adapter == "T13";
+  const bool stream = mqtt || local || grpc || adapter == "T03" || adapter == "T04";
+  const auto protocol = mqtt     ? "mqtt"
+                        : mmap   ? "mmap"
+                        : local  ? "uds"
+                        : grpc   ? "grpc"
+                        : stream ? "wss"
+                                 : "https";
   if (transport.contains("native_abi") != native || transport["ack"] != (native ? "local" : "handler") ||
       transport["client"] != (native ? "java" : "cpp"))
     return "combination " + path + "/settings/transport";
@@ -333,11 +334,11 @@ QString semantic(const QJsonObject &object, const QString &path) {
     const auto adapter = object.value("adapter");
     const bool native = nativeProtocol(adapter) != nullptr;
     const bool binary = adapter == "T02" || adapter == "T04" || adapter == "T05" || adapter == "T06" ||
-                        adapter == "T07" || adapter == "T10";
+                        adapter == "T07" || adapter == "T10" || adapter == "T13";
     if (object["codec"] != (native ? "bytes" : binary ? "protobuf" : "json"))
       return "choice " + path + "/codec";
     const auto profile = object.value("profile").toString();
-    const bool local = adapter == "T06" || adapter == "T07" || adapter == "T12" || native;
+    const bool local = adapter == "T06" || adapter == "T07" || adapter == "T12" || adapter == "T13" || native;
     const bool supported = adapter == "T10" ? profile.startsWith("mqtt-qos")
                            : local          ? profile == "local"
                                    : profile == "controlled" || (adapter == "T01" && profile == "poll-v1");
@@ -396,13 +397,14 @@ QString semantic(const QJsonObject &object, const QString &path) {
       const bool native = nativeProtocol(adapter) != nullptr;
       if (fault.startsWith("stop_broker_") && adapter != "T10")
         return "combination " + path + "/fault_profile";
-      if (network && (adapter == "T06" || adapter == "T07" || adapter == "T12" || native))
+      if (network && (adapter == "T06" || adapter == "T07" || adapter == "T12" || adapter == "T13" || native))
         return "combination " + path + "/variants";
       if ((object["placement"] == "in_process") != native)
         return "combination " + path + "/placement";
       if ((workload["direction"] == "java_native") != native || (native && workload["corpus"] != "bytes"))
         return "choice " + path + "/workload/direction";
-      if ((adapter == "T06" || adapter == "T07" || adapter == "T10" || adapter == "T12") &&
+      if ((adapter == "T06" || adapter == "T07" || adapter == "T10" || adapter == "T12" ||
+           adapter == "T13") &&
           object["placement"] != "same_host")
         return "combination " + path + "/placement";
     }

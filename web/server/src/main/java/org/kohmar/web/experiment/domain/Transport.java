@@ -15,7 +15,8 @@ public enum Transport implements ValuedEnum<String> {
     FFM("T09", "ffm", "bytes", List.of("local")),
     MQTT("T10", "mqtt", CodecFormat.PROTOBUF, List.of("mqtt-qos0", "mqtt-qos1", "mqtt-qos2")),
     JNA("T11", "jna", "bytes", List.of("local")),
-    UDS_JSON("T12", "uds", CodecFormat.JSON, List.of("local"));
+    UDS_JSON("T12", "uds", CodecFormat.JSON, List.of("local")),
+    GRPC_UDS("T13", "grpc_uds", CodecFormat.PROTOBUF, List.of("local"));
 
     private final String id;
     private final String protocol;
@@ -37,7 +38,9 @@ public enum Transport implements ValuedEnum<String> {
     public String protocol() { return protocol; }
     public String codec() { return codec; }
     public List<String> profiles() { return profiles; }
-    public boolean local() { return this == UDS || this == UDS_JSON || this == MMAP || nativeCall(); }
+    public boolean local() { return this == UDS || this == UDS_JSON || this == MMAP || this == GRPC_UDS || nativeCall(); }
+
+    public boolean grpc() { return this == GRPC || this == GRPC_UDS; }
 
     public boolean nativeCall() { return this == JNI || this == FFM || this == JNA; }
 

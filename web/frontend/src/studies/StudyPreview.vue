@@ -7,7 +7,7 @@ const props = defineProps<{ plan: Preview, busy: boolean, origin?: Origin }>()
 const codec = computed(() => props.plan.plan.parameters.level === 'codec')
 const native = computed(() => props.plan.plan.parameters.placement === 'in_process')
 const unixSocket = (adapter: string) => adapter === 'T06' || adapter === 'T12'
-const ipc = computed(() => props.plan.plan.parameters.variants.some(item => unixSocket(item.adapter) || item.adapter === 'T07'))
+const ipc = computed(() => props.plan.plan.parameters.variants.some(item => unixSocket(item.adapter) || ['T07', 'T13'].includes(item.adapter)))
 const names: Record<string, string> = {
   direction: 'Направление', placement: 'Размещение', seed: 'Seed данных', order_seed: 'Seed порядка', repetitions: 'Повторы', variants: 'Профили',
   scenario: 'Сценарий нагрузки',
@@ -79,6 +79,7 @@ onMounted(() => title.value?.focus())
         </template>
         <template v-else-if="['T03', 'T04'].includes(item.adapter)">WSS с mTLS · отправка без опроса · одно сообщение</template>
         <template v-else-if="item.adapter === 'T05'">gRPC с mTLS · HTTP/2 · один двунаправленный поток</template>
+        <template v-else-if="item.adapter === 'T13'">gRPC с mTLS через UDS · HTTP/2 · один двунаправленный поток</template>
         <template v-else>HTTPS с mTLS · {{ item.profile === 'poll-v1' ? 2000 : plan.plan.parameters.workload.direction === 'java_to_cpp' ? 100 : 500 }} мс.</template>
       </span>
     </p>

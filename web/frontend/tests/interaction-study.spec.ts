@@ -270,8 +270,9 @@ if (build) test('idle scenario reports background exchanges and zero logical eve
   } finally { await host.close() }
 })
 
-for (const adapter of build ? ['T01', ...(process.env.KOHMAR_TEST_UDS_JSON ? ['T12'] : [])] : [])
-  test((adapter === 'T12' ? 'T12 ' : '') + 'coordinator interruption resumes and reproduces the same fault schedule', async ({ browser }) => {
+for (const adapter of build ? ['T01', ...(process.env.KOHMAR_TEST_UDS_JSON ? ['T12'] : []),
+  ...(process.env.KOHMAR_TEST_GRPC_UDS ? ['T13'] : [])] : [])
+  test((adapter === 'T01' ? '' : adapter + ' ') + 'coordinator interruption resumes and reproduces the same fault schedule', async ({ browser }) => {
   test.setTimeout(240000)
   const host = await fixture(browser, true)
   try {
@@ -279,11 +280,11 @@ for (const adapter of build ? ['T01', ...(process.env.KOHMAR_TEST_UDS_JSON ? ['T
     const api = host.context.request
     await open(page)
     await shortPlan(page)
-    if (adapter === 'T12') await page.getByLabel('Адаптер').selectOption(adapter)
-    const prefix = adapter === 'T12' ? 'T12-S07' : 'S07'
+    if (adapter !== 'T01') await page.getByLabel('Адаптер').selectOption(adapter)
+    const prefix = adapter === 'T01' ? 'S07' : adapter + '-S07'
     await page.getByLabel('Сценарий нагрузки').selectOption('S07')
     await page.getByLabel('Управляемый останов').selectOption('stop_coordinator_after')
-    await page.getByLabel('Профиль обмена').selectOption(adapter === 'T12' ? 'local' : 'controlled')
+    await page.getByLabel('Профиль обмена').selectOption(adapter === 'T01' ? 'controlled' : 'local')
     await page.getByLabel('Прогрев, с', { exact: true }).fill('2')
     await page.getByLabel('Скорость, событий/с').fill('8')
     const completed = []
@@ -299,7 +300,7 @@ for (const adapter of build ? ['T01', ...(process.env.KOHMAR_TEST_UDS_JSON ? ['T
       }
       const url = root + '/studies/' + id
       await expect(page.locator('#study-card').locator('..').getByText('Прервано')).toBeVisible({ timeout: 35000 })
-      if (adapter === 'T12') await expect(page.getByText('Причина · interrupted', { exact: true })).toBeVisible()
+      if (adapter !== 'T01') await expect(page.getByText('Причина · interrupted', { exact: true })).toBeVisible()
       await shot(page, prefix + '-interrupted-' + copy)
       await page.getByRole('button', { name: 'Продолжить', exact: true }).press('Enter')
       await complete(page)
@@ -999,10 +1000,11 @@ if (process.env.KOHMAR_TEST_PROTOBUF) test('paired formats use the same source w
 const transports = process.env.KOHMAR_TEST_GRPC ? ['T01', 'T02', 'T03', 'T04', 'T05'] : process.env.KOHMAR_TEST_PROTOBUF ? ['T01', 'T02', 'T03', 'T04'] : ['T01', 'T03']
 if (process.env.KOHMAR_TEST_UDS) transports.push('T06')
 if (process.env.KOHMAR_TEST_UDS_JSON) transports.push('T12')
+if (process.env.KOHMAR_TEST_GRPC_UDS) transports.push('T13')
 if (process.env.KOHMAR_TEST_MMAP) transports.push('T07')
 if (process.env.KOHMAR_TEST_MQTT) transports.push('T10')
 const placements = process.env.KOHMAR_TEST_NODES ? ['same_host', 'two_hosts'] : ['same_host']
-const oneHostTransports = ['T06', 'T07', 'T10', 'T12']
+const oneHostTransports = ['T06', 'T07', 'T10', 'T12', 'T13']
 for (const adapter of build ? transports : []) for (const placement of oneHostTransports.includes(adapter) ? ['same_host'] : placements) {
   test(adapter + ' transport commands, replay and cancellation ' + placement, async ({ browser }) => {
     test.setTimeout(180000)
@@ -1078,14 +1080,14 @@ for (const adapter of build ? transports : []) for (const placement of oneHostTr
           writeFileSync(destination, bytes)
         }
       }
-      if (adapter === 'T12') {
+      if (adapter === 'T12' || adapter === 'T13') {
         const [download] = await Promise.all([page.waitForEvent('download'),
           page.getByRole('link', { name: 'Скачать архив исследования', exact: true }).press('Enter')])
         const archive = await download.path()
         const verified = JSON.parse(execFileSync('python3', ['../../tools/check_study_archive.py', archive], { encoding: 'utf8' }))
         expect(verified.attempts).toBe(1)
-        if (evidence) writeFileSync(resolve(evidence, 'T12-study.zip'), readFileSync(archive))
-        save('T12-archive-verified', verified)
+        if (evidence) writeFileSync(resolve(evidence, adapter + '-study.zip'), readFileSync(archive))
+        save(adapter + '-archive-verified', verified)
       }
       async function replay() {
         await page.getByRole('button', { name: 'Воспроизвести', exact: true }).press('Enter')
@@ -1124,7 +1126,8 @@ for (const adapter of build ? transports : []) for (const placement of oneHostTr
 if (build && process.env.KOHMAR_TEST_PROTOBUF)
 for (const [protocol, selection] of [['HTTPS', 'T01+T02'], ['WSS', 'T03+T04'],
   ...(process.env.KOHMAR_TEST_UDS_JSON && process.env.KOHMAR_TEST_UDS ? [['UDS', 'T06+T12']] : []),
-]) test(protocol + ' format pair shares inputs and handler boundary', async ({ browser }) => {
+  ...(process.env.KOHMAR_TEST_GRPC_UDS && process.env.KOHMAR_TEST_GRPC ? [['gRPC', 'T05+T13']] : []),
+]) test(protocol + (protocol === 'gRPC' ? ' path' : ' format') + ' pair shares inputs and handler boundary', async ({ browser }) => {
   test.setTimeout(180000)
   const host = await fixture(browser, true)
   try {
@@ -1158,6 +1161,7 @@ for (const [protocol, selection] of [['HTTPS', 'T01+T02'], ['WSS', 'T03+T04'],
       for (const metrics of [a, b]) {
         expect(metrics.ack).toBe('handler')
         expect(metrics.report.acknowledged).toBe('20')
+        if (protocol === 'gRPC') expect(metrics.protocol).toBe('grpc')
       }
     }
     await shot(page, protocol.toLowerCase() + '-pair')
@@ -1224,7 +1228,7 @@ if (build && process.env.KOHMAR_TEST_GRPC) test('transport start rechecks execut
       const draft = await (await api.post(root + '/studies', { data,
         headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() } })).json()
       const dependencies: Record<string, string> = {
-        T05: 'benchmark_agent_grpc', T07: 'libbenchmark_ipc_ring.so', T10: 'mqtt-broker',
+        T05: 'benchmark_agent_grpc', T13: 'benchmark_agent_grpc', T07: 'libbenchmark_ipc_ring.so', T10: 'mqtt-broker',
         T08: 'libbenchmark_native.so', T09: 'libbenchmark_native.so',
       }
       const name = dependencies[adapter] ?? (item.codec === 'protobuf' ? 'benchmark_agent_pb' : 'benchmark_agent')
@@ -1245,6 +1249,8 @@ if (build && process.env.KOHMAR_TEST_GRPC) test('transport start rechecks execut
           await open(page)
           const choices = page.getByLabel('Адаптер')
           await expect(choices.locator('option[value="T05"]')).toHaveJSProperty('disabled', true, { timeout: 40000 })
+          if (process.env.KOHMAR_TEST_GRPC_UDS)
+            await expect(choices.locator('option[value="T13"]')).toHaveJSProperty('disabled', true)
           await expect(choices.locator('option[value="T04"]')).toHaveJSProperty('disabled', false)
           await shot(page, 'missing-grpc')
         }

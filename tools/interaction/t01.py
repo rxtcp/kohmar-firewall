@@ -44,7 +44,9 @@ def rows(path):
 
 UDS_ADAPTERS = ("T06", "T12")
 LOCAL_IPC = (*UDS_ADAPTERS, "T07")
-STREAM_PROTOCOLS = {"T03": "wss", "T04": "wss", "T05": "grpc", "T06": "uds", "T07": "mmap", "T10": "mqtt", "T12": "uds"}
+RPC_ADAPTERS = ("T05", "T13")
+STREAM_PROTOCOLS = {"T03": "wss", "T04": "wss", "T05": "grpc", "T06": "uds", "T07": "mmap", "T10": "mqtt",
+                    "T12": "uds", "T13": "grpc"}
 
 
 class PollAttempt(LocalAttempt):
@@ -63,8 +65,10 @@ class PollAttempt(LocalAttempt):
             adapter = manifest["request"]["variants"][0]["adapter"]
         if adapter not in ("T01", "T02", *STREAM_PROTOCOLS):
             raise ValueError("adapter")
-        if adapter in ("T02", "T04", "T05", "T06", "T07", "T10"):
-            cpp = cpp.with_name({"T05": "benchmark_agent_grpc", "T10": "benchmark_agent_mqtt"}.get(adapter, "benchmark_agent_pb"))
+        if adapter in RPC_ADAPTERS:
+            cpp = cpp.with_name("benchmark_agent_grpc")
+        elif adapter in ("T02", "T04", "T06", "T07", "T10"):
+            cpp = cpp.with_name("benchmark_agent_mqtt" if adapter == "T10" else "benchmark_agent_pb")
         super().__init__(base, cpp.resolve(), jar.resolve(), lease_s=120, generation=generation)
         if manifest is None:
             with tempfile.TemporaryDirectory() as work:
@@ -73,12 +77,12 @@ class PollAttempt(LocalAttempt):
                 settings = read(CONTRACT, "profile.json")
                 request["resource_profile"] = settings["resource_profile"] = resource_profile
                 request["placement"] = placement
-                if adapter in LOCAL_IPC:
+                if adapter in (*LOCAL_IPC, "T13"):
                     profile = "local"
                 if adapter == "T10":
                     profile = f"mqtt-qos{qos}"
                 request["variants"][0].update(adapter=adapter, profile=profile,
-                                              codec="protobuf" if adapter in ("T02", "T04", "T05", "T06", "T07", "T10") else "json")
+                                              codec="protobuf" if adapter in ("T02", "T04", "T06", "T07", "T10", *RPC_ADAPTERS) else "json")
                 request["timing"].update(warmup_s=warmup, measure_s=seconds, drain_s=drain, cooldown_s=cooldown)
                 request["workload"]["rate_per_second"] = [rate]
                 if direction == "java_to_cpp":
@@ -146,6 +150,7 @@ class PollAttempt(LocalAttempt):
         self.broker = None
         if adapter in (*LOCAL_IPC, "T10"):
             self.plan["generation"] = generation
+        if adapter in (*LOCAL_IPC, "T10", "T13"):
             if manifest["request"]["placement"] != "same_host":
                 raise ValueError("placement")
         self.proof = proof
@@ -240,7 +245,7 @@ class PollAttempt(LocalAttempt):
                 raise Failure("disk_limit")
         if self.network is not None:
             self.network.prepare()
-        if self.plan["adapter"] in LOCAL_IPC:
+        if self.plan["adapter"] in (*LOCAL_IPC, "T13"):
             adapter = self.plan["adapter"]
             verify_build(self.proof, java_sha256=self.jar, **{adapter + "_sha256": self.cpp})
             channel = self.work / ("ipc.ring" if adapter == "T07" else "ipc.sock")
@@ -260,8 +265,9 @@ class PollAttempt(LocalAttempt):
                 if identity is None:
                     raise Failure("ring_missing")
                 (self.work / "ring-owner").write_text(identity)
-            super().prepare(cancelled)
-            return
+            if adapter != "T13":
+                super().prepare(cancelled)
+                return
         credentials = self.work / "tls"
         credentials.mkdir(mode=0o700)
         (credentials / "server.ssl.key-store-password").write_text(secrets.token_hex(18))
@@ -311,14 +317,14 @@ class PollAttempt(LocalAttempt):
                 self.resource_journal.flush()
             except (OSError, Failure):
                 self.reason = "disk_limit"
-        if self.scenario == "S07" and self.reason != "ok" and adapter not in (*LOCAL_IPC, "T10"):
+        if self.scenario == "S07" and self.reason != "ok" and adapter not in (*LOCAL_IPC, "T10", "T13"):
             self.preserve_incomplete(("cpp", "java"))
         if adapter == "T10":
             if self.reason != "ok":
                 self.preserve_incomplete(("cpp", "java"))
             broker_clean = self._stop_broker() if self.broker is not None else Broker.cleaned(self.work / "tls")
             return broker_clean and network_clean
-        if adapter not in LOCAL_IPC:
+        if adapter not in (*LOCAL_IPC, "T13"):
             return network_clean
         if self.reason != "ok":
             self.preserve_incomplete(("cpp", "java"))
@@ -364,10 +370,10 @@ class PollAttempt(LocalAttempt):
         for role, name in (("cpp", "sender.json"), ("cpp", "polls.jsonl"), ("java", "handler.jsonl")):
             shutil.copy(self.work / role / name, self.path)
         shutil.copy(CONTRACT / "schema.json", self.path)
-        if self.plan["adapter"] in ("T02", "T04", "T05", "T06", "T07", "T10"):
+        if self.plan["adapter"] in ("T02", "T04", "T06", "T07", "T10", *RPC_ADAPTERS):
             for name in ("messages.proto", "transport.proto"):
                 shutil.copy(CONTRACT / "codec" / name, self.path)
-        if self.plan["adapter"] == "T05":
+        if self.plan["adapter"] in RPC_ADAPTERS:
             shutil.copy(CONTRACT / "codec/service.proto", self.path)
         self.phase = "validating"
         study_tool(self.java, self.jar, self.path, "analyze")
@@ -386,6 +392,8 @@ class PollAttempt(LocalAttempt):
         fields += (("request_frame_bytes", "response_frame_bytes", "protocol", "attempt_id", "generation", "session")
                    if local else ("http", "client", "server", "client_port", "server_port", "cipher", "tls",
                                   "media", "route", "compression"))
+        if self.plan["adapter"] == "T13":
+            fields += ("socket_family", "socket_path", "socket_driver")
         if settings["protocol"] == "mmap":
             fields += ("request_publication", "response_publication")
         if settings["protocol"] == "mqtt":

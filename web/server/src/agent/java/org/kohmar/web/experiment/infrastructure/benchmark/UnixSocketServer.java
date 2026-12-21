@@ -21,6 +21,7 @@ import org.jspecify.annotations.Nullable;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 final class UnixSocketServer implements AutoCloseable {
+    static final Path SOCKET = Path.of("..", "ipc.sock");
     private static final int LIMIT = 1024 * 1024;
     private final ServerSocketChannel listener;
     private final AtomicReference<@Nullable SocketChannel> active = new AtomicReference<>();
@@ -29,23 +30,32 @@ final class UnixSocketServer implements AutoCloseable {
     private volatile boolean closed;
 
     UnixSocketServer(PollServer handler, String attempt, int generation, boolean protobuf) throws IOException {
-        var permissions = Files.readAttributes(Path.of(".."), PosixFileAttributes.class);
-        if (!permissions.permissions().equals(PosixFilePermissions.fromString("rwx------")))
-            throw new IOException("directory_permissions");
-        var address = UnixDomainSocketAddress.of(Path.of("..", "ipc.sock"));
+        var permissions = privateDirectory();
+        var address = UnixDomainSocketAddress.of(SOCKET);
         listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
         try {
             listener.bind(address, 1);
-            Files.setPosixFilePermissions(address.getPath(), PosixFilePermissions.fromString("rw-------"));
-            var identity = Files.readAttributes(address.getPath(), "unix:dev,ino", LinkOption.NOFOLLOW_LINKS);
-            Files.writeString(Path.of("uds-owner"), identity.get("dev") + " " + identity.get("ino"),
-                    StandardOpenOption.CREATE_NEW);
+            recordOwner();
         } catch (IOException | RuntimeException failure) {
             listener.close();
             throw failure;
         }
         worker = Thread.ofPlatform().daemon().name("benchmark-uds")
                 .start(() -> serve(handler, attempt, generation, permissions, protobuf));
+    }
+
+    static PosixFileAttributes privateDirectory() throws IOException {
+        var permissions = Files.readAttributes(SOCKET.getParent(), PosixFileAttributes.class);
+        if (!permissions.permissions().equals(PosixFilePermissions.fromString("rwx------")))
+            throw new IOException("directory_permissions");
+        return permissions;
+    }
+
+    static void recordOwner() throws IOException {
+        Files.setPosixFilePermissions(SOCKET, PosixFilePermissions.fromString("rw-------"));
+        var identity = Files.readAttributes(SOCKET, "unix:dev,ino", LinkOption.NOFOLLOW_LINKS);
+        Files.writeString(Path.of("uds-owner"), identity.get("dev") + " " + identity.get("ino"),
+                StandardOpenOption.CREATE_NEW);
     }
 
     static void probe() throws IOException {

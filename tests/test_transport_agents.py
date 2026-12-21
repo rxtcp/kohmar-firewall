@@ -2,12 +2,14 @@
 
 import argparse
 import base64
+from contextlib import suppress
 import socket
 import http.client
 import json
 import os
 import shutil
 import ssl
+import stat
 import sys
 import tempfile
 import time
@@ -19,9 +21,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 from check_transport import REFERENCE, verify_attempt  # noqa: E402
+from interaction.executor import store  # noqa: E402
 from lab_credentials import issue_certificates  # noqa: E402
 from interaction.peer import Failure  # noqa: E402
 from interaction.t01 import PollAttempt, read, rows  # noqa: E402
+
+RPC_ADAPTERS = ("T05", "T13")
 
 
 def protobuf_request(attempt, length=0, version=1):
@@ -53,7 +58,7 @@ class Transport(unittest.TestCase):
             shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
 
     def test_controls_have_unique_verified_variant_ids(self):
-        if args.adapter in ("T03", "T04", "T05"):
+        if args.adapter in ("T03", "T04", *RPC_ADAPTERS):
             with self.assertRaises((ValueError, Failure)):
                 self.attempt(controls={"connection": "two"})
             return
@@ -133,7 +138,7 @@ class Transport(unittest.TestCase):
         self.assertEqual(read(attempt.path, "report.json")["acknowledged"], "3")
 
     def test_delivery(self):
-        if args.adapter == "T05":
+        if args.adapter in RPC_ADAPTERS:
             self.check_deadline()
         for direction in ("cpp_to_java", "java_to_cpp"):
             rate = 2 if direction == "java_to_cpp" else 10
@@ -244,7 +249,12 @@ class Transport(unittest.TestCase):
             creds = grpc.ssl_channel_credentials((credentials / "ca.pem").read_bytes(),
                                                  (credentials / "device.key").read_bytes() if client else None,
                                                  (credentials / "device.pem").read_bytes() if client else None)
-            return grpc.secure_channel(f"127.0.0.1:{port}", creds, options=(("grpc.enable_retries", 0),))
+            target = f"127.0.0.1:{port}"
+            options = [("grpc.enable_retries", 0)]
+            if args.adapter == "T13":
+                target = f"unix:{attempt.work / 'ipc.sock'}"
+                options.append(("grpc.ssl_target_name_override", "127.0.0.1"))
+            return grpc.secure_channel(target, creds, options=options)
 
         empty = protobuf_request(attempt.attempt_id)
         route = "/kohmar.transport.v1.Exchange/Transfer"
@@ -384,7 +394,7 @@ class Transport(unittest.TestCase):
         self.assertEqual(result["status"], "complete")
         self.assertTrue(summary["stream_closed"])
         self.assertEqual(summary["commands"], 1)
-        if args.adapter == "T05":
+        if args.adapter in RPC_ADAPTERS:
             report = verify_attempt(attempt.path)
             if any("late_ack_ns" in row for row in rows(attempt.path / "polls.jsonl")):
                 self.assertGreater(int(report["unconfirmed"]), 0)
@@ -401,7 +411,7 @@ class Transport(unittest.TestCase):
         attempt = self.attempt(rate=64, placement="same_host")
         with attempt:
             attempt.prepare()
-            if args.adapter == "T05":
+            if args.adapter in RPC_ADAPTERS:
                 return self.grpc_boundaries(attempt)
             if args.adapter in ("T03", "T04"):
                 return self.websocket_boundaries(attempt)
@@ -459,12 +469,96 @@ class Transport(unittest.TestCase):
         self.assertEqual(post(empty), 200)
 
 
+def owned_sockets(pid):
+    process = Path("/proc", str(pid))
+    inodes = set()
+    for descriptor in (process / "fd").iterdir():
+        with suppress(FileNotFoundError):
+            target = os.readlink(descriptor)
+            if target.startswith("socket:["):
+                inodes.add(target[8:-1])
+    net = process / "net"
+    unix = [row for line in (net / "unix").read_text().splitlines()[1:] if (row := line.split(maxsplit=7))[6] in inodes]
+    tcp = {}
+    for table in ("tcp", "tcp6"):
+        tcp[table] = [row for line in (net / table).read_text().splitlines()[1:] if (row := line.split())[9] in inodes]
+    return {"pid": pid, "unix": unix, **tcp}
+
+
+class GrpcUnix(Transport):
+    def test_existing_socket_path_is_preserved(self):
+        attempt = self.attempt()
+        with attempt:
+            path = attempt.work / "ipc.sock"
+            path.write_bytes(b"occupied")
+            with self.assertRaisesRegex(Failure, "^socket_occupied$"):
+                attempt.prepare()
+            attempt.stop("socket_occupied")
+        self.assertEqual(path.read_bytes(), b"occupied")
+        self.assertTrue(attempt.quarantined())
+        self.assertFalse(attempt.reconcile())
+        path.unlink()
+        self.assertTrue(attempt.reconcile())
+        self.keep(attempt)
+
+    def test_kernel_path_and_socket_unavailable(self):
+        working = self.attempt(warmup=2, seconds=2, drain=3)
+        observations = {}
+
+        def observe(attempt, *, socket_expected):
+            if not attempt.peers or attempt.phase != "warming_up" or attempt.attempt_id in observations:
+                return False
+            sample = {name: owned_sockets(agent.pid) for name, agent in attempt.peers.items()}
+            self.assertTrue(all(not (row['tcp'] or row['tcp6']) for row in sample.values()), sample)
+            self.assertEqual(attempt.peers["java"].port, 0)
+            if socket_expected and not any(row[5] == "03" for row in sample["cpp"]["unix"]):
+                return False
+            if socket_expected:
+                self.assertTrue(any(row[3] == "00010000" and row[-1] == "../ipc.sock" for row in sample["java"]["unix"]), sample)
+            observations[attempt.attempt_id] = sample
+            return False
+
+        self.assertEqual(working.execute(lambda: observe(working, socket_expected=True))["status"], "complete")
+        self.assertIn(working.attempt_id, observations)
+        store(working.path, "socket-observation.json", observations[working.attempt_id])
+        self.assertEqual(verify_attempt(working.path)["acknowledged"], "6")
+        self.keep(working)
+
+        missing = self.attempt(warmup=2, drain=3)
+        start = missing.start
+
+        def unlink_owned_channel():
+            channel = missing.work / "ipc.sock"
+            state = channel.lstat()
+            self.assertTrue(stat.S_ISSOCK(state.st_mode))
+            self.assertEqual(stat.S_IMODE(state.st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(missing.work.stat().st_mode), 0o700)
+            self.assertEqual((missing.work / "java/uds-owner").read_text(), f"{state.st_dev} {state.st_ino}")
+            channel.unlink()
+            start()
+
+        with patch.object(missing, "start", unlink_owned_channel):
+            outcome = missing.execute(lambda: observe(missing, socket_expected=False))
+        self.assertEqual((outcome["status"], outcome["clean"]), ("failed", True), outcome)
+        self.assertEqual(read(missing.path, "report.json")["acknowledged"], "0")
+        calls = rows(missing.path / "polls.jsonl")
+        self.assertTrue(calls and all(row.get("rpc_status") == 14 and not row["acknowledged"] for row in calls), calls)
+        store(missing.path, "socket-observation.json", observations[missing.attempt_id])
+        self.keep(missing)
+
+        following = self.attempt(warmup=2)
+        self.assertEqual(following.execute()["status"], "complete")
+        self.assertEqual(verify_attempt(following.path)["acknowledged"], "3")
+        self.keep(following)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--cpp", type=Path, required=True)
     parser.add_argument("--jar", type=Path, required=True)
-    parser.add_argument("--adapter", choices=("T01", "T02", "T03", "T04", "T05"), default="T01")
+    parser.add_argument("--adapter", choices=("T01", "T02", "T03", "T04", *RPC_ADAPTERS), default="T01")
     parser.add_argument("--placement", choices=("same_host", "two_hosts"), default="same_host")
     parser.add_argument("--evidence", type=Path, default=os.environ.get("KOHMAR_TRANSPORT_EVIDENCE"))
     args, remaining = parser.parse_known_args()
-    unittest.main(argv=[sys.argv[0], *remaining], verbosity=2)
+    default = "GrpcUnix" if args.adapter == "T13" else "Transport"
+    unittest.main(argv=[sys.argv[0], *remaining], defaultTest=default, verbosity=2)

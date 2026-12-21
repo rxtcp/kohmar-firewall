@@ -21,7 +21,7 @@ const selected = computed(() => props.capabilities.variants?.filter(item => sele
 const nodes = computed(() => selected.value.length > 0 && selected.value.every(item => item.nodes))
 const single = computed(() => selection.value === 'T01')
 const native = computed(() => selected.value.some(item => item.codec === 'bytes'))
-const ipc = computed(() => selected.value.some(item => ['uds', 'mmap'].includes(item.protocol)))
+const ipc = computed(() => selected.value.some(item => ['uds', 'mmap', 'grpc_uds'].includes(item.protocol)))
 const mqtt = computed(() => selection.value === 'T10')
 function installed(ids: string[]) {
   return ids.every(id => props.capabilities.variants?.some(item => item.adapter === id && item.available))
@@ -142,6 +142,7 @@ async function preview() {
             <option value="T04+T06+T07" :disabled="!installed(['T04', 'T06', 'T07'])">T04, T06 и T07 · WSS и локальный IPC</option>
             <option value="T04+T06" :disabled="!installed(['T04', 'T06'])">T04 и T06 · WSS и UDS</option>
             <option value="T06+T12" :disabled="!installed(['T06', 'T12'])">T06 и T12 · Protobuf и JSON через UDS</option>
+            <option value="T05+T13" :disabled="!installed(['T05', 'T13'])">T05 и T13 · gRPC через TCP и UDS</option>
             <option value="T03+T04" :disabled="!installed(['T03', 'T04'])">T03 и T04 · сравнить JSON и Protobuf по WSS</option>
             <option value="T02+T04+T05" :disabled="!installed(['T02', 'T04', 'T05'])">T02, T04, T05 · три транспорта Protobuf</option>
             <option value="T01+T02+T03+T04+T05" :disabled="!installed(['T01', 'T02', 'T03', 'T04', 'T05'])">Сравнить все пять вариантов</option>

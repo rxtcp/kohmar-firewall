@@ -147,7 +147,8 @@ public:
       QFile file("plan.json");
       if (file.open(QFile::ReadOnly))
         adapter = QJsonDocument::fromJson(file.readAll()).object()["adapter"].toString().toLatin1();
-      poll.emplace(std::move(attempt), adapter == "T06" || adapter == "T07" || adapter == "T12");
+      poll.emplace(std::move(attempt),
+                   adapter == "T06" || adapter == "T07" || adapter == "T12" || adapter == "T13");
     }
   }
 

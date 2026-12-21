@@ -21,7 +21,7 @@ from interaction.t01 import PollAttempt, read, rows  # noqa: E402
 
 
 def network_cases(adapters):
-    cases = [(adapter, "network_delay", False) for adapter in adapters if adapter not in ("T06", "T07", "T12")]
+    cases = [(adapter, "network_delay", False) for adapter in adapters if adapter not in ("T06", "T07", "T12", "T13")]
     cases.extend(("T01", "network_" + profile, False) for profile in ("jitter", "loss", "rate", "outage"))
     cases.append(("T01", "network_outage", True))
     return cases
@@ -157,7 +157,7 @@ class Scenarios(unittest.TestCase):
                     for pid in outcome["processes"].values():
                         self.assertIsNone(process_identity(pid))
                     self.assertFalse(attempt.work.exists() or attempt.quarantined())
-                    if (adapter, fault) in (("T01", "stop_java_after"), ("T10", "stop_broker_after"), ("T12", "stop_java_after")):
+                    if (adapter in ("T01", "T12", "T13") and fault == "stop_java_after") or (adapter, fault) == ("T10", "stop_broker_after"):
                         self._check_restart(attempt, proof)
 
     def _check_restart(self, original, proof):

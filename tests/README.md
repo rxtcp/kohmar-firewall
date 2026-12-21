@@ -1225,6 +1225,30 @@ python3 tools/check_transport.py "$run/browser/T12-same_host"
 python3 tools/check_study_archive.py "$run/browser/T12-study.zip"
 ```
 
+### T13 и сравнение путей gRPC
+
+T13 использует общую сборку gRPC 1.78.0 на Linux. Требуются JDK 25,
+поставляемый в `grpc-netty-shaded` драйвер epoll и `grpcio` для независимой
+проверки границ и клиентской аутентификации. При отсутствии gRPC или epoll
+профиль недоступен. Интеграционный тест сопоставляет дескрипторы обоих
+процессов из `/proc/<pid>/fd` с таблицами Unix, TCP и TCP6. Проверяются
+занятый или пропавший сокет, следующий запуск и взаимная аутентификация.
+
+```sh
+b="$PWD/build/interaction-release"
+mkdir -p build/interaction-evidence/17
+run=$(mktemp -d "$PWD/build/interaction-evidence/17/grpc-uds.XXXXXX")
+export KOHMAR_TRANSPORT_EVIDENCE="$run/agents"
+ctest --test-dir "$b" -R '^test_benchmark_grpc(_uds)?$' --no-tests=error --output-on-failure
+python3 tools/compare_poll.py --build "$b" --protocol grpc-paths --output "$run/control"
+python3 tools/check_transport.py --grpc-paths "$run"/control/*/
+export KOHMAR_TEST_INTERACTION_BUILD="$b" KOHMAR_TEST_PROTOBUF=1 KOHMAR_TEST_GRPC=1
+export KOHMAR_TEST_GRPC_UDS=1 KOHMAR_UI_EVIDENCE="$run/browser"
+(cd web/frontend && npm test -- interaction-study.spec.ts -g 'T13 transport commands|T13 coordinator interruption|gRPC path pair')
+python3 tools/check_transport.py "$run/browser/T13-same_host"
+python3 tools/check_study_archive.py "$run/browser/T13-study.zip"
+```
+
 ### T07 и очереди mmap
 
 В Linux x86-64 на glibc включите дополнительные цели [сборки K02](#дополнительная-сборка-k02).

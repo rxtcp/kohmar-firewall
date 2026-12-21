@@ -19,6 +19,10 @@ import io.grpc.ServerInterceptor;
 import io.grpc.Status;
 import io.grpc.netty.shaded.io.grpc.netty.GrpcSslContexts;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
+import io.grpc.netty.shaded.io.netty.channel.epoll.Epoll;
+import io.grpc.netty.shaded.io.netty.channel.epoll.EpollEventLoopGroup;
+import io.grpc.netty.shaded.io.netty.channel.epoll.EpollServerDomainSocketChannel;
+import io.grpc.netty.shaded.io.netty.channel.unix.DomainSocketAddress;
 import io.grpc.netty.shaded.io.netty.handler.ssl.ClientAuth;
 import io.grpc.netty.shaded.io.netty.handler.ssl.SslContextBuilder;
 import io.grpc.netty.shaded.io.netty.handler.ssl.SslProvider;
@@ -43,8 +47,9 @@ import tools.jackson.databind.node.ObjectNode;
 public final class GrpcServer implements RpcServer {
     private static final Context.Key<ObjectNode> META = Context.key("exchange");
     private @Nullable Server server;
+    private @Nullable EpollEventLoopGroup unixLoops;
 
-    private record Identity(Certificate client, AtomicInteger sessions) implements ServerInterceptor {
+    private record Identity(Certificate client, boolean unixSocket, AtomicInteger sessions) implements ServerInterceptor {
         @Override public <I, O> ServerCall.Listener<I> interceptCall(ServerCall<I, O> call, Metadata headers,
                                                                    ServerCallHandler<I, O> next) {
             var tls = Objects.requireNonNull(call.getAttributes().get(Grpc.TRANSPORT_ATTR_SSL_SESSION));
@@ -54,19 +59,32 @@ public final class GrpcServer implements RpcServer {
                 call.close(Status.UNAUTHENTICATED, new Metadata());
                 return new ServerCall.Listener<>() {};
             }
-            var local = (InetSocketAddress) Objects.requireNonNull(call.getAttributes().get(Grpc.TRANSPORT_ATTR_LOCAL_ADDR));
-            var remote = (InetSocketAddress) Objects.requireNonNull(call.getAttributes().get(Grpc.TRANSPORT_ATTR_REMOTE_ADDR));
-            var info = JsonNodeFactory.instance.objectNode().put("server", local.getAddress().getHostAddress())
-                    .put("client", remote.getAddress().getHostAddress()).put("server_port", local.getPort())
-                    .put("client_port", remote.getPort()).put("tls", tls.getProtocol()).put("cipher", tls.getCipherSuite())
+            var local = call.getAttributes().get(Grpc.TRANSPORT_ATTR_LOCAL_ADDR);
+            var remote = call.getAttributes().get(Grpc.TRANSPORT_ATTR_REMOTE_ADDR);
+            var info = JsonNodeFactory.instance.objectNode().put("tls", tls.getProtocol()).put("cipher", tls.getCipherSuite())
                     .put("route", "/" + call.getMethodDescriptor().getFullMethodName()).put("session", sessions.incrementAndGet())
                     .put("compression", "off").put("media", "application/grpc+proto").put("http", "HTTP/2");
+            String[] pathFields;
+            if (unixSocket && local instanceof DomainSocketAddress path && remote instanceof DomainSocketAddress) {
+                info.put("socket_family", "AF_UNIX").put("socket_path", path.path()).put("socket_driver", "netty-epoll");
+                pathFields = new String[]{"socket_family", "socket_path", "socket_driver"};
+            } else if (!unixSocket && local instanceof InetSocketAddress server && remote instanceof InetSocketAddress peer) {
+                info.put("server", server.getAddress().getHostAddress()).put("client", peer.getAddress().getHostAddress())
+                        .put("server_port", server.getPort()).put("client_port", peer.getPort());
+                pathFields = new String[]{"client", "server", "server_port", "client_port"};
+            } else {
+                call.close(Status.UNAVAILABLE.withDescription("socket_family"), new Metadata());
+                return new ServerCall.Listener<>() {};
+            }
             var channel = new ForwardingServerCall.SimpleForwardingServerCall<I, O>(call) {
+                private void header(Metadata response, String name) {
+                    String field = "x-benchmark-" + name.replace('_', '-');
+                    response.put(Metadata.Key.of(field, Metadata.ASCII_STRING_MARSHALLER), info.path(name).asText());
+                }
                 @Override public void sendHeaders(Metadata response) {
-                    for (String name : new String[]{"client", "server", "server_port", "client_port", "tls", "cipher"}) {
-                        String field = "x-benchmark-" + name.replace('_', '-');
-                        response.put(Metadata.Key.of(field, Metadata.ASCII_STRING_MARSHALLER), info.path(name).asText());
-                    }
+                    header(response, "tls");
+                    header(response, "cipher");
+                    for (String name : pathFields) header(response, name);
                     super.sendHeaders(response);
                 }
             };
@@ -145,15 +163,35 @@ public final class GrpcServer implements RpcServer {
 
     private @Nullable Exchange exchange;
 
-    @Override public void start(PollServer handler, String address, Certificate client, KeyManagerFactory keys,
+    @Override public void probeUnix() throws IOException {
+        if (!Epoll.isAvailable()) throw new IOException("grpc_uds_epoll_unavailable", Epoll.unavailabilityCause());
+    }
+
+    @Override public void start(PollServer handler, String address, boolean unixSocket, Certificate client, KeyManagerFactory keys,
                                 TrustManagerFactory trust) throws IOException {
         var tls = GrpcSslContexts.configure(SslContextBuilder.forServer(keys), SslProvider.JDK)
                 .trustManager(trust).clientAuth(ClientAuth.REQUIRE).build();
         var service = new Exchange(handler);
         exchange = service;
-        server = NettyServerBuilder.forAddress(new InetSocketAddress(address, 0)).sslContext(tls)
-                .maxConcurrentCallsPerConnection(1).maxInboundMessageSize(1048576).flowControlWindow(65535)
-                .intercept(new Identity(client, new AtomicInteger())).addService(service).build().start();
+        var endpoint = unixSocket ? new DomainSocketAddress(UnixSocketServer.SOCKET.toString()) : new InetSocketAddress(address, 0);
+        var builder = NettyServerBuilder.forAddress(endpoint).sslContext(tls).maxConcurrentCallsPerConnection(1)
+                .maxInboundMessageSize(1048576).flowControlWindow(65535)
+                .intercept(new Identity(client, unixSocket, new AtomicInteger())).addService(service);
+        if (unixSocket) {
+            probeUnix();
+            UnixSocketServer.privateDirectory();
+            var loops = new EpollEventLoopGroup(2);
+            unixLoops = loops;
+            builder.channelType(EpollServerDomainSocketChannel.class).bossEventLoopGroup(loops).workerEventLoopGroup(loops);
+        }
+        try {
+            server = builder.build().start();
+            if (unixSocket) UnixSocketServer.recordOwner();
+        } catch (IOException | RuntimeException failure) {
+            if (server != null) server.shutdownNow();
+            if (unixLoops != null) unixLoops.shutdownGracefully(0, 3, TimeUnit.SECONDS);
+            throw failure;
+        }
     }
 
     @Override public int port() { return Objects.requireNonNull(server).getPort(); }
@@ -168,6 +206,9 @@ public final class GrpcServer implements RpcServer {
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
             throw new IOException(stopped);
+        } finally {
+            var loops = unixLoops;
+            if (loops != null) loops.shutdownGracefully(0, 3, TimeUnit.SECONDS);
         }
     }
 }

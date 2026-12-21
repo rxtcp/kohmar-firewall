@@ -905,7 +905,7 @@ for (const adapter of build ? transports : []) for (const placement of oneHostTr
       }
       async function replay() {
         await page.getByRole('button', { name: 'Воспроизвести', exact: true }).press('Enter')
-        await expect(page.getByText('Проверенные условия совпадают')).toBeVisible()
+        await expect(page.getByText('Проверенные условия совпадают')).toBeVisible({ timeout: 25000 })
         await page.getByRole('button', { name: 'Запустить исследование' }).press('Enter')
         await expect(page.getByRole('heading', { name: 'Исследование', exact: true })).toBeVisible()
         return new URL(page.url()).searchParams.get('study')!

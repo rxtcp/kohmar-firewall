@@ -348,9 +348,14 @@ docker compose -f web/compose.yaml -f web/compose.research.yaml up --build -d --
 
 ```sh
 python3 tools/web_backup.py backup /srv/backups/kohmar-before-upgrade --project kohmar-web
+docker image tag kohmar-web-web kohmar-restore-web
 KOHMAR_WEB_PORT=9444 python3 tools/web_backup.py restore /srv/backups/kohmar-before-upgrade \
   --project kohmar-restore --credentials /srv/private/kohmar-restore
 ```
+
+Если исходная установка задаёт имя образа через дополнение Compose, используйте
+то же дополнение при восстановлении. Когда восстановление выполняется на другой
+машине, сначала загрузите тот же образ и проверьте его идентификатор.
 
 Перед запуском новой версии соберите её образ и установите новые агенты в
 отдельный каталог. Затем смените путь установки и пересоздайте `web` с исходным

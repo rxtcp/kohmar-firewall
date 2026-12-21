@@ -144,6 +144,27 @@ def restored_data(installation, evaluation):
     assert report['status'] == 'complete' and report['counts']['accepted'] == 1
 
 
+def verify_data(start, recovery, work, evidence):
+    ids = json.loads((evidence / 'browser.json').read_bytes())
+    start.owner_checks(ids['id'], ids['sampleRun'])
+    accepted = sum(len(ids[group]) for group in ('runs', 'controlRuns', 'repeatRuns', 'sampleRuns'))
+    accepted += demo(start.client(), start.base(), evidence / 'demos')
+    evaluation = fixture_data(start, work)
+    restored_data(start, evaluation)
+    before = start.snapshot()
+    assert before['files'] and f'accepted|{accepted}' in before['database'], before['database'][:len(TABLES) + 1]
+    archive = work / 'backup'
+    start.backup('backup', archive)
+    start.compose('down')
+    recovery.backup('restore', archive)
+    recovery.owner_checks(ids['id'], ids['sampleRun'])
+    restored_data(recovery, evaluation)
+    after = recovery.snapshot()
+    with (evidence / 'restore.json').open('w') as stream:
+        json.dump({'source': before, 'restored': after, 'equal': before == after}, stream, indent=2)
+    assert before == after, 'PostgreSQL, volume files and access settings must survive together'
+
+
 def test(args, work):
     group = 'kohmar-stage15-' + uuid4().hex[:12]
     original = work / 'original'
@@ -158,7 +179,6 @@ def test(args, work):
         files.append(ROOT / 'web/compose.build-gradle.yaml')
     start = Installation(group, original, files, args.install)
     recovery = Installation(group + '-restore', restored, files, args.install)
-    archive = work / 'backup'
     evidence = args.evidence
     try:
         if args.image:
@@ -174,23 +194,7 @@ def test(args, work):
         subprocess.run(['node', 'web/tests/research_release_browser.cjs'], cwd=ROOT, check=True,
                        env=os.environ | {'KOHMAR_RELEASE_EVIDENCE': str(evidence), 'KOHMAR_RELEASE_URL': start.base(),
                                          'KOHMAR_RELEASE_TEST_CONTAINER': container})
-        ids = json.loads((evidence / 'browser.json').read_bytes())
-        start.owner_checks(ids['id'], ids['sampleRun'])
-        accepted = sum(len(ids[group]) for group in ('runs', 'controlRuns', 'repeatRuns', 'sampleRuns'))
-        accepted += demo(start.client(), start.base(), evidence / 'demos')
-        evaluation = fixture_data(start, work)
-        restored_data(start, evaluation)
-        before = start.snapshot()
-        assert before['files'] and f'accepted|{accepted}' in before['database'], before['database'][:len(TABLES) + 1]
-        start.backup('backup', archive)
-        start.compose('down')
-        recovery.backup('restore', archive)
-        recovery.owner_checks(ids['id'], ids['sampleRun'])
-        restored_data(recovery, evaluation)
-        after = recovery.snapshot()
-        with (evidence / 'restore.json').open('w') as stream:
-            json.dump({'source': before, 'restored': after, 'equal': before == after}, stream, indent=2)
-        assert before == after, 'PostgreSQL, volume files and access settings must survive together'
+        verify_data(start, recovery, work, evidence)
     finally:
         for installation in (start, recovery):
             if installation.secrets.exists() and not args.keep:

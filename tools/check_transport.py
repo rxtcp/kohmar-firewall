@@ -543,6 +543,9 @@ def verify_attempt(folder):
     if sse:
         notifications, publications = ([row for row in records if row.get("channel") == "sse"] for records in (polls, handlers))
         polls, handlers = ([row for row in records if row.get("channel") != "sse"] for records in (polls, handlers))
+    if quic:
+        # A reply may reach the client before its worker appends the journal row.
+        handlers = sorted(handlers, key=lambda row: int(row["snapshot"]))
     if scenario == "S01":
         require(request["placement"] == "same_host" and count == 0 and not receipts and not sends
                 and all(row["events"] == 0 for row in polls), "idle workload")

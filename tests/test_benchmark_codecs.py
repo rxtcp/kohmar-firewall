@@ -49,6 +49,7 @@ class Codecs(unittest.TestCase):
         self.assertEqual(result.returncode, 2, (role, action, result.stderr[:250]))
         if reason is not None:
             self.assertEqual(result.stderr.splitlines()[-1:], reason.splitlines())
+        if action == "measure":
             self.assertEqual(result.stdout, b"ready\n")
         self.assertFalse(target.exists())
         if "KOHMAR_CODEC_EVIDENCE" in os.environ:

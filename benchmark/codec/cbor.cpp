@@ -64,6 +64,8 @@ void checkLength(QCborStreamReader &reader, qsizetype max) {
 }
 
 QString text(QCborStreamReader &reader) {
+  if (!reader.isValid())
+    throw std::invalid_argument("cbor");
   if (!reader.isString())
     throw std::invalid_argument("cbor_string");
   checkLength(reader, maxFrame);
@@ -74,6 +76,8 @@ QString text(QCborStreamReader &reader) {
 }
 
 QJsonValue read(QCborStreamReader &reader, int depth, QStringView field = {}) {
+  if (!reader.isValid())
+    throw std::invalid_argument("cbor");
   if (depth > maxDepth)
     throw std::invalid_argument("cbor_depth");
   if (reader.isContainer()) {

@@ -46,7 +46,7 @@ UDS_ADAPTERS = ("T06", "T12")
 LOCAL_IPC = (*UDS_ADAPTERS, "T07")
 RPC_ADAPTERS = ("T05", "T13")
 STREAM_PROTOCOLS = {"T03": "wss", "T04": "wss", "T05": "grpc", "T06": "uds", "T07": "mmap", "T10": "mqtt",
-                    "T12": "uds", "T13": "grpc"}
+                    "T12": "uds", "T13": "grpc", "T16": "tcp"}
 
 
 class PollAttempt(LocalAttempt):
@@ -67,7 +67,7 @@ class PollAttempt(LocalAttempt):
             raise ValueError("adapter")
         if adapter in RPC_ADAPTERS:
             cpp = cpp.with_name("benchmark_agent_grpc")
-        elif adapter in ("T02", "T04", "T06", "T07", "T10"):
+        elif adapter in ("T02", "T04", "T06", "T07", "T10", "T16"):
             cpp = cpp.with_name("benchmark_agent_mqtt" if adapter == "T10" else "benchmark_agent_pb")
         super().__init__(base, cpp.resolve(), jar.resolve(), lease_s=120, generation=generation)
         if manifest is None:
@@ -84,7 +84,7 @@ class PollAttempt(LocalAttempt):
                 if adapter in ("T14", "T15"):
                     profile = "long-poll" if adapter == "T14" else "sse-rest"
                 request["variants"][0].update(adapter=adapter, profile=profile,
-                                              codec="protobuf" if adapter in ("T02", "T04", "T06", "T07", "T10", *RPC_ADAPTERS) else "json")
+                                              codec="protobuf" if adapter in ("T02", "T04", "T06", "T07", "T10", "T16", *RPC_ADAPTERS) else "json")
                 request["timing"].update(warmup_s=warmup, measure_s=seconds, drain_s=drain, cooldown_s=cooldown)
                 request["workload"]["rate_per_second"] = [rate]
                 if direction == "java_to_cpp":
@@ -163,8 +163,10 @@ class PollAttempt(LocalAttempt):
         self.ring_library = self.cpp.with_name("libbenchmark_ipc_ring.so")
         if adapter == "T07":
             self.plan["ring_sha256"] = digest(self.ring_library) if proof is None else proof.get("ring_sha256")
-        if fault not in ("none", "before", "after", "slow", "slow_reader", "deadline", "discard_command_result"):
+        if fault not in ("none", "before", "after", "slow", "slow_reader", "deadline", "discard_command_result", "split_reply"):
             raise ValueError("fault")
+        if fault == "split_reply" and adapter != "T16":
+            raise ValueError("fault_adapter")
         if fault == "discard_command_result" and (adapter != "T10" or manifest["request"]["workload"]["direction"] != "java_to_cpp"):
             raise ValueError("fault_direction")
         if fault != "none":
@@ -242,8 +244,11 @@ class PollAttempt(LocalAttempt):
             shutil.copy(credentials / name, directory)
 
     def prepare(self, cancelled=lambda: False):
-        if self.plan["adapter"] in ("T14", "T15"):
+        if self.plan["adapter"] in ("T14", "T15", "T16"):
             verify_build(self.proof, java_sha256=self.jar, **{self.plan["adapter"] + "_sha256": self.cpp})
+        if self.plan["adapter"] == "T16":
+            verify_build(self.proof, messages_sha256=CONTRACT / "codec/messages.proto",
+                         transport_sha256=CONTRACT / "codec/transport.proto")
         if self.resource_journal is not None:
             manifest = self.plan["manifest"]
             if manifest["request"]["scenario"]["duration_profile"] != "pilot":
@@ -378,7 +383,7 @@ class PollAttempt(LocalAttempt):
         for role, name in (("cpp", "sender.json"), ("cpp", "polls.jsonl"), ("java", "handler.jsonl")):
             shutil.copy(self.work / role / name, self.path)
         shutil.copy(CONTRACT / "schema.json", self.path)
-        if self.plan["adapter"] in ("T02", "T04", "T06", "T07", "T10", *RPC_ADAPTERS):
+        if self.plan["adapter"] in ("T02", "T04", "T06", "T07", "T10", "T16", *RPC_ADAPTERS):
             for name in ("messages.proto", "transport.proto"):
                 shutil.copy(CONTRACT / "codec" / name, self.path)
         if self.plan["adapter"] in RPC_ADAPTERS:
@@ -404,6 +409,9 @@ class PollAttempt(LocalAttempt):
         fields += (("request_frame_bytes", "response_frame_bytes", "protocol", "attempt_id", "generation", "session")
                    if local else ("http", "client", "server", "client_port", "server_port", "cipher", "tls",
                                   "media", "route", "compression"))
+        if self.plan["adapter"] == "T16":
+            fields = ("request_bytes", "response_bytes", "request_frame_bytes", "response_frame_bytes", "snapshot", "protocol",
+                      "framing", "session", "tls", "cipher", "client", "server", "client_port", "server_port", "request_sha256", "response_sha256")
         if self.plan["adapter"] == "T13":
             fields += ("socket_family", "socket_path", "socket_driver")
         if self.plan["adapter"] == "T14":
@@ -430,10 +438,10 @@ class PollAttempt(LocalAttempt):
                        request_bytes=str(sum(int(p.get("request_bytes", "0")) for p in polls)),
                        response_bytes=str(sum(int(p.get("response_bytes", "0")) for p in polls)),
                        plan_sha256=manifest["plan_sha256"], synthetic_handler=True)
-        if settings["protocol"] in ("wss", "grpc", "uds", "mmap", "mqtt"):
+        if settings["protocol"] in ("wss", "grpc", "uds", "mmap", "mqtt", "tcp"):
             summary.update(protocol=settings["protocol"], messages=summary.pop("http_requests"), stream_errors=summary.pop("http_errors"))
-        if local:
-            summary.update(kind="agents-" + settings["protocol"], security="same_uid",
+        if local or settings["protocol"] == "tcp":
+            summary.update(kind="agents-" + settings["protocol"], security="same_uid" if local else "mtls",
                            request_frame_bytes=str(sum(int(p.get("request_frame_bytes", "0")) for p in polls)),
                            response_frame_bytes=str(sum(int(p.get("response_frame_bytes", "0")) for p in polls)))
         if settings["protocol"] == "mmap":

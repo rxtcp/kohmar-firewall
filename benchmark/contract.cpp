@@ -202,7 +202,8 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
   const bool mmap = adapter == "T07";
   const bool local = mmap || adapter == "T06" || adapter == "T12";
   const bool grpc = adapter == "T05" || adapter == "T13";
-  const bool stream = mqtt || local || grpc || adapter == "T03" || adapter == "T04";
+  const bool tcp = adapter == "T16";
+  const bool stream = mqtt || local || grpc || tcp || adapter == "T03" || adapter == "T04";
   const bool longPoll = adapter == "T14";
   const bool sseRest = adapter == "T15";
   const bool waitingForCommand = (longPoll || sseRest) && load["direction"] == "java_to_cpp";
@@ -210,6 +211,7 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
                         : mmap   ? "mmap"
                         : local  ? "uds"
                         : grpc   ? "grpc"
+                        : tcp    ? "tcp"
                         : stream ? "wss"
                                  : "https";
   if (transport.contains("native_abi") != native || transport["ack"] != (native ? "local" : "handler") ||
@@ -341,7 +343,7 @@ QString semantic(const QJsonObject &object, const QString &path) {
     const auto adapter = object.value("adapter");
     const bool native = nativeProtocol(adapter) != nullptr;
     const bool binary = adapter == "T02" || adapter == "T04" || adapter == "T05" || adapter == "T06" ||
-                        adapter == "T07" || adapter == "T10" || adapter == "T13";
+                        adapter == "T07" || adapter == "T10" || adapter == "T13" || adapter == "T16";
     if (object["codec"] != (native ? "bytes" : binary ? "protobuf" : "json"))
       return "choice " + path + "/codec";
     const auto profile = object.value("profile").toString();

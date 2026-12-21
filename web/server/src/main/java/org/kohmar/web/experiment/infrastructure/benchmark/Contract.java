@@ -138,7 +138,7 @@ public final class Contract {
             String adapter = value.path("adapter").asText();
             boolean nativeCall = NativeProfiles.supports(adapter);
             boolean local = nativeCall || java.util.Set.of("T06", "T07", "T12", "T13").contains(adapter);
-            boolean binary = java.util.Set.of("T02", "T04", "T05", "T06", "T07", "T10", "T13").contains(adapter);
+            boolean binary = java.util.Set.of("T02", "T04", "T05", "T06", "T07", "T10", "T13", "T16").contains(adapter);
             if (!value.path("codec").asText().equals(nativeCall ? "bytes" : binary ? "protobuf" : "json"))
                 throw new IllegalArgumentException("choice " + path + "/codec");
             String profile = value.path("profile").asText();

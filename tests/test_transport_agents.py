@@ -30,12 +30,12 @@ from interaction.t01 import PollAttempt, read, rows  # noqa: E402
 RPC_ADAPTERS = ("T05", "T13")
 
 
-def protobuf_request(attempt, length=0, version=1):
+def protobuf_request(attempt, length=0, version=1, snapshot=1):
     """Independent minimal v1 wire fixture. The timestamp field carries the padding."""
     def varint(value):
         return bytes([value]) if value < 128 else bytes([128 | (value & 127)]) + varint(value >> 7)
 
-    prefix = bytes([8, version, 18, 3]) + b"lab" + bytes([26, 36]) + attempt.encode() + bytes([32, 1, 42])
+    prefix = bytes([8, version, 18, 3]) + b"lab" + bytes([26, 36]) + attempt.encode() + bytes([32, snapshot, 42])
     suffix = bytes([48, 0, 56, 1, 74, 0])
     size = length - len(prefix) - len(suffix) - 3 if length else 0
     return prefix + varint(size) + b"x" * size + suffix
@@ -819,13 +819,128 @@ class SseRest(AgentCase):
         self.keep(attempt)
 
 
+class TlsTcp(AgentCase):
+    def test_fragmented_coalesced_bounded_and_interrupted_frames(self):
+        attempt = self.attempt(warmup=2)
+        with attempt:
+            attempt.prepare()
+            java = attempt.peers["java"]
+            java.send("start")
+            self.assertEqual(java.receive(time.monotonic() + 3), "running")
+            credentials = attempt.work / "tls"
+            context = ssl.create_default_context(cafile=str(credentials / "ca.pem"))
+            context.load_cert_chain(credentials / "device.pem", credentials / "device.key")
+            address = ("127.0.0.1", java.port)
+
+            def connect():
+                raw = socket.create_connection(address, timeout=8)
+                try:
+                    return context.wrap_socket(raw, server_hostname=address[0])
+                except BaseException:
+                    raw.close()
+                    raise
+
+            def frame(payload):
+                return struct.pack("!I", len(payload)) + payload
+
+            def read_reply(channel):
+                with channel.makefile("rb") as stream:
+                    size = struct.unpack("!I", stream.read(4))[0]
+                    self.assertLessEqual(size, 1 << 20)
+                    response = stream.read(size)
+                    self.assertEqual(len(response), size)
+                    self.assertEqual(response[:2], b"\x08\x01")
+                    return response
+
+            document = protobuf_request(attempt.attempt_id)
+            framed = frame(document)
+            fragments = (framed[:1], framed[1:4], framed[4:5], framed[5:9], framed[9:])
+            with connect() as channel:
+                tls = channel.version()
+                for part in fragments:
+                    channel.sendall(part)
+                    time.sleep(0.030)
+                first = read_reply(channel)
+            with connect() as channel:
+                other = protobuf_request(attempt.attempt_id, snapshot=2)
+                channel.sendall(frame(other) + frame(protobuf_request(attempt.attempt_id, length=1048576, snapshot=3)))
+                with channel.makefile("rb") as responses:
+                    for expected in (first, first):
+                        size = struct.unpack("!I", responses.read(4))[0]
+                        self.assertEqual(responses.read(size), expected)
+            no_reply = []
+            for name, request in (
+                ("empty", struct.pack("!I", 0)),
+                ("uint32", struct.pack("!I", 0xFFFFFFFF)),
+                ("over_limit", struct.pack("!I", 1048577)),
+                ("version", frame(protobuf_request(attempt.attempt_id, version=2))),
+                ("damaged", frame(document[:-1] + b"\x7f")),
+            ):
+                with connect() as channel:
+                    channel.sendall(request)
+                    self.assertEqual(channel.recv(1), b"", name)
+                    no_reply.append(name)
+            for name, length in (("partial_prefix", 2), ("partial_payload", 8)):
+                with connect() as channel:
+                    channel.sendall(framed[:length])
+                    with channel.unwrap():
+                        pass
+                    no_reply.append(name)
+            with connect() as channel:
+                started = time.monotonic()
+                channel.sendall(framed[:8])
+                self.assertEqual(channel.recv(1), b"")
+                elapsed = time.monotonic() - started
+                self.assertGreaterEqual(elapsed, 4.5)
+                self.assertLess(elapsed, 8)
+            with connect() as channel:
+                channel.sendall(framed)
+                self.assertEqual(read_reply(channel), first)
+            java.send("drop")
+            self.assertEqual(java.receive(time.monotonic() + 4), "disconnected")
+            attempt._both("stop", "stopped")
+            attempt.stop("cancelled")
+            observed = rows(attempt.work / "java/handler.jsonl")
+            self.assertEqual([row["snapshot"] for row in observed], ["1", "2", "3", "1"])
+            errors = read(attempt.work / "java", "index.json")["tcp_errors"]
+            self.assertEqual(errors, ["body_limit", "body_limit", "body_limit", "protocol_version",
+                                      "protobuf_request", "truncated_header", "truncated_body", "timeout"])
+            store(attempt.path, "tcp-boundaries.json", {"tls": tls, "fragment_sizes": list(map(len, fragments)),
+                  "coalesced_sizes": [len(other), 1048576], "no_reply": no_reply, "timeout_s": elapsed,
+                  "handler": observed, "errors": errors})
+        self.keep(attempt)
+        self.assertEqual(read(attempt.path, "result.json")["reason"], "cancelled")
+        self.assertTrue((attempt.path / "tcp-boundaries.json").is_file())
+
+    def test_one_hundred_handler_receipts_in_each_direction(self):
+        for direction in ("cpp_to_java", "java_to_cpp"):
+            with self.subTest(direction=direction):
+                attempt = self.attempt(direction=direction, rate=50, seconds=2, warmup=2, drain=5)
+                self.assertEqual(attempt.execute()["status"], "complete")
+                report = verify_attempt(attempt.path)
+                self.assertEqual((report["planned"], report["delivered"], report["acknowledged"], report["duplicates"]),
+                                 ("100", "100", "100", "0"))
+                self.keep(attempt)
+
+    def test_java_partial_reply_is_one_cpp_ack(self):
+        attempt = self.attempt(fault="split_reply", warmup=2)
+        self.assertEqual(attempt.execute()["status"], "complete")
+        report = verify_attempt(attempt.path)
+        self.assertEqual((report["acknowledged"], report["duplicates"]), ("3", "0"))
+        row, = [row for row in rows(attempt.path / "handler.jsonl") if row.get("split_reply")]
+        tick, = [p for p in rows(attempt.path / "polls.jsonl") if p["snapshot"] == row["snapshot"]]
+        self.assertGreater(int(tick["response_ns"]), 60_000_000)
+        self.assertEqual(tick["response_sha256"], row["response_sha256"])
+        self.keep(attempt)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--cpp", type=Path, required=True)
     parser.add_argument("--jar", type=Path, required=True)
-    parser.add_argument("--adapter", choices=("T01", "T02", "T03", "T04", "T14", "T15", *RPC_ADAPTERS), default="T01")
+    parser.add_argument("--adapter", choices=("T01", "T02", "T03", "T04", "T14", "T15", "T16", *RPC_ADAPTERS), default="T01")
     parser.add_argument("--placement", choices=("same_host", "two_hosts"), default="same_host")
     parser.add_argument("--evidence", type=Path, default=os.environ.get("KOHMAR_TRANSPORT_EVIDENCE"))
     args, remaining = parser.parse_known_args()
-    default = {"T13": "GrpcUnix", "T14": "HttpsLongPoll", "T15": "SseRest"}.get(args.adapter, "Transport")
+    default = {"T13": "GrpcUnix", "T14": "HttpsLongPoll", "T15": "SseRest", "T16": "TlsTcp"}.get(args.adapter, "Transport")
     unittest.main(argv=[sys.argv[0], *remaining], defaultTest=default, verbosity=2)

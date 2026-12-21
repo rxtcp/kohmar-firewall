@@ -144,13 +144,13 @@ final class T01Planner {
                 if (request.path("variants").size() == 1) normalized.set("settings", settings);
                 else normalized.withObjectProperty("transports").set(variant.transport(), transportSettings);
             }
-            if (java.util.Set.of("T03", "T04", "T05", "T06", "T07", "T10", "T12", "T13").contains(adapter)) {
+            if (java.util.Set.of("T03", "T04", "T05", "T06", "T07", "T10", "T12", "T13", "T16").contains(adapter)) {
                 var transportSettings = (ObjectNode) settings.path("transport");
                 boolean mmap = variant.transport().equals("T07");
                 boolean local = mmap || adapter.equals("T06") || adapter.equals("T12");
                 boolean mqtt = adapter.equals("T10");
                 boolean grpc = adapter.equals("T05") || adapter.equals("T13");
-                String protocol = mqtt ? "mqtt" : mmap ? "mmap" : local ? "uds" : grpc ? "grpc" : "wss";
+                String protocol = mqtt ? "mqtt" : mmap ? "mmap" : local ? "uds" : grpc ? "grpc" : adapter.equals("T16") ? "tcp" : "wss";
                 transportSettings.put("protocol", protocol).put("method", "stream")
                         .put("poll_ms", 0).put("batch_limit", 1).put("initial_poll", "none").put("missed_tick", "none");
                 if (local) transportSettings.put("security", "same_uid").remove("certificate_profile");

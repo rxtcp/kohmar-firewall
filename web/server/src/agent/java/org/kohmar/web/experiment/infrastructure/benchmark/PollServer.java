@@ -76,6 +76,7 @@ public final class PollServer implements AutoCloseable {
     private final @Nullable UnixSocketServer unix;
     private final @Nullable MappedServer mapped;
     private final @Nullable MqttServer mqtt;
+    private final @Nullable TlsFrameServer tcp;
     private final int generation;
     private final Inputs.Sample sample;
     private final JsonNode run;
@@ -181,6 +182,7 @@ public final class PollServer implements AutoCloseable {
         rpc = settings.path("protocol").asText().equals("grpc") ? RpcServer.load() : null;
         mqtt = brokered ? MqttServer.load() : null;
         if (local) {
+            tcp = null;
             server = null;
             stream = null;
             unix = settings.path("protocol").asText().equals("uds")
@@ -192,6 +194,7 @@ public final class PollServer implements AutoCloseable {
         mapped = null;
         var credentials = credentials();
         if (mqtt != null) {
+            tcp = null;
             server = null;
             stream = null;
             int port = Integer.parseInt(Files.readString(Path.of("mqtt-port")).strip());
@@ -200,7 +203,12 @@ public final class PollServer implements AutoCloseable {
             return;
         }
         var certificate = java.util.Objects.requireNonNull(client);
-        if (rpc != null) {
+        tcp = settings.path("protocol").asText().equals("tcp")
+                ? new TlsFrameServer(credentials.context(), address, certificate, this) : null;
+        if (tcp != null) {
+            server = null;
+            stream = null;
+        } else if (rpc != null) {
             server = null;
             stream = null;
             rpc.start(this, address, wire.adapter().equals("T13"), certificate, credentials.keys(), credentials.trust());
@@ -244,6 +252,7 @@ public final class PollServer implements AutoCloseable {
 
     public int port() {
         if (mqtt != null) return mqtt.port();
+        if (tcp != null) return tcp.port();
         if (unix != null || mapped != null || wire.adapter().equals("T13")) return 0;
         if (rpc != null) return rpc.port();
         if (stream != null) return stream.port();
@@ -298,7 +307,8 @@ public final class PollServer implements AutoCloseable {
         if (source != null) {
             var answer = JSON.createObjectNode().put("version", 1).put("boot_id", attempt).put("ack_sequence", "0");
             answer.putArray("commands");
-            if (notifications == null) source.exchange(frame, answer, trace, trace.path("poll_budget_ms").asInt());
+            if (notifications == null) source.exchange(frame, answer, trace,
+                    trace.path("command_wait_ms").asInt(trace.path("poll_budget_ms").asInt()));
             else source.results(frame, answer, trace);
             return answer;
         }
@@ -436,7 +446,7 @@ public final class PollServer implements AutoCloseable {
         }
     }
 
-    private static String digest(byte[] data) {
+    static String digest(byte[] data) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
         } catch (NoSuchAlgorithmException missing) {
@@ -475,6 +485,7 @@ public final class PollServer implements AutoCloseable {
             throw new IOException("deadline");
         }
         if (action.equals("slow_reader")) meta.put("read_pause_ms", 750);
+        if (action.equals("split_reply") && meta.path("protocol").asText().equals("tcp")) meta.put("split_reply", true);
         if (action.equals("before")) throw new IOException("before");
         if (action.equals("slow")) {
             try {
@@ -621,7 +632,8 @@ public final class PollServer implements AutoCloseable {
     public void close() throws IOException {
         if (closed) return;
         closed = true;
-        if ((holdMs != 0 || notifications != null) && source != null) source.stopWaiting();
+        if ((holdMs != 0 || notifications != null || tcp != null) && source != null) source.stopWaiting();
+        if (tcp != null) tcp.close();
         if (server != null) server.stop(0);
         if (notifications != null) {
             notifications.shutdownNow();
@@ -645,6 +657,7 @@ public final class PollServer implements AutoCloseable {
         }
         var index = JSON.createObjectNode().put("missing", Long.toString(observations.missing()));
         if (unix != null) index.set("ipc_errors", JSON.valueToTree(unix.errors()));
+        if (tcp != null) index.set("tcp_errors", JSON.valueToTree(tcp.errors()));
         if (mapped != null) index.put("ipc_status", mapped.reason());
         index.set("blocks", JSON.valueToTree(observations.blocks()));
         var runtime = index.putObject("runtime").put("scope", "server_lifetime");

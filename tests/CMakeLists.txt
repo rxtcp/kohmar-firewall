@@ -397,6 +397,10 @@ if(KOHMAR_BUILD_PROTOBUF)
             COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_transport_agents.py"
             --cpp "$<TARGET_FILE:benchmark_agent_pb>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar" --adapter T04)
         set_tests_properties(test_benchmark_wss_protobuf PROPERTIES LABELS integration TIMEOUT 600)
+        add_test(NAME test_benchmark_tcp_tls
+            COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_transport_agents.py"
+            --cpp "$<TARGET_FILE:benchmark_agent_pb>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar" --adapter T16)
+        set_tests_properties(test_benchmark_tcp_tls PROPERTIES LABELS integration TIMEOUT 600)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             add_test(NAME test_benchmark_uds
                 COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_local_transport.py"
@@ -451,7 +455,7 @@ if(TARGET benchmark_agent)
         list(APPEND scenario_adapters T12)
     endif()
     if(TARGET benchmark_agent_pb)
-        list(APPEND scenario_adapters T02 T04)
+        list(APPEND scenario_adapters T02 T04 T16)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             list(APPEND scenario_adapters T06)
         endif()

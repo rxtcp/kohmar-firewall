@@ -113,10 +113,11 @@ public class StudyEnvironment {
         }
         if (variants.contains("T11"))
             proof.put("jna_sha256", hash(root.resolve("web/server/build/libs/agent-libs/jna-5.19.1.jar")));
-        boolean protobuf = variants.stream().anyMatch(id -> List.of("T02", "T04", "T05", "T06", "T07", "T10", "T13").contains(id));
+        boolean protobuf = variants.stream().anyMatch(id -> List.of("T02", "T04", "T05", "T06", "T07", "T10", "T13", "T16").contains(id));
         if (protobuf) {
             String binary = build.isBlank() ? "unavailable" : hash(Path.of(build, "benchmark_agent_pb"));
             if (variants.contains("T06")) proof.put("T06_sha256", binary);
+            if (variants.contains("T16")) proof.put("T16_sha256", binary);
             if (variants.contains("T07")) {
                 proof.put("T07_sha256", binary);
                 proof.put("ring_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "libbenchmark_ipc_ring.so")));

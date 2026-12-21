@@ -28,7 +28,7 @@ def passport(role, binary):
     if role == "java" and Path("/agent/agent-libs/protobuf-java.jar").is_file():
         agents["T02"] = agents["T01"]
     if "T02" in agents:
-        agents["T04"] = agents["T02"]
+        agents["T04"] = agents["T16"] = agents["T02"]
     grpc = Path("/agent/benchmark_agent_grpc")
     if role == "cpp" and grpc.is_file():
         agents["T05"] = hashlib.sha256(grpc.read_bytes()).hexdigest()
@@ -60,7 +60,7 @@ def execute(channel, job, directory, role, binary, receipt):
     adapter = plan["manifest"]["request"]["variants"][0]["adapter"]
     if adapter not in job["node"]["agents"] or adapter != plan["adapter"]:
         raise Failure("node_adapter")
-    native = Path("/agent/benchmark_agent_pb") if adapter in ("T02", "T04") else binary
+    native = Path("/agent/benchmark_agent_pb") if adapter in ("T02", "T04", "T16") else binary
     if adapter == "T05":
         native = Path("/agent/benchmark_agent_grpc")
     command = [str(native)] if role == "cpp" else ["/jdk/bin/java", *JAVA_FLAGS, "-jar", str(binary)]

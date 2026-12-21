@@ -37,12 +37,13 @@ final class Manifest {
         boolean mqtt = adapter.equals("T10");
         boolean local = mmap || adapter.equals("T06") || adapter.equals("T12");
         boolean grpc = adapter.equals("T05") || adapter.equals("T13");
-        boolean stream = mqtt || local || grpc || adapter.equals("T03") || adapter.equals("T04");
+        boolean tcp = adapter.equals("T16");
+        boolean stream = mqtt || local || grpc || tcp || adapter.equals("T03") || adapter.equals("T04");
         boolean longPoll = adapter.equals("T14");
         boolean sseRest = adapter.equals("T15");
         boolean waitingForCommand = (longPoll || sseRest) && load.path("direction").asText().equals("java_to_cpp");
         String protocol = mqtt ? "mqtt" : nativeCall ? NativeProfiles.protocol(adapter)
-                : mmap ? "mmap" : local ? "uds" : grpc ? "grpc" : stream ? "wss" : "https";
+                : mmap ? "mmap" : local ? "uds" : grpc ? "grpc" : tcp ? "tcp" : stream ? "wss" : "https";
         if (transport.has("native_abi") != nativeCall || !transport.path("ack").asText().equals(nativeCall ? "local" : "handler")
                 || !transport.path("client").asText().equals(nativeCall ? "java" : "cpp")
                 || transport.has("mqtt_qos") != mqtt

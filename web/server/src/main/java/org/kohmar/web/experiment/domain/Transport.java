@@ -18,7 +18,8 @@ public enum Transport implements ValuedEnum<String> {
     UDS_JSON("T12", "uds", CodecFormat.JSON, List.of("local")),
     GRPC_UDS("T13", "grpc_uds", CodecFormat.PROTOBUF, List.of("local")),
     HTTPS_LONG_POLL("T14", "https_long_poll", CodecFormat.JSON, List.of("long-poll")),
-    SSE_REST("T15", "sse_rest", CodecFormat.JSON, List.of("sse-rest"));
+    SSE_REST("T15", "sse_rest", CodecFormat.JSON, List.of("sse-rest")),
+    TCP_PROTO("T16", "tcp", CodecFormat.PROTOBUF, List.of("controlled"));
 
     private final String id;
     private final String protocol;

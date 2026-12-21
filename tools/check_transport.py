@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 import hashlib
 import json
 from pathlib import Path
+import re
 import runpy
 
 from check_interaction import distribution, verify
@@ -441,19 +442,20 @@ def verify_attempt(folder):
                 "T02": ("protobuf", "application/x-protobuf", "/benchmark/v1/protobuf")}
     adapters.update(T06=("protobuf", None, None), T07=("protobuf", None, None), T10=("protobuf", None, None),
                     T12=("json", None, None), T13=adapters["T05"], T14=("json", "application/json", "/benchmark/v1/long-poll"),
-                    T15=("json", "application/json", "/benchmark/v1/sse/results"))
+                    T15=("json", "application/json", "/benchmark/v1/sse/results"), T16=("protobuf", None, None))
     adapter = config["adapter"]
     local = adapter in ("T06", "T07", "T12")
     unix_rpc = adapter == "T13"
     long_poll = adapter == "T14"
     sse = adapter == "T15"
+    tcp = adapter == "T16"
     mqtt = adapter == "T10"
     require(adapter in adapters and adapter == choice["adapter"] == summary["adapter"], "adapter")
     codec, media, route = adapters[adapter]
     require(choice["codec"] == codec, "codec")
     if adapter in ("T05", "T13"):
         require((folder / "service.proto").read_bytes() == (REFERENCE["ROOT"] / "codec/service.proto").read_bytes(), "service")
-    if adapter in ("T02", "T04", "T05", "T06", "T07", "T10", "T13"):
+    if adapter in ("T02", "T04", "T05", "T06", "T07", "T10", "T13", "T16"):
         for name in ("messages.proto", "transport.proto"):
             require((folder / name).read_bytes() == (REFERENCE["ROOT"] / "codec" / name).read_bytes(), "schema")
     require(summary["profile"] == choice["profile"] and request == plan["parameters"], "profile")
@@ -552,8 +554,8 @@ def verify_attempt(folder):
         verify(report, summary["report"], "summary")
         return report
     grpc = adapter == "T05" or unix_rpc
-    stream = grpc or adapter in ("T03", "T04")
-    protocol = "grpc" if grpc else "wss" if stream else "https"
+    stream = grpc or tcp or adapter in ("T03", "T04")
+    protocol = "grpc" if grpc else "tcp" if tcp else "wss" if stream else "https"
     require(len(polls) == len(handlers) == summary["messages" if stream else "http_requests"]
             and (bool(polls) or (sse and reverse and report["acknowledged"] == "0")), "frames")
     if stream:
@@ -604,11 +606,12 @@ def verify_attempt(folder):
                 require(poll["uncompressed_bytes"] == poll["request_bytes"], "body size")
         if settings["security"] == "mtls12":
             require(poll["tls"] == "TLSv1.2", "TLS restriction")
-        if adapter != "T01" or "media" in poll or "media" in handler:
+        if not tcp and (adapter != "T01" or "media" in poll or "media" in handler):
             require(poll["media"] == handler["media"] == media and poll["route"] == handler["route"] == route, "protocol")
         require(poll["snapshot"] == str(i+1) and int(poll["sent_ns"]) >= last, "overlap")
         last = int(poll["finished_ns"])
-        require(all(poll[k] == handler[k] for k in ("snapshot", "cipher", "tls", "http", "request_bytes", "response_bytes")), "path")
+        protocol_fields = ("protocol", "framing", "session", "request_sha256", "response_sha256") if tcp else ("http",)
+        require(all(poll[k] == handler[k] for k in ("snapshot", "cipher", "tls", "request_bytes", "response_bytes", *protocol_fields)), "path")
         require(poll["tls"] in ("TLSv1.2", "TLSv1.3"), "TLS")
         if unix_rpc:
             require(not any(k in poll or k in handler for k in tcp_fields)
@@ -622,6 +625,13 @@ def verify_attempt(folder):
                     and poll["library_retries"] == 0 and poll["peer"] == peer, "RPC")
             if count and scenario != "S06" and i + 1 == len(polls) and report["acknowledged"] == report["planned"]:
                 require(poll["half_closed"] and poll["rpc_status"] == 0, "half-close")
+        elif tcp:
+            require(poll["protocol"] == "tcp" and poll["framing"] == "uint32be:protobuf-v1" and poll["session"] == 1
+                    and not any("http" in row or "route" in row for row in (poll, handler)), "TCP framing")
+            for kind in ("request", "response"):
+                require(re.fullmatch(r"[a-f0-9]{64}", poll[kind + "_sha256"]) is not None
+                        and int(poll[kind + "_frame_bytes"]) == int(handler[kind + "_frame_bytes"]) == int(poll[kind + "_bytes"]) + 4
+                        and 2 <= int(poll[kind + "_bytes"]) <= settings["body_limit"], "TCP wire bytes")
         elif stream:
             require(poll["http"] == "WebSocket/13" and handler["session"] == 1 and handler["fragments"] == 2
                     and poll["upgrade"] == handler["upgrade"] == 101 and poll["opcode"] == handler["opcode"] == (2 if adapter == "T04" else 1)
@@ -663,6 +673,9 @@ def verify_attempt(folder):
             "late ACK journal")
     for key in ("request_bytes", "response_bytes"):
         require(sum(int(row[key]) for row in polls) == int(summary[key]), key)
+    if tcp:
+        for key in ("request_frame_bytes", "response_frame_bytes"):
+            require(sum(int(row[key]) for row in polls) == int(summary[key]), key)
     if long_poll:
         verify(long_poll_metrics(polls, settings["hold_ms"]), summary["long_poll"], "long-poll summary")
     verify(report, read(folder / "report.json"), "report")
@@ -700,7 +713,8 @@ def compare_mqtt_qos(folders):
     return dict(groups=len(groups), results=[dict(conditions=key, observations=group) for key, group in groups.items()])
 
 
-def format_pairs(folders, *, transports=False, local_ipc=False, uds_formats=False, grpc_paths=False, long_poll=False, sse_rest=False):
+def format_pairs(folders, *, transports=False, local_ipc=False, uds_formats=False, grpc_paths=False, long_poll=False, sse_rest=False,
+                 tcp_frames=False):
     groups = {}
     seen = set()
     for folder in folders:
@@ -756,6 +770,14 @@ def format_pairs(folders, *, transports=False, local_ipc=False, uds_formats=Fals
             conditions["artifacts"] = {name: environment["artifacts"][name] for name in ("java", "jdk", "jvm")}
             conditions["compiler"] = environment["compiler"]
             conditions["flags"] = environment["flags"]
+        if tcp_frames:
+            require(adapter in ("T04", "T16") and variant["codec"] == "protobuf"
+                    and settings["protocol"] == ("wss" if adapter == "T04" else "tcp")
+                    and settings["security"] == "mtls" and settings["poll_ms"] == 0
+                    and report["planned"] == report["acknowledged"] and report["duplicates"] == "0", "TCP frame control")
+            conditions.update({k: environment[k] for k in ("artifacts", "compile_sha256", "dependencies")})
+            conditions["tls"] = sorted({(row["tls"], row["cipher"]) for row in polls})
+            plan["settings"]["transport"].pop("protocol")
         if local_ipc:
             require(config["adapter"] in ("T04", "T06", "T07") and variant["codec"] == "protobuf"
                     and plan["parameters"]["placement"] == "same_host" and settings["ack"] == "handler"
@@ -781,14 +803,14 @@ def format_pairs(folders, *, transports=False, local_ipc=False, uds_formats=Fals
         group = groups.setdefault(key, {})
         require(adapter not in group, "ambiguous pair")
         stream = adapter in ("T03", "T04")
-        ipc = adapter in ("T06", "T07", "T12")
-        envelope = "frame_bytes" if stream or ipc else "http_bytes"
+        framed = adapter in ("T06", "T07", "T12", "T16")
+        envelope = "frame_bytes" if stream or framed else "http_bytes"
         group[adapter] = dict(attempt=run["attempt_id"], repeat=config["repeat"],
                               direction=manifest["request"]["workload"]["direction"],
                               inputs=run["inputs_sha256"], schedule=run["schedule_sha256"],
                               p95_ns=int(report["scheduledRtt"]["p95"]),
                               body_bytes=sum(int(p["request_bytes"]) + int(p["response_bytes"]) for p in polls),
-                              messages=len(polls), frames=len(polls) * 3 if stream else len(polls) * 2 if ipc else None,
+                              messages=len(polls), frames=len(polls) * 3 if stream else len(polls) * 2 if framed else None,
                               settings=settings, planned=report["planned"], acknowledged=report["acknowledged"],
                               rtt_count=report["rtt"]["count"], errors=report["errors"], timeouts=report["timeouts"],
                               retransmissions=int(report["transmissions"]) - int(report["submitted"]),
@@ -798,6 +820,8 @@ def format_pairs(folders, *, transports=False, local_ipc=False, uds_formats=Fals
             group[adapter]["artifacts"] = conditions["artifacts"]
         if uds_formats:
             group[adapter]["encoding_build"] = {key: environment[key] for key in ("artifacts", "compile_sha256", "dependencies")}
+        if tcp_frames:
+            group[adapter].update(tls=conditions["tls"], artifacts=conditions["artifacts"])
         if long_poll or sse_rest:
             waiting = long_poll_metrics(polls, settings.get("hold_ms", 0))
             group[adapter].update(command_waits=waiting["command_waits"], empty_timeouts=waiting["empty_timeouts"],
@@ -840,8 +864,9 @@ def format_pairs(folders, *, transports=False, local_ipc=False, uds_formats=Fals
                 }
             output.append(dict(control=key, observations=group, changes=changes))
             continue
-        stream = "T03" in group or local_ipc or uds_formats
+        stream = "T03" in group or local_ipc or uds_formats or tcp_frames
         pair = (("T01", "T14") if long_poll else ("T14", "T15") if sse_rest else ("T05", "T13") if grpc_paths else ("T06", "T12") if uds_formats else ("T04", "T06") if local_ipc
+                else ("T04", "T16") if tcp_frames
                 else ("T03", "T04") if stream else ("T01", "T02"))
         require(group.keys() == set(pair), "unmatched format or conditions")
         left, right = (group[id_] for id_ in pair)
@@ -863,13 +888,16 @@ if __name__ == "__main__":
     mode.add_argument("--grpc-paths", action="store_true")
     mode.add_argument("--long-poll", action="store_true")
     mode.add_argument("--sse-rest", action="store_true")
+    mode.add_argument("--tcp-frames", action="store_true")
     mode.add_argument("--mqtt-qos", action="store_true")
     args = parser.parse_args()
     if args.mqtt_qos:
         print(json.dumps(compare_mqtt_qos(args.folders), sort_keys=True, indent=2))
-    elif args.format_pairs or args.transports or args.local_ipc or args.uds_formats or args.grpc_paths or args.long_poll or args.sse_rest:
+    elif any((args.format_pairs, args.transports, args.local_ipc, args.uds_formats, args.grpc_paths, args.long_poll, args.sse_rest,
+              args.tcp_frames)):
         report = format_pairs(args.folders, transports=args.transports, local_ipc=args.local_ipc,
-                              uds_formats=args.uds_formats, grpc_paths=args.grpc_paths, long_poll=args.long_poll, sse_rest=args.sse_rest)
+                              uds_formats=args.uds_formats, grpc_paths=args.grpc_paths, long_poll=args.long_poll, sse_rest=args.sse_rest,
+                              tcp_frames=args.tcp_frames)
         print(json.dumps(report, sort_keys=True, indent=2))
     else:
         for path in args.folders:

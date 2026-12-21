@@ -1485,3 +1485,20 @@ RST на тестовом соединении, повтор ID при возо�
 подтверждение REST. Сценарий S08 требует изолированного сетевого стенда с
 `sch_netem`. Независимая сверка архива исследования использует
 `tools/check_study_archive.py`.
+
+### T16. TCP и Protobuf
+
+```bash
+cmake --build "$b" --target benchmark_agent_pb
+ctest --test-dir "$b" -R 'test_benchmark_tcp_tls|test_benchmark_contract' --output-on-failure
+python3 tools/compare_poll.py --build "$b" --protocol tcp-frames --output "$run/pairs"
+python3 tools/check_transport.py --tcp-frames "$run"/pairs/*/
+KOHMAR_TEST_TCP=1 KOHMAR_TEST_PROTOBUF=1 KOHMAR_TEST_INTERACTION_BUILD="$b" \
+  npm --prefix web/frontend test -- interaction-study.spec.ts -g 'T16|TCP format pair'
+```
+
+Java принимает TLS-записи с разделённым префиксом и несколько кадров в
+одном потоке. Отдельно проверены ограничение длины, неизвестная версия,
+повреждение, закрытие в середине, тайм-аут и повтор после восстановления.
+C++ получает ответ, принудительно разделённый стендом на несколько частей.
+Независимая сверка сопоставляет квитанции обработчика в обеих сторонах.

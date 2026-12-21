@@ -126,7 +126,7 @@ final class CommandSource {
     synchronized void exchange(JsonNode frame, ObjectNode reply, ObjectNode trace, int holdMs) throws IOException {
         results(frame, reply, trace);
         // Stream transports remain open. A long poll has its own bounded wait and only waits for an empty request.
-        boolean stream = trace.has("session");
+        boolean stream = trace.has("session") && !trace.has("command_wait_ms");
         boolean canWait = holdMs > 0 && frame.path("results").isEmpty();
         if (stream || canWait) {
             long start = System.nanoTime();

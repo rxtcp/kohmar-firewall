@@ -108,6 +108,8 @@ if(KOHMAR_BUILD_PROTOBUF)
             PROTOS "${codec_contract}/messages.proto" "${codec_contract}/transport.proto")
         set_target_properties(benchmark_agent_pb PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
         target_compile_definitions(benchmark_agent_pb PRIVATE KOHMAR_WIRE_PROTO)
+        target_sources(benchmark_agent_pb PRIVATE tcp_tls.cpp)
+        target_compile_definitions(benchmark_agent_pb PRIVATE KOHMAR_TCP)
         target_include_directories(benchmark_agent_pb PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
         target_link_libraries(benchmark_agent_pb PRIVATE benchmark_contract Qt6::Core Qt6::Network
             Threads::Threads protobuf::libprotobuf)

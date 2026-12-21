@@ -65,6 +65,15 @@ QString configureTlsSocket(QSslSocket &socket, const QJsonObject &transport) {
   return host;
 }
 
+void traceTlsSocket(QJsonObject &trace, const QSslSocket &socket) {
+  trace.insert("client", socket.localAddress().toString());
+  trace.insert("server", socket.peerAddress().toString());
+  trace.insert("client_port", socket.localPort());
+  trace.insert("server_port", socket.peerPort());
+  trace.insert("cipher", cipherName(socket.sessionCipher()));
+  trace.insert("tls", socket.sessionCipher().protocolString());
+}
+
 Https::Https(quint16 port, const QJsonObject &transport, std::stop_token stop)
     : port(port), compressed(transport["compression"] == "deflate_request"),
       stream(transport["protocol"] == "wss"), holdMs(transport["hold_ms"].toInt()),
@@ -160,12 +169,7 @@ HttpResult Https::post(const QByteArray &body, Clock::time_point end) {
       return result;
     trace.insert("tls_ns", elapsed(tls));
   }
-  trace.insert("client", socket.localAddress().toString());
-  trace.insert("server", socket.peerAddress().toString());
-  trace.insert("client_port", socket.localPort());
-  trace.insert("server_port", socket.peerPort());
-  trace.insert("cipher", cipherName(socket.sessionCipher()));
-  trace.insert("tls", socket.sessionCipher().protocolString());
+  traceTlsSocket(trace, socket);
   trace.insert("compression", compressed ? "deflate_request" : "off");
   trace.insert("media", wire::media);
   const auto route = stream    ? "/benchmark/v1/stream"

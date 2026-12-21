@@ -19,6 +19,9 @@
 #ifdef KOHMAR_SSE
 #include "sse.h"
 #endif
+#ifdef KOHMAR_TCP
+#include "tcp_tls.h"
+#endif
 #include "wire.h"
 
 #include <QCryptographicHash>
@@ -428,13 +431,19 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
   std::optional<Https> second;
   const bool udsProfile = plan.transport["protocol"] == "uds";
   const bool mmapProfile = plan.transport["protocol"] == "mmap";
+  const bool tcpProfile = plan.transport["protocol"] == "tcp";
 #ifdef KOHMAR_UDS
   LocalSocket uds(token);
 #endif
 #ifdef KOHMAR_MMAP
   MappedLink mmap(token, plan.identity["generation"].toInt());
 #endif
-  if (!udsProfile && !mmapProfile) {
+#ifdef KOHMAR_TCP
+  std::optional<TlsFrames> tcp;
+  if (tcpProfile)
+    tcp.emplace(port, plan.transport, token);
+#endif
+  if (!udsProfile && !mmapProfile && !tcpProfile) {
     connection.emplace(port, plan.transport, token);
     if (plan.transport["connection"] == "two")
       second.emplace(port, plan.transport, token);
@@ -528,6 +537,10 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
     auto response = connection.post(body, end, frameId);
 #else
     const auto post = [&] {
+#ifdef KOHMAR_TCP
+      if (tcp)
+        return tcp->post(body, end);
+#endif
 #ifdef KOHMAR_UDS
       if (udsProfile)
         return uds.post(body, end);
@@ -671,19 +684,26 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
       due += plan.interval;
     }
   }
-  const bool closed = stream &&
+  const auto closeStream = [&] {
+#ifdef KOHMAR_TCP
+    if (tcp)
+      return tcp->closeStream();
+#endif
 #ifdef KOHMAR_UDS
-                      (udsProfile ? uds.closeStream() :
+    if (udsProfile)
+      return uds.closeStream();
+#endif
 #ifdef KOHMAR_MMAP
-                       mmapProfile ? mmap.closeStream()
-                                   :
+    if (mmapProfile)
+      return mmap.closeStream();
 #endif
-                                   connection->closeStream());
-#elif defined(KOHMAR_GRPC) || defined(KOHMAR_MQTT)
-                      connection.closeStream();
+#if defined(KOHMAR_GRPC) || defined(KOHMAR_MQTT)
+    return connection.closeStream();
 #else
-                      connection->closeStream();
+    return connection->closeStream();
 #endif
+  };
+  const bool closed = stream && closeStream();
   if (!wait(token, end + plan.cooldown))
     return;
   if (reverse)

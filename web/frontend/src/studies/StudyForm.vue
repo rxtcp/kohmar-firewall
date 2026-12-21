@@ -148,6 +148,7 @@ async function preview() {
             <option value="T05+T13" :disabled="!installed(['T05', 'T13'])">T05 и T13 · gRPC через TCP и UDS</option>
             <option value="T01+T14" :disabled="!installed(['T01', 'T14'])">T01 и T14 · обычный и длительный опрос HTTPS</option>
             <option value="T14+T15" :disabled="!installed(['T14', 'T15'])">T14 и T15 · длительный опрос и SSE</option>
+            <option value="T04+T16" :disabled="!installed(['T04', 'T16'])">T04 и T16 · Protobuf через WSS и TCP</option>
             <option value="T03+T04" :disabled="!installed(['T03', 'T04'])">T03 и T04 · сравнить JSON и Protobuf по WSS</option>
             <option value="T02+T04+T05" :disabled="!installed(['T02', 'T04', 'T05'])">T02, T04, T05 · три транспорта Protobuf</option>
             <option value="T01+T02+T03+T04+T05" :disabled="!installed(['T01', 'T02', 'T03', 'T04', 'T05'])">Сравнить все пять вариантов</option>

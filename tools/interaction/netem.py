@@ -7,7 +7,7 @@ import subprocess
 import time
 
 from .executor import store
-from .peer import Failure
+from .peer import DROP_CAPS, Failure
 
 
 def command(*args):
@@ -20,6 +20,8 @@ def command(*args):
 def scope(parent):
     if os.geteuid() == 0 or not parent or os.readlink("/proc/self/ns/net") == parent:
         raise Failure("network_not_isolated")
+    if not os.access(DROP_CAPS[0], os.X_OK):
+        raise Failure("network_unavailable")
     if [link["ifname"] for link in json.loads(command("ip", "-j", "link", "show"))] != ["lo"]:
         raise Failure("network_not_isolated")
     command("ip", "link", "set", "dev", "lo", "up")

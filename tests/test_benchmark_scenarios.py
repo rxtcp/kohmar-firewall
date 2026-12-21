@@ -111,8 +111,9 @@ class Scenarios(unittest.TestCase):
     def test_isolated_network_profiles_measure_effect_recovery_and_cancellation(self):
         profiles = network_cases(args.adapters)
         if args.network_case:
-            profiles = [case for case in profiles if network_case_name(*case) == args.network_case + ".json"]
-            self.assertTrue(profiles, args.network_case)
+            requested = {name + ".json" for name in args.network_case}
+            profiles = [case for case in profiles if network_case_name(*case) in requested]
+            self.assertEqual(len(profiles), len(requested), args.network_case)
         with tempfile.TemporaryDirectory() as work:
             for adapter, fault, cancel in profiles:
                 with self.subTest(adapter=adapter, fault=fault, cancel=cancel):
@@ -357,7 +358,7 @@ if __name__ == "__main__":
     parser.add_argument("--adapters", default=["T01"], nargs="+")
     parser.add_argument("--evidence", type=Path, default=os.environ.get("KOHMAR_SCENARIO_EVIDENCE"))
     parser.add_argument("--network-manifests", type=Path)
-    parser.add_argument("--network-case")
+    parser.add_argument("--network-case", action="append")
     parser.add_argument("--prepare-network", type=Path)
     args, cases = parser.parse_known_args()
     if args.prepare_network:

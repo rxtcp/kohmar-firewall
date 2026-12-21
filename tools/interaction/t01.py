@@ -430,7 +430,10 @@ class PollAttempt(LocalAttempt):
                 summary["mixed"] = mixed_metrics(sends, receipts, handlers)
         if self.network is not None:
             from check_transport import network_metrics
-            summary["network"] = network_metrics(read(self.path, "network.json"), polls, manifest)
+            try:
+                summary["network"] = network_metrics(read(self.path, "network.json"), polls, manifest)
+            except ValueError as incomplete:
+                raise Failure("network_effect_unproven") from incomplete
         if scenario == "S09":
             from check_transport import scale_metrics
             blocks = {role: read(self.path / role, "index.json")["blocks"] for role in ("cpp", "java")}
@@ -443,6 +446,8 @@ class PollAttempt(LocalAttempt):
         store(self.path, "summary.json", summary)
         if not matched or not report["valid"] or sender["http_errors"] or run["inputs_sha256"] != sender["inputs_sha256"]:
             raise Failure("mismatch")
+        if settings["poll_ms"] == 0 and not sender["stream_closed"]:
+            raise Failure("stream_close")
         if self.plan["command"] and not (sender["commands"] == 1 and any(h["applied"] for h in handlers)):
             raise Failure("command")
 

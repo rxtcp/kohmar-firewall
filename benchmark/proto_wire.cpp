@@ -51,9 +51,11 @@ void decodeState(const pb::Result &result, QJsonObject &row) {
   }
   QJsonArray rules, cells;
   for (const auto &rule : result.rules()) {
-    if (!rule.has_rule_id() || !rule.has_priority() || !rule.has_enabled() || rule.has_version() || rule.has_pad())
+    if (!rule.has_rule_id() || !rule.has_priority() || !rule.has_enabled() || rule.has_version() ||
+        rule.has_pad())
       throw std::invalid_argument("rule_state");
-    rules.append(QJsonObject{{"rule_id", qint64(rule.rule_id())}, {"priority", qint64(rule.priority())},
+    rules.append(QJsonObject{{"rule_id", qint64(rule.rule_id())},
+                             {"priority", qint64(rule.priority())},
                              {"enabled", rule.enabled()}});
   }
   for (const auto &cell : result.cells()) {
@@ -62,8 +64,8 @@ void decodeState(const pb::Result &result, QJsonObject &row) {
     QJsonArray weights;
     for (int weight : cell.weights_milli())
       weights.append(weight);
-    cells.append(QJsonObject{{"row", qint64(cell.row())}, {"column", qint64(cell.column())},
-                             {"weights_milli", weights}});
+    cells.append(QJsonObject{
+        {"row", qint64(cell.row())}, {"column", qint64(cell.column())}, {"weights_milli", weights}});
   }
   row.insert("state_version", QString::number(result.state_version()));
   row.insert("rules", rules);

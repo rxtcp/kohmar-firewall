@@ -43,9 +43,12 @@ public:
     std::ranges::sort(ordered, {}, [](const Rule &rule) { return std::pair{rule.priority, rule.id}; });
     QJsonArray snapshot;
     for (const auto &rule : ordered)
-      snapshot.append(QJsonObject{{"rule_id", rule.id}, {"priority", rule.priority}, {"enabled", rule.enabled}});
+      snapshot.append(
+          QJsonObject{{"rule_id", rule.id}, {"priority", rule.priority}, {"enabled", rule.enabled}});
     return {{"status", current ? "applied" : "rejected"},
-            {"state_version", QString::number(version)}, {"rules", snapshot}, {"cells", cells}};
+            {"state_version", QString::number(version)},
+            {"rules", snapshot},
+            {"cells", cells}};
   }
 
 private:

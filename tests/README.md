@@ -1518,3 +1518,21 @@ KOHMAR_TEST_GRPC=1 KOHMAR_TEST_GRPC_UNARY=1 KOHMAR_TEST_INTERACTION_BUILD="$b" \
 открытых RPC на одном TLS-канале с восемью точными квитанциями.
 Тест дедлайна сохраняет код `DEADLINE_EXCEEDED` и явный повтор по тому
 же ID. Тесты профилей сверяют число реальных TCP-соединений.
+
+### T18. ZeroMQ
+
+Соберите C++ с `KOHMAR_BUILD_ZMQ=ON` и Java с `KOHMAR_ZMQ_SDK`. Для
+независимого клиента теста нужны PyZMQ 27.1.0 и поддержка CURVE.
+
+```sh
+ctest --test-dir build/research --output-on-failure -R '^test_benchmark_zmq$'
+KOHMAR_TEST_INTERACTION_BUILD="$PWD/build/research" KOHMAR_TEST_ZMQ=1 \
+  npm --prefix web/frontend test -- interaction-study.spec.ts -g 'T18'
+python3 -B tools/check_transport.py <каталог-принятой-попытки>
+```
+
+Тест использует два маршрута с действительным ключом, проверяет
+`EHOSTUNREACH` у обязательной маршрутизации, отклонение неверного ключа,
+полный размер сообщения, несовпадение номера обмена, очередь при
+замедлении получателя и 100 прикладных подтверждений в каждом направлении.
+S08 запускается в изолированном сетевом пространстве с реальным `sch_netem`.

@@ -460,6 +460,13 @@ if(TARGET benchmark_agent_zmq)
     set_tests_properties(test_benchmark_zmq PROPERTIES LABELS integration TIMEOUT 600)
 endif()
 
+if(TARGET benchmark_agent_quic)
+    add_test(NAME test_benchmark_quic
+        COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_transport_agents.py"
+        --cpp "$<TARGET_FILE:benchmark_agent_quic>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar" --adapter T19)
+    set_tests_properties(test_benchmark_quic PROPERTIES LABELS integration TIMEOUT 600)
+endif()
+
 if(TARGET benchmark_agent)
     set(scenario_adapters T01 T03 T14 T15)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -485,6 +492,9 @@ if(TARGET benchmark_agent)
     endif()
     if(TARGET benchmark_agent_zmq)
         list(APPEND scenario_adapters T18)
+    endif()
+    if(TARGET benchmark_agent_quic)
+        list(APPEND scenario_adapters T19)
     endif()
     set(scenario_checks
         endurance_pilot_rotates_verifies_and_recovers_within_budget

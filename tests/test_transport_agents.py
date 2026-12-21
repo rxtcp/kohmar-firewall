@@ -1,6 +1,7 @@
 """Network acceptance with the private benchmark certificates and agents only."""
 
 import argparse
+import asyncio
 import base64
 from contextlib import closing, suppress
 import socket
@@ -959,6 +960,120 @@ class TlsTcp(AgentCase):
         self.keep(attempt)
 
 
+class QuicStreams(AgentCase):
+    def test_slow_telemetry_stream_does_not_hold_commands(self):
+        from aioquic.asyncio import connect
+        from aioquic.quic.configuration import QuicConfiguration
+
+        attempt = self.attempt(warmup=2, rate=8, command=True, fault="slow")
+        with attempt:
+            attempt.prepare()
+            credentials = attempt.work / "tls"
+            port = attempt.peers["java"].port
+
+            def configuration(*, authenticate=True):
+                value = QuicConfiguration(is_client=True, alpn_protocols=["kohmar/q1"], idle_timeout=4.0)
+                value.load_verify_locations(cafile=str(credentials / "ca.pem"))
+                if authenticate:
+                    value.load_cert_chain(str(credentials / "device.pem"), str(credentials / "device.key"))
+                return value
+
+            async def exchange(client, lane, body, declared=None):
+                reader, writer = await client.create_stream()
+                stream = writer.get_extra_info("stream_id")
+                start = time.monotonic_ns()
+                writer.write(struct.pack(">BI", lane, len(body) if declared is None else declared) + body)
+                writer.write_eof()
+                response = await asyncio.wait_for(reader.read(), timeout=2)
+                if not response:
+                    return stream, b"", time.monotonic_ns() - start
+                self.assertEqual(struct.unpack_from(">BI", response), (lane, len(response) - 5))
+                return stream, response[5:], time.monotonic_ns() - start
+
+            async def exercise():
+                async with connect("127.0.0.1", port, configuration=configuration()) as client:
+                    telemetry, expected = alert_rpc(attempt.attempt_id, 1)
+                    delayed = asyncio.create_task(exchange(client, 1, telemetry))
+                    await asyncio.sleep(.075)
+                    self.assertFalse(delayed.done())
+                    command = await exchange(client, 2, protobuf_request(attempt.attempt_id, snapshot=2))
+                    self.assertIn(b"235cd369-ec49-4ec6-90df-067bcc63d392", command[1])
+                    self.assertFalse(delayed.done())
+                    observed = await delayed
+                    self.assertEqual(observed[1], expected)
+                    self.assertNotEqual(command[0], observed[0])
+                    self.assertGreaterEqual(observed[2], 320_000_000)
+                    self.assertLess(command[2], observed[2])
+                    maximum = protobuf_request(attempt.attempt_id, 1048576, snapshot=3)
+                    self.assertIn(attempt.attempt_id.encode(), (await exchange(client, 1, maximum))[1])
+                    return dict(telemetry_stream=observed[0], telemetry_ns=observed[2],
+                                command_stream=command[0], command_ns=command[2])
+
+            async def negative():
+                bad = configuration(authenticate=False)
+                try:
+                    async with connect("127.0.0.1", port, configuration=bad) as client:
+                        result = await exchange(client, 1, protobuf_request(attempt.attempt_id))
+                        self.assertEqual(result[1], b"")
+                except (ConnectionError, asyncio.TimeoutError):
+                    pass
+                for name, lane, body, declared in (
+                    ("version", 1, protobuf_request(attempt.attempt_id, version=2), None),
+                    ("truncated", 1, protobuf_request(attempt.attempt_id), 511),
+                    ("oversized", 1, protobuf_request(attempt.attempt_id), 1048577),
+                    ("wrong_lane", 2, alert_rpc(attempt.attempt_id, 1)[0], None),
+                ):
+                    async with connect("127.0.0.1", port, configuration=configuration()) as client:
+                        try:
+                            result = await exchange(client, lane, body, declared)
+                            self.assertEqual(result[1], b"", name)
+                        except asyncio.TimeoutError:
+                            pass
+
+            observed = asyncio.run(exercise())
+            asyncio.run(negative())
+            java = attempt.peers["java"]
+            java.send("drop")
+            self.assertEqual(java.receive(time.monotonic() + 8), "disconnected")
+            attempt._both("stop", "stopped")
+            attempt.stop("cancelled")
+            observed["handler"] = rows(attempt.work / "java/handler.jsonl")
+            self.assertEqual([row["lane"] for row in observed["handler"]], ["commands", "telemetry", "telemetry"])
+            self.assertEqual(observed["handler"][-1]["request_bytes"], "1048576")
+            store(attempt.path, "quic-streams.json", observed)
+        self.keep(attempt)
+        self.assertTrue((attempt.path / "quic-streams.json").is_file(), read(attempt.path, "result.json"))
+
+    def test_resumed_and_steady_connections_deliver_each_direction(self):
+        for direction in ("cpp_to_java", "java_to_cpp"):
+            with self.subTest(direction=direction):
+                attempt = self.attempt(direction=direction, rate=25, seconds=4, warmup=2, drain=5)
+                outcome = attempt.execute()
+                self.keep(attempt)
+                self.assertEqual(outcome["status"], "complete", outcome)
+                report = verify_attempt(attempt.path)
+                self.assertEqual((report["planned"], report["acknowledged"], report["duplicates"]), ("100", "100", "0"))
+                first, resumed, *_ = rows(attempt.path / "polls.jsonl")
+                self.assertEqual((first["quic_phase"], first["resumed"], resumed["quic_phase"], resumed["resumed"]),
+                                 ("initial", False, "resumed", True))
+                self.assertGreater(int(resumed["handshake_ns"]), 0)
+                self.assertGreaterEqual(int(resumed["ticket_wait_ns"]), 0)
+
+    def test_two_hosts_rejected(self):
+        with self.assertRaises(Failure):
+            self.attempt(placement="two_hosts")
+
+    def test_slow_consumer_bounds_the_producer_queue(self):
+        attempt = self.attempt(warmup=2, rate=1000, drain=10, fault="slow_reader")
+        outcome = attempt.execute()
+        self.keep(attempt)
+        self.assertEqual(outcome["status"], "complete", outcome)
+        report = verify_attempt(attempt.path)
+        self.assertEqual(read(attempt.path, "summary.json")["queue_peak"], 512)
+        self.assertGreater(int(report["unsent"]), 0)
+        self.assertEqual((report["submitted"], report["duplicates"]), (report["acknowledged"], "0"))
+
+
 class CurveRouter(AgentCase):
     def test_multiple_identities_limits_and_unreachable_recipient(self):
         import zmq
@@ -1195,10 +1310,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--cpp", type=Path, required=True)
     parser.add_argument("--jar", type=Path, required=True)
-    parser.add_argument("--adapter", choices=("T01", "T02", "T03", "T04", "T14", "T15", "T16", "T17", "T18", *RPC_ADAPTERS), default="T01")
+    parser.add_argument("--adapter", choices=("T01", "T02", "T03", "T04", "T14", "T15", "T16", "T17", "T18", "T19", *RPC_ADAPTERS), default="T01")
     parser.add_argument("--placement", choices=("same_host", "two_hosts"), default="same_host")
     parser.add_argument("--evidence", type=Path, default=os.environ.get("KOHMAR_TRANSPORT_EVIDENCE"))
     args, remaining = parser.parse_known_args()
     default = {"T13": "GrpcUnix", "T14": "HttpsLongPoll", "T15": "SseRest", "T16": "TlsTcp", "T17": "UnaryRpc",
-               "T18": "CurveRouter"}.get(args.adapter, "Transport")
+               "T18": "CurveRouter", "T19": "QuicStreams"}.get(args.adapter, "Transport")
     unittest.main(argv=[sys.argv[0], *remaining], defaultTest=default, verbosity=2)

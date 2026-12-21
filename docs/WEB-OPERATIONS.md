@@ -278,6 +278,8 @@ protoc 33.5, libprotobuf 6.33.5, protobuf-java 4.33.5, gRPC 1.78.0, Mosquitto 2.
 проверьте контрольные суммы дистрибутивов. Для ZeroMQ T18 используйте libzmq
 4.3.5 с включённым CURVE и положите JeroMQ 0.6.0 и jnacl 1.0.0 в каталог
 `share/java` SDK под именами `jeromq-0.6.0.jar` и `jnacl-1.0.0.jar`.
+Для QUIC T19 нужны Go 1.26 или 1.27 и C-компилятор на этапе сборки.
+Версии quic-go и модулей закреплены в `benchmark/quic/go.mod` и `go.sum`.
 [Руководство по сборке](BUILDING.md)
 
 ```sh
@@ -285,12 +287,15 @@ export KOHMAR_PROTOBUF_SDK=/opt/kohmar-sdk/protobuf-grpc
 export KOHMAR_GRPC_SDK="$KOHMAR_PROTOBUF_SDK"
 export KOHMAR_MQTT_SDK=/opt/kohmar-sdk/mosquitto
 export KOHMAR_ZMQ_SDK=/opt/kohmar-sdk/zeromq
+export KOHMAR_GO_ROOT=/opt/kohmar-sdk/go
+export KOHMAR_QUIC=1
 cmake -S ADS -B build/research -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CXX_COMPILER=g++-14 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
   -DCMAKE_PREFIX_PATH="$KOHMAR_PROTOBUF_SDK;$KOHMAR_MQTT_SDK" \
   -DKOHMAR_BUILD_BENCHMARK=ON -DKOHMAR_BUILD_CODECS=ON \
   -DKOHMAR_BUILD_PROTOBUF=ON -DKOHMAR_BUILD_GRPC=ON \
-  -DKOHMAR_BUILD_MQTT=ON -DKOHMAR_BUILD_ZMQ=ON -DKOHMAR_BUILD_NATIVE=ON
+  -DKOHMAR_BUILD_MQTT=ON -DKOHMAR_BUILD_ZMQ=ON -DKOHMAR_BUILD_QUIC=ON \
+  -DKOHMAR_BUILD_NATIVE=ON
 cmake --build build/research --parallel 2
 (cd web/server && ./gradlew --no-daemon agentJar)
 python3 tools/install_research.py --build build/research \
@@ -300,7 +305,7 @@ python3 tools/install_research.py --build build/research \
 ```
 
 Для минимального профиля отключите CMake и переменные SDK для Protobuf, gRPC,
-MQTT, ZeroMQ и native, сохраните `KOHMAR_BUILD_BENCHMARK` и `KOHMAR_BUILD_CODECS` и уберите
+MQTT, ZeroMQ, QUIC и native, сохраните `KOHMAR_BUILD_BENCHMARK` и `KOHMAR_BUILD_CODECS` и уберите
 `--broker`. Брокер запускается отдельным процессом только на время T10. Каждому
 прогону выделяются временные CA и ключи, порт loopback, каталог и отдельные журналы
 доставки до брокера и прикладного подтверждения. Не включайте broker-профиль в
@@ -317,6 +322,13 @@ CURVE на каждую попытку. ROUTER допускает только �
 запись в сокет не считается подтверждением обработчика. В тесте маршрутизации
 используется PyZMQ 27.1.0. При отсутствии SDK предпросмотр показывает
 недоступность адаптера.
+
+В T19 C++ и Java используют общую библиотеку транспорта quic-go через C ABI.
+Java вызывает библиотеку из исследовательского агента через Foreign Function
+and Memory API. Установленный комплект не требует Go. Профиль проверяет
+удостоверения обеих сторон по выделенному CA, слушает UDP на loopback и
+разделяет потоки команд и телеметрии. Первое и возобновлённое соединения
+измеряются отдельно. 0-RTT в профиле выключен.
 
 Копируйте готовый каталог как единое дерево. Убедитесь, что каталог и файлы
 доступны для чтения и исполнения пользователю UID 10001, а родитель назначения

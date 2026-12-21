@@ -76,6 +76,8 @@ type Metrics = { revision: string, dirty: boolean, builds: { java: string, cpp: 
     handler: { p50: string | null } },
   long_poll?: { hold_ms: number, empty_timeouts: number, command_waits: number, max_wait_ns: string },
   sse?: { observed: number, published: number, repeats: number, results: number },
+  quic?: { initial_ns: string | null, resumption_ns: string | null, ticket_wait_ns: string | null,
+    steady: { telemetry: { p50: string | null }, commands: { p50: string | null } } },
   poll_ms: number, queue_peak?: number, skipped_ticks: number, http_errors: number, report: {
     planned: string, submitted: string, acknowledged: string, delivered: string, unsent: string, unconfirmed: string,
     duplicates: string, missing: string, errors: string, rtt: { p50: string | null, p95: string | null, p99: string | null }

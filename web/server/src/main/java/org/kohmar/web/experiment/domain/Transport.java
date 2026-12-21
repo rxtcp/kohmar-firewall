@@ -21,7 +21,8 @@ public enum Transport implements ValuedEnum<String> {
     SSE_REST("T15", "sse_rest", CodecFormat.JSON, List.of("sse-rest")),
     TCP_PROTO("T16", "tcp", CodecFormat.PROTOBUF, List.of("controlled")),
     GRPC_UNARY("T17", "grpc_unary", CodecFormat.PROTOBUF, List.of("unary-reuse", "unary-cold")),
-    ZMQ("T18", "zmq", CodecFormat.PROTOBUF, List.of("controlled"));
+    ZMQ("T18", "zmq", CodecFormat.PROTOBUF, List.of("controlled")),
+    QUIC("T19", "quic", CodecFormat.PROTOBUF, List.of("controlled"));
 
     private final String id;
     private final String protocol;

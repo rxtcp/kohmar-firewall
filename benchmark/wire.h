@@ -18,6 +18,11 @@ constexpr auto adapter = "T18";
 constexpr auto stream = "T18";
 constexpr auto route = "zmq";
 constexpr auto media = "application/x-protobuf";
+#elif defined(KOHMAR_QUIC)
+constexpr auto adapter = "T19";
+constexpr auto stream = "T19";
+constexpr auto route = "quic";
+constexpr auto media = "application/x-protobuf";
 #elif defined(KOHMAR_WIRE_PROTO)
 constexpr auto adapter = "T02";
 constexpr auto stream = "T04";

@@ -94,12 +94,12 @@ def resources(peers, work, *, measure_idle=False, measure_descriptors=False):
 
 class ProcessGroup:
     def __init__(self, role, artifact, java, directory, arguments, lease, *, private=False, native_access=False, check_jni=False,
-                 drop_caps=False, file_limit=64):
+                 drop_caps=False, file_limit=64, address_mib=None):
         access = ["--enable-native-access=ALL-UNNAMED"] if native_access else []
         access += ["-Xcheck:jni"] if check_jni else []
         binary = [str(artifact)] if role == "cpp" else [java, *JAVA_FLAGS, *access, "-jar", str(artifact)]
         cpus = ",".join(map(str, sorted(os.sched_getaffinity(0))[:2]))
-        limit = 1024 if role == "java" or (directory / "device.key").is_file() else 384
+        limit = address_mib or (1024 if role == "java" or (directory / "device.key").is_file() else 384)
         # ASan reserves shadow address space. Keep the resident memory budget in diagnostic builds.
         diagnostic = role == "cpp" and b"libasan.so" in subprocess.check_output(
             ["/usr/bin/readelf", "-d", str(artifact)], timeout=5)
@@ -138,10 +138,10 @@ class ProcessGroup:
 
 class Peer(ProcessGroup):
     def __init__(self, role, artifact, java, directory, identity, lease, idle, *, private=False, native_access=False, check_jni=False,
-                 drop_caps=False, file_limit=64):
+                 drop_caps=False, file_limit=64, address_mib=None):
         super().__init__(role, artifact, java, directory, [*identity, str(lease)], lease,
                          private=private, native_access=native_access, check_jni=check_jni, drop_caps=drop_caps,
-                         file_limit=file_limit)
+                         file_limit=file_limit, address_mib=address_mib)
         self.initialize(role, identity, idle)
 
     def initialize(self, role, identity, idle):

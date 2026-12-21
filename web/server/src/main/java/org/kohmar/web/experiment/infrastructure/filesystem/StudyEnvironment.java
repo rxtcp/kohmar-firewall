@@ -102,6 +102,10 @@ public class StudyEnvironment {
             if (variants.contains("T13")) proof.put("T13_sha256", binary);
             proof.put("service_sha256", hash(root.resolve("contracts/benchmark/v1/codec/service.proto")));
         }
+        if (variants.contains("T19")) {
+            proof.put("T19_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "benchmark_agent_quic")));
+            proof.put("quic_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "libkohmar_quic.so")));
+        }
         if (variants.contains("T18"))
             proof.put("T18_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "benchmark_agent_zmq")));
         if (variants.contains("T17")) {
@@ -119,7 +123,7 @@ public class StudyEnvironment {
         }
         if (variants.contains("T11"))
             proof.put("jna_sha256", hash(root.resolve("web/server/build/libs/agent-libs/jna-5.19.1.jar")));
-        boolean protobuf = variants.stream().anyMatch(id -> List.of("T02", "T04", "T05", "T06", "T07", "T10", "T13", "T16", "T17", "T18").contains(id));
+        boolean protobuf = variants.stream().anyMatch(id -> List.of("T02", "T04", "T05", "T06", "T07", "T10", "T13", "T16", "T17", "T18", "T19").contains(id));
         if (protobuf) {
             String binary = build.isBlank() ? "unavailable" : hash(Path.of(build, "benchmark_agent_pb"));
             if (variants.contains("T06")) proof.put("T06_sha256", binary);

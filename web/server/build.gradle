@@ -197,6 +197,10 @@ if (protobufSdk.isPresent()) {
     def generated = layout.buildDirectory.dir('generated/sources/agentProto')
     def grpcSdk = providers.environmentVariable('KOHMAR_GRPC_SDK')
     def mqttSdk = providers.environmentVariable('KOHMAR_MQTT_SDK')
+    if (providers.environmentVariable('KOHMAR_QUIC').orElse('0').get() == '1') {
+        sourceSets.agent.java.srcDir('src/quicAgent/java')
+        sourceSets.agent.resources.srcDir('src/quicAgent/resources')
+    }
     def zmqSdk = providers.environmentVariable('KOHMAR_ZMQ_SDK')
     if (zmqSdk.isPresent()) {
         sourceSets.agent.java.srcDir('src/zmqAgent/java')

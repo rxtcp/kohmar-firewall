@@ -27,7 +27,7 @@ const mqtt = computed(() => selection.value === 'T10')
 const longPoll = computed(() => selection.value === 'T14')
 const sseRest = computed(() => selection.value === 'T15')
 const unary = computed(() => selection.value === 'T17')
-const curve = computed(() => selection.value === 'T18')
+const loopback = computed(() => ['T18', 'T19'].includes(selection.value))
 function installed(ids: string[]) {
   return ids.every(id => props.capabilities.variants?.some(item => item.adapter === id && item.available))
 }
@@ -39,7 +39,7 @@ watch(selection, () => {
     draft.value.placement = 'in_process'
     draft.value.workload.direction = 'java_native'
   } else {
-    if (ipc.value || mqtt.value || curve.value || draft.value.placement === 'in_process') draft.value.placement = 'same_host'
+    if (ipc.value || mqtt.value || loopback.value || draft.value.placement === 'in_process') draft.value.placement = 'same_host'
     if (draft.value.workload.direction === 'java_native') draft.value.workload.direction = 'cpp_to_java'
   }
 })
@@ -162,7 +162,7 @@ async function preview() {
           <select v-model="draft.placement">
             <option v-if="native" value="in_process">Вызов внутри процесса агента</option>
             <option v-else value="same_host">{{ ipc ? 'Два процесса на одном хосте' : 'Один хост' }}</option>
-            <option v-if="!ipc && !native && !mqtt && !curve && !idle" value="two_hosts" :disabled="!nodes">Два изолированных узла</option>
+            <option v-if="!ipc && !native && !mqtt && !loopback && !idle" value="two_hosts" :disabled="!nodes">Два изолированных узла</option>
           </select>
         </label>
         <label>Направление

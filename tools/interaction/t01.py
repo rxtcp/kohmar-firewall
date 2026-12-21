@@ -46,7 +46,7 @@ UDS_ADAPTERS = ("T06", "T12")
 LOCAL_IPC = (*UDS_ADAPTERS, "T07")
 RPC_ADAPTERS = ("T05", "T13", "T17")
 STREAM_PROTOCOLS = {"T03": "wss", "T04": "wss", "T05": "grpc", "T06": "uds", "T07": "mmap", "T10": "mqtt",
-                    "T12": "uds", "T13": "grpc", "T16": "tcp", "T17": "grpc", "T18": "zmq"}
+                    "T12": "uds", "T13": "grpc", "T16": "tcp", "T17": "grpc", "T18": "zmq", "T19": "quic"}
 
 
 class PollAttempt(LocalAttempt):
@@ -65,8 +65,8 @@ class PollAttempt(LocalAttempt):
             adapter = manifest["request"]["variants"][0]["adapter"]
         if adapter not in ("T01", "T02", "T14", "T15", *STREAM_PROTOCOLS):
             raise ValueError("adapter")
-        if adapter == "T18":
-            cpp = cpp.with_name("benchmark_agent_zmq")
+        if adapter in ("T18", "T19"):
+            cpp = cpp.with_name("benchmark_agent_zmq" if adapter == "T18" else "benchmark_agent_quic")
         elif adapter in RPC_ADAPTERS:
             cpp = cpp.with_name("benchmark_agent_grpc")
         elif adapter in ("T02", "T04", "T06", "T07", "T10", "T16"):
@@ -83,14 +83,14 @@ class PollAttempt(LocalAttempt):
                     profile = "local"
                 if adapter == "T17" and profile not in ("unary-reuse", "unary-cold"):
                     profile = "unary-reuse"
-                if adapter == "T18":
+                if adapter in ("T18", "T19"):
                     profile = "controlled"
                 if adapter == "T10":
                     profile = f"mqtt-qos{qos}"
                 if adapter in ("T14", "T15"):
                     profile = "long-poll" if adapter == "T14" else "sse-rest"
                 request["variants"][0].update(adapter=adapter, profile=profile,
-                                              codec="protobuf" if adapter in ("T02", "T04", "T06", "T07", "T10", "T16", "T18", *RPC_ADAPTERS) else "json")
+                                              codec="protobuf" if adapter in ("T02", "T04", "T06", "T07", "T10", "T16", "T18", "T19", *RPC_ADAPTERS) else "json")
                 request["timing"].update(warmup_s=warmup, measure_s=seconds, drain_s=drain, cooldown_s=cooldown)
                 request["workload"]["rate_per_second"] = [rate]
                 if direction == "java_to_cpp":
@@ -118,6 +118,8 @@ class PollAttempt(LocalAttempt):
                                                  initial_poll="none", missed_tick="none")
                 if adapter == "T17":
                     settings["transport"].update(method="unary", connection="cold" if profile == "unary-cold" else "reuse")
+                if adapter == "T19":
+                    settings["transport"]["security"] = "mtls13"
                 if adapter == "T18":
                     settings["transport"].update(security="curve", key_profile="curve-fixture")
                     del settings["transport"]["certificate_profile"]
@@ -166,7 +168,7 @@ class PollAttempt(LocalAttempt):
         self.broker = None
         if adapter in (*LOCAL_IPC, "T10"):
             self.plan["generation"] = generation
-        if adapter in (*LOCAL_IPC, "T10", "T13", "T18"):
+        if adapter in (*LOCAL_IPC, "T10", "T13", "T18", "T19"):
             if manifest["request"]["placement"] != "same_host":
                 raise ValueError("placement")
         self.proof = proof
@@ -243,6 +245,13 @@ class PollAttempt(LocalAttempt):
                 shutil.copy(self.work / "curve" / name, directory)
             return
         credentials = self.work / "tls"
+        if self.plan["adapter"] == "T19":
+            names = ("ca.pem", "device.pem", "device.key") if role == "cpp" else ("ca.pem", "server.pem", "server.key")
+            for name in names:
+                shutil.copy(credentials / name, directory)
+            if role == "java":
+                shutil.copyfile(self.cpp.with_name("libkohmar_quic.so"), directory / "quic.so")
+            return
         if self.plan["adapter"] == "T10":
             shutil.copyfile(credentials / "ca.pem", directory / "ca.pem")
             if role == "cpp":
@@ -259,13 +268,15 @@ class PollAttempt(LocalAttempt):
             shutil.copy(credentials / name, directory)
 
     def prepare(self, cancelled=lambda: False):
-        if self.plan["adapter"] in ("T14", "T15", "T16", "T17", "T18"):
+        if self.plan["adapter"] in ("T14", "T15", "T16", "T17", "T18", "T19"):
             verify_build(self.proof, java_sha256=self.jar, **{self.plan["adapter"] + "_sha256": self.cpp})
-        if self.plan["adapter"] in ("T16", "T17", "T18"):
+        if self.plan["adapter"] in ("T16", "T17", "T18", "T19"):
             verify_build(self.proof, messages_sha256=CONTRACT / "codec/messages.proto",
                          transport_sha256=CONTRACT / "codec/transport.proto")
         if self.plan["adapter"] == "T17":
             verify_build(self.proof, service_unary_sha256=CONTRACT / "codec/service_unary.proto")
+        if self.plan["adapter"] == "T19":
+            verify_build(self.proof, quic_sha256=self.cpp.with_name("libkohmar_quic.so"))
         if self.plan["adapter"] == "T18":
             verify_build(self.proof, **{name: self.jar.parent / "agent-libs" / name
                                         for name in ("jeromq-0.6.0.jar", "jnacl-1.0.0.jar")})
@@ -412,7 +423,7 @@ class PollAttempt(LocalAttempt):
         for role, name in (("cpp", "sender.json"), ("cpp", "polls.jsonl"), ("java", "handler.jsonl")):
             shutil.copy(self.work / role / name, self.path)
         shutil.copy(CONTRACT / "schema.json", self.path)
-        if self.plan["adapter"] in ("T02", "T04", "T06", "T07", "T10", "T16", "T18", *RPC_ADAPTERS):
+        if self.plan["adapter"] in ("T02", "T04", "T06", "T07", "T10", "T16", "T18", "T19", *RPC_ADAPTERS):
             for name in ("messages.proto", "transport.proto"):
                 shutil.copy(CONTRACT / "codec" / name, self.path)
         if self.plan["adapter"] in RPC_ADAPTERS:
@@ -444,6 +455,9 @@ class PollAttempt(LocalAttempt):
         if self.plan["adapter"] == "T16":
             fields = ("request_bytes", "response_bytes", "request_frame_bytes", "response_frame_bytes", "snapshot", "protocol",
                       "framing", "session", "tls", "cipher", "client", "server", "client_port", "server_port", "request_sha256", "response_sha256")
+        if self.plan["adapter"] == "T19":
+            fields = ("request_bytes", "response_bytes", "request_frame_bytes", "response_frame_bytes", "snapshot",
+                      "protocol", "security", "lane", "session", "resumed", "stream_id", "request_sha256", "response_sha256")
         if self.plan["adapter"] == "T18":
             fields = ("request_bytes", "response_bytes", "request_frame_bytes", "response_frame_bytes", "snapshot",
                       "protocol", "security", "mode", "routing_id", "request_sha256", "response_sha256")
@@ -475,9 +489,9 @@ class PollAttempt(LocalAttempt):
                        request_bytes=str(sum(int(p.get("request_bytes", "0")) for p in polls)),
                        response_bytes=str(sum(int(p.get("response_bytes", "0")) for p in polls)),
                        plan_sha256=manifest["plan_sha256"], synthetic_handler=True)
-        if settings["protocol"] in ("wss", "grpc", "uds", "mmap", "mqtt", "tcp", "zmq"):
+        if settings["protocol"] in ("wss", "grpc", "uds", "mmap", "mqtt", "tcp", "zmq", "quic"):
             summary.update(protocol=settings["protocol"], messages=summary.pop("http_requests"), stream_errors=summary.pop("http_errors"))
-        if local or settings["protocol"] in ("tcp", "zmq"):
+        if local or settings["protocol"] in ("tcp", "zmq", "quic"):
             summary.update(kind="agents-" + settings["protocol"], security=settings["security"],
                            request_frame_bytes=str(sum(int(p.get("request_frame_bytes", "0")) for p in polls)),
                            response_frame_bytes=str(sum(int(p.get("response_frame_bytes", "0")) for p in polls)))
@@ -490,6 +504,9 @@ class PollAttempt(LocalAttempt):
         if settings["protocol"] == "mqtt":
             from check_transport import broker_metrics
             summary["broker"] = broker_metrics(settings["mqtt_qos"], polls, handlers, self.broker.report())
+        if settings["protocol"] == "quic":
+            from check_transport import quic_metrics
+            summary["quic"] = quic_metrics(polls)
         if self.plan["adapter"] == "T14":
             from check_transport import long_poll_metrics
             summary["long_poll"] = long_poll_metrics(polls, settings["hold_ms"])

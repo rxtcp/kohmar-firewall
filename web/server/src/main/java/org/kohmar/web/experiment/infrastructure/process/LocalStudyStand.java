@@ -47,16 +47,23 @@ class LocalStudyStand implements StudyStand {
         boolean grpc = transport.grpc();
         boolean mqtt = transport == Transport.MQTT;
         boolean curve = transport == Transport.ZMQ;
+        boolean quic = transport == Transport.QUIC;
         if (grpc && !Files.isRegularFile(root.resolve(transport == Transport.GRPC_UNARY
                 ? "contracts/benchmark/v1/codec/service_unary.proto" : "contracts/benchmark/v1/codec/service.proto"))) return false;
-        if (nodes) return !mqtt && !curve && !transport.local() && nodesAvailable(binary, grpc);
+        if (nodes) return !mqtt && !curve && !quic && !transport.local() && nodesAvailable(binary, grpc);
         if (mqtt && !Files.isExecutable(build.resolve("mqtt-broker"))) return false;
         var executable = build.resolve(mqtt ? "benchmark_agent_mqtt"
-                : curve ? "benchmark_agent_zmq" : grpc ? "benchmark_agent_grpc" : binary ? "benchmark_agent_pb" : "benchmark_agent");
+                : quic ? "benchmark_agent_quic" : curve ? "benchmark_agent_zmq" : grpc ? "benchmark_agent_grpc" : binary ? "benchmark_agent_pb" : "benchmark_agent");
         if (!Files.isExecutable(executable)) return false;
         if (binary && !Files.isRegularFile(root.resolve("contracts/benchmark/v1/codec/transport.proto"))) return false;
         try {
             if (!InstalledCodecs.probe(executable.toString(), "probe", transport.value())) return false;
+            if (quic) {
+                var library = build.resolve("libkohmar_quic.so");
+                return Files.isRegularFile(library) && InstalledCodecs.probe("java", "--enable-native-access=ALL-UNNAMED",
+                        "-Xmx40m", "-XX:ActiveProcessorCount=2", "-XX:-UsePerfData", "-jar",
+                        root.resolve("web/server/build/libs/benchmark-agent.jar").toString(), "probe", transport.value(), library.toString());
+            }
             if (transport == Transport.MMAP) {
                 var library = build.resolve("libbenchmark_ipc_ring.so");
                 return Files.isRegularFile(library) && InstalledCodecs.probe("java", "--enable-native-access=ALL-UNNAMED",

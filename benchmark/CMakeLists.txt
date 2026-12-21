@@ -189,6 +189,41 @@ if(KOHMAR_BUILD_ZMQ)
         Threads::Threads protobuf::libprotobuf "${ZMQ_LIBRARY}")
 endif()
 
+option(KOHMAR_BUILD_QUIC "Enable the optional QUIC benchmark agent" OFF)
+if(KOHMAR_BUILD_QUIC)
+    if(NOT KOHMAR_BUILD_BENCHMARK OR NOT KOHMAR_BUILD_PROTOBUF OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR "QUIC requires the Linux benchmark and Protobuf targets")
+    endif()
+    if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+        message(FATAL_ERROR "The QUIC benchmark ABI requires a 64-bit target")
+    endif()
+    find_program(KOHMAR_GO_EXECUTABLE go HINTS "$ENV{KOHMAR_GO_ROOT}/bin" REQUIRED)
+    execute_process(COMMAND "${KOHMAR_GO_EXECUTABLE}" version OUTPUT_VARIABLE quic_go_version
+        RESULT_VARIABLE quic_go_status OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(NOT quic_go_status EQUAL 0 OR NOT quic_go_version MATCHES "go version go1\\.(26|27)\\.")
+        message(FATAL_ERROR "QUIC requires Go 1.26 or 1.27")
+    endif()
+    set(quic_runtime "${PROJECT_BINARY_DIR}/libkohmar_quic.so")
+    add_custom_command(OUTPUT "${quic_runtime}" "${PROJECT_BINARY_DIR}/libkohmar_quic.h"
+        COMMAND "${CMAKE_COMMAND}" -E env CGO_ENABLED=1 GOTOOLCHAIN=local
+            "${KOHMAR_GO_EXECUTABLE}" build -mod=readonly -trimpath -buildmode=c-shared -o "${quic_runtime}" .
+        DEPENDS quic/transport.go quic/go.mod quic/go.sum
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/quic" VERBATIM)
+    add_custom_target(benchmark_quic_runtime DEPENDS "${quic_runtime}")
+    add_library(benchmark_quic_wire SHARED IMPORTED)
+    set_target_properties(benchmark_quic_wire PROPERTIES IMPORTED_LOCATION "${quic_runtime}" IMPORTED_NO_SONAME TRUE)
+    add_executable(benchmark_agent_quic agent.cpp quic_link.cpp proto_wire.cpp poll.cpp codec/protobuf.cpp
+        ../ADS/daemon/device_protocol.cpp)
+    add_dependencies(benchmark_agent_quic benchmark_quic_runtime)
+    protobuf_generate(TARGET benchmark_agent_quic LANGUAGE cpp APPEND_PATH
+        PROTOS "${codec_contract}/messages.proto" "${codec_contract}/transport.proto")
+    set_target_properties(benchmark_agent_quic PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+    target_compile_definitions(benchmark_agent_quic PRIVATE KOHMAR_WIRE_PROTO KOHMAR_QUIC)
+    target_include_directories(benchmark_agent_quic PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_link_libraries(benchmark_agent_quic PRIVATE benchmark_contract Qt6::Core Qt6::Network
+        Threads::Threads protobuf::libprotobuf benchmark_quic_wire)
+endif()
+
 option(KOHMAR_BUILD_NATIVE "Enable the optional native call benchmark library" OFF)
 if(KOHMAR_BUILD_NATIVE)
     if(NOT KOHMAR_BUILD_BENCHMARK OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")

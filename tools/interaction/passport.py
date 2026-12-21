@@ -141,7 +141,7 @@ def snapshot(run, side):
     if run.plan.get("adapter") == "T11":
         artifacts["jna"] = run.jna
     jvm_flags = list(JAVA_FLAGS)
-    if run.plan.get("adapter") in ("T07", "T08", "T09", "T11", "T13"):
+    if run.plan.get("adapter") in ("T07", "T08", "T09", "T11", "T13", "T19"):
         jvm_flags.append("--enable-native-access=ALL-UNNAMED")
     if getattr(run, "check_jni", False):
         jvm_flags.append("-Xcheck:jni")
@@ -166,6 +166,6 @@ def snapshot(run, side):
         "network": {"transport": "tcp", "placement": "two_hosts", "nodes": getattr(run, "nodes", {})}
         if run.plan.get("manifest", {}).get("request", {}).get("placement") == "two_hosts"
         else None if run.cpp.name.startswith("benchmark_codec") or run.plan.get("adapter") in ("T06", "T07", "T08", "T09", "T11", "T12", "T13") else {
-            "transport": "tcp", "interface": "lo", "mtu": read("mtu", lambda: int(text("/sys/class/net/lo/mtu")))},
+            "transport": "udp" if run.plan.get("adapter") == "T19" else "tcp", "interface": "lo", "mtu": read("mtu", lambda: int(text("/sys/class/net/lo/mtu")))},
         "issues": issues,
     }

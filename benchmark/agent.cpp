@@ -3,6 +3,9 @@
 #ifdef KOHMAR_ZMQ
 #include "zmq_link.h"
 #endif
+#ifdef KOHMAR_QUIC
+#include "quic/transport.h"
+#endif
 #ifdef KOHMAR_MMAP
 #include "ipc_ring.h"
 #endif
@@ -259,6 +262,8 @@ int main(int argc, char **argv) {
     const QByteArray id(argv[2]);
 #ifdef KOHMAR_ZMQ
     return benchmark::wire::supports(id) && benchmark::curveAvailable() ? 0 : 1;
+#elif defined(KOHMAR_QUIC)
+    return benchmark::wire::supports(id) && kohmar_quic_probe() ? 0 : 1;
 #else
     const bool local = id == "T06" || id == "T07" || id == "T12";
     return benchmark::wire::supports(id) && (local || QSslSocket::supportsSsl()) ? 0 : 1;

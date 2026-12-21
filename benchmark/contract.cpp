@@ -206,7 +206,8 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
   const bool grpc = adapter == "T05" || adapter == "T13" || unary;
   const bool tcp = adapter == "T16";
   const bool curve = adapter == "T18";
-  const bool stream = mqtt || local || grpc || tcp || curve || adapter == "T03" || adapter == "T04";
+  const bool quic = adapter == "T19";
+  const bool stream = mqtt || local || grpc || tcp || curve || quic || adapter == "T03" || adapter == "T04";
   const bool longPoll = adapter == "T14";
   const bool sseRest = adapter == "T15";
   const bool waitingForCommand = (longPoll || sseRest) && load["direction"] == "java_to_cpp";
@@ -216,6 +217,7 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
                         : grpc   ? "grpc"
                         : tcp    ? "tcp"
                         : curve  ? "zmq"
+                        : quic   ? "quic"
                         : stream ? "wss"
                                  : "https";
   if (transport.contains("native_abi") != native || transport["ack"] != (native ? "local" : "handler") ||
@@ -230,6 +232,7 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
       (native  ? transport["security"] != "agent_process"
        : local ? transport["security"] != "same_uid"
        : curve ? transport["security"] != "curve"
+       : quic  ? transport["security"] != "mtls13"
                : (transport["security"] != "mtls" && transport["security"] != "mtls12")))
     return "combination " + path + "/settings/transport";
   if (native) {
@@ -244,6 +247,7 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
         transport["missed_tick"] != "none" ||
         transport["security"] != (local   ? "same_uid"
                                   : curve ? "curve"
+                                  : quic  ? "mtls13"
                                           : "mtls") ||
         transport["compression"] != "off" || transport["connection"] != (cold ? "cold" : "reuse"))
       return "combination " + path + "/settings/transport";
@@ -353,7 +357,7 @@ QString semantic(const QJsonObject &object, const QString &path) {
     const bool native = nativeProtocol(adapter) != nullptr;
     const bool binary = adapter == "T02" || adapter == "T04" || adapter == "T05" || adapter == "T06" ||
                         adapter == "T07" || adapter == "T10" || adapter == "T13" || adapter == "T16" ||
-                        adapter == "T17" || adapter == "T18";
+                        adapter == "T17" || adapter == "T18" || adapter == "T19";
     if (object["codec"] != (native ? "bytes" : binary ? "protobuf" : "json"))
       return "choice " + path + "/codec";
     const auto profile = object.value("profile").toString();
@@ -426,7 +430,7 @@ QString semantic(const QJsonObject &object, const QString &path) {
       if ((workload["direction"] == "java_native") != native || (native && workload["corpus"] != "bytes"))
         return "choice " + path + "/workload/direction";
       if ((adapter == "T06" || adapter == "T07" || adapter == "T10" || adapter == "T12" || adapter == "T13" ||
-           adapter == "T18") &&
+           adapter == "T18" || adapter == "T19") &&
           object["placement"] != "same_host")
         return "combination " + path + "/placement";
     }

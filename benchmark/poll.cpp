@@ -25,6 +25,9 @@
 #ifdef KOHMAR_ZMQ
 #include "zmq_link.h"
 #endif
+#ifdef KOHMAR_QUIC
+#include "quic_link.h"
+#endif
 #include "wire.h"
 
 #include <QCryptographicHash>
@@ -431,6 +434,8 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
   Mqtt connection(port, token, plan.identity, plan.transport["mqtt_qos"].toInt());
 #elif defined(KOHMAR_ZMQ)
   ZmqLink connection(port, token);
+#elif defined(KOHMAR_QUIC)
+  QuicLink connection(port, token);
 #else
   std::optional<Https> connection;
   std::optional<Https> second;
@@ -504,8 +509,14 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
       }
     }
 #endif
-    const bool waiting = stream && frameId && !reverse && results.isEmpty();
-    const auto events = frameId == 0 ? QJsonArray{} : load.batch(token, end, waiting);
+#ifdef KOHMAR_QUIC
+    const bool commandLane = reverse || !results.isEmpty() || (plan.withCommand && commands == 0 && frameId % 4 == 2);
+    const bool noTelemetry = frameId < 2 || commandLane;
+#else
+    const bool noTelemetry = frameId == 0;
+#endif
+    const bool waiting = stream && !noTelemetry && !reverse && results.isEmpty();
+    const auto events = noTelemetry ? QJsonArray{} : load.batch(token, end, waiting);
     if (waiting) {
       now = Clock::now();
       if (events.isEmpty() || token.stop_requested() || now >= end)
@@ -541,6 +552,8 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
                             events.first().toObject()["benchmark"].toObject()["correlation_id"]);
 #elif defined(KOHMAR_MQTT) || defined(KOHMAR_ZMQ)
     auto response = connection.post(body, end, frameId);
+#elif defined(KOHMAR_QUIC)
+    auto response = connection.post(body, end, commandLane);
 #else
     const auto post = [&] {
 #ifdef KOHMAR_TCP
@@ -705,7 +718,7 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
     if (mmapProfile)
       return mmap.closeStream();
 #endif
-#if defined(KOHMAR_GRPC) || defined(KOHMAR_MQTT) || defined(KOHMAR_ZMQ)
+#if defined(KOHMAR_GRPC) || defined(KOHMAR_MQTT) || defined(KOHMAR_ZMQ) || defined(KOHMAR_QUIC)
     return connection.closeStream();
 #else
     return connection->closeStream();

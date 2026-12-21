@@ -124,9 +124,10 @@ class LocalAttempt:
                                             self.cpp.parent / "nodes", self.nodes)
             else:
                 self.peers[role] = Peer(role, artifact, self.java, directory, identity, self.lease, self.idle,
-                                        private=self.plan["adapter"] in ("T06", "T07", "T10", "T12", "T13", "T18"),
-                                        native_access=self.plan["adapter"] in ("T07", "T13"), drop_caps=self.drop_peer_caps,
-                                        file_limit=96 if self.plan["adapter"] == "T18" and role == "java" else 64)
+                                        private=self.plan["adapter"] in ("T06", "T07", "T10", "T12", "T13", "T18", "T19"),
+                                        native_access=self.plan["adapter"] in ("T07", "T13", "T19"), drop_caps=self.drop_peer_caps,
+                                        file_limit=96 if self.plan["adapter"] == "T18" and role == "java" else 64,
+                                        address_mib=2048 if self.plan["adapter"] == "T19" else None)
                 self.track(role, self.peers[role].pid)
         for peer in self.peers.values():
             peer.cancelled = cancelled

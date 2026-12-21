@@ -257,6 +257,130 @@ docker compose -f web/compose.yaml logs web db
 запуске с тем же именем проекта Compose подключает оба тома.
 [Тома Compose](https://docs.docker.com/reference/compose-file/volumes/)
 
+## Установить исследовательский профиль
+
+Обычная установка использует цель `production` и работает без исследовательских
+агентов. Для отдельной установки выберите Linux x86-64 с glibc той же или более
+новой версии, чем в сборочной среде. Ubuntu 24.04 использует glibc 2.39. Минимальный
+профиль собирается с Qt 6 и GCC 14. Для полного каталога первой поставки использовались
+GCC 14.2, Qt 6.8.2, JDK 25.0.5.1, Gradle 9.9.3, Node 24.22.1, PostgreSQL 17.12,
+protoc 33.5, libprotobuf 6.33.5, protobuf-java 4.33.5, gRPC 1.78.0, Mosquitto 2.0.21
+и Eclipse Paho Java 1.2.5. Образы и Node-пакеты закреплены в Dockerfile, Compose и
+`package-lock.json`. Gradle Wrapper проверяет контрольную сумму дистрибутива.
+
+Подготовьте Qt, CMake, Ninja, GCC, RapidJSON, OpenSSL, Java и patchelf 0.18.0.
+Для полного профиля подготовьте два SDK. CMake должен находить экспортированные
+`protobuf-config.cmake`, `gRPCConfig.cmake` и `mosquitto.h`. В SDK Protobuf положите
+`bin/protoc` и `share/java/protobuf/protobuf-java.jar`. Для gRPC нужен
+`bin/protoc-gen-grpc-java` 1.78.0. В SDK MQTT положите
+`share/java/paho-mqtt.jar` и соберите официальный Mosquitto, включая
+`libmosquitto` и исполняемый брокер. Для исходников и SDK зафиксируйте версию и
+проверьте контрольные суммы дистрибутивов. [Руководство по сборке](BUILDING.md)
+
+```sh
+export KOHMAR_PROTOBUF_SDK=/opt/kohmar-sdk/protobuf-grpc
+export KOHMAR_GRPC_SDK="$KOHMAR_PROTOBUF_SDK"
+export KOHMAR_MQTT_SDK=/opt/kohmar-sdk/mosquitto
+cmake -S ADS -B build/research -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_COMPILER=g++-14 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+  -DCMAKE_PREFIX_PATH="$KOHMAR_PROTOBUF_SDK;$KOHMAR_MQTT_SDK" \
+  -DKOHMAR_BUILD_BENCHMARK=ON -DKOHMAR_BUILD_CODECS=ON \
+  -DKOHMAR_BUILD_PROTOBUF=ON -DKOHMAR_BUILD_GRPC=ON \
+  -DKOHMAR_BUILD_MQTT=ON -DKOHMAR_BUILD_NATIVE=ON
+cmake --build build/research --parallel 2
+(cd web/server && ./gradlew --no-daemon agentJar)
+python3 tools/install_research.py --build build/research \
+  --java-libraries web/server/build/libs --qt-plugins "$(qmake6 -query QT_INSTALL_PLUGINS)" \
+  --broker "$KOHMAR_MQTT_SDK/bin/mosquitto" --destination /opt/kohmar-research-v1
+(cd /opt/kohmar-research-v1 && sha256sum --quiet -c SHA256SUMS)
+```
+
+Для минимального профиля отключите CMake и переменные SDK для Protobuf, gRPC,
+MQTT и native, сохраните `KOHMAR_BUILD_BENCHMARK` и `KOHMAR_BUILD_CODECS` и уберите
+`--broker`. Брокер запускается отдельным процессом только на время T10. Каждому
+прогону выделяются временные CA и ключи, порт loopback, каталог и отдельные журналы
+доставки до брокера и прикладного подтверждения. Не включайте broker-профиль в
+обычную производственную конфигурацию устройства.
+
+Копируйте готовый каталог как единое дерево. Убедитесь, что каталог и файлы
+доступны для чтения и исполнения пользователю UID 10001, а родитель назначения
+доступен для поиска. Оставьте монтирование только для чтения. Укажите операторов,
+уже зарегистрированных в `access.json`. При доступе через сеть ограничьте
+прослушивание и используйте отдельные учётные записи с паролями. Права
+экспериментов проверяются по владельцу, оператору и разрешённому стенду.
+
+```sh
+export KOHMAR_RESEARCH_INSTALL=/opt/kohmar-research-v1
+export KOHMAR_INTERACTION_USERS=research-a,research-b
+docker compose -f web/compose.yaml -f web/compose.research.yaml up --build -d --wait
+```
+
+При сборке через организационный TLS-прокси передайте PEM с его доверенным CA
+через `KOHMAR_WEB_BUILD_CA` и добавьте `-f web/compose.build-ca.yaml` к команде.
+Если Gradle требуется явная адресация прокси, добавьте `-f web/compose.build-gradle.yaml`
+и задайте `KOHMAR_WEB_GRADLE_PROPERTIES` с путём к локальному файлу его сетевых
+параметров. Оба файла используются как секреты сборки.
+
+Локальный профиль запускает T01–T07 и T10 в отдельных процессах, T08 и T09
+в процессе агента Java через JNI и FFM. Для T01–T05 доступны оба направления
+и разнесение по двум контролируемым узлам с mTLS. Узлы/движок контейнеров
+настраиваются на выделенной операторской машине по инструкции стенда.
+Для T06 и T07 требуется общий Linux-хост и идентичность процесса по UID.
+Для T10 используется отдельный локальный брокер; доступны QoS 0, 1 и 2.
+Измерения K01 и K02 разделены по языку и операции. Профиль разрешает один активный
+стенд, 30 дней хранения, измерение до 80 с и полезную нагрузку до 7600 байт
+в транспортном плане. Квоты владельца и сервиса доступны в
+`GET /api/experiments/interaction/capabilities`.
+[Разнесение узлов и сценарии](JAVA-CPP-BENCHMARK-PLAN.md)
+
+### Обновить, сохранить и восстановить
+
+Сохраните исходные файлы Compose, образ, каталоги агента и закрытую копию томов.
+Дождитесь завершения активных прогонов или приостановите их перед копированием.
+Копирование согласованно останавливает веб-запись, снимает PostgreSQL-дамп и
+копию `web-data`, сохраняет исходные настройки доступа и возобновляет ранее
+запущенный сервис. Храните резервные копии в закрытом каталоге или зашифрованном
+хранилище. В них содержатся ключи доступа. У восстановления должны быть новое
+имя проекта, свободный HTTPS-порт и доступный образ исходной версии. Повторите
+`--compose-file web/compose.research.yaml` и другие действующие дополнения для
+исследовательского выпуска.
+
+```sh
+python3 tools/web_backup.py backup /srv/backups/kohmar-before-upgrade --project kohmar-web
+KOHMAR_WEB_PORT=9444 python3 tools/web_backup.py restore /srv/backups/kohmar-before-upgrade \
+  --project kohmar-restore --credentials /srv/private/kohmar-restore
+```
+
+Перед запуском новой версии соберите её образ и установите новые агенты в
+отдельный каталог. Затем смените путь установки и пересоздайте `web` с исходным
+именем проекта и обоими томами. Проверяйте доступ к прежним исследованиям,
+оригинальным файлам и отчётам. Для отката восстановите совместимую копию целиком
+в новый проект с образом старой версии, проверьте его и переключите адрес
+клиентов. Способ сохраняет исходную среду доступной для проверки.
+
+Проверяемый архив `benchmark/fixtures/demo-v1.zip` содержит синтетический прогон
+T01. Проверьте сумму и пересчитайте принятые показатели независимо.
+
+```sh
+(cd benchmark/fixtures && sha256sum -c demo-v1.zip.sha256)
+python3 tools/check_study_archive.py benchmark/fixtures/demo-v1.zip
+```
+
+В браузере откройте «Эксперименты» → «Java и C++» → «Импорт архива исследования»,
+загрузите ZIP, проверьте план воспроизведения и запустите его. Проверьте хеш
+логических входов, объём предложенных, полученных и подтверждённых событий.
+Время и скорости зависят от CPU, планировщика, общего лимита контейнеров и среды
+JDK и Qt. Тесты короткого запуска проверяют инварианты и полный пересчёт.
+
+В CI короткий набор Research acceptance запускается для PR и `main`. Отдельное
+задание `firewall-vm` требует одноразового доверенного Linux x86-64 runner с
+совпадающими заголовками ядра, GCC 14, Qt 6, OpenSSL, CMake, Ninja, Python, правом
+загрузки модуля и изолированной сетью. Выделите 2 CPU, 4 ГиБ RAM и 10 ГиБ диска.
+Задание `duration-pilot` требует отдельного Linux x86-64 runner с 4 CPU, 8 ГиБ
+RAM, 50 ГиБ диска, Qt 6, GCC 14, JDK 25, Docker и Chromium. Оно выгружает короткий
+S10 с независимой проверкой и рассчитывает требуемое место для 24/72 ч.
+Полные выдержки S10 входят в этап 19. [Задания CI](../.github/workflows/research.yml)
+
 ## Собрать сервер и браузер независимо
 
 Нужны Java 25 и версия Node.js из `web/frontend/.node-version`. Gradle Wrapper

@@ -201,6 +201,10 @@ def main():
                                     "KOHMAR_WEB_BIND": "127.0.0.1", "KOHMAR_WEB_PORT": "0"}
         command = ["docker", "compose", "-f", str(ROOT / "web/compose.yaml"),
                    "--project-name", f"kohmar-web-test-{uuid4().hex[:12]}"]
+        if os.environ.get("KOHMAR_WEB_BUILD_CA"):
+            command.extend(("-f", str(ROOT / "web/compose.build-ca.yaml")))
+        if os.environ.get("KOHMAR_WEB_GRADLE_PROPERTIES"):
+            command.extend(("-f", str(ROOT / "web/compose.build-gradle.yaml")))
 
         def compose(*arguments, check=True, **options):
             return subprocess.run(command + list(arguments), env=environment, cwd=ROOT, text=True,

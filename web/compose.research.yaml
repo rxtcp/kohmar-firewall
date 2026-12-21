@@ -1,0 +1,13 @@
+services:
+  web:
+    build:
+      target: research
+    environment:
+      KOHMAR_INTERACTION_ROOT: /opt/kohmar-research
+      KOHMAR_INTERACTION_BUILD: /opt/kohmar-research/agents
+      KOHMAR_INTERACTION_USERS: "${KOHMAR_INTERACTION_USERS:?Specify registered research operators}"
+    volumes:
+      - type: bind
+        source: "${KOHMAR_RESEARCH_INSTALL:?Install the agents and set the absolute installation path}"
+        target: /opt/kohmar-research
+        read_only: true

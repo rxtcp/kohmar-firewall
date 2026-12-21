@@ -1,0 +1,10 @@
+services:
+  web:
+    build:
+      secrets:
+        - source: build-ca
+          target: kohmar_build_ca
+
+secrets:
+  build-ca:
+    file: "${KOHMAR_WEB_BUILD_CA:?Set the path to the organization build CA certificate}"

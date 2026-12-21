@@ -10,6 +10,7 @@ import time
 from uuid import uuid4
 
 FRONTEND = Path(__file__).resolve().parents[1] / "frontend"
+POSTGRES_IMAGE = "postgres:17@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a"
 
 
 def docker(*args, **kwargs):
@@ -21,7 +22,7 @@ def main():
     password = secrets.token_urlsafe(24)
     docker("run", "--rm", "--detach", "--name", container, "--publish", "127.0.0.1::5432",
            "--env", "POSTGRES_DB=kohmar", "--env", "POSTGRES_USER=kohmar",
-           "--env", "POSTGRES_PASSWORD", "postgres:17",
+           "--env", "POSTGRES_PASSWORD", POSTGRES_IMAGE,
            env=os.environ | {"POSTGRES_PASSWORD": password}, stdout=subprocess.DEVNULL)
     try:
         deadline = time.monotonic() + 60

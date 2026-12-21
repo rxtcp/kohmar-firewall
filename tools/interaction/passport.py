@@ -36,22 +36,48 @@ def command(*argv):
     return subprocess.check_output(argv, cwd=ROOT, timeout=5, stderr=subprocess.DEVNULL).decode().strip()
 
 
-def sources():
-    names = command("git", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+def release():
+    path = ROOT / "release.json"
+    return json.loads(path.read_bytes()) if path.is_file() else None
+
+
+def source_digest(names, strict=False):
     checksum = hashlib.sha256()
-    for name in sorted(names.split("\0")):
+    for name in sorted(names):
         path = ROOT / name
         if not name or not path.is_file() or path.is_symlink():
+            if strict:
+                raise Failure("installed_source_missing")
             continue
         checksum.update(name.encode() + b"\0" + digest(path).encode() + b"\n")
     return checksum.hexdigest()
 
 
+def sources():
+    installed = release()
+    names = (installed["source_files"] if installed else
+             command("git", "ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0"))
+    value = source_digest(names, strict=installed is not None)
+    if installed and value != installed["source_sha256"]:
+        raise Failure("installed_source_changed")
+    return value
+
+
 def build(path):
+    installed = path.parent / "builds.json"
+    if installed.is_file():
+        entry = json.loads(installed.read_bytes())[path.name]
+        if digest(path) != entry["sha256"]:
+            raise Failure("installed_artifact_changed")
+        return entry["build"]
     commands = json.loads((path.parent / "compile_commands.json").read_bytes())
     unit = {"benchmark_codec": "/benchmark/codec/json.cpp",
             "benchmark_codec_pb": "/benchmark/codec/protobuf.cpp"}.get(path.name, "/benchmark/agent.cpp")
-    entry = next(row for row in commands if row["file"].endswith(unit))
+    candidates = [row for row in commands if row["file"].endswith(unit)]
+    entry = next((row for row in candidates if f"/{path.name}.dir/" in
+                  (row.get("output") or row["command"])), None)
+    if entry is None:
+        entry = next(iter(candidates))
     tokens = shlex.split(entry["command"])
     flags = [t for t in tokens if re.fullmatch(r"-(?:std=\S+|O[0-3gsz]|Ofast|g|DNDEBUG|f(?:no-)?omit-frame-pointer)", t)]
     return {"compiler": command(tokens[0], "-dumpfullversion", "-dumpversion"),
@@ -70,7 +96,8 @@ def snapshot(run, side):
     def read(field, fetch):
         try:
             return fetch()
-        except (OSError, ValueError, StopIteration, KeyError, IndexError, subprocess.SubprocessError, AttributeError) as error:
+        except (OSError, ValueError, StopIteration, KeyError, IndexError, subprocess.SubprocessError, AttributeError,
+                Failure) as error:
             issues.append(field + "." + type(error).__name__)
             return None
 
@@ -93,8 +120,9 @@ def snapshot(run, side):
     libraries_by_name = read("libraries", lambda: libraries(run.cpp)) or {}
     for jar in sorted((run.jar.parent / "agent-libs").glob("*.jar")):
         libraries_by_name[jar.name] = digest(jar)
-    dirty = read("dirty", lambda: bool(command("git", "status", "--porcelain")))
-    revision = read("revision", lambda: command("git", "rev-parse", "HEAD"))
+    installed = read("release", release)
+    dirty = installed["dirty"] if installed else read("dirty", lambda: bool(command("git", "status", "--porcelain")))
+    revision = installed["revision"] if installed else read("revision", lambda: command("git", "rev-parse", "HEAD"))
     java_root = Path(run.java).resolve().parents[1]
     artifacts = {"cpp": run.cpp, "java": run.jar, "jdk": Path(run.java),
                  "jvm": java_root / "lib/server/libjvm.so"}

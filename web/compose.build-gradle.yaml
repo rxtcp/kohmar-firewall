@@ -1,0 +1,10 @@
+services:
+  web:
+    build:
+      secrets:
+        - source: gradle-properties
+          target: kohmar_gradle_properties
+
+secrets:
+  gradle-properties:
+    file: "${KOHMAR_WEB_GRADLE_PROPERTIES:?Set the path to the organization Gradle network settings}"

@@ -1,0 +1,117 @@
+"""Replay the released adapter catalog with short, independently verifiable inputs."""
+
+import json
+from pathlib import Path
+import re
+import subprocess
+import time
+from uuid import uuid4
+
+from test_docker import expect_http_error, open_url
+
+
+ROOT = Path(__file__).resolve().parents[2]
+API = '/api/experiments/interaction'
+
+
+def request(client, url, data=None, headers=None):
+    return json.loads(open_url(client, url, data=data, headers=headers))
+
+
+def write(path, value):
+    path.write_text(json.dumps(value, indent=2) + '\n')
+
+
+def variant_requests(catalog):
+    for item in catalog['variants']:
+        adapter = item['adapter']
+        assert item['available'], item
+        profile = ('mqtt-qos1' if adapter == 'T10' else
+                   'controlled' if 'controlled' in item['profiles'] else item['profiles'][0])
+        config = catalog['example'] | {
+            'variants': [{'adapter': adapter, 'codec': item['codec'], 'profile': profile}],
+            'repetitions': 1, 'timing': {'measure_s': 2, 'warmup_s': 3, 'drain_s': 4, 'cooldown_s': 0},
+            'workload': catalog['example']['workload'] | {'rate_per_second': [4]},
+        }
+        if item['level'] == 'native':
+            config['placement'] = 'in_process'
+            config['workload'].update(direction='java_native', corpus='bytes')
+        yield adapter, config
+    for item in catalog['codecs']['formats']:
+        assert item['available'], item
+        yield item['id'], catalog['codecs']['example'] | {
+            'variants': [{'adapter': item['id'], 'codec': item['codec'], 'profile': 'materialized-v1'}],
+            'repetitions': 1,
+        }
+
+
+def launch(client, root, headers, config, directory, source=None):
+    directory.mkdir()
+    body = json.dumps(config).encode()
+    post = headers | {'Content-Type': 'application/json'}
+    preview = request(client, root + '/preview', body, post)
+    assert preview['available'] and preview['runs'] == 1, preview
+    route = '/studies' if source is None else '/studies/' + source + '/reproduce'
+    draft = request(client, root + route, body, post | {'Idempotency-Key': str(uuid4())})
+    url = f"{root}/studies/{draft['id']}"
+    start = headers | {'Idempotency-Key': str(uuid4()), 'If-Match': str(draft['version']),
+                       'X-Plan-SHA256': preview['plan_sha256']}
+    if source is None:
+        rejected = start | {'Idempotency-Key': str(uuid4()), 'If-Match': str(draft['version'] + 1)}
+        expect_http_error(409, client, url + '/start', data=b'', headers=rejected)
+        assert request(client, url)['status'] == 'draft'
+        write(directory / 'refusal.json', {'status': 409, 'field': 'version', 'remaining_state': 'draft'})
+    request(client, url + '/start', b'', start)
+    deadline = time.monotonic() + 150
+    while True:
+        card = request(client, url)
+        if card['status'] in {'complete', 'failed', 'cancelled', 'interrupted'} or time.monotonic() >= deadline:
+            break
+        time.sleep(1)
+    write(directory / 'card.json', card)
+    runs = request(client, url + '/runs')
+    write(directory / 'runs.json', runs)
+    for run in runs:
+        for attempt in run['attempts']:
+            for entry in attempt['files']:
+                assert re.fullmatch(r'[A-Za-z0-9._/-]+', entry['name']) and '..' not in entry['name'].split('/')
+                target = directory / attempt['id'] / entry['name']
+                target.parent.mkdir(exist_ok=True, parents=True)
+                target.write_bytes(open_url(client, url + '/artifacts/' + entry['id']))
+    assert card['status'] == 'complete', card
+    selected, = (attempt['metrics'] for run in runs for attempt in run['attempts'] if attempt['selected'])
+    package = directory / 'study.zip'
+    package.write_bytes(open_url(client, url + '/archive'))
+    with (directory / 'verified.json').open('w') as stream:
+        subprocess.run(['python3', 'tools/check_study_archive.py', package], cwd=ROOT, check=True, stdout=stream)
+    return draft['id'], selected
+
+
+def demo(client, base, evidence):
+    evidence.mkdir()
+    session = request(client, base + '/api/session')
+    headers = {session['csrf_header']: session['csrf']}
+    root = base + API
+    catalog = request(client, root + '/capabilities')
+    write(evidence / 'capabilities.json', catalog)
+    outcome = {}
+    for adapter, config in variant_requests(catalog):
+        test = evidence / adapter
+        test.mkdir()
+        write(test / 'request.json', config)
+        original, first = launch(client, root, headers, config, test / 'original')
+        replay, second = launch(client, root, headers, config, test / 'replay', original)
+        assert first['inputs_sha256'] == second['inputs_sha256'], adapter
+        if adapter.startswith('K'):
+            for result in (first['report'], second['report']):
+                assert len(result['operations']) == 8
+                assert {operation['language'] for operation in result['operations']} == {'cpp', 'java'}
+        else:
+            for result in (first['report'], second['report']):
+                assert result['valid'] and result['planned'] == result['delivered'] == result['acknowledged'], result
+            for key in ('planned', 'delivered', 'acknowledged', 'duplicates'):
+                assert first['report'][key] == second['report'][key], adapter
+        outcome[adapter] = {'source': original, 'replay': replay}
+        write(evidence / 'outcome.json', outcome)
+    assert set(outcome) == {*(f'T{index:02}' for index in range(1, 11)), 'K01', 'K02'}
+    return len(outcome) * 2

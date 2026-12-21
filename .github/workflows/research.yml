@@ -1,0 +1,126 @@
+name: Research acceptance
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      task:
+        type: choice
+        options: [smoke, firewall-vm, duration-pilot]
+        default: smoke
+      duration:
+        description: S10 profile to size after the pilot
+        type: choice
+        options: [24h, 72h]
+        default: 24h
+      rate:
+        description: Planned events per second for the projection
+        type: number
+        default: 100
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '25'
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++-14 ninja-build openssl rapidjson-dev qt6-base-dev libqt6sql6-sqlite
+          cmake -S ADS -B build/research-smoke -G Ninja -DCMAKE_CXX_COMPILER=g++-14 \
+            -DBUILD_TESTING=ON -DKOHMAR_BUILD_BENCHMARK=ON -DKOHMAR_BUILD_CODECS=ON
+          cmake --build build/research-smoke --parallel 2 --target benchmark_agent benchmark_codec test_benchmark_contract
+      - run: ./gradlew --no-daemon agentJar
+        working-directory: web/server
+      - run: |
+          mkdir -p build/research-smoke/evidence
+          ctest --test-dir build/research-smoke -R '^test_benchmark_(contract|recalculation|agents|codec_json)$' \
+            --no-tests=error --output-on-failure --output-junit "$PWD/build/research-smoke/evidence/ctest.xml"
+          (cd benchmark/fixtures && sha256sum -c demo-v1.zip.sha256)
+          python3 tools/check_study_archive.py benchmark/fixtures/demo-v1.zip > build/research-smoke/evidence/archive.json
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: research-smoke
+          path: build/research-smoke/evidence
+
+  firewall-vm:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.task == 'firewall-vm'
+    runs-on: [self-hosted, linux, x64, kohmar-disposable-firewall-vm]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          set -o pipefail
+          mkdir -p build/ci-firewall/evidence
+          uname -a > build/ci-firewall/evidence/kernel.txt
+          g++-14 --version > build/ci-firewall/evidence/compiler.txt
+          make -C "/lib/modules/$(uname -r)/build" M="$PWD/netfilter" modules -j2 2>&1 | tee build/ci-firewall/evidence/module.log
+          cmake -S ADS -B build/ci-firewall -G Ninja -DCMAKE_CXX_COMPILER=g++-14
+          cmake --build build/ci-firewall --parallel 2 --target ADS adsd ads_drvctl
+          sudo python3 tests/test_adsd_vm.py --bin-dir build/ci-firewall --module-dir netfilter \
+            --launcher tools/project_lifecycle.py 2>&1 | tee build/ci-firewall/evidence/test.log
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: research-firewall-vm
+          path: build/ci-firewall/evidence
+
+  duration-pilot:
+    needs: smoke
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.task == 'duration-pilot'
+    runs-on: [self-hosted, linux, x64, kohmar-research-duration]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          ./gradlew --no-daemon bootJar agentJar
+        working-directory: web/server
+      - run: |
+          cmake -S ADS -B build/research-duration -G Ninja -DCMAKE_CXX_COMPILER=g++-14 \
+            -DKOHMAR_BUILD_BENCHMARK=ON -DKOHMAR_BUILD_CODECS=ON
+          cmake --build build/research-duration --parallel 2 --target benchmark_agent
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: web/frontend/.node-version
+      - run: |
+          mkdir -p "$KOHMAR_UI_EVIDENCE"
+          df -B1 . > "$KOHMAR_UI_EVIDENCE/filesystem.txt"
+          uname -a > "$KOHMAR_UI_EVIDENCE/kernel.txt"
+          nproc > "$KOHMAR_UI_EVIDENCE/processors.txt"
+          java --version > "$KOHMAR_UI_EVIDENCE/java.txt"
+          npm ci
+          npm run build
+          npx playwright install chromium
+          npm test -- --grep 'scale and duration pilot'
+        working-directory: web/frontend
+        env:
+          KOHMAR_TEST_INTERACTION_BUILD: ${{ github.workspace }}/build/research-duration
+          KOHMAR_UI_EVIDENCE: ${{ github.workspace }}/build/research-duration/evidence
+      - run: |
+          python3 tools/plan_endurance.py build/research-duration/evidence/S10-resource-blocks \
+            --profile "$DURATION" --rate "$RATE" --budget-bytes 53687091200 \
+            --destination build/research-duration/evidence > build/research-duration/evidence/projection.json
+        env:
+          DURATION: ${{ inputs.duration }}
+          RATE: ${{ inputs.rate }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: research-duration-pilot
+          path: build/research-duration/evidence

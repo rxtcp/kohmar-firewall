@@ -1,5 +1,6 @@
 """Exercise the isolated Compose service with temporary data and TLS credentials."""
 
+import argparse
 from datetime import datetime, timedelta, timezone
 from http.cookiejar import CookieJar
 import json
@@ -66,7 +67,6 @@ def experiment(client, base, csrf, options, files):
 
 
 def seed_previous_installation(compose):
-    compose("build", "web")
     frame = json.loads((ROOT / "contracts/v1/exchange.json").read_bytes())
     boot = frame["boot_id"]
     legacy = {key: frame[key] for key in ("device_id", "boot_id", "snapshot", "capabilities")}
@@ -189,6 +189,9 @@ def check(compose, directory):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--image", help="Use a locally loaded production image for the container checks")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="kohmar-web-docker-") as temporary:
         directory = Path(temporary)
         generate(directory, 9443)
@@ -205,6 +208,11 @@ def main():
             command.extend(("-f", str(ROOT / "web/compose.build-ca.yaml")))
         if os.environ.get("KOHMAR_WEB_GRADLE_PROPERTIES"):
             command.extend(("-f", str(ROOT / "web/compose.build-gradle.yaml")))
+        if args.image:
+            subprocess.run(["docker", "image", "inspect", args.image], check=True, stdout=subprocess.DEVNULL)
+            image = directory / "image.yaml"
+            image.write_text(json.dumps({"services": {"web": {"image": args.image}}}))
+            command.extend(("-f", str(image)))
 
         def compose(*arguments, check=True, **options):
             return subprocess.run(command + list(arguments), env=environment, cwd=ROOT, text=True,
@@ -212,12 +220,15 @@ def main():
 
         compose("config", "--quiet")
         try:
+            if not args.image:
+                compose("build", "web")
             check(compose, directory)
         except Exception:
             compose("logs", "--tail=60", "web", check=False)
             raise
         finally:
-            compose("down", "--volumes", "--rmi", "local")
+            images = () if args.image else ("--rmi", "local")
+            compose("down", "--volumes", *images)
 
     print("Verified HTTPS, mTLS, legacy data import, command ordering, three experiment modes and persistence.")
 

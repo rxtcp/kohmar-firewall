@@ -2,7 +2,7 @@ const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
 const { mkdirSync, writeFileSync } = require('node:fs')
 const { resolve } = require('node:path')
-const { chromium, expect } = require('../frontend/node_modules/@playwright/test')
+const { chromium, expect } = require('@playwright/test')
 
 const root = '/api/experiments/interaction'
 const evidence = resolve(process.env.KOHMAR_RELEASE_EVIDENCE)
@@ -130,7 +130,11 @@ async function main() {
     const sampleRun = await imported(other, sample)
     const sampleRuns = await done(other, sampleRun)
     assert.equal((await api.get(root + '/studies/' + sampleRun)).status(), 404)
-    assert.equal(logical(sampleRuns).length, 1)
+    const [sampleResult] = logical(sampleRuns)
+    assert.equal(sampleRuns.length, 1)
+    assert.equal(sampleResult.input, 'd04d063a293156089efa871d39f0c6e1797655f4fe9970dd435caa9a728319ec')
+    for (const field of ['planned', 'delivered', 'acknowledged']) assert.equal(sampleResult[field], '20')
+    assert.equal(sampleResult.duplicates, '0')
     await other.screenshot({ path: resolve(evidence, 'second-owner-sample.png'), fullPage: true })
     record('browser', { id, repeated, sampleRun, interrupted, runs, repeatRuns, sampleRuns })
   } finally { await browser.close() }

@@ -117,7 +117,7 @@ def test(args, work):
     restored = work / 'restored'
     credentials(original)
     fixed_image = work / 'image.yaml'
-    fixed_image.write_text(f'services:\n  web:\n    image: {group}:research\n')
+    fixed_image.write_text(json.dumps({'services': {'web': {'image': args.image or f'{group}:research'}}}))
     files = [ROOT / 'web/compose.yaml', ROOT / 'web/compose.research.yaml', fixed_image]
     if os.environ.get('KOHMAR_WEB_BUILD_CA'):
         files.append(ROOT / 'web/compose.build-ca.yaml')
@@ -128,7 +128,10 @@ def test(args, work):
     archive = work / 'backup'
     evidence = args.evidence
     try:
-        start.compose('build', 'web')
+        if args.image:
+            subprocess.run(['docker', 'image', 'inspect', args.image], check=True, stdout=subprocess.DEVNULL)
+        else:
+            start.compose('build', 'web')
         start.compose('up', '--detach', '--wait', '--wait-timeout', '180')
         with (evidence / 'installed.json').open('w') as stream:
             json.dump(start.instance_versions(), stream, indent=2)
@@ -137,6 +140,7 @@ def test(args, work):
         container = start.compose('ps', '-q', 'web', capture_output=True).stdout.strip()
         subprocess.run(['node', 'web/tests/research_release_browser.cjs'], cwd=ROOT, check=True,
                        env=os.environ | {'KOHMAR_RELEASE_EVIDENCE': str(evidence), 'KOHMAR_RELEASE_URL': start.base(),
+                                         'NODE_PATH': os.environ.get('NODE_PATH', str(ROOT / 'web/frontend/node_modules')),
                                          'KOHMAR_RELEASE_TEST_CONTAINER': container})
         ids = json.loads((evidence / 'browser.json').read_bytes())
         start.owner_checks(ids['id'], ids['sampleRun'])
@@ -144,6 +148,7 @@ def test(args, work):
         before = start.snapshot()
         assert before['files'] and f'accepted|{accepted}' in before['database'], before['database'][:len(TABLES) + 1]
         start.backup('backup', archive)
+        start.compose('down')
         recovery.backup('restore', archive)
         recovery.owner_checks(ids['id'], ids['sampleRun'])
         after = recovery.snapshot()
@@ -162,6 +167,7 @@ def main():
         parser.add_argument('--' + option, required=True, type=lambda value: Path(value).resolve())
     parser.add_argument('--keep', action='store_true', help='Retain isolated containers for diagnostics')
     parser.add_argument('--probe', action='store_true', help='Check only whether the research image boots')
+    parser.add_argument('--image', help='Use a locally loaded research image for the container checks')
     args = parser.parse_args()
     args.evidence.mkdir(exist_ok=True, parents=True)
     args.work.mkdir(mode=0o700)

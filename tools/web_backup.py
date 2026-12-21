@@ -1,6 +1,7 @@
 """Back up a Compose web installation and restore it into a fresh project."""
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -47,6 +48,21 @@ def copy_credentials(source, target, private):
         path.chmod(0o600 if private else 0o444)
 
 
+def save_volume(args, archive):
+    container = compose(args, 'ps', '-a', '-q', 'web', capture_output=True, text=True).stdout.strip()
+    if not container:
+        with archive.open('wb') as output:
+            compose(args, 'run', '--rm', '--no-deps', '-T', '--entrypoint', 'tar', 'web',
+                    '-czf', '-', '-C', '/var/lib/kohmar-web', '.', stdout=output)
+        return
+    with gzip.open(archive, 'wb') as output, subprocess.Popen(
+        ['docker', 'cp', f'{container}:/var/lib/kohmar-web/.', '-'], stdout=subprocess.PIPE,
+    ) as copy:
+        shutil.copyfileobj(copy.stdout, output)
+        if copy.wait():
+            raise RuntimeError('Could not archive the web volume')
+
+
 def backup(args):
     if not args.credentials or not args.credentials.is_dir():
         raise RuntimeError('Provide the existing credentials directory')
@@ -62,9 +78,7 @@ def backup(args):
             copy_credentials(args.credentials, work / 'credentials', private=True)
             with (work / 'postgres.dump').open('wb') as output:
                 compose(args, 'exec', '-T', 'db', 'pg_dump', '-Fc', '-U', 'kohmar', 'kohmar', stdout=output)
-            with (work / 'web-data.tar.gz').open('wb') as output:
-                compose(args, 'run', '--rm', '--no-deps', '-T', '--entrypoint', 'tar', 'web',
-                        '-czf', '-', '-C', '/var/lib/kohmar-web', '.', stdout=output)
+            save_volume(args, work / 'web-data.tar.gz')
             (work / 'manifest.json').write_text(json.dumps({'version': VERSION, 'files': fileset(work)}, indent=2) + '\n')
             os.rename(work, args.directory)
     finally:

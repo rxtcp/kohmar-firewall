@@ -331,7 +331,8 @@ docker compose -f web/compose.yaml -f web/compose.research.yaml up --build -d --
 стенд, 30 дней хранения, измерение до 80 с и полезную нагрузку до 7600 байт
 в транспортном плане. Квоты владельца и сервиса доступны в
 `GET /api/experiments/interaction/capabilities`.
-[Разнесение узлов и сценарии](JAVA-CPP-BENCHMARK-PLAN.md)
+[Запуск двух узлов](../tests/README.md#сетевые-проверки-агентов) ·
+[Сценарии](JAVA-CPP-BENCHMARK-PLAN.md)
 
 ### Обновить, сохранить и восстановить
 

@@ -12,7 +12,8 @@ public enum Transport implements ValuedEnum<String> {
     UDS("T06", "uds", CodecFormat.PROTOBUF, List.of("local")),
     MMAP("T07", "mmap", CodecFormat.PROTOBUF, List.of("local")),
     JNI("T08", "jni", "bytes", List.of("local")),
-    FFM("T09", "ffm", "bytes", List.of("local"));
+    FFM("T09", "ffm", "bytes", List.of("local")),
+    MQTT("T10", "mqtt", CodecFormat.PROTOBUF, List.of("mqtt-qos0", "mqtt-qos1", "mqtt-qos2"));
 
     private final String id;
     private final String protocol;

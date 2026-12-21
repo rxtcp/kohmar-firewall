@@ -110,6 +110,14 @@ if (protobufSdk.isPresent()) {
     def transportSchema = new File(schema.parentFile, 'transport.proto')
     def generated = layout.buildDirectory.dir('generated/sources/agentProto')
     def grpcSdk = providers.environmentVariable('KOHMAR_GRPC_SDK')
+    def mqttSdk = providers.environmentVariable('KOHMAR_MQTT_SDK')
+    if (mqttSdk.isPresent()) {
+        sourceSets.agent.java.srcDir('src/mqttAgent/java')
+        sourceSets.agent.resources.srcDir('src/mqttAgent/resources')
+        dependencies {
+            agentImplementation files(new File(mqttSdk.get(), 'share/java/paho-mqtt.jar'))
+        }
+    }
     if (grpcSdk.isPresent()) {
         dependencyManagement {
             imports { mavenBom 'io.grpc:grpc-bom:1.78.0' }

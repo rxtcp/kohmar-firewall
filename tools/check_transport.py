@@ -172,6 +172,77 @@ def verify_ipc(polls, handlers, summary, result, settings, reverse):
     return order
 
 
+def broker_metrics(qos, polls, handlers, broker):
+    def timing(records, field):
+        return distribution(int(row[field]) for row in records if field in row)
+
+    return dict(qos=qos, version=broker["version"], placement=broker["placement"],
+                request_publish=timing(polls, "request_publish_ns"),
+                response_publish=timing(handlers, "response_publish_ns"),
+                request_broker_ack=timing(polls, "request_broker_ack_ns"),
+                response_broker_ack=timing(handlers, "response_broker_ack_ns"),
+                handler=timing(handlers, "handle_ns"),
+                cpu_ns=max((x["cpu_ns"] for x in broker["resources"]), default=0),
+                rss_bytes=max((x["rss"] for x in broker["resources"]), default=0),
+                persisted_bytes=broker["persisted_bytes"])
+
+
+def verify_mqtt(folder, polls, handlers, summary, result, manifest, reverse, events):
+    settings = manifest["plan"]["settings"]["transport"]
+    qos = settings["mqtt_qos"]
+    broker = read(folder / "broker.json")
+    topic = f"kohmar/{manifest['study_id']}/{result['attempt_id']}/{result['generation']}"
+    require(qos in (0, 1, 2) and summary["protocol"] == settings["protocol"] == "mqtt"
+            and summary["profile"] == f"mqtt-qos{qos}" and settings["security"] == "mtls"
+            and summary["ack"] == settings["ack"] == "handler"
+            and summary["poll_ms"] == settings["poll_ms"] == 0, "MQTT profile")
+    require(broker["clean"] and broker["security"] == "mtls_acl" and broker["clean_session"]
+            and broker["placement"] == "same_host" and broker["protocol"] == "MQTT 3.1.1"
+            and broker["topic"] == topic and broker["version"]
+            and not broker["persistence"] and not broker["retained_messages"]
+            and broker["persisted_bytes"] == 0 and broker["max_in_flight"] == 1
+            and broker["queue_capacity"] == 512, "broker profile")
+    pids = result["processes"]
+    require(pids.keys() == {"cpp", "java"} and len({*pids.values(), broker["pid"]}) == 3
+            and min(*pids.values(), broker["pid"]) > 0, "broker isolation")
+    resources = [event["resources"]["groups"][str(broker["pid"])] for event in events if "resources" in event]
+    require(resources == broker["resources"], "broker resource samples")
+    require(len(polls) == len(handlers) == summary["messages"] > 0 and summary["stream_closed"]
+            and not summary["stream_errors"], "MQTT completion")
+    order = []
+    last = -1
+    for i, (poll, handler) in enumerate(zip(polls, handlers, strict=True), 1):
+        require(poll["attempt_id"] == result["attempt_id"] and poll["generation"] == result["generation"]
+                and poll["mqtt_session"] == 1 and poll["published"] and poll["acknowledged"]
+                and poll["snapshot"] == handler["snapshot"] == handler["mqtt_snapshot"] == str(i), "MQTT publication")
+        for field, value in (("mqtt_qos", qos), ("protocol", "mqtt"), ("request_topic", f"{topic}/cpp/to-java/{i}"),
+                             ("response_topic", f"{topic}/java/to-cpp/{i}")):
+            require(poll[field] == handler[field] == value, "MQTT route")
+        require(last <= int(poll["sent_ns"]) <= int(poll["finished_ns"]), "MQTT exchange order")
+        last = int(poll["finished_ns"])
+        for row, role in ((poll, "request"), (handler, "response")):
+            duration = int(row[role + "_publish_ns"])
+            ack = row.get(role + "_broker_ack_ns")
+            require(duration >= 0 and (ack is None if qos == 0 else isinstance(ack, str) and int(ack) == duration),
+                    "MQTT broker acknowledgment")
+        require(int(poll["request_publish_ns"]) <= int(poll["response_ns"]) and int(handler["handle_ns"]) >= 0, "MQTT time")
+        for field in ("request_bytes", "response_bytes"):
+            require(poll[field] == handler[field] and 0 < int(poll[field]) <= settings["body_limit"], "MQTT payload")
+        if reverse:
+            require(poll.get("result_id") == handler.get("result_id") and poll.get("command_id") == handler.get("command_id"),
+                    "MQTT command trace")
+            if "command_id" in poll:
+                order.append((poll["command_id"], handler["send_index"]))
+        elif poll["events"]:
+            require(poll["events"] == 1 and all(poll[key] == handler[key] for key in
+                    ("event_id", "event_sha256", "event_send_index")), "MQTT event trace")
+            order.append((poll["event_id"], poll["event_send_index"]))
+    for field in ("request_bytes", "response_bytes"):
+        require(sum(int(row[field]) for row in polls) == int(summary[field]), "MQTT totals")
+    verify(broker_metrics(qos, polls, handlers, broker), summary["broker"], "broker metrics")
+    return order
+
+
 def verify_attempt(folder):
     config = read(folder / "plan.json")
     manifest = config["manifest"]
@@ -192,15 +263,16 @@ def verify_attempt(folder):
                 "T04": ("protobuf", "application/x-protobuf", "/benchmark/v1/stream"),
                 "T03": ("json", "application/json", "/benchmark/v1/stream"),
                 "T02": ("protobuf", "application/x-protobuf", "/benchmark/v1/protobuf")}
-    adapters.update(T06=("protobuf", None, None), T07=("protobuf", None, None))
+    adapters.update(T06=("protobuf", None, None), T07=("protobuf", None, None), T10=("protobuf", None, None))
     adapter = config["adapter"]
     local = adapter in ("T06", "T07")
+    mqtt = adapter == "T10"
     require(adapter in adapters and adapter == choice["adapter"] == summary["adapter"], "adapter")
     codec, media, route = adapters[adapter]
     require(choice["codec"] == codec, "codec")
     if adapter == "T05":
         require((folder / "service.proto").read_bytes() == (REFERENCE["ROOT"] / "codec/service.proto").read_bytes(), "service")
-    if adapter in ("T02", "T04", "T05", "T06", "T07"):
+    if adapter in ("T02", "T04", "T05", "T06", "T07", "T10"):
         for name in ("messages.proto", "transport.proto"):
             require((folder / name).read_bytes() == (REFERENCE["ROOT"] / "codec" / name).read_bytes(), "schema")
     require(summary["profile"] == choice["profile"] and request == plan["parameters"], "profile")
@@ -232,29 +304,30 @@ def verify_attempt(folder):
     identity = {k: run[k] for k in ("attempt_id", "variant_id", "run_id")}
     identity.update(schema_version=1, study_id=manifest["study_id"], source_id="1", stream_id="main",
                     operation=load["corpus"], direction=load["direction"], payload_bytes=size)
-    if local:
-        require(request["placement"] == "same_host" and choice["profile"] == "local"
-                and config["generation"] == result["generation"], "UDS placement or generation")
+    if local or mqtt:
+        require(request["placement"] == "same_host" and (mqtt or choice["profile"] == "local")
+                and config["generation"] == result["generation"], "placement or generation")
         identity["generation"] = result["generation"]
     sends = journal(folder, identity, "java" if reverse else "cpp", "sender")
     receipts = journal(folder, identity, "cpp" if reverse else "java", "receiver")
     report = calculate(sends, receipts, rate, size, seconds, request["timing"]["drain_s"])
     polls = rows(folder / "polls.jsonl")
     handlers = rows(folder / "handler.jsonl")
-    if local:
+    if local or mqtt:
         if adapter == "T07":
             for side in ("before", "after"):
                 require(read(folder / (side + ".json"))["artifacts"]["ring"] == config["ring_sha256"], "ring build")
-        order = verify_ipc(polls, handlers, summary, result, plan["settings"]["transport"], reverse)
+        order = (verify_mqtt(folder, polls, handlers, summary, result, manifest, reverse, events) if mqtt else
+                 verify_ipc(polls, handlers, summary, result, plan["settings"]["transport"], reverse))
         observed = [(row["correlation_id"], row["send_index"]) for row in receipts]
         sequences = [int(key.split("-")[1]) for key, _ in order]
-        require(order == observed and sequences == sorted(set(sequences)), "UDS delivery order")
+        require(order == observed and sequences == sorted(set(sequences)), "delivery order")
         require(all(row.get("payload_sha256") == expected_content[row["correlation_id"]] and row["ack_level"] == "handler"
                     for row in receipts)
                 and all(row.get("payload_sha256") == expected_content[row["correlation_id"]]
                         for row in sends if "batch_id" in row)
                 and all(row["event_sha256"] == expected_content[row["event_id"]] for row in polls if "event_id" in row),
-                "UDS content")
+                "delivery content")
         verify(report, read(folder / "report.json"), "report")
         verify(report, summary["report"], "summary")
         return report
@@ -324,6 +397,36 @@ def verify_attempt(folder):
     verify(report, read(folder / "report.json"), "report")
     verify(report, summary["report"], "summary")
     return report
+
+
+def compare_mqtt_qos(folders):
+    groups = {}
+    seen = set()
+    for folder in folders:
+        report = verify_attempt(folder)
+        config = read(folder / "plan.json")
+        require(config["adapter"] == "T10" and report["ackLevel"] == "handler" and report["duplicates"] == "0"
+                and report["planned"] == report["acknowledged"], "MQTT control")
+        manifest = config["manifest"]
+        plan = manifest["plan"]
+        qos = plan["settings"]["transport"].pop("mqtt_qos")
+        plan["parameters"]["variants"][0]["profile"] = "mqtt"
+        run = manifest["runs"][config["repeat"]]
+        require(run["attempt_id"] not in seen, "duplicate attempt")
+        seen.add(run["attempt_id"])
+        passport = read(folder / "before.json")
+        conditions = {name: passport[name] for name in
+                      ("artifacts", "dependencies", "source_sha256", "kernel", "cpu", "affinity", "cgroup", "jvm")}
+        key = digest([plan, config["repeat"], run["inputs_sha256"], run["schedule_sha256"], conditions])
+        group = groups.setdefault(key, {})
+        require(qos not in group, "ambiguous MQTT control")
+        group[qos] = dict(attempt=run["attempt_id"], repeat=config["repeat"],
+                          direction=plan["parameters"]["workload"]["direction"],
+                          inputs=run["inputs_sha256"], schedule=run["schedule_sha256"],
+                          rtt=report["rtt"], processed=report["acknowledged"], broker=read(folder / "summary.json")["broker"])
+    for group in groups.values():
+        require(group.keys() == {0, 1, 2}, "unmatched MQTT profile or conditions")
+    return dict(groups=len(groups), results=[dict(conditions=key, observations=group) for key, group in groups.items()])
 
 
 def format_pairs(folders, *, transports=False, local_ipc=False):
@@ -436,8 +539,11 @@ if __name__ == "__main__":
     mode.add_argument("--format-pairs", action="store_true")
     mode.add_argument("--transports", action="store_true")
     mode.add_argument("--local-ipc", action="store_true")
+    mode.add_argument("--mqtt-qos", action="store_true")
     args = parser.parse_args()
-    if args.format_pairs or args.transports or args.local_ipc:
+    if args.mqtt_qos:
+        print(json.dumps(compare_mqtt_qos(args.folders), sort_keys=True, indent=2))
+    elif args.format_pairs or args.transports or args.local_ipc:
         report = format_pairs(args.folders, transports=args.transports, local_ipc=args.local_ipc)
         print(json.dumps(report, sort_keys=True, indent=2))
     else:

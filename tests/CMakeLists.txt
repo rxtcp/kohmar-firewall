@@ -377,6 +377,16 @@ if(KOHMAR_BUILD_GRPC)
     set_tests_properties(test_benchmark_grpc PROPERTIES LABELS integration TIMEOUT 600)
 endif()
 
+if(TARGET benchmark_agent_mqtt)
+    find_program(MOSQUITTO_PUB_EXECUTABLE mosquitto_pub REQUIRED)
+    get_filename_component(MOSQUITTO_CLIENT_DIR "${MOSQUITTO_PUB_EXECUTABLE}" DIRECTORY)
+    add_test(NAME test_benchmark_mqtt
+        COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_benchmark_mqtt.py"
+        --cpp "$<TARGET_FILE:benchmark_agent_mqtt>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar"
+        --clients "${MOSQUITTO_CLIENT_DIR}")
+    set_tests_properties(test_benchmark_mqtt PROPERTIES LABELS integration TIMEOUT 600)
+endif()
+
 if(TARGET benchmark_native)
     add_test(NAME test_benchmark_native_calls
         COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_native_calls.py"

@@ -17,16 +17,17 @@ const nodes = computed(() => selected.value.length > 0 && selected.value.every(i
 const single = computed(() => selection.value === 'T01')
 const native = computed(() => selected.value.some(item => item.codec === 'bytes'))
 const ipc = computed(() => selected.value.some(item => ['uds', 'mmap'].includes(item.protocol)))
+const mqtt = computed(() => selection.value === 'T10')
 function installed(ids: string[]) {
   return ids.every(id => props.capabilities.variants?.some(item => item.adapter === id && item.available))
 }
 watch(selection, () => {
-  if (!single.value) profile.value = native.value || ['T06', 'T07'].includes(selection.value) ? 'local' : 'controlled'
+  if (!single.value) profile.value = mqtt.value ? 'mqtt-qos1' : native.value || ipc.value ? 'local' : 'controlled'
   if (native.value) {
     draft.value.placement = 'in_process'
     draft.value.workload.direction = 'java_native'
   } else {
-    if (ipc.value || draft.value.placement === 'in_process') draft.value.placement = 'same_host'
+    if (ipc.value || mqtt.value || draft.value.placement === 'in_process') draft.value.placement = 'same_host'
     if (draft.value.workload.direction === 'java_native') draft.value.workload.direction = 'cpp_to_java'
   }
 })
@@ -87,6 +88,7 @@ async function preview() {
       <strong>Транспорт · local-test</strong>
       <p v-if="native">Вызов внутри процесса агента. Отдельная JVM загружает библиотеку C++ с ABI 1.</p>
       <p v-else-if="ipc">Два процесса на одном хосте. Локальный IPC использует закрытый каталог попытки и проверяет локальные полномочия.</p>
+    <p v-else-if="mqtt">Изолированный брокер и два агента на одном хосте. Выполнение подтверждает получатель команды.</p>
       <p v-else-if="!nodes">Два узла недоступны. Проверьте запуск обоих исполнителей и версии агентов.</p>
     </div>
     <p id="study-lists">Для матрицы введите размеры, скорости и число устройств через запятую в каждом поле.
@@ -113,7 +115,7 @@ async function preview() {
           <select v-model="draft.placement">
             <option v-if="native" value="in_process">Вызов внутри процесса агента</option>
             <option v-else value="same_host">{{ ipc ? 'Два процесса на одном хосте' : 'Один хост' }}</option>
-            <option v-if="!ipc && !native" value="two_hosts" :disabled="!nodes">Два изолированных узла</option>
+            <option v-if="!ipc && !native && !mqtt" value="two_hosts" :disabled="!nodes">Два изолированных узла</option>
           </select>
         </label>
         <label>Направление
@@ -126,7 +128,10 @@ async function preview() {
         <label>Профиль обмена
           <select v-model="profile">
             <option v-if="single" value="poll-v1">poll-v1 · штатный опрос</option>
-            <option v-if="native || ['T06', 'T07'].includes(selection)" value="local">local · {{ native ? 'C ABI' : 'локальный IPC' }}</option>
+            <template v-if="mqtt">
+              <option v-for="qos in [0, 1, 2]" :key="qos" :value="'mqtt-qos' + qos">MQTT QoS {{ qos }}</option>
+            </template>
+            <option v-else-if="native || ipc" value="local">local · {{ native ? 'C ABI' : 'локальный IPC' }}</option>
             <option v-else value="controlled">controlled · управляемый</option>
             <option v-if="single" value="both">Оба профиля · парное сравнение</option>
           </select>

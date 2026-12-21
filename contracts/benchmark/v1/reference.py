@@ -134,6 +134,18 @@ def generate():
     case("request", ffm_request | {"placement": "same_host"}, "combination /placement")
     case("plan", local | {"parameters": ffm_request, "settings": native_profile | {
         "transport": native_profile["transport"] | {"protocol": "ffm"}}})
+    for qos in range(3):
+        mqtt = binary | {"adapter": "T10", "profile": f"mqtt-qos{qos}"}
+        mqtt_request = reverse | {"variants": [mqtt]}
+        mqtt_profile = profile | {"transport": profile["transport"] | {
+            "protocol": "mqtt", "method": "stream", "poll_ms": 0, "batch_limit": 1,
+            "initial_poll": "none", "missed_tick": "none", "mqtt_qos": qos}}
+        case("request", mqtt_request)
+        case("plan", plan | {"parameters": mqtt_request, "settings": mqtt_profile})
+        case("request", mqtt_request | {"placement": "two_hosts"}, "combination /placement")
+        case("plan", plan | {"parameters": mqtt_request, "settings": mqtt_profile | {
+            "transport": mqtt_profile["transport"] | {"mqtt_qos": (qos + 1) % 3}}},
+             "combination /settings/transport")
     case("request", reverse)
     case("request", reverse | {"placement": "two_hosts"})
     case("request", request | {"placement": "two_hosts"})

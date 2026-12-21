@@ -8,6 +8,11 @@ constexpr auto adapter = "T05";
 constexpr auto stream = "T05";
 constexpr auto route = "/kohmar.transport.v1.Exchange/Transfer";
 constexpr auto media = "application/grpc+proto";
+#elif defined(KOHMAR_MQTT)
+constexpr auto adapter = "T10";
+constexpr auto stream = "T10";
+constexpr auto route = "mqtt";
+constexpr auto media = "application/x-protobuf";
 #elif defined(KOHMAR_WIRE_PROTO)
 constexpr auto adapter = "T02";
 constexpr auto stream = "T04";

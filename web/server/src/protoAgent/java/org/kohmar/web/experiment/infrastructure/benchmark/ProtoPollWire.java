@@ -19,7 +19,8 @@ public final class ProtoPollWire implements PollWire {
     private ProtoPollWire(String id) { this.id = id; }
 
     @Override public PollWire forAdapter(String adapter) {
-        if (!adapter.equals("T02") && !adapter.equals("T04") && !adapter.equals("T05") && !adapter.equals("T06") && !adapter.equals("T07")) throw new IllegalArgumentException("adapter");
+        if (!java.util.Set.of("T02", "T04", "T05", "T06", "T07", "T10").contains(adapter))
+            throw new IllegalArgumentException("adapter");
         return new ProtoPollWire(adapter);
     }
 

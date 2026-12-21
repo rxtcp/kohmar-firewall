@@ -145,6 +145,8 @@ class DiskStudyFiles implements StudyFiles {
                 files.add(describe(attempt, folder, "transport.proto"));
                 if (manifest.path("request").path("variants").path(0).path("adapter").asText().equals("T05"))
                     files.add(describe(attempt, folder, "service.proto"));
+                if (manifest.path("request").path("variants").path(0).path("adapter").asText().equals("T10"))
+                    files.add(describe(attempt, folder, "broker.json"));
             }
             boolean nativeCall = manifest.path("request").path("placement").asText().equals("in_process");
             for (String name : nativeCall ? List.of("report.json", "summary.json") : codec ? CODEC_FILES : METRICS)

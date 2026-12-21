@@ -114,7 +114,7 @@ class LocalAttempt:
                                             self.cpp.parent / "nodes", self.nodes)
             else:
                 self.peers[role] = Peer(role, artifact, self.java, directory, identity, self.lease, self.idle,
-                                        private=self.plan["adapter"] in ("T06", "T07"),
+                                        private=self.plan["adapter"] in ("T06", "T07", "T10"),
                                         native_access=self.plan["adapter"] == "T07")
         for peer in self.peers.values():
             peer.cancelled = cancelled
@@ -253,7 +253,10 @@ class LocalAttempt:
                     (self.work / role / name).unlink(missing_ok=True)
             if (self.work / "tls").exists():
                 shutil.rmtree(self.work / "tls")
-        clean = clean and self.cleanup_channel()
+        if self.plan["adapter"] == "T10":
+            clean = self.cleanup_channel() and clean
+        else:
+            clean = clean and self.cleanup_channel()
         if clean:
             shutil.rmtree(self.work)
         else:
@@ -263,7 +266,7 @@ class LocalAttempt:
         record = {"status": status, "reason": self.reason, "attempt_id": self.attempt_id,
                   "generation": self.generation, "plan": self.plan_hash, "last_phase": self.phase, "clean": clean,
                   "processes": {} if self.nodes else {k: peer.pid for k, peer in self.peers.items()}, "agents": self.agents}
-        if self.plan["adapter"] in ("T06", "T07", "T08", "T09"):
+        if self.plan["adapter"] in ("T06", "T07", "T08", "T09", "T10"):
             record["complete"] = self.reason == "ok"
         if self.plan["adapter"] in ("T08", "T09"):
             record["agent_exit"] = {role: peer.process.returncode for role, peer in self.peers.items()}

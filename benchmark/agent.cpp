@@ -14,6 +14,9 @@
 #include <QTcpSocket>
 #include <array>
 #include <chrono>
+#ifdef KOHMAR_MQTT
+#include <csignal>
+#endif
 #include <iostream>
 #include <algorithm>
 #include <utility>
@@ -228,6 +231,10 @@ private:
 } // namespace
 
 int main(int argc, char **argv) {
+#ifdef KOHMAR_MQTT
+  // OpenSSL can encounter a closed broker socket during a write or disconnect.
+  std::signal(SIGPIPE, SIG_IGN);
+#endif
   QCoreApplication app(argc, argv);
 #ifdef KOHMAR_MMAP
   if (argc == 4 && QByteArray(argv[1]) == "ring") {

@@ -30,11 +30,15 @@ final class Manifest {
         String adapter = request.path("variants").path(0).path("adapter").asText();
         boolean nativeCall = adapter.equals("T08") || adapter.equals("T09");
         boolean mmap = adapter.equals("T07");
+        boolean mqtt = adapter.equals("T10");
         boolean local = mmap || adapter.equals("T06");
-        boolean stream = local || java.util.Set.of("T03", "T04", "T05").contains(adapter);
-        String protocol = nativeCall ? adapter.equals("T08") ? "jni" : "ffm" : mmap ? "mmap" : local ? "uds" : adapter.equals("T05") ? "grpc" : stream ? "wss" : "https";
+        boolean stream = mqtt || local || java.util.Set.of("T03", "T04", "T05").contains(adapter);
+        String protocol = mqtt ? "mqtt" : nativeCall ? adapter.equals("T08") ? "jni" : "ffm"
+                : mmap ? "mmap" : local ? "uds" : adapter.equals("T05") ? "grpc" : stream ? "wss" : "https";
         if (transport.has("native_abi") != nativeCall || !transport.path("ack").asText().equals(nativeCall ? "local" : "handler")
                 || !transport.path("client").asText().equals(nativeCall ? "java" : "cpp")
+                || transport.has("mqtt_qos") != mqtt
+                || mqtt && !profile.equals("mqtt-qos" + transport.path("mqtt_qos").asInt())
                 || transport.has("ring_abi") != mmap || transport.has("slot_capacity") != mmap
                 || transport.has("certificate_profile") == (local || nativeCall)
                 || (nativeCall ? !transport.path("security").asText().equals("agent_process") :

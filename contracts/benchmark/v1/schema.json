@@ -4,7 +4,7 @@
     "variants": [1,64,"variant"], "workload": "workload", "timing": "timing",
     "repetitions": [1,10000], "order_seed": "u64", "fault_profile?": "none", "resource_profile?": "smoke"
   },
-  "variant": {"adapter": "T01|T02|T03|T04|T05|T06|T07|T08|T09", "codec": "json|protobuf|bytes", "profile": "poll-v1|controlled|local"},
+  "variant": {"adapter": "T01|T02|T03|T04|T05|T06|T07|T08|T09|T10", "codec": "json|protobuf|bytes", "profile": "poll-v1|controlled|local|mqtt-qos0|mqtt-qos1|mqtt-qos2"},
   "workload": {
     "corpus": "corpus", "generator_version": [1,1], "seed": "u64", "direction": "cpp_to_java|java_to_cpp|java_native",
     "arrival": "open_loop", "payload_bytes": [1,1024,"size"], "rate_per_second": [1,1024,"rate"],
@@ -18,11 +18,12 @@
     "transport": "https_settings", "build": "toolchain", "quotas": "quotas"
   },
   "https_settings": {
-    "protocol": "https|wss|grpc|uds|mmap|jni|ffm", "security": "mtls|mtls12|same_uid|agent_process", "method": "POST|stream|call", "client": "cpp|java", "compression": "off|deflate_request",
+    "protocol": "https|wss|grpc|uds|mmap|jni|ffm|mqtt", "security": "mtls|mtls12|same_uid|agent_process", "method": "POST|stream|call", "client": "cpp|java", "compression": "off|deflate_request",
     "poll_ms": [0,2000], "transfer_timeout_ms": [5000,5000], "queue_capacity": [512,512],
     "batch_limit": [1,64], "in_flight": [1,1], "body_limit": [1048576,1048576],
     "connection": "reuse|two", "initial_poll": "immediate|none", "missed_tick": "skip|none", "retry": "same_id",
-    "ack": "handler|local", "native_abi?": [1,1], "certificate_profile?": "fixture", "slot_capacity?": [8,8], "ring_abi?": [1,1]
+    "ack": "handler|local", "native_abi?": [1,1], "certificate_profile?": "fixture", "slot_capacity?": [8,8], "ring_abi?": [1,1],
+    "mqtt_qos?": [0,2]
   },
   "toolchain": {"java": [25,25], "cxx": [23,23], "qt": [6,6], "mode": "Release", "sanitizer": "off"},
   "quotas": {

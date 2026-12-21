@@ -67,7 +67,7 @@ async function fixture(browser: Browser, agents: boolean, isolated = false, with
       mkdirSync(directory)
       for (const name of ['benchmark_agent', 'benchmark_agent_pb', 'benchmark_agent_grpc'])
         copyFileSync(resolve(build, name), resolve(directory, name))
-      for (const name of ['libbenchmark_ipc_ring.so', 'libbenchmark_native.so'])
+      for (const name of ['libbenchmark_ipc_ring.so', 'libbenchmark_native.so', 'benchmark_agent_mqtt', 'mqtt-broker'])
         if (existsSync(resolve(build, name))) copyFileSync(resolve(build, name), resolve(directory, name))
     }
     await start()
@@ -602,8 +602,10 @@ if (process.env.KOHMAR_TEST_PROTOBUF) test('paired formats use the same source w
 const transports = process.env.KOHMAR_TEST_GRPC ? ['T01', 'T02', 'T03', 'T04', 'T05'] : process.env.KOHMAR_TEST_PROTOBUF ? ['T01', 'T02', 'T03', 'T04'] : ['T01', 'T03']
 if (process.env.KOHMAR_TEST_UDS) transports.push('T06')
 if (process.env.KOHMAR_TEST_MMAP) transports.push('T07')
+if (process.env.KOHMAR_TEST_MQTT) transports.push('T10')
 const placements = process.env.KOHMAR_TEST_NODES ? ['same_host', 'two_hosts'] : ['same_host']
-for (const adapter of build ? transports : []) for (const placement of ['T06', 'T07'].includes(adapter) ? ['same_host'] : placements) {
+const oneHostTransports = ['T06', 'T07', 'T10']
+for (const adapter of build ? transports : []) for (const placement of oneHostTransports.includes(adapter) ? ['same_host'] : placements) {
   test(adapter + ' transport commands, replay and cancellation ' + placement, async ({ browser }) => {
     test.setTimeout(180000)
     const host = await fixture(browser, true)
@@ -621,15 +623,16 @@ for (const adapter of build ? transports : []) for (const placement of ['T06', '
       await page.getByLabel('Адаптер').selectOption(adapter)
       await page.getByLabel('Направление').selectOption('java_to_cpp')
       await page.getByLabel('Размещение').selectOption(placement)
-      await page.getByLabel('Профиль обмена').selectOption(['T06', 'T07'].includes(adapter) ? 'local' : 'controlled')
-      if (['T06', 'T07'].includes(adapter)) {
+      const profile = adapter === 'T10' ? 'mqtt-qos1' : oneHostTransports.includes(adapter) ? 'local' : 'controlled'
+      await page.getByLabel('Профиль обмена').selectOption(profile)
+      if (oneHostTransports.includes(adapter)) {
         await expect(page.getByLabel('Размещение').locator('option[value="two_hosts"]')).toHaveCount(0)
         const api = host.context.request
         const session = await (await api.get('/api/session')).json()
         const { example } = await (await api.get(root + '/capabilities')).json()
         const response = await api.post(root + '/preview', {
           headers: { [session.csrf_header]: session.csrf },
-          data: { ...example, placement: 'two_hosts', variants: [{ adapter, codec: 'protobuf', profile: 'local' }] },
+          data: { ...example, placement: 'two_hosts', variants: [{ adapter, codec: 'protobuf', profile }] },
         })
         expect(response.status()).toBe(400)
         expect(await response.json()).toMatchObject({ reason: 'invalid', field: 'placement' })
@@ -637,13 +640,28 @@ for (const adapter of build ? transports : []) for (const placement of ['T06', '
       await page.getByLabel('Скорость, событий/с').fill('4')
       await page.getByLabel('Прогрев, с', { exact: true }).fill('2')
       const first = await launch(page)
-      await complete(page)
       const attempts = async (id: string) => (await (await host.context.request.get(root + '/studies/' + id + '/runs')).json())[0].attempts
+      if (adapter === 'T10') {
+        const api = host.context.request
+        const url = root + '/studies/' + first
+        await expect.poll(async () => (await (await api.get(url)).json()).status,
+          { timeout: 95000, intervals: [300, 800] }).toMatch(/^(complete|failed|interrupted)$/)
+        const [attempt] = await attempts(first)
+        save('T10-first-attempt', attempt)
+        if (!attempt.selected) await saveAttempt(api, url, attempt.files, evidence && resolve(evidence, 'T10-failed'))
+        expect(attempt.selected, JSON.stringify(attempt)).toBe(true)
+      }
+      await complete(page)
       const [accepted] = await attempts(first)
-      expect(accepted.metrics).toMatchObject({ adapter, direction: 'java_to_cpp', poll_ms: ['T03', 'T04', 'T05', 'T06', 'T07'].includes(adapter) ? 0 : 100, commands: 8,
+      expect(accepted.metrics).toMatchObject({ adapter, direction: 'java_to_cpp', poll_ms: ['T03', 'T04', 'T05', ...oneHostTransports].includes(adapter) ? 0 : 100, commands: 8,
         report: { planned: '8', delivered: '8', acknowledged: '8', duplicates: '0' } })
+      if (adapter === 'T10') {
+        expect(accepted.metrics.broker).toMatchObject({ qos: 1, placement: 'same_host', persisted_bytes: 0 })
+        expect(accepted.files.map((file: { name: string }) => file.name)).toContain('broker.json')
+        await expect(page.getByText('Квитанция брокера для запроса, медиана, нс')).toBeVisible()
+      }
       await expect(page.getByText('Подтверждено', { exact: true }).locator('..').locator('dd')).toHaveText('8')
-      if (['T06', 'T07'].includes(adapter)) {
+      if (oneHostTransports.includes(adapter)) {
         await page.setViewportSize({ width: 1280, height: 900 })
         await shot(page, adapter + '-' + placement + '-1280')
       }
@@ -776,7 +794,7 @@ if (build && process.env.KOHMAR_TEST_GRPC) test('transport start rechecks execut
     for (const adapter of adapters) {
       const item = variants.find((v: { adapter: string }) => v.adapter === adapter)
       expect(item.available).toBe(true)
-      const profile = item.profiles.includes('controlled') ? 'controlled' : 'local'
+      const profile = item.profiles.includes('controlled') ? 'controlled' : item.profiles[0]
       const data = { ...example, variants: [{ adapter, codec: item.codec, profile }] }
       if (item.codec === 'bytes') {
         data.placement = 'in_process'
@@ -787,7 +805,7 @@ if (build && process.env.KOHMAR_TEST_GRPC) test('transport start rechecks execut
       const draft = await (await api.post(root + '/studies', { data,
         headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() } })).json()
       const dependencies: Record<string, string> = {
-        T05: 'benchmark_agent_grpc', T07: 'libbenchmark_ipc_ring.so',
+        T05: 'benchmark_agent_grpc', T07: 'libbenchmark_ipc_ring.so', T10: 'mqtt-broker',
         T08: 'libbenchmark_native.so', T09: 'libbenchmark_native.so',
       }
       const name = dependencies[adapter] ?? (item.codec === 'protobuf' ? 'benchmark_agent_pb' : 'benchmark_agent')

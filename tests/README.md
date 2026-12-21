@@ -1131,3 +1131,55 @@ export KOHMAR_TEST_ADS_EVAL="$b/ads_eval" KOHMAR_TEST_DEVICE_LINK="$b/tests/test
 После прогона временная PostgreSQL останавливается, собственный каталог
 браузерной фикстуры удаляется. В `run` сохраняются снимки, разрешённые к
 загрузке файлы и ответы с результатами.
+
+### T10 и выделенный брокер MQTT
+
+Нужны Protobuf из [сборки K02](#дополнительная-сборка-k02), Qt 6, JDK 25,
+Linux и OpenSSL. Mosquitto 2.0.21 и Eclipse Paho Java 1.2.5 распространяются
+под EPL и EDL. Цель `benchmark_agent_mqtt` включается отдельно. Приёмка
+использует реальный брокер по пути `mqtt-broker` в каталоге сборки и клиенты
+`mosquitto_pub` и `mosquitto_sub`. Готовность экземпляра проверяется перед
+запуском агентов.
+
+```sh
+root="$PWD"
+mqtt="$root/build/mqtt-sdk"
+b="$root/build/interaction-release"
+mkdir -p "$mqtt/source" "$mqtt/bin" "$mqtt/share/java" build/interaction-evidence/11
+run=$(mktemp -d "$root/build/interaction-evidence/11/mqtt.XXXXXX")
+curl -fLsS https://mosquitto.org/files/source/mosquitto-2.0.21.tar.gz -o "$mqtt/source/mosquitto-2.0.21.tar.gz"
+curl -fLsS https://repo.maven.apache.org/maven2/org/eclipse/paho/org.eclipse.paho.client.mqttv3/1.2.5/org.eclipse.paho.client.mqttv3-1.2.5.jar \
+  -o "$mqtt/share/java/paho-mqtt.jar"
+(cd "$mqtt" && sha256sum -c - <<'SUMS'
+7ad5e84caeb8d2bb6ed0c04614b2a7042def961af82d87f688ba33db857b899d  source/mosquitto-2.0.21.tar.gz
+59914287adac506a28d5e8172eed262a22605f3df4d426b9d92f41dae2448185  share/java/paho-mqtt.jar
+SUMS
+)
+tar -xzf "$mqtt/source/mosquitto-2.0.21.tar.gz" -C "$mqtt/source"
+cmake -S "$mqtt/source/mosquitto-2.0.21" -B "$mqtt/broker-build" \
+  -DCMAKE_BUILD_TYPE=Release -DDOCUMENTATION=OFF -DWITH_WEBSOCKETS=OFF \
+  -DWITH_CJSON=OFF -DWITH_SRV=OFF -DWITH_PLUGINS=OFF -DWITH_APPS=OFF
+cmake --build "$mqtt/broker-build" --target mosquitto mosquitto_pub mosquitto_sub
+cp "$mqtt/broker-build/src/mosquitto" "$mqtt/broker-build/client/mosquitto_pub" \
+  "$mqtt/broker-build/client/mosquitto_sub" "$mqtt/bin/"
+cmake -S ADS -B "$b" -DKOHMAR_BUILD_BENCHMARK=ON -DKOHMAR_BUILD_CODECS=ON -DKOHMAR_BUILD_PROTOBUF=ON \
+  -DKOHMAR_BUILD_MQTT=ON -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release \
+  -DMOSQUITTO_INCLUDE_DIR="$mqtt/source/mosquitto-2.0.21/include" \
+  -DMOSQUITTO_LIBRARY="$mqtt/broker-build/lib/libmosquitto.so" \
+  -DMOSQUITTO_EXECUTABLE="$mqtt/bin/mosquitto" -DMOSQUITTO_PUB_EXECUTABLE="$mqtt/bin/mosquitto_pub"
+cmake --build "$b"
+export KOHMAR_MQTT_SDK="$mqtt" KOHMAR_MQTT_EVIDENCE="$run/agents"
+(cd web/server && ./gradlew --no-daemon generateAgentProto agentJar check bootJar)
+ctest --test-dir "$b" -R '^test_benchmark_(contract|mqtt)$' --no-tests=error --output-on-failure
+python3 tools/compare_poll.py --build "$b" --protocol mqtt --output "$run/qos"
+python3 tools/check_transport.py --mqtt-qos "$run"/qos/*/
+export KOHMAR_TEST_INTERACTION_BUILD="$b" KOHMAR_TEST_MQTT=1 KOHMAR_UI_EVIDENCE="$run/browser"
+(cd web/frontend && npm test -- interaction-study.spec.ts -g 'T10 transport commands')
+python3 tools/check_transport.py "$run/browser/T10-same_host"
+```
+
+Для контрольной сборки отключите `KOHMAR_BUILD_MQTT` и снимите переменную
+`KOHMAR_MQTT_SDK`. Каждый запуск создаёт каталог с синтетическими
+сертификатами и ACL. По завершении исполнитель останавливает агентов и
+брокер и удаляет этот каталог. Успешные попытки сохраняют безопасное описание
+брокера, трассы, отчёт обработчика и первичные журналы.

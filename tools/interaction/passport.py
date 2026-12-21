@@ -100,6 +100,8 @@ def snapshot(run, side):
                  "jvm": java_root / "lib/server/libjvm.so"}
     if run.plan.get("adapter") == "T07":
         artifacts["ring"] = run.ring_library
+    if run.plan.get("adapter") == "T10":
+        artifacts["broker"] = run.cpp.with_name("mqtt-broker")
     if run.plan.get("adapter") in ("T08", "T09"):
         artifacts.pop("cpp")
         artifacts["native"] = run.library

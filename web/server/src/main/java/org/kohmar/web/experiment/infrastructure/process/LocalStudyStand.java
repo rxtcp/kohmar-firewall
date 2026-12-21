@@ -44,9 +44,12 @@ class LocalStudyStand implements StudyStand {
         if (transport.nativeCall()) return !nodes && nativeAvailable(transport);
         boolean binary = transport.codec().equals("protobuf");
         boolean grpc = transport == Transport.GRPC;
+        boolean mqtt = transport == Transport.MQTT;
         if (grpc && !Files.isRegularFile(root.resolve("contracts/benchmark/v1/codec/service.proto"))) return false;
-        if (nodes) return !transport.local() && nodesAvailable(binary, grpc);
-        var executable = build.resolve(grpc ? "benchmark_agent_grpc" : binary ? "benchmark_agent_pb" : "benchmark_agent");
+        if (nodes) return !mqtt && !transport.local() && nodesAvailable(binary, grpc);
+        if (mqtt && !Files.isExecutable(build.resolve("mqtt-broker"))) return false;
+        var executable = build.resolve(mqtt ? "benchmark_agent_mqtt"
+                : grpc ? "benchmark_agent_grpc" : binary ? "benchmark_agent_pb" : "benchmark_agent");
         if (!Files.isExecutable(executable)) return false;
         if (binary && !Files.isRegularFile(root.resolve("contracts/benchmark/v1/codec/transport.proto"))) return false;
         try {

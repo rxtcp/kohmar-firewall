@@ -155,14 +155,17 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
   const auto profile = params["variants"].toArray().first().toObject()["profile"].toString();
   const auto adapter = params["variants"].toArray().first().toObject().value("adapter");
   const bool native = adapter == "T08" || adapter == "T09";
+  const bool mqtt = adapter == "T10";
   const bool mmap = adapter == "T07";
   const bool local = mmap || adapter == "T06";
-  const bool stream = local || adapter == "T03" || adapter == "T04" || adapter == "T05";
-  const auto protocol = mmap ? "mmap" : local ? "uds" : adapter == "T05" ? "grpc" : stream ? "wss" : "https";
+  const bool stream = mqtt || local || adapter == "T03" || adapter == "T04" || adapter == "T05";
+  const auto protocol = mqtt ? "mqtt" : mmap ? "mmap" : local ? "uds" : adapter == "T05" ? "grpc" : stream ? "wss" : "https";
   if (transport.contains("native_abi") != native || transport["ack"] != (native ? "local" : "handler") ||
       transport["client"] != (native ? "java" : "cpp"))
     return "combination " + path + "/settings/transport";
-  if (transport.contains("ring_abi") != mmap || transport.contains("slot_capacity") != mmap ||
+  if (transport.contains("mqtt_qos") != mqtt ||
+      (mqtt && profile != "mqtt-qos" + QString::number(transport["mqtt_qos"].toInt())) ||
+      transport.contains("ring_abi") != mmap || transport.contains("slot_capacity") != mmap ||
       transport.contains("certificate_profile") == (local || native) ||
       (native  ? transport["security"] != "agent_process"
        : local ? transport["security"] != "same_uid"
@@ -268,16 +271,18 @@ QString semantic(const QJsonObject &object, const QString &path) {
   if (object.contains("adapter")) {
     const bool binary = object["adapter"] == "T02" || object["adapter"] == "T04" ||
                         object["adapter"] == "T05" || object["adapter"] == "T06" ||
-                        object["adapter"] == "T07";
+                        object["adapter"] == "T07" || object["adapter"] == "T10";
     if (object["codec"] != ((object["adapter"] == "T08" || object["adapter"] == "T09") ? "bytes"
                             : binary                                                   ? "protobuf"
                                                                                        : "json"))
       return "choice " + path + "/codec";
-    if (object["adapter"] == "T06" || object["adapter"] == "T07" || object["adapter"] == "T08" ||
-                object["adapter"] == "T09"
-            ? object["profile"] != "local"
-            : object["profile"] == "local" ||
-                  (object["adapter"] != "T01" && object["profile"] != "controlled"))
+    const auto adapter = object.value("adapter");
+    const auto profile = object.value("profile").toString();
+    const bool local = adapter == "T06" || adapter == "T07" || adapter == "T08" || adapter == "T09";
+    const bool supported = adapter == "T10" ? profile.startsWith("mqtt-qos")
+                           : local        ? profile == "local"
+                                          : profile == "controlled" || (adapter == "T01" && profile == "poll-v1");
+    if (!supported)
       return "choice " + path + "/profile";
   }
   if (object.contains("variants")) {
@@ -292,7 +297,7 @@ QString semantic(const QJsonObject &object, const QString &path) {
         return "combination " + path + "/placement";
       if ((workload["direction"] == "java_native") != native || (native && workload["corpus"] != "bytes"))
         return "choice " + path + "/workload/direction";
-      if ((variant.toObject()["adapter"] == "T06" || variant.toObject()["adapter"] == "T07") &&
+      if ((adapter == "T06" || adapter == "T07" || adapter == "T10") &&
           object["placement"] != "same_host")
         return "combination " + path + "/placement";
     }

@@ -60,6 +60,7 @@ public final class PollServer implements AutoCloseable {
     private final @Nullable Certificate client;
     private final @Nullable UnixSocketServer unix;
     private final @Nullable MappedServer mapped;
+    private final @Nullable MqttServer mqtt;
     private final int generation;
     private final Inputs.Sample sample;
     private final JsonNode run;
@@ -133,9 +134,11 @@ public final class PollServer implements AutoCloseable {
                 Integer.parseInt(run.path("count").asText()), load.path("rate_per_second").path(0).asInt());
         if (!sample.inputsHash().equals(run.path("inputs_sha256").asText())) throw new IOException("input_hash");
         boolean local = wire.adapter().equals("T06") || wire.adapter().equals("T07");
-        this.generation = local ? generation : 0;
-        if (local && plan.path("generation").asInt() != generation) throw new IOException("generation");
-        client = local ? null : certificate("device.pem");
+        boolean brokered = wire.adapter().equals("T10");
+        this.generation = local || brokered ? generation : 0;
+        if (this.generation != 0 && plan.path("generation").asInt() != generation)
+            throw new IOException("generation");
+        client = local || brokered ? null : certificate("device.pem");
         boolean remote = manifest.path("request").path("placement").asText().equals("two_hosts");
         if (remote != Files.exists(Path.of("node.ip"))) throw new IOException("placement");
         String address = remote ? Files.readString(Path.of("node.ip")) : "127.0.0.1";
@@ -147,6 +150,7 @@ public final class PollServer implements AutoCloseable {
         source = load.path("direction").asText().equals("java_to_cpp")
                 ? new CommandSource(sample, observations, manifest, run, wire, this.generation) : null;
         rpc = settings.path("protocol").asText().equals("grpc") ? RpcServer.load() : null;
+        mqtt = brokered ? MqttServer.load() : null;
         if (local) {
             server = null;
             stream = null;
@@ -157,6 +161,14 @@ public final class PollServer implements AutoCloseable {
         unix = null;
         mapped = null;
         var credentials = credentials();
+        if (mqtt != null) {
+            server = null;
+            stream = null;
+            int port = Integer.parseInt(Files.readString(Path.of("mqtt-port")).strip());
+            mqtt.start(this, port, "kohmar/" + study + "/" + attempt + "/" + generation,
+                    settings.path("mqtt_qos").asInt(), credentials.context());
+            return;
+        }
         var certificate = java.util.Objects.requireNonNull(client);
         if (rpc != null) {
             server = null;
@@ -189,6 +201,7 @@ public final class PollServer implements AutoCloseable {
     public String adapter() { return wire.adapter(); }
 
     public int port() {
+        if (mqtt != null) return mqtt.port();
         if (unix != null || mapped != null) return 0;
         if (rpc != null) return rpc.port();
         if (stream != null) return stream.port();
@@ -196,7 +209,7 @@ public final class PollServer implements AutoCloseable {
     }
 
     public boolean failed() {
-        return failed || mapped != null && !mapped.reason().equals("ok");
+        return failed || mapped != null && !mapped.reason().equals("ok") || mqtt != null && mqtt.failed();
     }
 
     private void validate(JsonNode event) throws IOException {
@@ -279,6 +292,8 @@ public final class PollServer implements AutoCloseable {
     byte[] streamMessage(byte[] raw, ObjectNode meta) throws IOException {
         long received = System.nanoTime() - origin;
         var frame = wire.decode(raw);
+        if (meta.has("mqtt_snapshot") && !meta.path("mqtt_snapshot").equals(frame.path("snapshot_sequence")))
+            throw new IOException("snapshot_topic");
         long decoded = System.nanoTime() - origin;
         if (frame.path("events").size() > 1 || frame.path("results").size() > 1) throw new IOException("batch_limit");
         String action = "none";
@@ -427,6 +442,7 @@ public final class PollServer implements AutoCloseable {
         if (stream != null) stream.close();
         if (unix != null) unix.close();
         if (mapped != null) mapped.close();
+        if (mqtt != null) mqtt.close();
         try (frames; observations) {
             if (source != null) source.finish();
             frames.flush();

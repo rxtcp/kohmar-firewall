@@ -34,7 +34,7 @@ final class T01Planner {
 
     private static String key(JsonNode choice) {
         String adapter = choice.path("adapter").asText();
-        return adapter.equals("T01") ? choice.path("profile").asText() : adapter;
+        return adapter.equals("T01") || adapter.equals("T10") ? choice.path("profile").asText() : adapter;
     }
 
     private StudyMatrix matrix(ObjectNode request, ObjectNode profile) {
@@ -91,10 +91,14 @@ final class T01Planner {
             normalized.set("order", json.valueToTree(matrix.order()));
         }
         var units = new ArrayList<Unit>();
+        var adapters = new ArrayList<String>();
         var inputs = json.createArrayNode();
         var schedules = json.createArrayNode();
         for (var variant : matrix.variants()) {
             var settings = profile.deepCopy();
+            var parameters = single(request, variant);
+            String adapter = parameters.path("variants").path(0).path("adapter").asText();
+            adapters.add(adapter);
             if (!variant.transport().equals("poll-v1"))
                 ((ObjectNode) settings.path("transport")).put("poll_ms", commands ? 100 : 500);
             if (java.util.Set.of("T08", "T09").contains(variant.transport())) {
@@ -105,28 +109,30 @@ final class T01Planner {
                 if (request.path("variants").size() == 1) normalized.set("settings", settings);
                 else normalized.withObjectProperty("transports").set(variant.transport(), transportSettings);
             }
-            if (java.util.Set.of("T03", "T04", "T05", "T06", "T07").contains(variant.transport())) {
+            if (java.util.Set.of("T03", "T04", "T05", "T06", "T07", "T10").contains(adapter)) {
                 var transportSettings = (ObjectNode) settings.path("transport");
                 boolean mmap = variant.transport().equals("T07");
                 boolean local = mmap || variant.transport().equals("T06");
-                String protocol = mmap ? "mmap" : local ? "uds" : variant.transport().equals("T05") ? "grpc" : "wss";
+                boolean mqtt = adapter.equals("T10");
+                String protocol = mqtt ? "mqtt" : mmap ? "mmap" : local ? "uds" : adapter.equals("T05") ? "grpc" : "wss";
                 transportSettings.put("protocol", protocol).put("method", "stream")
                         .put("poll_ms", 0).put("batch_limit", 1).put("initial_poll", "none").put("missed_tick", "none");
                 if (local) transportSettings.put("security", "same_uid").remove("certificate_profile");
                 if (mmap) transportSettings.put("ring_abi", 1).put("slot_capacity", 8);
+                if (mqtt) transportSettings.put("mqtt_qos", Integer.parseInt(variant.transport().substring("mqtt-qos".length())));
                 if (request.path("variants").size() == 1) normalized.set("settings", settings);
                 else normalized.withObjectProperty("transports").set(variant.transport(), settings.path("transport"));
             }
             if (request.path("variants").size() > 1)
                 normalized.withObjectProperty("periods_ms").put(variant.transport(), settings.path("transport").path("poll_ms").asInt());
-            var manifest = contract.create(single(request, variant), settings);
+            var manifest = contract.create(parameters, settings);
             inputs.add(manifest.path("inputs_sha256"));
             schedules.add(manifest.path("schedule_sha256"));
             units.add(new Unit(manifest.path("runs").path(0).path("variant_id").asText(),
                     manifest.toString(), manifest.path("plan").toString()));
         }
         var digest = Contract.digest(normalized);
-        ObjectNode proof = json.valueToTree(environment.transport(matrix.variants().stream().map(Variant::transport).toList()));
+        ObjectNode proof = json.valueToTree(environment.transport(adapters));
         proof.put("plan_sha256", digest).put("profile_sha256", Contract.digest(profile))
                 .put("inputs_sha256", Contract.digest(inputs)).put("schedule_sha256", Contract.digest(schedules))
                 .put("order_sha256", Contract.digest(json.valueToTree(matrix.order())))

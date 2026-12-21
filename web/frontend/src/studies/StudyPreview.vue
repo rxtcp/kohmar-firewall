@@ -55,11 +55,15 @@ onMounted(() => title.value?.focus())
     </p>
     <p v-else-if="plan.plan.parameters.level === 'transport'">
       {{ plan.plan.parameters.workload.direction === 'java_to_cpp' ? 'Java → C++ · команды' : 'C++ → Java · телеметрия' }} ·
-      одно соединение · подтверждение тестового обработчика · без сжатия.
+      подтверждение тестового обработчика · без сжатия.
       <span v-for="item in plan.plan.parameters.variants" :key="item.adapter + item.profile">
         {{ item.adapter }} / {{ item.codec }} / {{ item.profile }} ·
         <template v-if="item.adapter === 'T06'">UDS · C++ и Java с общим UID · префикс 4 байта · тело до 1 МиБ</template>
         <template v-else-if="item.adapter === 'T07'">mmap · две очереди по 8 слотов · семафоры POSIX · тело до 1 МиБ</template>
+        <template v-else-if="item.adapter === 'T10'">
+          MQTT · два соединения с локальным брокером · QoS {{ item.profile.at(-1) }} ·
+          {{ item.profile === 'mqtt-qos0' ? 'публикация без квитанции брокера' : 'отдельные квитанции брокера и получателя' }}
+        </template>
         <template v-else-if="['T03', 'T04'].includes(item.adapter)">WSS с mTLS · отправка без опроса · одно сообщение</template>
         <template v-else-if="item.adapter === 'T05'">gRPC с mTLS · HTTP/2 · один двунаправленный поток</template>
         <template v-else>HTTPS с mTLS · {{ item.profile === 'poll-v1' ? 2000 : plan.plan.parameters.workload.direction === 'java_to_cpp' ? 100 : 500 }} мс.</template>

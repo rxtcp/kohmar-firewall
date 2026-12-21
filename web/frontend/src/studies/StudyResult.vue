@@ -50,6 +50,7 @@ async function save(file: { id: string, name: string }) {
           <template v-else>
             <p v-if="run.parameters.variants[0].adapter === 'T06'">UDS · Protobuf · локальные полномочия</p>
             <p v-else-if="run.parameters.variants[0].adapter === 'T07'">mmap · Protobuf · две очереди по 8 слотов</p>
+            <p v-else-if="attempt.metrics.broker">MQTT 3.1.1 · Protobuf · Mosquitto {{ attempt.metrics.broker.version }} · QoS {{ attempt.metrics.broker.qos }}</p>
             <p v-else><template v-if="attempt.metrics.poll_ms">Период {{ attempt.metrics.poll_ms }} мс · HTTPS</template>
               <template v-else-if="run.parameters.variants[0].adapter === 'T05'">gRPC · HTTP/2</template>
               <template v-else>WSS · без опроса</template> с mTLS · {{ run.parameters.variants[0].codec }}.</p>
@@ -63,6 +64,20 @@ async function save(file: { id: string, name: string }) {
               <div v-if="attempt.metrics.queue_peak != null"><dt>Максимум очереди</dt><dd>{{ attempt.metrics.queue_peak }} / 512</dd></div>
               <div><dt>Медиана RTT, нс</dt><dd>{{ count(attempt.metrics.report.rtt.p50 ?? undefined) }}</dd></div>
               <div><dt>p95 RTT, нс</dt><dd>{{ count(attempt.metrics.report.rtt.p95 ?? undefined) }}</dd></div>
+            </dl>
+            <dl v-if="attempt.metrics.broker" class="facts" aria-label="Измерения брокера">
+              <template v-if="attempt.metrics.broker.qos">
+                <div><dt>Квитанция брокера для запроса, медиана, нс</dt><dd>{{ count(attempt.metrics.broker.request_broker_ack.p50 ?? undefined) }}</dd></div>
+                <div><dt>Квитанция брокера для ответа, медиана, нс</dt><dd>{{ count(attempt.metrics.broker.response_broker_ack.p50 ?? undefined) }}</dd></div>
+              </template>
+              <template v-else>
+                <div><dt>Публикация запроса без квитанции, медиана, нс</dt><dd>{{ count(attempt.metrics.broker.request_publish.p50 ?? undefined) }}</dd></div>
+                <div><dt>Публикация ответа без квитанции, медиана, нс</dt><dd>{{ count(attempt.metrics.broker.response_publish.p50 ?? undefined) }}</dd></div>
+              </template>
+              <div><dt>Обработка у получателя, медиана, нс</dt><dd>{{ count(attempt.metrics.broker.handler.p50 ?? undefined) }}</dd></div>
+              <div><dt>Наблюдаемое CPU брокера, нс</dt><dd>{{ count(attempt.metrics.broker.cpu_ns) }}</dd></div>
+              <div><dt>Пиковый RSS брокера, байт</dt><dd>{{ count(attempt.metrics.broker.rss_bytes) }}</dd></div>
+              <div><dt>Данные в постоянном хранилище, байт</dt><dd>{{ count(attempt.metrics.broker.persisted_bytes) }}</dd></div>
             </dl>
             <p>RTT по прикладным ответам · {{ count(attempt.metrics.report.acknowledged) }} наблюдений.
               Короткая серия служит для проверки доставки. Ошибок {{ count(attempt.metrics.report.errors) }}.</p>

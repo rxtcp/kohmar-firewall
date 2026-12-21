@@ -12,6 +12,9 @@
 #ifdef KOHMAR_MMAP
 #include "mapped_link.h"
 #endif
+#ifdef KOHMAR_MQTT
+#include "mqtt.h"
+#endif
 #include "wire.h"
 
 #include <QCryptographicHash>
@@ -114,6 +117,7 @@ struct Settings {
   seconds warmup{}, duration{}, drain{}, cooldown{};
   QString inputsHash;
   QJsonObject transport;
+  bool discardFirstCommandResult{};
 };
 
 Settings settings(const QString &attempt) {
@@ -150,7 +154,7 @@ Settings settings(const QString &attempt) {
                        {"direction", load["direction"]},
                        {"duplicate", false},
                        {"out_of_order", false}};
-  if (transport["protocol"] == "uds" || transport["protocol"] == "mmap") {
+  if (transport["protocol"] == "uds" || transport["protocol"] == "mmap" || transport["protocol"] == "mqtt") {
     const auto generation = config["generation"].toInt();
     if (generation < 1 || generation > 999999999)
       throw std::runtime_error("manifest");
@@ -170,7 +174,8 @@ Settings settings(const QString &attempt) {
           seconds(times["drain_s"].toInt()),
           seconds(times["cooldown_s"].toInt()),
           run["inputs_sha256"].toString(),
-          transport};
+          transport,
+          transport["protocol"] == "mqtt" && config["test_fault"] == "discard_command_result"};
 }
 
 class Workload {
@@ -364,6 +369,8 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
   const auto &plan = load.plan;
 #ifdef KOHMAR_GRPC
   Grpc connection(port, token);
+#elif defined(KOHMAR_MQTT)
+  Mqtt connection(port, token, plan.identity, plan.transport["mqtt_qos"].toInt());
 #else
   std::optional<Https> connection;
   std::optional<Https> second;
@@ -395,6 +402,7 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
   int skipped = 0;
   int commands = 0;
   int errors = 0;
+  bool discardResult = plan.discardFirstCommandResult;
   quint64 confirmed = 0;
   const bool stream = plan.interval.count() == 0;
   auto due = start;
@@ -433,6 +441,8 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
         "pending_id", reverse
                           ? results.first().toObject()["command_id"].toString()
                           : events.first().toObject()["benchmark"].toObject()["correlation_id"].toString());
+#elif defined(KOHMAR_MQTT)
+    auto response = connection.post(body, end, frameId);
 #else
     const auto post = [&] {
 #ifdef KOHMAR_UDS
@@ -497,6 +507,11 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
             throw std::runtime_error("command_type");
           results.append(load.apply(command, start, log, commands));
           trace.insert("command_id", command["command_id"]);
+          if (discardResult) {
+            results = {};
+            discardResult = false;
+            trace.insert("discarded_command_result", true);
+          }
         } else if (results.isEmpty()) {
           const auto control = message(42, 0, 0, "command", 256);
           if (command["benchmark"] != control || command["send_index"].toInt(-1) != 0 ||
@@ -539,7 +554,7 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
                                    :
 #endif
                                    connection->closeStream());
-#elif defined(KOHMAR_GRPC)
+#elif defined(KOHMAR_GRPC) || defined(KOHMAR_MQTT)
                       connection.closeStream();
 #else
                       connection->closeStream();

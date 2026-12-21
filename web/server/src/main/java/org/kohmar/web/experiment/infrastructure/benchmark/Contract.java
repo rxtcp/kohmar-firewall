@@ -138,18 +138,21 @@ public final class Contract {
             String adapter = value.path("adapter").asText();
             boolean nativeCall = adapter.equals("T08") || adapter.equals("T09");
             boolean local = nativeCall || adapter.equals("T06") || adapter.equals("T07");
-            boolean binary = java.util.Set.of("T02", "T04", "T05", "T06", "T07").contains(adapter);
+            boolean binary = java.util.Set.of("T02", "T04", "T05", "T06", "T07", "T10").contains(adapter);
             if (!value.path("codec").asText().equals(nativeCall ? "bytes" : binary ? "protobuf" : "json"))
                 throw new IllegalArgumentException("choice " + path + "/codec");
             String profile = value.path("profile").asText();
-            if (local ? !profile.equals("local") : profile.equals("local") || !adapter.equals("T01") && !profile.equals("controlled"))
+            boolean supported = adapter.equals("T10") ? profile.startsWith("mqtt-qos")
+                    : local ? profile.equals("local")
+                    : profile.equals("controlled") || adapter.equals("T01") && profile.equals("poll-v1");
+            if (!supported)
                 throw new IllegalArgumentException("choice " + path + "/profile");
         }
         if (value.has("parameters")) Manifest.validatePlan(value, path);
         if (value.has("runs")) Manifest.validate(value, path);
         if (value.has("variants") && !value.path("level").asText().equals("codec")) {
             if (!value.path("placement").asText().equals("same_host") && value.path("variants").valueStream()
-                    .anyMatch(variant -> java.util.Set.of("T06", "T07").contains(variant.path("adapter").asText())))
+                    .anyMatch(variant -> java.util.Set.of("T06", "T07", "T10").contains(variant.path("adapter").asText())))
                 throw new IllegalArgumentException("combination " + path + "/placement");
             int count = value.path("variants").size();
             var load = value.path("workload");

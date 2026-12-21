@@ -1243,7 +1243,7 @@ for (const adapter of build ? [
     await page.getByLabel('Адаптер').selectOption(adapter)
     await expect(page.getByLabel('Размещение')).toHaveValue('in_process')
     await expect(page.getByLabel('Размещение').locator('option')).toHaveCount(1)
-    await page.getByLabel('Прогрев, с', { exact: true }).fill('3')
+    await page.getByLabel('Прогрев, с', { exact: true }).fill(adapter === 'T11' ? '8' : '3')
     const api = host.context.request
     const session = await (await api.get('/api/session')).json()
     const { example, variants } = await (await api.get(root + '/capabilities')).json()
@@ -1293,8 +1293,19 @@ for (const adapter of build ? [
     await expect(page.getByRole('heading', { name: 'Исследование', exact: true })).toBeVisible({ timeout: 25000 })
     await page.getByRole('button', { name: 'Остановить исследование', exact: true }).press('Enter')
     await expect(page.getByRole('button', { name: 'Продолжить выполнение' })).toBeFocused()
+    const cancelling = root + '/studies/' + new URL(page.url()).searchParams.get('study')
+    if (adapter === 'T11')
+      await expect.poll(async () => (await (await api.get(cancelling)).json()).phase,
+        { timeout: 35000, intervals: [100] }).toBe('warming_up')
     await page.getByRole('button', { name: 'Подтвердить остановку' }).press('Enter')
     await expect(page.locator('#study-card').locator('..').getByText('Отменено')).toBeVisible({ timeout: 25000 })
+    if (adapter === 'T11') {
+      const [attempt] = (await (await api.get(cancelling + '/runs')).json())[0].attempts
+      const outcome = attempt.files.find((file: { name: string }) => file.name === 'result.json')
+      const result = await (await api.get(cancelling + '/artifacts/' + outcome.id)).json()
+      expect(result).toMatchObject({ status: 'cancelled', clean: true })
+      save('T11-cancelled', result)
+    }
   } finally { await host.close() }
 })
 

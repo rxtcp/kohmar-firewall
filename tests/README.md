@@ -589,6 +589,32 @@ ctest --test-dir build/interaction-release -R '^test_benchmark_agents$' --no-tes
 
 ## Измерения кодеков
 
+Для K03 используйте заголовки msgpack-cxx 7.0.0 из
+[релиза msgpack-c](https://github.com/msgpack/msgpack-c/releases/tag/cpp-7.0.0).
+SHA-256 архива исходников
+`070881ebea9208cf7e731fd5a46a11404025b2f260ab9527e32dfcb7c689fbfc`.
+Java-агент использует msgpack-core 0.9.12, SHA-256 JAR
+`261e78e32227d298f25c328aecd532a789d487d8073f97ba9b6aa6dbe41a2be3`.
+Для независимой сверки байтов установите Python `msgpack==1.2.4`.
+
+```sh
+b="$PWD/build/codec-messagepack"
+cmake -S ADS -B "$b" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_TESTING=ON -DKOHMAR_BUILD_BENCHMARK=ON -DKOHMAR_BUILD_CODECS=ON \
+  -DKOHMAR_BUILD_MSGPACK=ON -DMSGPACK_CXX_INCLUDE_DIR=/path/to/msgpack-cxx/include
+cmake --build "$b" --target benchmark_agent benchmark_codec benchmark_codec_msgpack
+(cd web/server && KOHMAR_MSGPACK=1 ./gradlew --no-daemon agentJar bootJar)
+ctest --test-dir "$b" -R '^test_benchmark_codec_(json|msgpack)$' --no-tests=error --output-on-failure
+(cd web/server && KOHMAR_MSGPACK=1 KOHMAR_TEST_MSGPACK=1 KOHMAR_TEST_INTERACTION_BUILD="$b" \
+  ./gradlew --no-daemon test --tests '*InstalledCodecsTest')
+(cd web/frontend && KOHMAR_TEST_CODECS=1 KOHMAR_TEST_MSGPACK=1 KOHMAR_TEST_INTERACTION_BUILD="$b" \
+  npm test -- --grep 'K03 codec runs|MessagePack and JSON')
+```
+
+Для пересчёта пары передайте `tools/check_codecs.py --paired --candidate K03`
+каталоги K01 и K03 из одного исследования. Сравнение использует одинаковый
+вход, номер повтора, условия стенда, язык и операцию.
+
 Понадобятся [сборки и тестовое окружение T01](#опрос-t01). Сборка кодеков
 включается отдельно. При включённом профиле укажите каталог заголовков RapidJSON
 в RAPIDJSON_INCLUDE_DIR. Для Fedora 45 можно извлечь заголовки из подписанного

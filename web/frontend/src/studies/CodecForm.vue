@@ -5,6 +5,12 @@ import { explain, root, type CodecCatalog, type CodecRequest, type Preview } fro
 
 const props = defineProps<{ catalog: CodecCatalog, example: CodecRequest, operator: boolean }>()
 const emit = defineEmits<{ checked: [request: CodecRequest, preview: Preview], change: [] }>()
+const titles: Record<string, string> = { K01: 'JSON', K02: 'Protocol Buffers', K03: 'MessagePack' }
+const dependencies: Record<string, string> = {
+  K01: 'benchmark_codec и Jackson',
+  K02: 'benchmark_codec_pb, libprotobuf и protobuf-java.jar',
+  K03: 'benchmark_codec_msgpack и msgpack-core.jar',
+}
 const corpora = [
   ['alert', 'Тревога'], ['snapshot', 'Снимок устройства'], ['command', 'Команда'],
   ['command_result', 'Результат команды'], ['policy', 'Правило политики'], ['som', 'Ячейка SOM'],
@@ -67,7 +73,7 @@ async function preview() {
         <label>Формат данных
           <select v-model="format">
             <option v-for="item in catalog.formats" :key="item.id" :value="item.id" :disabled="!item.available">
-              {{ item.id }} · {{ item.id === 'K02' ? 'Protocol Buffers' : item.codec.toUpperCase() }}
+              {{ item.id }} · {{ titles[item.id] ?? item.codec.toUpperCase() }}
             </option>
             <option v-if="pair.length === 2" value="paired" :disabled="!paired">
               K01 + K02 · парное сравнение
@@ -97,7 +103,7 @@ async function preview() {
     </fieldset>
     <p v-if="!available" role="status">Кодек недоступен на этом стенде.</p>
     <p v-for="item in catalog.formats.filter(item => !item.available)" :key="item.id">
-      {{ item.id }} · проверьте {{ item.id === 'K02' ? 'benchmark_codec_pb, libprotobuf и protobuf-java.jar' : 'benchmark_codec и Jackson' }}
+      {{ item.id }} · проверьте {{ dependencies[item.id] }}
       и сборку benchmark-agent.jar.
     </p>
     <p>В каждом измерителе один первый вызов, прогрев от 1 с и девять блоков на операцию. Каждый повтор запускает новые процессы.</p>

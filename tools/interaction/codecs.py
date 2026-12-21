@@ -12,7 +12,7 @@ from .passport import ROOT
 from .peer import Failure, ProcessGroup, resources
 
 
-EXECUTABLES = {"K01": "benchmark_codec", "K02": "benchmark_codec_pb"}
+EXECUTABLES = {"K01": "benchmark_codec", "K02": "benchmark_codec_pb", "K03": "benchmark_codec_msgpack"}
 
 
 def canonical(value):

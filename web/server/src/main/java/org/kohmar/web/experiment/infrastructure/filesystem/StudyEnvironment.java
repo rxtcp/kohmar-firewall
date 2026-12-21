@@ -11,6 +11,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import org.kohmar.web.experiment.domain.CodecFormat;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -72,7 +73,7 @@ public class StudyEnvironment {
         var proof = describe();
         proof.remove("cpp_sha256");
         for (String id : codecs) {
-            String executable = id.equals("K01") ? "benchmark_codec" : "benchmark_codec_pb";
+            String executable = CodecFormat.require(id).executable();
             proof.put(id + "_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, executable)));
         }
         if (codecs.contains("K02"))

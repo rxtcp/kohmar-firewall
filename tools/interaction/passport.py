@@ -72,7 +72,8 @@ def build(path):
         return entry["build"]
     commands = json.loads((path.parent / "compile_commands.json").read_bytes())
     unit = {"benchmark_codec": "/benchmark/codec/json.cpp",
-            "benchmark_codec_pb": "/benchmark/codec/protobuf.cpp"}.get(path.name, "/benchmark/agent.cpp")
+            "benchmark_codec_pb": "/benchmark/codec/protobuf.cpp",
+            "benchmark_codec_msgpack": "/benchmark/codec/messagepack.cpp"}.get(path.name, "/benchmark/agent.cpp")
     candidates = [row for row in commands if row["file"].endswith(unit)]
     entry = next((row for row in candidates if f"/{path.name}.dir/" in
                   (row.get("output") or row["command"])), None)

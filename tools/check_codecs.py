@@ -27,6 +27,26 @@ def token(data):
     return len(data) + data[0] + data[len(data) // 2] + data[-1]
 
 
+def messagepack_value(value, field=""):
+    if isinstance(value, dict):
+        return {key: messagepack_value(value[key], key) for key in sorted(value)}
+    if isinstance(value, list):
+        return [messagepack_value(child) for child in value]
+    if field in ("sequence", "packets", "alert_id", "version"):
+        return int(value)
+    if field == "hex":
+        return bytes.fromhex(value)
+    return value
+
+
+def messagepack_frame(source):
+    try:
+        import msgpack
+    except ImportError as missing:
+        raise ValueError("K03 verification requires Python msgpack==1.2.4") from missing
+    return msgpack.packb(messagepack_value(source), use_bin_type=True)
+
+
 def verify_operation(operation, samples, role, codec, encoded, other, source, check_byte, actual):
     cold, *steady = [row for row in samples if row["operation"] == operation]
     require(cold["phase"] == "cold" and cold["objects"] == 1 and len(steady) == 9, "missing cold or warm sample")
@@ -105,12 +125,14 @@ def verify(directory):
     require(result["plan"] == digest((directory / "plan.json").read_bytes()), "attempt plan")
     variant, = request["variants"]
     codec = variant["adapter"]
-    require(variant["profile"] == "materialized-v1" and codec in ("K01", "K02")
-            and variant["codec"] == ("json" if codec == "K01" else "protobuf"), "format")
+    formats = {"K01": "json", "K02": "protobuf", "K03": "messagepack"}
+    require(variant["profile"] == "materialized-v1" and codec in formats
+            and variant["codec"] == formats[codec], "format")
     require((directory / "schema.json").read_bytes() == (CONTRACT / "schema.json").read_bytes(), "logical schema")
     if codec == "K02":
         require((directory / "messages.proto").read_bytes() == (CONTRACT / "codec/messages.proto").read_bytes(),
                 "protobuf schema")
+    expected_messagepack = messagepack_frame(run["source"]) if codec == "K03" else None
     require(result["attempt_id"] == run["attempt_id"], "attempt identity")
     require(plan["adapter"] == codec == summary["adapter"] and summary["level"] == "codec", "adapter")
     report = read("report.json")
@@ -129,6 +151,8 @@ def verify(directory):
         frame = (directory / role / "frame.bin").read_bytes()
         other = (directory / peer / "frame.bin").read_bytes()
         require(0 < len(frame) <= 262144 and frame == other and (codec != "K01" or frame == source), "wire form")
+        if expected_messagepack is not None:
+            require(frame == expected_messagepack, "messagepack wire form")
         index = read(role + "/index.json")
         require(index["missing"] == "0" and index["decoded_from"] == peer, "direction")
         require(index["frame_sha256"] == digest(frame) and index["peer_sha256"] == digest(other)
@@ -164,7 +188,7 @@ def conditions(directory):
     return snapshots[0]
 
 
-def compare_pairs(directories):
+def compare_pairs(directories, candidate="K02"):
     groups = {}
     for directory in directories:
         trial = verify(directory)
@@ -179,8 +203,8 @@ def compare_pairs(directories):
     for (study, corpus, size), repeats in groups.items():
         stand = None
         for repeat, pair in sorted(repeats.items()):
-            require(pair.keys() == {"K01", "K02"}, "missing format")
-            left, right = pair["K01"], pair["K02"]
+            require(pair.keys() == {"K01", candidate}, "missing format")
+            left, right = pair["K01"], pair[candidate]
             require(left["inputs_sha256"] == right["inputs_sha256"] and left["seed"] == right["seed"], "pair input")
             stand = stand or left["conditions_sha256"]
             require(stand == left["conditions_sha256"] == right["conditions_sha256"], "pair conditions")
@@ -189,17 +213,18 @@ def compare_pairs(directories):
                 peer = encoded[row["language"], row["operation"]]
                 comparisons.append(dict(study_id=study, corpus=corpus, payload_bytes=size, repeat=repeat,
                                         independent_repeats=len(repeats), inputs_sha256=left["inputs_sha256"],
-                                        conditions_sha256=stand, K01=row, K02=peer))
+                                        conditions_sha256=stand, K01=row, **{candidate: peer}))
     return comparisons
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--paired", action="store_true", help="match K01 and K02 in one study by repeat and stand")
+    parser.add_argument("--paired", action="store_true", help="match K01 and the candidate in one study by repeat and stand")
+    parser.add_argument("--candidate", choices=("K02", "K03"), default="K02")
     parser.add_argument("directories", type=Path, nargs="+")
     args = parser.parse_args()
     try:
-        results = compare_pairs(args.directories) if args.paired else [verify(directory) for directory in args.directories]
+        results = compare_pairs(args.directories, args.candidate) if args.paired else [verify(directory) for directory in args.directories]
         print(json.dumps(results, indent=2))
     except (OSError, KeyError, TypeError, IndexError, ValueError) as error:
         parser.error(str(error))

@@ -183,7 +183,7 @@ class Codecs(unittest.TestCase):
             checksum = source["content_sha256"].encode("ascii")
             cases = [
                 ("wrong_checksum", frame.replace(checksum, b"0" * 64, 1), b"checksum\n"),
-                ("truncated", frame[:-1], b"syntax\n" if args.codec == "K01" else b"protobuf\n"),
+                ("truncated", frame[:-1], {"K01": b"syntax\n", "K02": b"protobuf\n", "K03": b"messagepack\n"}[args.codec]),
             ]
             if args.codec == "K01":
                 cases += [
@@ -194,7 +194,7 @@ class Codecs(unittest.TestCase):
                     ("wrong_length", data.replace(b'"actual_bytes":256', b'"actual_bytes":255'), b"size\n"),
                     ("duplicate_key", data.replace(b'"body":', b'"body":{},"body":'), b"duplicate\n"),
                 ]
-            else:
+            elif args.codec == "K02":
                 self.assertEqual(frame[:3], b"\x08\x01\x12")
                 cases += [
                     ("unknown_version", b"\x08\x02" + frame[2:], b"range\n"),
@@ -204,6 +204,20 @@ class Codecs(unittest.TestCase):
                     ("duplicate_field", frame + b"\x08\x01", b"noncanonical_protobuf\n"),
                     ("unknown_field", frame + b"\xf8\x01\x00", b"noncanonical_protobuf\n"),
                     ("unknown_enum", frame.replace(b"\x10\x01", b"\x10\x7f", 1), b"enum\n"),
+                ]
+            else:
+                version = b"\xaeschema_version\x01"
+                self.assertIn(version, frame)
+                self.assertEqual(frame[0], 0x8A)
+                extended = bytes((0x8B,)) + frame[1:]
+                cases += [
+                    ("unknown_version", frame.replace(version, version[:-1] + b"\x02", 1), b"range\n"),
+                    ("nonminimal_integer", frame.replace(version, version[:-1] + b"\xcc\x01", 1),
+                     b"noncanonical_messagepack\n"),
+                    ("duplicate_key", extended + version, b"duplicate\n"),
+                    ("trailing_frame", frame + b"\x00", b"messagepack\n"),
+                    ("extension", frame.replace(version, version[:-1] + b"\xd4\x00\x01", 1),
+                     None),
                 ]
             for name, invalid, reason in cases:
                 with self.subTest(reader=reader, case=name):
@@ -248,7 +262,8 @@ class Codecs(unittest.TestCase):
         request = json.loads((CONTRACT / "codec/request.json").read_bytes())
         request["workload"].update(corpus=message["corpus"], payload_bytes=[message["payload_bytes"]])
         request["repetitions"] = 1
-        request["variants"][0].update(adapter=args.codec, codec={"K01": "json", "K02": "protobuf"}[args.codec])
+        request["variants"][0].update(adapter=args.codec,
+                                      codec={"K01": "json", "K02": "protobuf", "K03": "messagepack"}[args.codec])
         plan = dict(schema_version=1, parameters=request, settings=json.loads((CONTRACT / "codec/profile.json").read_bytes()))
         run = dict(attempt_id=identifier(), run_id=identifier(), repeat_index=0, source=message,
                    inputs_sha256=reference.digest(message), variant_id=reference.digest(plan))

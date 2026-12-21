@@ -38,7 +38,10 @@ def variant_requests(catalog):
             config['workload'].update(direction='java_native', corpus='bytes')
         yield adapter, config
     for item in catalog['codecs']['formats']:
-        assert item['available'], item
+        if item['id'] in ('K01', 'K02'):
+            assert item['available'], item
+        if not item['available']:
+            continue
         yield item['id'], catalog['codecs']['example'] | {
             'variants': [{'adapter': item['id'], 'codec': item['codec'], 'profile': 'materialized-v1'}],
             'repetitions': 1,
@@ -134,5 +137,5 @@ def demo(client, base, evidence):
                 assert first['report'][key] == second['report'][key], adapter
         outcome[adapter] = {'source': original, 'replay': replay}
         write(evidence / 'outcome.json', outcome)
-    assert set(outcome) == {*(f'T{index:02}' for index in range(1, 11)), 'K01', 'K02'}
+    assert {*(f'T{index:02}' for index in range(1, 11)), 'K01', 'K02'} <= set(outcome)
     return len(outcome) * 2

@@ -151,7 +151,11 @@ class StudyApi {
                 formats.addObject().put("id", format.value()).put("codec", format.codec())
                         .put("available", local).put("reason", local ? "ok" : "codec_not_installed");
             }
-            boolean paired = formats.valueStream().allMatch(item -> item.path("available").asBoolean());
+            boolean paired = formats.valueStream().filter(item -> {
+                var id = item.path("id").asText();
+                return id.equals(CodecFormat.JSON.value()) || id.equals(CodecFormat.PROTOBUF.value());
+            })
+                    .allMatch(item -> item.path("available").asBoolean());
             codecs.putObject("paired").put("available", paired).put("reason", paired ? "ok" : "codec_not_installed");
             var limits = result.putObject("limits").put("active_stands", 1).put("retention_days", 30)
                     .put("seconds", 80).put("payload_bytes", 7600);

@@ -104,6 +104,13 @@ dependencies {
     agentCompileOnly 'org.jspecify:jspecify:1.0.1'
 }
 
+if (providers.environmentVariable('KOHMAR_MSGPACK').orElse('0').get() == '1') {
+    sourceSets.agent.java.srcDir('src/msgpackAgent/java')
+    dependencies {
+        agentImplementation 'org.msgpack:msgpack-core:0.9.12'
+    }
+}
+
 // Keep the schema compiler and runtime out of the default server and agent builds.
 def protobufSdk = providers.environmentVariable('KOHMAR_PROTOBUF_SDK')
 if (providers.environmentVariable('KOHMAR_DEVICE_PROTOBUF').orElse('0').get() == '1') {
@@ -218,6 +225,7 @@ tasks.named('test') {
     inputs.property('interactionBuild', agentBuild.orElse(''))
     inputs.property('codecTests', providers.environmentVariable('KOHMAR_TEST_CODECS').orElse(''))
     inputs.property('protobufTests', providers.environmentVariable('KOHMAR_TEST_PROTOBUF').orElse(''))
+    inputs.property('msgpackTests', providers.environmentVariable('KOHMAR_TEST_MSGPACK').orElse(''))
     inputs.property('nativeTests', providers.environmentVariable('KOHMAR_TEST_NATIVE').orElse(''))
     if (agentBuild.isPresent()) {
         dependsOn tasks.named('agentJar')

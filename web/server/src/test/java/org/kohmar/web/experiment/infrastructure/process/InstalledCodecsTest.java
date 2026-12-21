@@ -3,6 +3,7 @@ package org.kohmar.web.experiment.infrastructure.process;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import org.junit.jupiter.api.DynamicTest;
@@ -17,32 +18,39 @@ class InstalledCodecsTest {
 
     @TestFactory
     List<DynamicTest> realLibraries() {
-        if (System.getenv("KOHMAR_TEST_PROTOBUF") == null) return List.of();
-        return List.of(DynamicTest.dynamicTest("missing protobuf runtime leaves JSON usable", this::checkRuntime));
+        var tests = new ArrayList<DynamicTest>();
+        if (System.getenv("KOHMAR_TEST_PROTOBUF") != null)
+            tests.add(DynamicTest.dynamicTest("missing protobuf runtime leaves JSON usable",
+                    () -> checkRuntime(CodecFormat.PROTOBUF, "protobuf-java.jar")));
+        if (System.getenv("KOHMAR_TEST_MSGPACK") != null)
+            tests.add(DynamicTest.dynamicTest("missing MessagePack runtime leaves JSON usable",
+                    () -> checkRuntime(CodecFormat.MESSAGEPACK, "msgpack-core-0.9.12.jar")));
+        return tests;
     }
 
-    private void checkRuntime() throws IOException {
+    private void checkRuntime(CodecFormat format, String library) throws IOException {
         var build = Path.of(Objects.requireNonNull(System.getenv("KOHMAR_TEST_INTERACTION_BUILD")));
-        var installed = new InstalledCodecs(build, root);
-        assertThat(installed.available(CodecFormat.PROTOBUF)).isFalse();
-        Files.createSymbolicLink(root.resolve("tools"), Path.of("../../tools").toRealPath());
-        Files.createSymbolicLink(root.resolve("contracts"), Path.of("../../contracts").toRealPath());
-        var libs = root.resolve("web/server/build/libs");
+        var directory = Files.createDirectory(root.resolve(format.value()));
+        var installed = new InstalledCodecs(build, directory);
+        assertThat(installed.available(format)).isFalse();
+        Files.createSymbolicLink(directory.resolve("tools"), Path.of("../../tools").toRealPath());
+        Files.createSymbolicLink(directory.resolve("contracts"), Path.of("../../contracts").toRealPath());
+        var libs = directory.resolve("web/server/build/libs");
         var runtime = Files.createDirectories(libs.resolve("agent-libs"));
         var actual = Path.of("build/libs").toRealPath();
         Files.copy(actual.resolve("benchmark-agent.jar"), libs.resolve("benchmark-agent.jar"));
         try (var files = Files.list(actual.resolve("agent-libs"))) {
             for (var file : files.toList()) {
-                if (!file.getFileName().toString().equals("protobuf-java.jar"))
+                if (!file.getFileName().toString().equals(library))
                     Files.copy(file, runtime.resolve(file.getFileName()));
             }
         }
-        assertThat(installed.available(CodecFormat.PROTOBUF)).isFalse();
+        assertThat(installed.available(format)).isFalse();
         assertThat(installed.available(CodecFormat.JSON)).isTrue();
-        Files.copy(actual.resolve("agent-libs/protobuf-java.jar"), runtime.resolve("protobuf-java.jar"));
-        assertThat(installed.available(CodecFormat.PROTOBUF)).isTrue();
-        Files.writeString(runtime.resolve("protobuf-java.jar"), "unusable");
-        assertThat(installed.available(CodecFormat.PROTOBUF)).isFalse();
+        Files.copy(actual.resolve("agent-libs").resolve(library), runtime.resolve(library));
+        assertThat(installed.available(format)).isTrue();
+        Files.writeString(runtime.resolve(library), "unusable");
+        assertThat(installed.available(format)).isFalse();
         assertThat(installed.available(CodecFormat.JSON)).isTrue();
     }
 }

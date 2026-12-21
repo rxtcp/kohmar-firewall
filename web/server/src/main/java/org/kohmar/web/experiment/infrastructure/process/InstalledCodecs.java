@@ -24,7 +24,8 @@ final class InstalledCodecs {
             var classpath = manifest.getMainAttributes().getValue("Class-Path");
             if (classpath == null) return false;
             for (String item : classpath.split(" ")) {
-                if (format == CodecFormat.JSON && item.equals("agent-libs/protobuf-java.jar")) continue;
+                if (format != CodecFormat.PROTOBUF && item.equals("agent-libs/protobuf-java.jar")) continue;
+                if (format != CodecFormat.MESSAGEPACK && item.startsWith("agent-libs/msgpack-core-")) continue;
                 if (!Files.isRegularFile(libs.resolve(item)) || !Files.isReadable(libs.resolve(item))) return false;
             }
             String prefix = "org/kohmar/web/experiment/infrastructure/benchmark/";
@@ -35,6 +36,8 @@ final class InstalledCodecs {
                         && jar.getEntry("META-INF/services/org.kohmar.web.experiment.infrastructure.benchmark.Codec") != null
                         && classpath.contains("agent-libs/protobuf-java.jar")
                         && Files.isRegularFile(root.resolve("contracts/benchmark/v1/codec/messages.proto"));
+                case MESSAGEPACK -> jar.getEntry(prefix + "MessagePackCodec.class") != null
+                        && classpath.contains("agent-libs/msgpack-core-0.9.12.jar");
             };
         }
     }
@@ -52,10 +55,7 @@ final class InstalledCodecs {
     }
 
     boolean available(CodecFormat format) {
-        Path executable = build.resolve(switch (format) {
-            case JSON -> "benchmark_codec";
-            case PROTOBUF -> "benchmark_codec_pb";
-        });
+        Path executable = build.resolve(format.executable());
         if (!Files.isExecutable(executable) || !Files.isRegularFile(root.resolve("tools/interaction/codecs.py")))
             return false;
         try {

@@ -33,7 +33,34 @@ QString digest(const QJsonValue &value) {
 namespace {
 QString pointer(QString key) { return key.replace("~", "~0").replace("/", "~1"); }
 
-// Qt collapses duplicate keys. Walk the original, syntactically checked tokens before using the DOM.
+QByteArray preserveTextBom(const QByteArray &data) {
+  constexpr QByteArrayView bom("\xef\xbb\xbf", 3);
+  if (!data.contains(bom))
+    return data;
+  // Qt can strip a leading U+FEFF while converting a JSON string from UTF-8.
+  // Escaping that code point inside strings preserves it in the parsed value.
+  QByteArray result;
+  result.reserve(data.size());
+  bool quoted = false;
+  for (qsizetype at = 0; at < data.size();) {
+    const char current = data[at];
+    if (quoted && current == '\\' && at + 1 < data.size()) {
+      result.append(data.constData() + at, 2);
+      at += 2;
+    } else if (quoted && QByteArrayView(data).sliced(at).startsWith(bom)) {
+      result.append("\\ufeff");
+      at += bom.size();
+    } else {
+      if (current == '"')
+        quoted = !quoted;
+      result.append(current);
+      ++at;
+    }
+  }
+  return result;
+}
+
+// Qt collapses duplicate keys. Walk the syntactically checked tokens before using the DOM.
 class Keys {
 public:
   explicit Keys(QByteArrayView input) : bytes(input) {}
@@ -480,10 +507,11 @@ QString Contract::check(QJsonValue rule, const QJsonValue &value, const QString 
 std::expected<QJsonObject, QString> Contract::read(const QString &kind, const QByteArray &data) const {
   if (data.size() > 4194304 || data.startsWith("\xef\xbb\xbf") || !data.isValidUtf8())
     return std::unexpected(QString("syntax /"));
-  const auto doc = QJsonDocument::fromJson(data);
+  const auto input = preserveTextBom(data);
+  const auto doc = QJsonDocument::fromJson(input);
   if (!doc.isObject() || !definitions.contains(kind))
     return std::unexpected(QString("syntax /"));
-  if (auto error = Keys(data).scan(); !error.isEmpty())
+  if (auto error = Keys(input).scan(); !error.isEmpty())
     return std::unexpected(error);
   if (auto error = check(kind, doc.object(), {}); !error.isEmpty())
     return std::unexpected(error);

@@ -17,7 +17,7 @@ CONTRACT = ROOT / "contracts/benchmark/v1"
 sys.path.insert(0, str(CONTRACT))
 sys.path.insert(0, str(ROOT / "tools"))
 import reference  # noqa: E402
-from check_codecs import verify  # noqa: E402
+from check_codecs import binary_frame, verify  # noqa: E402
 from interaction.codecs import CodecAttempt, summarize  # noqa: E402
 from interaction.executor import identifier  # noqa: E402
 from interaction.peer import Failure  # noqa: E402
@@ -74,6 +74,10 @@ class Codecs(unittest.TestCase):
             restored[reader] = self.invoke(reader, "decode", frames[writer])
             self.assertEqual(restored[reader], data)
         self.assertEqual(frames["cpp"], frames["java"])
+        if args.codec == "K07":
+            self.assertEqual(frames["cpp"], binary_frame(source))
+            if name == "empty-0":
+                self.assertEqual(frames["cpp"], bytes.fromhex((CONTRACT / "codec/binary-v1-empty.hex").read_text()))
         if "KOHMAR_CODEC_EVIDENCE" in os.environ:
             directory = Path(os.environ["KOHMAR_CODEC_EVIDENCE"]) / "cross" / args.codec / name
             directory.mkdir(parents=True)
@@ -145,11 +149,18 @@ class Codecs(unittest.TestCase):
             item = reference.message(1, 0, 0, "alert", 256)
             item["sequence"] = str(2**53 + 1)
             body = item["body"] | dict(label="Проба 🛰 東京", alert_id=str(2**64 - 1), detector="som")
+            if args.codec == "K07":
+                body["label"] = "\ufeff" + body["label"]
             if rule is None:
                 del body["rule_id"]
             else:
                 body["rule_id"] = rule
-            self.cross(self.with_padded_body(item, body), f"alert-rule-{rule}")
+            source = self.with_padded_body(item, body)
+            self.cross(source, f"alert-rule-{rule}")
+            if args.codec == "K07" and rule is None:
+                (self.root / "source.json").write_bytes(reference.encode(source))
+                for role in self.tools:
+                    self.invoke(role, "measure", binary_frame(source))
 
     def test_snapshot_and_command_result_preserve_presence_and_status(self):
         snapshot = reference.message(2**64 - 1, 1, 1, "snapshot", 256)
@@ -183,11 +194,15 @@ class Codecs(unittest.TestCase):
         for writer, reader in [("cpp", "java"), ("java", "cpp")]:
             frame = self.invoke(writer, "encode", data)
             checksum = source["content_sha256"].encode("ascii")
+            replacement = b"0" * 64
+            if args.codec == "K07":
+                checksum = bytes.fromhex(source["content_sha256"])
+                replacement = bytes(32)
             cases = [
-                ("wrong_checksum", frame.replace(checksum, b"0" * 64, 1), b"checksum\n"),
+                ("wrong_checksum", frame.replace(checksum, replacement, 1), b"checksum\n"),
                 ("truncated", frame[:-1],
                  {"K01": b"syntax\n", "K02": b"protobuf\n", "K03": b"messagepack\n", "K04": b"cbor\n",
-                  "K06": b"capnp_segment\n"}.get(args.codec)),
+                  "K06": b"capnp_segment\n", "K07": b"binary_length\n"}.get(args.codec)),
             ]
             if args.codec == "K01":
                 cases += [
@@ -259,7 +274,7 @@ class Codecs(unittest.TestCase):
                     ("file_identifier", frame[:4] + b"K05B" + frame[8:], b"flatbuffers\n"),
                     ("trailing_frame", frame + b"\x00", b"noncanonical_flatbuffers\n"),
                 ]
-            else:
+            elif args.codec == "K06":
                 relative, = struct.unpack_from("<i", frame, 8)
                 self.assertEqual(relative & 3, 0)
                 version = 16 + (relative >> 2) * 8
@@ -270,6 +285,24 @@ class Codecs(unittest.TestCase):
                     ("overlong_segment", frame[:4] + struct.pack("<I", 0xffffffff) + frame[8:], b"capnp_segment\n"),
                     ("root_pointer", frame[:8] + struct.pack("<I", 0x7ffffffc) + frame[12:], b"capnp\n"),
                     ("trailing_frame", frame + bytes(8), b"capnp_segment\n"),
+                ]
+            else:
+                count = 60
+                for _ in range(3):
+                    count += 2 + struct.unpack_from("<H", frame, count)[0]
+                field = count + 1
+                self.assertGreater(frame[count], 0)
+                cases += [
+                    ("wire_version", frame[:3] + b"\x02" + frame[4:], b"binary_version\n"),
+                    ("unknown_version", frame[:8] + b"\x02" + frame[9:], b"range\n"),
+                    ("reserved_flags", frame[:10] + b"\x01" + frame[11:], b"binary_header\n"),
+                    ("string_offset", frame[:60] + b"\xff\xff" + frame[62:], b"binary_length\n"),
+                    ("utf8", frame[:62] + b"\x80" + frame[63:], b"binary_text\n"),
+                    ("field_count", frame[:count] + b"\x11" + frame[count + 1:], b"binary_length\n"),
+                    ("unknown_field", frame[:field] + b"\xff" + frame[field + 1:], b"binary_field\n"),
+                    ("wrong_type", frame[:field + 1] + b"\xff" + frame[field + 2:], b"binary_type\n"),
+                    ("field_length", frame[:field + 2] + b"\xff" * 4 + frame[field + 6:], b"binary_length\n"),
+                    ("trailing_frame", frame + b"\x00", b"binary_length\n"),
                 ]
             for name, invalid, reason in cases:
                 with self.subTest(reader=reader, case=name):
@@ -316,7 +349,7 @@ class Codecs(unittest.TestCase):
         request["repetitions"] = 1
         request["variants"][0].update(
             adapter=args.codec, codec={"K01": "json", "K02": "protobuf", "K03": "messagepack", "K04": "cbor",
-                                       "K05": "flatbuffers", "K06": "capnp"}[args.codec])
+                                       "K05": "flatbuffers", "K06": "capnp", "K07": "binary"}[args.codec])
         plan = dict(schema_version=1, parameters=request, settings=json.loads((CONTRACT / "codec/profile.json").read_bytes()))
         run = dict(attempt_id=identifier(), run_id=identifier(), repeat_index=0, source=message,
                    inputs_sha256=reference.digest(message), variant_id=reference.digest(plan))
@@ -343,7 +376,8 @@ class Codecs(unittest.TestCase):
         self.assertEqual(report["payload_bytes"], 65536)
         if "KOHMAR_CODEC_EVIDENCE" in os.environ:
             shutil.copytree(trial.path, Path(os.environ["KOHMAR_CODEC_EVIDENCE"]) / args.codec)
-        schema = {"K02": ["messages.proto"], "K05": ["messages.fbs"], "K06": ["messages.capnp"]}.get(args.codec, [])
+        schema = {"K02": ["messages.proto"], "K05": ["messages.fbs"], "K06": ["messages.capnp"],
+                  "K07": ["binary-v1.json"]}.get(args.codec, [])
         for name in ["events.json", "schema.json"] + schema:
             path = trial.path / name
             with self.subTest(damaged=name):

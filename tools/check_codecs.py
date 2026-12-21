@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import math
+import struct
 from pathlib import Path
 
 
@@ -56,6 +57,42 @@ def cbor_frame(source):
     except ImportError as missing:
         raise ValueError("K04 verification requires Python cbor2==5.9.0") from missing
     return cbor2.dumps(binary_map(source, UNSIGNED | {"expected_version"}), canonical=True)
+
+
+def binary_frame(source):
+    specification = json.loads((CONTRACT / "codec/binary-v1.json").read_bytes())
+    corpus = specification["corpora"].index(source["corpus"])
+    prefix = struct.pack("<BBHQII", source["schema_version"], corpus, 0, int(source["sequence"]),
+                         source["payload_bytes"], source["actual_bytes"])
+    payload = bytearray(prefix + bytes.fromhex(source["content_sha256"]))
+    for key in specification["header_strings"]:
+        value = source[key].encode("utf-8")
+        payload += struct.pack("<H", len(value)) + value
+    body = source["body"]
+    payload.append(len(body))
+    written = 0
+    for identifier, (name, kind) in enumerate(specification["fields"][1:], 1):
+        if name not in body:
+            continue
+        value = body[name]
+        if kind == "text":
+            encoded = value.encode("utf-8")
+        elif kind == "bytes":
+            encoded = bytes.fromhex(value)
+        elif kind == "u64":
+            encoded = struct.pack("<Q", int(value))
+        elif kind == "i32":
+            encoded = struct.pack("<i", value)
+        elif kind == "bool":
+            encoded = bytes((value,))
+        elif kind == "i32x8":
+            encoded = struct.pack("<8i", *value)
+        else:
+            raise ValueError("unsupported binary type")
+        payload += struct.pack("<BBI", identifier, specification["types"].index(kind), len(encoded)) + encoded
+        written += 1
+    require(written == len(body), "unknown binary field")
+    return bytes.fromhex(specification["magic_hex"]) + struct.pack("<I", 8 + len(payload)) + payload
 
 
 def verify_operation(operation, samples, role, codec, encoded, other, source, logical, actual):
@@ -138,7 +175,8 @@ def verify(directory):
     require(result["plan"] == digest((directory / "plan.json").read_bytes()), "attempt plan")
     variant, = request["variants"]
     codec = variant["adapter"]
-    formats = {"K01": "json", "K02": "protobuf", "K03": "messagepack", "K04": "cbor", "K05": "flatbuffers", "K06": "capnp"}
+    formats = {"K01": "json", "K02": "protobuf", "K03": "messagepack", "K04": "cbor", "K05": "flatbuffers",
+               "K06": "capnp", "K07": "binary"}
     require(variant["profile"] == "materialized-v1" and codec in formats
             and variant["codec"] == formats[codec], "format")
     require((directory / "schema.json").read_bytes() == (CONTRACT / "schema.json").read_bytes(), "logical schema")
@@ -151,7 +189,10 @@ def verify(directory):
     if codec == "K06":
         require((directory / "messages.capnp").read_bytes() == (CONTRACT / "codec/messages.capnp").read_bytes(),
                 "capnp schema")
-    reference = {"K03": messagepack_frame, "K04": cbor_frame}.get(codec)
+    if codec == "K07":
+        require((directory / "binary-v1.json").read_bytes() == (CONTRACT / "codec/binary-v1.json").read_bytes(),
+                "binary schema")
+    reference = {"K03": messagepack_frame, "K04": cbor_frame, "K07": binary_frame}.get(codec)
     expected_wire = reference(run["source"]) if reference else None
     require(result["attempt_id"] == run["attempt_id"], "attempt identity")
     require(plan["adapter"] == codec == summary["adapter"] and summary["level"] == "codec", "adapter")
@@ -241,7 +282,7 @@ def compare_pairs(directories, candidate="K02"):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--paired", action="store_true", help="match K01 and the candidate in one study by repeat and stand")
-    parser.add_argument("--candidate", choices=("K02", "K03", "K04", "K05", "K06"), default="K02")
+    parser.add_argument("--candidate", choices=("K02", "K03", "K04", "K05", "K06", "K07"), default="K02")
     parser.add_argument("directories", type=Path, nargs="+")
     args = parser.parse_args()
     try:

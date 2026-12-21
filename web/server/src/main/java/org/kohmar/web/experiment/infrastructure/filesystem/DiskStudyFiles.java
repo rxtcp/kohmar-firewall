@@ -199,6 +199,8 @@ class DiskStudyFiles implements StudyFiles {
                 files.add(describe(attempt, folder, "messages.fbs"));
             if (codec && adapter.equals("K06"))
                 files.add(describe(attempt, folder, "messages.capnp"));
+            if (codec && adapter.equals("K07"))
+                files.add(describe(attempt, folder, "binary-v1.json"));
             if (!codec && manifest.path("request").path("variants").path(0).path("codec").asText().equals("protobuf")) {
                 files.add(describe(attempt, folder, "messages.proto"));
                 files.add(describe(attempt, folder, "transport.proto"));

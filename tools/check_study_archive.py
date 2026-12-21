@@ -31,7 +31,7 @@ ORIGINAL = {
     'result.json', 'events.json', 'before.json', 'after.json', 'plan.json', 'report.json', 'summary.json',
     'schema.json', 'sender.json', 'source.json', 'fault.json', 'network.json', 'broker.json', 'handler.jsonl',
     'polls.jsonl', 'messages.proto', 'messages.fbs', 'messages.capnp', 'transport.proto', 'service.proto',
-    'cpp/frame.bin', 'java/frame.bin',
+    'binary-v1.json', 'cpp/frame.bin', 'java/frame.bin',
 }
 UUID = re.compile(r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}')
 BLOCK = re.compile(r'(?:cpp|java)/(?:index\.json|block-[0-9]+\.jsonl)|resource-(?:index\.json|[0-9]+\.jsonl)')

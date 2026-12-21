@@ -14,9 +14,9 @@ from .peer import Failure, ProcessGroup, resources
 
 EXECUTABLES = {"K01": "benchmark_codec", "K02": "benchmark_codec_pb",
                "K03": "benchmark_codec_msgpack", "K04": "benchmark_codec_cbor", "K05": "benchmark_codec_flatbuffers",
-               "K06": "benchmark_codec_capnp"}
+               "K06": "benchmark_codec_capnp", "K07": "benchmark_codec_binary"}
 OPERATIONS = ("loop", "encode", "encode_reuse", "decode")
-SCHEMAS = {"K02": "messages.proto", "K05": "messages.fbs", "K06": "messages.capnp"}
+SCHEMAS = {"K02": "messages.proto", "K05": "messages.fbs", "K06": "messages.capnp", "K07": "binary-v1.json"}
 
 
 def canonical(value):

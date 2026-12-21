@@ -755,6 +755,8 @@ class StudyApiTest extends PostgresTest {
             tests.add(DynamicTest.dynamicTest("K05 publishes separate verification and direct reads", () -> codec("K05", "flatbuffers")));
         if (System.getenv("KOHMAR_TEST_CAPNP") != null)
             tests.add(DynamicTest.dynamicTest("K06 publishes full traversals and direct reads", () -> codec("K06", "capnp")));
+        if (System.getenv("KOHMAR_TEST_BINARY") != null)
+            tests.add(DynamicTest.dynamicTest("K07 publishes the versioned binary layout", () -> codec("K07", "binary")));
         return tests;
     }
 
@@ -800,6 +802,8 @@ class StudyApiTest extends PostgresTest {
         assertThat(report.path("codec").asText()).isEqualTo(adapter);
         if (adapter.equals("K02"))
             assertThat(attempt.path("files").valueStream().map(f -> f.path("name").asText())).contains("messages.proto");
+        if (adapter.equals("K07"))
+            assertThat(attempt.path("files").valueStream().map(f -> f.path("name").asText())).contains("binary-v1.json");
         boolean inspection = adapter.equals("K05") || adapter.equals("K06");
         if (inspection) {
             String schema = adapter.equals("K05") ? "messages.fbs" : "messages.capnp";

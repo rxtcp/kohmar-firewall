@@ -688,6 +688,25 @@ ctest --test-dir "$b" -R '^test_benchmark_codec_(json|capnp)$' --no-tests=error 
 
 Для пары K01/K06 используйте `tools/check_codecs.py --paired --candidate K06`.
 
+K07 собирается с остальными целями `KOHMAR_BUILD_CODECS` и в штатном `agentJar`.
+Дополнительный компилятор схем или runtime для формата не требуется.
+
+```sh
+b="$PWD/build/codec-binary"
+cmake -S ADS -B "$b" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_TESTING=ON -DKOHMAR_BUILD_BENCHMARK=ON -DKOHMAR_BUILD_CODECS=ON
+cmake --build "$b" --target benchmark_agent benchmark_codec benchmark_codec_binary
+(cd web/server && ./gradlew --no-daemon agentJar bootJar)
+ctest --test-dir "$b" -R '^test_benchmark_codec_(json|binary)$' --no-tests=error --output-on-failure
+(cd web/server && KOHMAR_TEST_CODECS=1 KOHMAR_TEST_BINARY=1 KOHMAR_TEST_INTERACTION_BUILD="$b" \
+  ./gradlew --no-daemon test --tests '*StudyApiTest.realCodecs')
+(cd web/frontend && KOHMAR_TEST_CODECS=1 KOHMAR_TEST_BINARY=1 KOHMAR_TEST_INTERACTION_BUILD="$b" \
+  npm test -- --grep 'K07 codec runs|Binary v1 and JSON')
+```
+
+Для пары K01/K07 используйте `tools/check_codecs.py --paired --candidate K07`.
+Скрипт сверяет байты обеих сторон с записью по схеме `binary-v1.json`.
+
 Понадобятся [сборки и тестовое окружение T01](#опрос-t01). Сборка кодеков
 включается отдельно. При включённом профиле укажите каталог заголовков RapidJSON
 в RAPIDJSON_INCLUDE_DIR. Для Fedora 45 можно извлечь заголовки из подписанного

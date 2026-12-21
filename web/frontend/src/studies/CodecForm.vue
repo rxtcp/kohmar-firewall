@@ -7,6 +7,7 @@ const props = defineProps<{ catalog: CodecCatalog, example: CodecRequest, operat
 const emit = defineEmits<{ checked: [request: CodecRequest, preview: Preview], change: [] }>()
 const titles: Record<string, string> = {
   K01: 'JSON', K02: 'Protocol Buffers', K03: 'MessagePack', K04: 'CBOR', K05: 'FlatBuffers', K06: 'Cap’n Proto',
+  K07: 'Двоичный формат v1',
 }
 const dependencies: Record<string, string> = {
   K01: 'benchmark_codec и Jackson',
@@ -15,6 +16,7 @@ const dependencies: Record<string, string> = {
   K04: 'benchmark_codec_cbor и cbor.jar',
   K05: 'benchmark_codec_flatbuffers и flatbuffers-java.jar',
   K06: 'benchmark_codec_capnp и Cap’n Proto runtime.jar',
+  K07: 'benchmark_codec_binary и benchmark-agent.jar',
 }
 const corpora = [
   ['alert', 'Тревога'], ['snapshot', 'Снимок устройства'], ['command', 'Команда'],

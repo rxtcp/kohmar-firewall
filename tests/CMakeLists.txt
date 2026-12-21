@@ -339,6 +339,10 @@ if(KOHMAR_BUILD_CODECS)
         COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_benchmark_codecs.py"
         --cpp "$<TARGET_FILE:benchmark_codec>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar" --codec K01)
     set_tests_properties(test_benchmark_codec_json PROPERTIES LABELS integration TIMEOUT 300)
+    add_test(NAME test_benchmark_codec_binary
+        COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_benchmark_codecs.py"
+        --cpp "$<TARGET_FILE:benchmark_codec_binary>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar" --codec K07)
+    set_tests_properties(test_benchmark_codec_binary PROPERTIES LABELS integration TIMEOUT 300)
 endif()
 
 if(TARGET benchmark_codec_msgpack)

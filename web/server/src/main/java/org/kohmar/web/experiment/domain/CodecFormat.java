@@ -8,7 +8,8 @@ public enum CodecFormat implements ValuedEnum<String> {
     MESSAGEPACK("K03", "messagepack", "benchmark_codec_msgpack"),
     CBOR("K04", "cbor", "benchmark_codec_cbor"),
     FLATBUFFERS("K05", "flatbuffers", "benchmark_codec_flatbuffers"),
-    CAPNP("K06", "capnp", "benchmark_codec_capnp");
+    CAPNP("K06", "capnp", "benchmark_codec_capnp"),
+    BINARY("K07", "binary", "benchmark_codec_binary");
 
     private final String id;
     private final String codec;

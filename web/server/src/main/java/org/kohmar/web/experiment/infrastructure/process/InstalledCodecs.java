@@ -55,6 +55,8 @@ final class InstalledCodecs {
                 case CAPNP -> jar.getEntry(prefix + "CapnpCodec.class") != null
                         && jar.getEntry("org/kohmar/agent/capwire/Messages.class") != null && entries.contains(CAPNP_RUNTIME)
                         && Files.isRegularFile(root.resolve("contracts/benchmark/v1/codec/messages.capnp"));
+                case BINARY -> jar.getEntry(prefix + "BinaryCodec.class") != null
+                        && Files.isRegularFile(root.resolve("contracts/benchmark/v1/codec/binary-v1.json"));
             };
         }
     }

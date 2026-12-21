@@ -629,6 +629,7 @@ if (process.env.KOHMAR_TEST_MSGPACK) testedCodecs.push('K03')
 if (process.env.KOHMAR_TEST_CBOR) testedCodecs.push('K04')
 if (process.env.KOHMAR_TEST_FLATBUFFERS) testedCodecs.push('K05')
 if (process.env.KOHMAR_TEST_CAPNP) testedCodecs.push('K06')
+if (process.env.KOHMAR_TEST_BINARY) testedCodecs.push('K07')
 if (process.env.KOHMAR_TEST_CODECS) for (const codec of testedCodecs) {
   test(codec + ' codec runs offline, downloads both logs, reproduces and cancels', async ({ browser }) => {
     test.setTimeout(220000)
@@ -657,6 +658,7 @@ if (process.env.KOHMAR_TEST_CODECS) for (const codec of testedCodecs) {
       const [accepted] = await attempts(first)
       expect(accepted.metrics.report.codec).toBe(codec)
       if (codec === 'K02') expect(accepted.files.map((file: { name: string }) => file.name)).toContain('messages.proto')
+      if (codec === 'K07') expect(accepted.files.map((file: { name: string }) => file.name)).toContain('binary-v1.json')
       const inspection = codec === 'K05' || codec === 'K06'
       const operations = inspection ? 6 : 4
       if (inspection) {
@@ -694,7 +696,7 @@ if (process.env.KOHMAR_TEST_CODECS) for (const codec of testedCodecs) {
           writeFileSync(destination, bytes)
         }
       }
-      if (inspection) {
+      if (inspection || codec === 'K07') {
         const [download] = await Promise.all([page.waitForEvent('download'),
           page.getByRole('link', { name: 'Скачать архив исследования', exact: true }).press('Enter')])
         const archive = await download.path()
@@ -798,6 +800,7 @@ if (process.env.KOHMAR_TEST_MSGPACK) binaryPairs.push(['K03', 'messagepack', 'Me
 if (process.env.KOHMAR_TEST_CBOR) binaryPairs.push(['K04', 'cbor', 'CBOR'])
 if (process.env.KOHMAR_TEST_FLATBUFFERS) binaryPairs.push(['K05', 'flatbuffers', 'FlatBuffers'])
 if (process.env.KOHMAR_TEST_CAPNP) binaryPairs.push(['K06', 'capnp', 'Cap’n Proto'])
+if (process.env.KOHMAR_TEST_BINARY) binaryPairs.push(['K07', 'binary', 'Binary v1'])
 if (build) for (const [candidate, format, title] of binaryPairs)
 test(title + ' and JSON verify the same input independently', async ({ browser }) => {
   test.setTimeout(180000)

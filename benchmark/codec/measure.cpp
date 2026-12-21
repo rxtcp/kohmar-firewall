@@ -1,4 +1,5 @@
 #include "codec.h"
+#include "../contract.h"
 #include <QJsonDocument>
 #include <algorithm>
 #include <array>
@@ -86,7 +87,7 @@ QByteArray measure(Codec &codec, const QString &id, const QByteArray &peer, cons
   for (auto op : operations)
     samples.push_back(sample(codec, op, peer, 1));
   const auto own = codec.encode(false).toByteArray();
-  if (own != codec.encode(true) || QJsonDocument::fromJson(codec.logical(own)).object() != expected)
+  if (own != codec.encode(true) || codec.logical(own) != canonical(expected))
     throw std::invalid_argument("roundtrip");
   const auto start = Clock::now();
   do {

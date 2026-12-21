@@ -76,7 +76,8 @@ def build(path):
             "benchmark_codec_msgpack": "/benchmark/codec/messagepack.cpp",
             "benchmark_codec_cbor": "/benchmark/codec/cbor.cpp",
             "benchmark_codec_flatbuffers": "/benchmark/codec/flatbuffers.cpp",
-            "benchmark_codec_capnp": "/benchmark/codec/capnp.cpp"}.get(path.name, "/benchmark/agent.cpp")
+            "benchmark_codec_capnp": "/benchmark/codec/capnp.cpp",
+            "benchmark_codec_binary": "/benchmark/codec/binary.cpp"}.get(path.name, "/benchmark/agent.cpp")
     candidates = [row for row in commands if row["file"].endswith(unit)]
     entry = next((row for row in candidates if f"/{path.name}.dir/" in
                   (row.get("output") or row["command"])), None)

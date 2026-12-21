@@ -1,0 +1,31 @@
+{
+  "format": "K07",
+  "wire_version": 1,
+  "magic_hex": "4b303701",
+  "byte_order": "little-endian",
+  "maximum_frame_bytes": 262144,
+  "prefix": [
+    ["magic_with_wire_version", 4], ["frame_bytes", 4], ["schema_version", 1], ["corpus", 1],
+    ["reserved_zero", 2], ["sequence", 8], ["payload_bytes", 4], ["actual_bytes", 4],
+    ["content_sha256_octets", 32]
+  ],
+  "header_strings": ["source_id", "stream_id", "correlation_id"],
+  "header_string_length_bytes": 2,
+  "field_count_bytes": 1,
+  "field_prefix": [["field_id", 1], ["type_id", 1], ["value_bytes", 4]],
+  "maximum_body_fields": 16,
+  "maximum_body_value_bytes": 65536,
+  "corpora": [null, "empty", "bytes", "snapshot", "alert", "command", "command_result", "policy", "som"],
+  "types": [null, "text", "bytes", "u64", "i32", "bool", "i32x8"],
+  "fields": [
+    null, ["alert_id", "u64"], ["capture_active", "bool"], ["column", "i32"], ["command_id", "text"],
+    ["cpu_milli_pct", "i32"], ["detector", "text"], ["enabled", "bool"], ["expected_version", "u64"],
+    ["hex", "bytes"], ["label", "text"], ["packets", "u64"], ["pad", "text"], ["policy_action", "text"],
+    ["priority", "i32"], ["row", "i32"], ["rule_id", "i32"], ["score_milli", "i32"], ["status", "text"],
+    ["type", "text"], ["version", "u64"], ["weights_milli", "i32x8"]
+  ],
+  "unknown_fields": "reject",
+  "field_order": "strictly_increasing_id",
+  "text": "strict UTF-8",
+  "boolean_values": [0, 1]
+}

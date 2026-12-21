@@ -280,6 +280,7 @@ tasks.named('test') {
     inputs.property('cborTests', providers.environmentVariable('KOHMAR_TEST_CBOR').orElse(''))
     inputs.property('flatBuffersTests', providers.environmentVariable('KOHMAR_TEST_FLATBUFFERS').orElse(''))
     inputs.property('capnpTests', providers.environmentVariable('KOHMAR_TEST_CAPNP').orElse(''))
+    inputs.property('binaryTests', providers.environmentVariable('KOHMAR_TEST_BINARY').orElse(''))
     inputs.property('nativeTests', providers.environmentVariable('KOHMAR_TEST_NATIVE').orElse(''))
     if (agentBuild.isPresent()) {
         dependsOn tasks.named('agentJar')

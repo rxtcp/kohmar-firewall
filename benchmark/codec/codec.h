@@ -22,4 +22,6 @@ public:
 
 std::unique_ptr<Codec> makeCodec(const QString &id);
 QByteArray measure(Codec &codec, const QString &id, const QByteArray &peer, const QJsonObject &expected);
+QByteArray exchange(Codec &codec, bool sender, const QByteArray &peer, const QJsonObject &logical,
+                    const QJsonObject &settings);
 } // namespace benchmark::codec

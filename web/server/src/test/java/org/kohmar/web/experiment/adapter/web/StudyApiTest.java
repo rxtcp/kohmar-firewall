@@ -29,6 +29,7 @@ import org.kohmar.web.experiment.application.StudyAccounting;
 import org.kohmar.web.experiment.application.StudyExecution;
 import org.kohmar.web.experiment.application.StudyFiles;
 import org.kohmar.web.experiment.application.StudyStand;
+import org.kohmar.web.experiment.domain.CodecFormat;
 import org.kohmar.web.experiment.domain.Study;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -760,6 +761,27 @@ class StudyApiTest extends PostgresTest {
         return tests;
     }
 
+    @Test
+    void allCodecFormatsUseOneCorpusAndStayWithinTheRunBudget() throws Exception {
+        var source = Path.of("../../contracts/benchmark/v1/codec/request.json");
+        var input = mapper.readTree(Files.readAllBytes(source)).asObject();
+        var variants = input.putArray("variants");
+        var ids = new java.util.ArrayList<String>();
+        for (var format : CodecFormat.values()) {
+            variants.addObject().put("adapter", format.value()).put("codec", format.codec()).put("profile", "materialized-v1");
+            ids.add(format.value());
+        }
+        var preview = send(post(API + "/preview").content(input.toString()), 200);
+        assertThat(preview.path("runs").asInt()).isEqualTo(14);
+        for (int repeat = 0; repeat < 2; repeat++) {
+            int current = repeat;
+            assertThat(preview.path("order").valueStream().filter(row -> row.path("repeat").asInt() == current)
+                    .map(row -> row.path("variant").path("transport").asText())).containsExactlyInAnyOrderElementsOf(ids);
+        }
+        input.put("repetitions", 3);
+        assertThat(send(post(API + "/preview").content(input.toString()), 429).path("field").asText()).isEqualTo("repetitions");
+    }
+
     private void compareCodecs() throws Exception {
         String input = Files.readString(Path.of("../../contracts/benchmark/v1/codec/request.json"))
                 .replace("\"repetitions\": 2", "\"repetitions\": 1");
@@ -787,7 +809,8 @@ class StudyApiTest extends PostgresTest {
         var codecs = send(get(API + "/capabilities"), 200).path("codecs");
         var catalog = codecs.path("formats");
         assertThat(codecs.path("paired").path("available").booleanValue())
-                .isEqualTo(catalog.valueStream().allMatch(row -> row.path("available").asBoolean()));
+                .isEqualTo(catalog.valueStream().filter(row -> List.of("K01", "K02").contains(row.path("id").asText()))
+                        .allMatch(row -> row.path("available").asBoolean()));
         assertThat(catalog.valueStream().filter(row -> row.path("available").asBoolean())
                 .map(row -> row.path("id").asText())).contains(adapter);
         var draft = send(post(LIST).header("Idempotency-Key", UUID.randomUUID()).content(input), 200);

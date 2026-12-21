@@ -9,6 +9,7 @@ import java.util.Objects;
 import java.util.ServiceLoader;
 import org.kohmar.web.experiment.infrastructure.benchmark.Codec.RejectedInput;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 public final class CodecTool {
@@ -81,6 +82,9 @@ public final class CodecTool {
         Codec codec = load(id);
         var contract = new Contract(read("schema.json"));
         var data = read("input.bin");
+        if (action.equals("channel-send") || action.equals("channel-receive"))
+            return CodecChannel.exchange(codec, action.equals("channel-send"), data, checked(contract, read("source.json")),
+                    new ObjectMapper().readTree(read("channel.json")));
         if (action.equals("encode")) {
             codec.prepare(checked(contract, data));
             var frame = codec.encode(false);
@@ -102,7 +106,7 @@ public final class CodecTool {
                 probe(load(args[0]));
                 return;
             }
-            System.out.println("ready");
+            if (!args[1].equals("channel-send") && !args[1].equals("channel-receive")) System.out.println("ready");
             var result = apply(args[0], args[1]);
             if (result.length == 0 || result.length > LIMIT) throw new RejectedInput("frame_size");
             Files.write(Path.of("output.bin"), result, StandardOpenOption.CREATE_NEW);

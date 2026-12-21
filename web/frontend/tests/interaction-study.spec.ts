@@ -132,8 +132,8 @@ async function launch(page: Page, twice = false) {
   return new URL(page.url()).searchParams.get('study')!
 }
 
-async function complete(page: Page) {
-  await expect(page.locator('#study-card').locator('..').getByText('Завершено')).toBeVisible({ timeout: 95000 })
+async function complete(page: Page, timeout = 95000) {
+  await expect(page.locator('#study-card').locator('..').getByText('Завершено')).toBeVisible({ timeout })
 }
 
 async function shortPlan(page: Page) {
@@ -623,6 +623,55 @@ async function checkCodecReport(page: Page, report: CodecReport) {
   await expect(run.getByText(/Счётчик выделений недоступен/)).toBeVisible()
   await expect(run.getByText(/Независимых повторов принято 1 из 1/)).toBeVisible()
 }
+
+if (build && process.env.KOHMAR_TEST_ALL_CODECS) test('all seven codecs share one corpus and a verified schedule', async ({ browser }) => {
+  test.setTimeout(250000)
+  const host = await fixture(browser, true)
+  const temporary = mkdtempSync(resolve(tmpdir(), 'kohmar-codec-series-'))
+  try {
+    const page = await host.context.newPage()
+    await open(page)
+    await page.getByRole('button', { name: 'Сериализация', exact: true }).press('Enter')
+    const format = page.getByLabel('Формат данных')
+    const ids = ['K01', 'K02', 'K03', 'K04', 'K05', 'K06', 'K07']
+    for (const id of ids) await expect(format.locator(`option[value="${id}"]`)).toBeEnabled()
+    await format.selectOption('all')
+    await page.getByLabel('Повторы', { exact: true }).fill('2')
+    const id = await launch(page)
+    await complete(page, 180000)
+    const api = host.context.request
+    const url = root + '/studies/' + id
+    const runs = await (await api.get(url + '/runs')).json()
+    expect(runs).toHaveLength(14)
+    const directories = []
+    for (const run of runs) {
+      const [attempt] = run.attempts.filter((entry: { selected: boolean }) => entry.selected)
+      const directory = resolve(evidence ?? temporary, 'all-live', attempt.id)
+      await saveAttempt(api, url, attempt.files, directory)
+      directories.push(directory)
+    }
+    for (const name of ids) await expect(page.getByText(new RegExp(`^${name} · Медиана`))).toHaveCount(2)
+    await expect(page.getByText('Чтение полей', { exact: true })).toHaveCount(8)
+    const checked = JSON.parse(execFileSync('python3', ['../../tools/check_codecs.py', '--all', ...directories], { encoding: 'utf8' }))
+    expect(checked).toHaveLength(2)
+    for (const pair of checked) {
+      expect(pair).toMatchObject({ corpus: 'alert', payload_bytes: 256, independent_repeats: 2 })
+      expect(Object.keys(pair.formats)).toEqual(ids)
+      for (const name of ids) {
+        const rows: CodecReport['operations'] = pair.formats[name]
+        expect(rows.filter(row => row.operation === 'encode')).toHaveLength(2)
+        expect(new Set(rows.map(row => row.encoded_bytes)).size).toBe(1)
+        expect(rows).toHaveLength(name === 'K05' || name === 'K06' ? 12 : 8)
+      }
+    }
+    save('all-formats-verified', checked)
+    save('all-format-runs', { study: id, runs })
+    await shot(page, 'all-formats')
+  } finally {
+    rmSync(temporary, { recursive: true, force: true })
+    await host.close()
+  }
+})
 
 const testedCodecs = process.env.KOHMAR_TEST_PROTOBUF ? ['K01', 'K02'] : ['K01']
 if (process.env.KOHMAR_TEST_MSGPACK) testedCodecs.push('K03')

@@ -9,6 +9,8 @@ from pathlib import Path
 
 
 CONTRACT = Path(__file__).resolve().parents[1] / "contracts/benchmark/v1"
+FORMATS = {"K01": "json", "K02": "protobuf", "K03": "messagepack", "K04": "cbor", "K05": "flatbuffers",
+           "K06": "capnp", "K07": "binary"}
 
 
 def require(value, message):
@@ -175,10 +177,8 @@ def verify(directory):
     require(result["plan"] == digest((directory / "plan.json").read_bytes()), "attempt plan")
     variant, = request["variants"]
     codec = variant["adapter"]
-    formats = {"K01": "json", "K02": "protobuf", "K03": "messagepack", "K04": "cbor", "K05": "flatbuffers",
-               "K06": "capnp", "K07": "binary"}
-    require(variant["profile"] == "materialized-v1" and codec in formats
-            and variant["codec"] == formats[codec], "format")
+    require(variant["profile"] == "materialized-v1" and codec in FORMATS
+            and variant["codec"] == FORMATS[codec], "format")
     require((directory / "schema.json").read_bytes() == (CONTRACT / "schema.json").read_bytes(), "logical schema")
     if codec == "K02":
         require((directory / "messages.proto").read_bytes() == (CONTRACT / "codec/messages.proto").read_bytes(),
@@ -250,7 +250,7 @@ def conditions(directory):
     return snapshots[0]
 
 
-def compare_pairs(directories, candidate="K02"):
+def comparison_groups(directories):
     groups = {}
     for directory in directories:
         trial = verify(directory)
@@ -260,9 +260,12 @@ def compare_pairs(directories, candidate="K02"):
         require(trial["codec"] not in pair, "duplicate format")
         trial["conditions_sha256"] = conditions(directory)
         pair[trial["codec"]] = trial
+    return groups
 
+
+def compare_pairs(directories, candidate="K02"):
     comparisons = []
-    for (study, corpus, size), repeats in groups.items():
+    for (study, corpus, size), repeats in comparison_groups(directories).items():
         stand = None
         for repeat, pair in sorted(repeats.items()):
             require(pair.keys() == {"K01", candidate}, "missing format")
@@ -279,14 +282,38 @@ def compare_pairs(directories, candidate="K02"):
     return comparisons
 
 
+def compare_all(directories):
+    comparisons = []
+    for (study, corpus, size), repeats in comparison_groups(directories).items():
+        stand = None
+        for repeat, formats in sorted(repeats.items()):
+            require(formats.keys() == FORMATS.keys(), "missing format")
+            control = formats["K01"]
+            stand = stand or control["conditions_sha256"]
+            for entry in formats.values():
+                require(entry["inputs_sha256"] == control["inputs_sha256"] and entry["seed"] == control["seed"], "series input")
+                require(entry["conditions_sha256"] == stand, "series conditions")
+            comparisons.append(dict(study_id=study, corpus=corpus, payload_bytes=size, repeat=repeat,
+                                    independent_repeats=len(repeats), inputs_sha256=control["inputs_sha256"],
+                                    conditions_sha256=stand, formats={key: formats[key]["operations"] for key in FORMATS}))
+    return comparisons
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--paired", action="store_true", help="match K01 and the candidate in one study by repeat and stand")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--paired", action="store_true", help="match K01 and the candidate in one study by repeat and stand")
+    modes.add_argument("--all", action="store_true", help="match K01–K07 in one study by repeat and stand")
     parser.add_argument("--candidate", choices=("K02", "K03", "K04", "K05", "K06", "K07"), default="K02")
     parser.add_argument("directories", type=Path, nargs="+")
     args = parser.parse_args()
     try:
-        results = compare_pairs(args.directories, args.candidate) if args.paired else [verify(directory) for directory in args.directories]
+        if args.paired:
+            results = compare_pairs(args.directories, args.candidate)
+        elif args.all:
+            results = compare_all(args.directories)
+        else:
+            results = [verify(directory) for directory in args.directories]
         print(json.dumps(results, indent=2))
     except (OSError, KeyError, TypeError, IndexError, ValueError) as error:
         parser.error(str(error))

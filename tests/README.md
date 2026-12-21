@@ -707,6 +707,25 @@ ctest --test-dir "$b" -R '^test_benchmark_codec_(json|binary)$' --no-tests=error
 Для пары K01/K07 используйте `tools/check_codecs.py --paired --candidate K07`.
 Скрипт сверяет байты обеих сторон с записью по схеме `binary-v1.json`.
 
+Чтобы проверить всю серию, соберите K01–K07 в одном каталоге. В форме
+«Сериализация» выберите «Все форматы», корпус «Тревога», размер 256 и два повтора.
+Скачайте файлы принятых попыток в отдельные каталоги каждого прогона. Вместо
+ручного сохранения их можно получить браузерным тестом.
+
+```sh
+export KOHMAR_TEST_ALL_CODECS=1
+export KOHMAR_UI_EVIDENCE="$PWD/build/interaction-evidence/16/final/browser"
+(cd web/frontend && npm test -- --grep 'all seven codecs share one corpus')
+python3 tools/check_codecs.py --all "$KOHMAR_UI_EVIDENCE"/all-live/*
+python3 tools/codec_channel.py --build "$KOHMAR_TEST_INTERACTION_BUILD" \
+  --output "$PWD/build/interaction-evidence/16/final/channel" "$KOHMAR_UI_EVIDENCE"/all-live/*
+python3 tools/codec_channel.py --verify --output "$PWD/build/interaction-evidence/16/final/channel"
+```
+
+Парные серии готовых байтов и кодирования во время работы проходят по одному
+типу локального канала в двух направлениях. `report.json` хранит результаты
+по формату, направлению и повтору. Первичные интервалы доступны в `run-*`.
+
 Понадобятся [сборки и тестовое окружение T01](#опрос-t01). Сборка кодеков
 включается отдельно. При включённом профиле укажите каталог заголовков RapidJSON
 в RAPIDJSON_INCLUDE_DIR. Для Fedora 45 можно извлечь заголовки из подписанного

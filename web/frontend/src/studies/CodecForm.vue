@@ -24,12 +24,31 @@ const corpora = [
   ['bytes', 'Однородные байтовые данные'], ['empty', 'Пустое тело'],
 ]
 const draft = ref<CodecRequest>(JSON.parse(JSON.stringify(props.example)))
-const format = ref(draft.value.variants.length === 2 ? 'paired' : draft.value.variants[0].adapter)
+const pairIds = ['K01', 'K02']
+const initialIds = draft.value.variants.map(item => item.adapter)
+const original = computed(() => initialIds.map(id => props.catalog.formats.find(item => item.id === id))
+  .filter(item => item !== undefined))
+const matches = (ids: string[]) => ids.length === initialIds.length && ids.every((id, index) => id === initialIds[index])
+function initialSelection() {
+  if (initialIds.length === 1) return initialIds[0]
+  if (matches(props.catalog.formats.map(item => item.id))) return 'all'
+  if (matches(pairIds)) return 'paired'
+  return 'original'
+}
+const selection = initialSelection()
+const format = ref(selection)
 const sizes = ref(draft.value.workload.payload_bytes.join(', '))
-const pair = computed(() => props.catalog.formats.filter(item => ['K01', 'K02'].includes(item.id)))
-const selected = computed(() => format.value === 'paired' ? pair.value : props.catalog.formats.filter(item => item.id === format.value))
+const pair = computed(() => props.catalog.formats.filter(item => pairIds.includes(item.id)))
+const selected = computed(() => {
+  if (format.value === 'paired') return pair.value
+  if (format.value === 'all') return props.catalog.formats
+  if (format.value === 'original') return original.value
+  return props.catalog.formats.filter(item => item.id === format.value)
+})
 const paired = computed(() => pair.value.length === 2 && props.catalog.paired.available && pair.value.every(item => item.available))
-const available = computed(() => format.value === 'paired' ? paired.value : selected.value[0]?.available)
+const all = computed(() => props.catalog.formats.length > pairIds.length && props.catalog.formats.every(item => item.available))
+const available = computed(() => format.value === 'paired' ? paired.value :
+  selected.value.length > 0 && selected.value.every(item => item.available))
 const busy = ref(false)
 const field = ref('')
 const error = ref('')
@@ -85,6 +104,8 @@ async function preview() {
             <option v-if="pair.length === 2" value="paired" :disabled="!paired">
               K01 + K02 · парное сравнение
             </option>
+            <option v-if="catalog.formats.length > pairIds.length" value="all" :disabled="!all">Все форматы</option>
+            <option v-if="selection === 'original'" value="original">Форматы исходного исследования</option>
           </select>
         </label>
         <label>Набор данных

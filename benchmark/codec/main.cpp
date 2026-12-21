@@ -2,6 +2,7 @@
 #include "../contract.h"
 #include <QCoreApplication>
 #include <QFile>
+#include <QJsonDocument>
 #include <iostream>
 #include <stdexcept>
 
@@ -45,6 +46,10 @@ QByteArray execute(const QString &id, const QString &action) {
   auto encoder = codec::makeCodec(id);
   const Contract contract(readFile("schema.json"));
   const auto data = readFile("input.bin");
+  if (action == "channel-send" || action == "channel-receive")
+    return codec::exchange(*encoder, action == "channel-send", data,
+                           checked(contract, readFile("source.json")),
+                           QJsonDocument::fromJson(readFile("channel.json")).object());
   if (action == "encode") {
     encoder->prepare(checked(contract, data));
     return encoder->encode(false).toByteArray();
@@ -71,7 +76,9 @@ int main(int argc, char **argv) {
       probe(*benchmark::codec::makeCodec(QString::fromLatin1(argv[1])));
       return 0;
     }
-    std::cout << "ready" << std::endl;
+    const QByteArrayView action(argv[2]);
+    if (action != "channel-send" && action != "channel-receive")
+      std::cout << "ready" << std::endl;
     const auto result = execute(QString::fromLatin1(argv[1]), QString::fromLatin1(argv[2]));
     QFile output("output.bin");
     if (result.isEmpty() || result.size() > benchmark::codec::maxFrame ||

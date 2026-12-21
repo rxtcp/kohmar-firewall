@@ -260,6 +260,9 @@ class Codecs(unittest.TestCase):
                 version = root + struct.unpack_from("<H", frame, vtable + 4)[0]
                 body = root + struct.unpack_from("<H", frame, vtable + 22)[0]
                 vector = body + struct.unpack_from("<I", frame, body)[0]
+                entry = vector + 4 + struct.unpack_from("<I", frame, vector + 4)[0]
+                entry_vtable = entry - struct.unpack_from("<i", frame, entry)[0]
+                identifier = entry + struct.unpack_from("<H", frame, entry_vtable + 4)[0]
 
                 def changed(position, value, raw=frame):
                     return raw[:position] + struct.pack("<I", value) + raw[position + 4:]
@@ -271,6 +274,7 @@ class Codecs(unittest.TestCase):
                     ("vector_offset", changed(body, 0x7ffffff0), b"flatbuffers\n"),
                     ("vector_length", changed(vector, 0x7ffffff0), b"flatbuffers\n"),
                     ("child_offset", changed(vector + 4, 0x7ffffff0), b"flatbuffers\n"),
+                    ("unknown_field", frame[:identifier] + b"\xff" + frame[identifier + 1:], b"flatbuffers_field\n"),
                     ("file_identifier", frame[:4] + b"K05B" + frame[8:], b"flatbuffers\n"),
                     ("trailing_frame", frame + b"\x00", b"noncanonical_flatbuffers\n"),
                 ]
@@ -284,6 +288,7 @@ class Codecs(unittest.TestCase):
                     ("zero_segment_length", frame[:4] + bytes(4) + frame[8:], b"capnp_segment\n"),
                     ("overlong_segment", frame[:4] + struct.pack("<I", 0xffffffff) + frame[8:], b"capnp_segment\n"),
                     ("root_pointer", frame[:8] + struct.pack("<I", 0x7ffffffc) + frame[12:], b"capnp\n"),
+                    ("unknown_field", frame.replace(b"label\x00", b"lxbcl\x00", 1), b"unknown\n"),
                     ("trailing_frame", frame + bytes(8), b"capnp_segment\n"),
                 ]
             else:

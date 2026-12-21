@@ -1,7 +1,7 @@
 {
   "request": {
     "schema_version": [1,1], "level": "codec", "placement": "same_host", "stand_profile": "local-test",
-    "variants": [1,2,"variant"], "workload": "workload", "repetitions": [1,16], "order_seed": "u64"
+    "variants": [1,7,"variant"], "workload": "workload", "repetitions": [1,16], "order_seed": "u64"
   },
   "variant": {"adapter": "K01|K02|K03|K04|K05|K06|K07", "codec": "json|protobuf|messagepack|cbor|flatbuffers|capnp|binary", "profile": "materialized-v1"},
   "workload": {

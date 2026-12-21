@@ -34,7 +34,28 @@ def group(pid):
     return found
 
 
-def resources(peers, work):
+def process_identity(pid):
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()
+    except FileNotFoundError:
+        return None
+    return None if fields[0] == "Z" else {"pid": pid, "start_ticks": fields[19]}
+
+
+def thread_switches(member):
+    total = 0
+    for thread in (member / "task").iterdir():
+        try:
+            for line in (thread / "status").read_text().splitlines():
+                if line.startswith("voluntary_ctxt_switches:"):
+                    total += int(line.split()[-1])
+                    break
+        except FileNotFoundError:
+            continue
+    return total
+
+
+def resources(peers, work, *, measure_idle=False):
     members = [(peer.pid, p) for peer in peers for p in group(peer.pid)]
     if len(members) > 8:
         raise Failure("process_limit")
@@ -49,6 +70,8 @@ def resources(peers, work):
             sample = by_pid.setdefault(str(pid), dict(rss=0, cpu_ns=0))
             sample["rss"] += resident
             sample["cpu_ns"] += (int(ticks[11]) + int(ticks[12])) * 10**9 // os.sysconf("SC_CLK_TCK")
+            if measure_idle:
+                sample["voluntary_switches"] = sample.get("voluntary_switches", 0) + thread_switches(member)
             # Linux 6.2+ reports the open descriptor count even during exec/exit,
             # when enumerating the directory can fail for a short-lived peer.
             descriptors = member / "fd"

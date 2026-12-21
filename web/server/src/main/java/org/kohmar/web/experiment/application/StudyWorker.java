@@ -78,9 +78,12 @@ class StudyWorker implements StudyExecution {
             files.damage(file).ifPresent(reason -> ledger.damaged(file, reason));
     }
 
-    private void publish(Work work) {
+    private void publish(Work work) throws IOException {
         // The coordinator owns both groups until it confirms cleanup by removing the marker.
-        if (files.busy(work.attempt())) return;
+        if (files.busy(work.attempt())) {
+            stand.recover(work, files.staging());
+            if (files.busy(work.attempt())) return;
+        }
         try {
             var result = files.inspect(work);
             var indexed = ledger.intent(work, result.files());

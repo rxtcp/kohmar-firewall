@@ -16,6 +16,19 @@ def digest(value):
     return sha256(encode(value)).hexdigest()
 
 
+def scheduled_ns(index, count, rate, scenario=None, *, seed=0, repeat=0):
+    if scenario == "S04":
+        start = index * 10**9 // rate
+        end = (index + 1) * 10**9 // rate
+        return start + word(seed, repeat, index) % (end - start)
+    if scenario not in ("S03", "S06"):
+        return index * 10**9 // rate
+    baseline = min(index, count // 4)
+    burst = min(index - baseline, count // 2)
+    recovery = index - baseline - burst
+    return (4 * baseline + burst + 2 * recovery) * 10**9 // (2 * rate)
+
+
 def write(name, value):
     (ROOT / name).write_bytes(json.dumps(value, ensure_ascii=False, indent=2).encode() + b"\n")
 
@@ -27,7 +40,7 @@ def word(seed, repeat, index):
     return z ^ (z >> 31)
 
 
-def message(seed, repeat, index, corpus, size):
+def message(seed, repeat, index, corpus, size, scenario=None):
     number = word(seed, repeat, index)
     key = f"1-{index + 1}"
     body = {
@@ -41,6 +54,14 @@ def message(seed, repeat, index, corpus, size):
         "policy": {"version": str(number), "rule_id": 1, "priority": 0, "enabled": False},
         "som": {"row": 0, "column": 1, "weights_milli": [((number >> (8 * i)) & 255) - 128 for i in range(8)]},
     }[corpus]
+    if scenario == "S05" and corpus == "command":
+        cycle, step = divmod(index, 8)
+        actions = ("create", "create", "edit", "reorder", "edit", "delete", "model_snapshot", "model_cell")
+        versions = (0, 1, 2, 3, 0, 4, 5, 5)
+        priorities = (100, 200, 150, 50, 300, 0, 0, 0)
+        rule = step - 6 if step >= 6 else cycle * 2 + (2 if step in (1, 3) else 1)
+        body.update(policy_action=actions[step], expected_version=str(cycle * 5 + versions[step]),
+                    rule_id=rule, priority=priorities[step])
     if corpus not in ("empty", "bytes"):
         body["pad"] = ""
         assert size >= len(encode(body))
@@ -79,6 +100,43 @@ def generate():
     case("plan", "resolved.json")
     case("request", {k: v for k, v in request.items() if k not in ("fault_profile", "resource_profile")})
     case("request", request | {"extra": "no"}, "unknown /extra")
+    idle = request | {"scenario": {"version": 1, "id": "S01"}, "workload": request["workload"] | {
+        "corpus": "empty", "payload_bytes": [0], "rate_per_second": [0]}}
+    case("request", idle)
+    case("plan", plan | {"parameters": idle})
+    case("request", idle | {"scenario": {"id": "S01", "version": 2}}, "range /scenario/version")
+    case("request", idle | {"placement": "two_hosts"}, "combination /placement")
+    case("request", idle | {"workload": idle["workload"] | {"rate_per_second": [1]}},
+         "combination /workload/rate_per_second")
+    case("request", {k: v for k, v in idle.items() if k != "scenario"}, "range /workload/rate_per_second/0")
+    telemetry = request | {"scenario": {"version": 1, "id": "S02"},
+                           "workload": request["workload"] | {"corpus": "snapshot"}}
+    case("request", telemetry)
+    case("plan", plan | {"parameters": telemetry})
+    case("request", telemetry | {"workload": telemetry["workload"] | {"corpus": "alert"}},
+         "combination /workload/corpus")
+    burst = request | {"scenario": {"version": 1, "id": "S03"}}
+    case("request", burst)
+    case("plan", plan | {"parameters": burst})
+    case("request", burst | {"workload": burst["workload"] | {"rate_per_second": [11]}},
+         "choice /workload/rate_per_second/0")
+    commands = request | {"scenario": {"version": 1, "id": "S04"}, "fault_profile": "command_retry",
+                          "workload": request["workload"] | {"corpus": "command", "direction": "java_to_cpp"}}
+    case("request", commands)
+    case("request", {k: v for k, v in commands.items() if k != "scenario"}, "combination /fault_profile")
+    rules = commands | {"scenario": {"version": 1, "id": "S05"}, "fault_profile": "none",
+                        "workload": commands["workload"] | {"rate_per_second": [8]}}
+    case("request", rules)
+    mixed = telemetry | {"scenario": {"version": 1, "id": "S06"}}
+    case("request", mixed)
+    case("plan", plan | {"parameters": mixed})
+    failure = request | {"scenario": {"version": 1, "id": "S07"}, "fault_profile": "stop_java_after"}
+    case("request", failure)
+    case("plan", plan | {"parameters": failure})
+    case("request", failure | {"placement": "two_hosts"}, "combination /placement")
+    validation = burst | {"resource_profile": "validation"}
+    case("plan", plan | {"parameters": validation, "settings": profile | {"resource_profile": "validation"}})
+    case("plan", plan | {"parameters": validation}, "combination /settings/resource_profile")
     case("request", request | {"timing": request["timing"] | {"drain_s": -1}}, "range /timing/drain_s")
     case("request", request | {"variants": [{"adapter": "T01", "codec": "protobuf", "profile": "poll-v1"}]},
          "choice /variants/0/codec")

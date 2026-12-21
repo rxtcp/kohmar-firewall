@@ -48,6 +48,10 @@ class LocalPlanner implements StudyPlanner {
         return new String(resource("codec/request"), StandardCharsets.UTF_8);
     }
 
+    @Override public String scenarioCatalog() {
+        return new String(resource("scenarios"), StandardCharsets.UTF_8);
+    }
+
     @Override public Preview preview(byte[] bytes) {
         if (bytes.length > 65536) throw new Rejected("size", "request");
         try {
@@ -57,7 +61,9 @@ class LocalPlanner implements StudyPlanner {
                 return codecs.resolve(contract.read("request", bytes), json.readTree(resource("codec/profile")));
             }
             var contract = new Contract(resource("schema"));
-            return transport.resolve(contract, contract.read("request", bytes), contract.read("profile", resource("profile")));
+            var request = contract.read("request", bytes);
+            var catalog = request.has("scenario") ? json.readTree(resource("scenarios")) : json.createObjectNode();
+            return transport.resolve(contract, request, contract.read("profile", resource("profile")), catalog);
         } catch (JacksonException invalid) {
             throw new Rejected("invalid", "request");
         } catch (IllegalArgumentException error) {

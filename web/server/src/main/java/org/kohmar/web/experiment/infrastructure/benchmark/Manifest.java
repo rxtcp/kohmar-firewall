@@ -16,6 +16,8 @@ final class Manifest {
         var request = plan.path("parameters");
         for (String key : new String[]{"fault_profile", "resource_profile"})
             if (!request.has(key)) throw new IllegalArgumentException("required " + prefix + key);
+        if (!request.path("resource_profile").equals(plan.path("settings").path("resource_profile")))
+            throw new IllegalArgumentException("combination " + path + "/settings/resource_profile");
         var load = request.path("workload");
         var limits = plan.path("settings").path("quotas");
         var timing = request.path("timing");
@@ -61,6 +63,10 @@ final class Manifest {
         int rate = load.path("rate_per_second").path(0).asInt();
         int size = load.path("payload_bytes").path(0).asInt();
         long count = (long) rate * timing.path("measure_s").asInt();
+        if (request.path("scenario").path("id").asText().equals("S05") && count > 512)
+            throw new IllegalArgumentException("capacity " + prefix + "workload");
+        if (request.path("scenario").path("id").asText().equals("S06") && count < 4)
+            throw new IllegalArgumentException("capacity " + prefix + "workload");
         long seconds = timing.path("warmup_s").asInt() + timing.path("measure_s").asInt()
                 + timing.path("drain_s").asInt() + timing.path("cooldown_s").asInt();
         long available = 1000L * (timing.path("measure_s").asLong() + timing.path("drain_s").asLong());
@@ -120,7 +126,10 @@ final class Manifest {
     }
 
     static ObjectNode defaults(ObjectNode request) {
-        return request.deepCopy().put("fault_profile", "none").put("resource_profile", "smoke");
+        var defaults = request.deepCopy();
+        if (!defaults.has("fault_profile")) defaults.put("fault_profile", "none");
+        if (!defaults.has("resource_profile")) defaults.put("resource_profile", "smoke");
+        return defaults;
     }
 
     private static String nextId() {
@@ -143,7 +152,7 @@ final class Manifest {
         String variantId = variantId(plan);
         for (int i = 0; i < repeats; i++) {
             var sample = new Inputs.Sample(Long.parseUnsignedLong(load.path("seed").asText()), i, load.path("corpus").asText(),
-                    size, Math.toIntExact(count), rate);
+                    size, Math.toIntExact(count), rate, request.path("scenario").path("id").asText());
             var run = runs.addObject().put("variant_id", variantId).put("run_id", nextId())
                     .put("attempt_id", nextId()).put("repeat_index", i).put("count", Long.toString(count))
                     .put("inputs_sha256", sample.inputsHash()).put("schedule_sha256", sample.scheduleHash());

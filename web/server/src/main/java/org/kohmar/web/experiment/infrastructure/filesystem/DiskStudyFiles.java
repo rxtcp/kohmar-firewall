@@ -119,15 +119,27 @@ class DiskStudyFiles implements StudyFiles {
             for (String name : REQUIRED) files.add(describe(attempt, folder, name));
             var outcome = json.readTree(bytes(folder, "result.json"));
             var plan = bytes(folder, "plan.json");
+            var execution = json.readTree(plan);
             var manifest = json.readTree(work.manifest());
             if (!outcome.path("clean").asBoolean() || !outcome.path("attempt_id").asText().equals(attempt.value().toString())
                     || outcome.path("generation").asLong() != work.generation()
                     || !hash(plan).equals(outcome.path("plan").asText())
-                    || !manifest.equals(json.readTree(plan).path("manifest"))
-                    || json.readTree(plan).path("repeat").asInt(-1) != work.repeat()) throw new IOException("identity");
+                    || !manifest.equals(execution.path("manifest"))
+                    || execution.path("repeat").asInt(-1) != work.repeat()) throw new IOException("identity");
             for (JsonNode pid : outcome.path("processes").values())
                 if (ProcessHandle.of(pid.asLong()).isPresent()) throw new IOException("live_agent");
             if (!outcome.path("status").asText().equals("complete")) {
+                if (manifest.path("request").path("scenario").path("id").asText().equals("S07")
+                        && Files.isRegularFile(folder.resolve("fault.json"), LinkOption.NOFOLLOW_LINKS)) {
+                    var fault = json.readTree(bytes(folder, "fault.json"));
+                    if (execution.path("attempt_number").asInt(-1) != work.number()
+                            || !fault.path("attempt_id").equals(outcome.path("attempt_id"))
+                            || !fault.path("generation").equals(outcome.path("generation"))
+                            || !manifest.path("request").path("fault_profile").asText().equals(
+                                "stop_" + fault.path("target").asText() + "_" + fault.path("phase").asText()))
+                        throw new IOException("fault_identity");
+                    files.add(describe(attempt, folder, "fault.json"));
+                }
                 if (outcome.has("complete") && !outcome.path("complete").asBoolean()) {
                     for (String role : List.of("cpp", "java")) {
                         if (Files.isRegularFile(folder.resolve(role + "/index.json"), LinkOption.NOFOLLOW_LINKS))

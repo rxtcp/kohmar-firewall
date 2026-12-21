@@ -123,6 +123,7 @@ class StudyApi {
                 }
             }
             result.set("example", json.readTree(planner.example()));
+            result.set("scenario_catalog", json.readTree(planner.scenarioCatalog()));
             var codecs = result.putObject("codecs");
             codecs.set("example", json.readTree(planner.codecExample()));
             var formats = codecs.putArray("formats");

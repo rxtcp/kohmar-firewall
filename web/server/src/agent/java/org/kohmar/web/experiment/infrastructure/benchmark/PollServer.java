@@ -72,6 +72,11 @@ public final class PollServer implements AutoCloseable {
     private final @Nullable CommandSource source;
     private String fault;
     private boolean applied;
+    private int highestSequence;
+    private final long warmupNs;
+    private final long urgentDueNs;
+    private volatile long measureOrigin;
+    private long urgentIssuedNs = -1;
     private boolean closed;
     private volatile boolean failed;
 
@@ -131,8 +136,12 @@ public final class PollServer implements AutoCloseable {
         var load = manifest.path("request").path("workload");
         sample = new Inputs.Sample(Long.parseUnsignedLong(load.path("seed").asText()), index,
                 load.path("corpus").asText(), load.path("payload_bytes").path(0).asInt(),
-                Integer.parseInt(run.path("count").asText()), load.path("rate_per_second").path(0).asInt());
+                Integer.parseInt(run.path("count").asText()), load.path("rate_per_second").path(0).asInt(),
+                manifest.path("request").path("scenario").path("id").asText());
         if (!sample.inputsHash().equals(run.path("inputs_sha256").asText())) throw new IOException("input_hash");
+        if (!sample.scheduleHash().equals(run.path("schedule_sha256").asText())) throw new IOException("schedule_hash");
+        warmupNs = manifest.path("request").path("timing").path("warmup_s").asLong() * 1_000_000_000L;
+        urgentDueNs = sample.scenario().equals("S06") ? sample.scheduledNs(sample.count() / 4) : -1;
         boolean local = wire.adapter().equals("T06") || wire.adapter().equals("T07");
         boolean brokered = wire.adapter().equals("T10");
         this.generation = local || brokered ? generation : 0;
@@ -195,6 +204,7 @@ public final class PollServer implements AutoCloseable {
     }
 
     public void start() {
+        measureOrigin = System.nanoTime() + warmupNs;
         if (source != null) source.start();
     }
 
@@ -216,7 +226,7 @@ public final class PollServer implements AutoCloseable {
         var message = event.path("benchmark");
         var sequence = message.path("sequence").asText();
         int index = Integer.parseInt(sequence) - 1;
-        if (!event.path("phase").asText().equals("measure") || !event.path("type").asText().equals(sample.corpus())
+        if (!event.path("phase").asText().equals("measure") || !event.path("type").equals(message.path("corpus"))
                 || !event.path("send_index").isInt() || event.path("send_index").asInt() < 0
                 || index < 0 || index >= sample.count() || !java.util.Arrays.equals(Contract.canonical(sample.at(index)), Contract.canonical(message)))
             throw new IOException(seen.contains("measure" + sequence) ? "conflict" : "invalid_content");
@@ -226,15 +236,19 @@ public final class PollServer implements AutoCloseable {
         var message = event.path("benchmark");
         var sequence = message.path("sequence").asText();
         var phase = event.path("phase").asText();
+        boolean duplicate = !seen.add(phase + sequence);
+        int ordinal = Integer.parseInt(sequence);
+        boolean outOfOrder = !duplicate && ordinal < highestSequence;
+        highestSequence = Math.max(highestSequence, ordinal);
         var row = JSON.createObjectNode().put("schema_version", 1).put("study_id", study)
                 .put("variant_id", run.path("variant_id").asText()).put("run_id", run.path("run_id").asText())
                 .put("attempt_id", attempt).put("node_id", "java").put("role", "receiver").put("phase", phase)
                 .put("source_id", "1").put("stream_id", "main").put("sequence", sequence)
                 .put("correlation_id", message.path("correlation_id").asText()).put("send_index", event.path("send_index").asInt())
-                .put("operation", sample.corpus()).put("direction", "cpp_to_java").put("clock_id", "java-1-nano")
+                .put("operation", message.path("corpus").asText()).put("direction", "cpp_to_java").put("clock_id", "java-1-nano")
                 .put("received_ns", Long.toString(received)).put("payload_bytes", sample.size()).put("outcome", "ok")
-                .put("ack_level", "handler").put("duplicate", !seen.add(phase + sequence))
-                .put("out_of_order", false).put("content_verified", true);
+                .put("ack_level", "handler").put("duplicate", duplicate)
+                .put("out_of_order", outOfOrder).put("content_verified", true);
         if (generation != 0) row.put("generation", generation).put("payload_sha256", message.path("content_sha256").asText());
         row.put("handled_ns", Long.toString(System.nanoTime() - origin));
         observations.offer(JSON.writeValueAsBytes(row));
@@ -261,6 +275,7 @@ public final class PollServer implements AutoCloseable {
                     || !CONTROL.path("content_sha256").equals(result.path("content_sha256"))
                     || result.path("send_index").asInt(-1) != 0
                     || !result.path("status").asText().equals("applied")) throw new IOException("command");
+            if (!applied && urgentDueNs >= 0) trace.put("urgent_result_ns", Long.toString(System.nanoTime() - measureOrigin));
             applied = true;
         }
         for (var entry : frame.path("events")) {
@@ -271,7 +286,13 @@ public final class PollServer implements AutoCloseable {
                     .put("content_sha256", message.path("content_sha256").asText())
                     .put("send_index", entry.path("send_index").asInt());
         }
-        if (withCommand && !applied) {
+        long running = System.nanoTime() - measureOrigin;
+        if (withCommand && !applied && (urgentDueNs < 0 || running >= urgentDueNs)) {
+            if (urgentDueNs >= 0 && urgentIssuedNs < 0) {
+                urgentIssuedNs = running;
+                trace.put("urgent_scheduled_ns", Long.toString(urgentDueNs))
+                        .put("urgent_issued_ns", Long.toString(urgentIssuedNs));
+            }
             var command = commands.addObject().put("command_id", COMMAND).put("device_id", "lab").put("type", "policy_sync");
             command.put("send_index", 0).set("benchmark", CONTROL);
         }

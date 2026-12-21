@@ -11,6 +11,9 @@ type CommonRequest = {
 }
 export type TransportRequest = CommonRequest & {
   level: 'transport'
+  scenario?: { version: number, id: string }
+  resource_profile?: string
+  fault_profile?: string
   workload: { direction: string, rate_per_second: number[], devices: number[] }
   timing: { warmup_s: number, measure_s: number, drain_s: number, cooldown_s: number }
 }
@@ -21,6 +24,7 @@ export type CodecCatalog = { example: CodecRequest, paired: { available: boolean
 }[] }
 export type Capabilities = { available: boolean, operator: boolean, reason: string, example?: TransportRequest,
   variants?: { adapter: string, codec: string, protocol: string, profiles: string[], available: boolean, nodes: boolean, reason: string }[],
+  scenario_catalog?: { version: number, scenarios: { id: string, name: string, adapters: string[], placements: string[], resource_profiles: string[] }[] },
   codecs?: CodecCatalog }
 export type Variant = { transport: string, rate: number, size: number, devices: number }
 export type Origin = { study: Study, relation: 'derive' | 'reproduce' }
@@ -51,6 +55,13 @@ export type NativeReport = {
 }
 type Metrics = { revision: string, dirty: boolean, builds: { java: string, cpp: string } } & (
   { level: 'codec', report: CodecReport } | { level: 'native', report: NativeReport } | { level: 'transport',
+  commands?: number,
+  idle?: { background_exchanges: number, exchange_wakeups: number, request_bytes: number, response_bytes: number,
+    sample_ns: number, nodes: Record<string, { cpu_ns: number, rss_peak_bytes: number, voluntary_switches: number }> },
+  burst?: { phases: { name: string, start_ns: number, end_ns: number, planned: number, submitted: number,
+    acknowledged: number, rejected: number }[], observed_queue_peak: number, final_queue_depth: number },
+  mixed?: { streams: Record<string, { planned: number, delivered: number, missing: number }>,
+    fairness: number | null, urgent: { scheduled_ns: number, issued_ns: number, completed_ns: number, wait_ns: number, result_ns: number } },
   broker?: { qos: number, version: string, cpu_ns: number, rss_bytes: number, persisted_bytes: number,
     request_publish: { p50: string | null }, response_publish: { p50: string | null },
     request_broker_ack: { p50: string | null }, response_broker_ack: { p50: string | null },

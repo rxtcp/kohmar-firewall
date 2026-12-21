@@ -11,4 +11,5 @@ public interface StudyPlanner {
     Plan freeze(ExperimentId id, Preview preview, @Nullable Origin origin);
     String example();
     String codecExample();
+    String scenarioCatalog();
 }

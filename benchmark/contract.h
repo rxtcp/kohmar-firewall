@@ -19,5 +19,6 @@ private:
 };
 
 quint64 word(quint64 seed, int repeat, quint64 index);
-QJsonObject message(quint64 seed, int repeat, int index, const QString &corpus, int size);
+qint64 scheduledNs(qint64 index, qint64 count, int rate, const QString &scenario, quint64 seed, int repeat);
+QJsonObject message(quint64 seed, int repeat, int index, const QString &corpus, int size, const QString &scenario = {});
 } // namespace benchmark

@@ -20,6 +20,8 @@ final class CommandSource {
     private final ObjectNode identity;
     private final ArrayDeque<ObjectNode> queue = new ArrayDeque<>();
     private final long warmup;
+    private final String fault;
+    private final @Nullable ScenarioPolicy policy;
     private final Thread producer;
     private long origin;
     private long maxWait;
@@ -34,6 +36,8 @@ final class CommandSource {
         this.sample = sample;
         this.observations = observations;
         var timing = manifest.path("request").path("timing");
+        fault = manifest.path("request").path("fault_profile").asText("none");
+        policy = sample.scenario().equals("S05") ? new ScenarioPolicy() : null;
         warmup = TimeUnit.SECONDS.toNanos(timing.path("warmup_s").asLong());
         long deadline = TimeUnit.SECONDS.toNanos(timing.path("measure_s").asLong() + timing.path("drain_s").asLong());
         identity = JSON.createObjectNode().put("schema_version", 1).put("study_id", manifest.path("study_id").asText())
@@ -56,7 +60,7 @@ final class CommandSource {
     private void produce() {
         try {
             for (int i = 0; i < sample.count(); i++) {
-                long due = i * 1_000_000_000L / sample.rate();
+                long due = sample.scheduledNs(i);
                 TimeUnit.NANOSECONDS.sleep(origin + due - System.nanoTime());
                 var row = identity.deepCopy().put("sequence", Integer.toString(i + 1)).put("correlation_id", "1-" + (i + 1))
                         .put("scheduled_ns", Long.toString(due));
@@ -88,13 +92,16 @@ final class CommandSource {
         var row = queue.getFirst();
         var input = sample.at(row.path("sequence").asInt() - 1);
         String key = input.path("correlation_id").asText();
+        boolean rejected = fault.equals("command_reject") && row.path("sequence").asInt() == 1;
         var expected = JSON.createObjectNode().put("command_id", key).put("correlation_id", key)
-                .put("status", "applied").put("content_sha256", input.path("content_sha256").asText())
+                .put("status", rejected ? "rejected" : "applied").put("content_sha256", input.path("content_sha256").asText())
                 .put("send_index", issued - 1);
+        if (policy != null) expected.setAll(policy.execute(input.path("body"), sample));
         if (!expected.equals(result)) throw new IOException("result_mismatch");
         lastResult = expected;
         publish(queue.remove().put("ack_received_ns", Long.toString(System.nanoTime() - origin))
-                .put("outcome", "ok").put("ack_level", "handler").put("content_verified", true));
+                .put("outcome", expected.path("status").asText().equals("rejected") ? "rejected" : "ok")
+                .put("ack_level", "handler").put("content_verified", true));
         issued = 0;
         completed++;
     }
@@ -107,6 +114,7 @@ final class CommandSource {
             reply.set("result_ack", results);
             trace.put("result_id", result.path("correlation_id").asText())
                     .put("result_ns", Long.toString(System.nanoTime() - origin));
+            if (policy != null) trace.set("policy_result", result);
         }
         // The producer initiates the next WebSocket command as soon as its scheduled ID is ready.
         if (trace.has("session")) {

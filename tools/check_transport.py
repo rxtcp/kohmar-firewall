@@ -51,7 +51,7 @@ def journal(folder, identity, node, role):
     return records
 
 
-def calculate(sends, receipts, rate, size, seconds, drain):
+def calculate(sends, receipts, rate, size, seconds, drain, scenario=None, *, seed=0, repeat=0):
     first = {}
     sent = {}
     transmissions = {}
@@ -59,13 +59,16 @@ def calculate(sends, receipts, rate, size, seconds, drain):
     confirmed = {}
     timeouts = set()
     frames = {}
+    planned = seconds * rate
     end = (seconds + drain) * 10**9
+    outcomes = ("ok", "rejected") if scenario in ("S04", "S05") else ("ok",)
     for row in sends:
         key = int(row["sequence"])
         index = row["send_index"]
         require(index == 0 if key not in first else index > 0, "send order")
         first.setdefault(key, row)
-        require(int(row["scheduled_ns"]) == (key - 1) * 10**9 // rate and int(row["deadline_ns"]) == end, "schedule")
+        expected = REFERENCE["scheduled_ns"](key - 1, planned, rate, scenario, seed=seed, repeat=repeat)
+        require(int(row["scheduled_ns"]) == expected and int(row["deadline_ns"]) == end, "schedule")
         if "submitted_ns" not in row:
             require(row["outcome"] == "rejected" and "ack_received_ns" not in row, "rejection")
             continue
@@ -79,10 +82,10 @@ def calculate(sends, receipts, rate, size, seconds, drain):
         if row["outcome"] == "timeout":
             timeouts.add(key)
         if "ack_received_ns" in row:
-            require(row["ack_level"] == "handler" and row["content_verified"] and row["outcome"] == "ok", "ack level")
+            require(row["ack_level"] == "handler" and row["content_verified"] and row["outcome"] in outcomes, "ack level")
             require(int(sent[key]["submitted_ns"]) <= int(row["ack_received_ns"]) <= end, "ack interval")
             confirmed.setdefault(key, row)
-    require(set(first) == set(range(1, seconds * rate + 1)), "planned IDs")
+    require(set(first) == set(range(1, planned + 1)), "planned IDs")
     for row in receipts:
         key = int(row["sequence"])
         require((key, row["send_index"]) in transmissions and row["content_verified"], "unmatched delivery")
@@ -96,7 +99,8 @@ def calculate(sends, receipts, rate, size, seconds, drain):
     counts = dict(planned=p, submitted=s, delivered=d, acknowledged=a, unsent=p-s, notDelivered=s-d,
                   unconfirmed=d-a, duplicates=len(receipts)-d, transmissions=len(transmissions),
                   missing=0, conflicts=0, brokerAcks=0, unmatched=s-d, late=0, duringDrain=a-window,
-                  timeouts=len(timeouts), errors=p-a, reordered=sum(r["out_of_order"] for r in receipts),
+                  timeouts=len(timeouts), errors=p-a+sum(r["outcome"] == "rejected" for r in confirmed.values()),
+                  reordered=sum(r["out_of_order"] for r in receipts),
                   payloadBytes=size * len(transmissions))
     report = {key: str(n) for key, n in counts.items()}
     for name in ("encoded", "framed"):
@@ -105,14 +109,16 @@ def calculate(sends, receipts, rate, size, seconds, drain):
         report[name + "Bytes"] = str(sum(map(int, volume))) if known else None
     loss = 100 * (s-d) / s if s else None
     return dict(report, valid=True, ackLevel="handler", lossReason=None if s else "no_submissions",
-                unmatchedPercent=loss, lossPercent=loss, errorPercent=100 * (p-a) / p,
-                timeoutPercent=100 * len(timeouts) / p, plannedRate=rate * 1.0, submittedRate=start / seconds,
+                unmatchedPercent=loss, lossPercent=loss, errorPercent=100 * counts["errors"] / p if p else None,
+                timeoutPercent=100 * len(timeouts) / p if p else None, plannedRate=rate * 1.0, submittedRate=start / seconds,
                 usefulRate=window / seconds, plannedBytesPerSecond=p * size / seconds,
                 submittedBytesPerSecond=start * size / seconds, usefulBytesPerSecond=window * size / seconds,
                 drainFraction=(a-window) / a if a else None,
                 generatorLag=distribution(int(r["submitted_ns"]) - int(r["scheduled_ns"]) for r in sent.values()),
-                rtt=distribution(int(r["ack_received_ns"]) - int(sent[k]["submitted_ns"]) for k, r in confirmed.items()),
-                scheduledRtt=distribution(int(r["ack_received_ns"]) - int(r["scheduled_ns"]) for r in confirmed.values()),
+                rtt=distribution(int(r["ack_received_ns"]) - int(sent[k]["submitted_ns"]) for k, r in confirmed.items()
+                                 if r["outcome"] == "ok"),
+                scheduledRtt=distribution(int(r["ack_received_ns"]) - int(r["scheduled_ns"]) for r in confirmed.values()
+                                          if r["outcome"] == "ok"),
                 processing=distribution(int(r["handled_ns"]) - int(r["received_ns"]) for r in delivered.values()),
                 oneWay=distribution([]), oneWayReason="incompatible_clocks" if delivered else "no_pairs")
 
@@ -187,6 +193,60 @@ def broker_metrics(qos, polls, handlers, broker):
                 persisted_bytes=broker["persisted_bytes"])
 
 
+def idle_metrics(polls, events, processes):
+    measured = [event for event in events if event["phase"] == "measuring" and "resources" in event]
+    links = [row for row in polls if row["phase"] == "measure"]
+    require(measured and all(row["events"] == 0 for row in links), "idle samples")
+    nodes = {}
+    for role, pid in processes.items():
+        samples = [event["resources"]["groups"][str(pid)] for event in measured]
+        nodes[role] = dict(cpu_ns=samples[-1]["cpu_ns"] - samples[0]["cpu_ns"],
+                           rss_peak_bytes=max(s["rss"] for s in samples),
+                           voluntary_switches=max(0, samples[-1]["voluntary_switches"] - samples[0]["voluntary_switches"]))
+    return dict(background_exchanges=len(links), exchange_wakeups=max(0, len(links) - bool(links and links[0] == polls[0])),
+                request_bytes=sum(int(row["request_bytes"]) for row in links),
+                response_bytes=sum(int(row["response_bytes"]) for row in links),
+                samples=len(measured), sample_ns=int(measured[-1]["time_ns"]) - int(measured[0]["time_ns"]), nodes=nodes)
+
+
+def burst_metrics(polls, sends, rate, count, seconds):
+    boundaries = (0, count // 4, count // 4 + count // 2, count)
+    phases = []
+    for name, left, right in zip(("baseline", "burst", "recovery"), boundaries[:-1], boundaries[1:], strict=True):
+        start = REFERENCE["scheduled_ns"](left, count, rate, "S03")
+        end = seconds * 10**9 if right == count else REFERENCE["scheduled_ns"](right, count, rate, "S03")
+        records = [row for row in sends if left < int(row["sequence"]) <= right]
+        submitted = {row["sequence"] for row in records if "submitted_ns" in row}
+        acknowledged = {row["sequence"] for row in records if "ack_received_ns" in row}
+        phases.append(dict(name=name, start_ns=start, end_ns=end, planned=right - left, submitted=len(submitted),
+                           acknowledged=len(acknowledged), rejected=right - left - len(submitted)))
+    depth = [row["queue_depth"] for row in polls]
+    observed = depth + [row["queue_depth_before"] for row in polls]
+    require(observed and all(0 <= value <= 512 for value in observed), "burst queue")
+    return dict(phases=phases, observed_queue_peak=max(observed), final_queue_depth=depth[-1])
+
+
+def mixed_metrics(sends, receipts, handlers):
+    commands = [row for row in handlers if "urgent_issued_ns" in row]
+    results = [row for row in handlers if "urgent_result_ns" in row]
+    require(len(commands) == len(results) == 1, "urgent command and result")
+    scheduled = int(commands[0]["urgent_scheduled_ns"])
+    issued = int(commands[0]["urgent_issued_ns"])
+    completed = int(results[0]["urgent_result_ns"])
+    require(0 <= scheduled <= issued <= completed, "urgent command timeline")
+    lanes = {}
+    for kind in ("snapshot", "alert"):
+        planned = {row["correlation_id"] for row in sends if row["operation"] == kind}
+        delivered = {row["correlation_id"] for row in receipts if row["operation"] == kind}
+        require(delivered <= planned, "mixed delivery")
+        lanes[kind] = dict(planned=len(planned), delivered=len(delivered), missing=len(planned - delivered))
+    fractions = [lane["delivered"] / lane["planned"] for lane in lanes.values() if lane["planned"]]
+    squares = sum(value * value for value in fractions)
+    return dict(streams=lanes, fairness=sum(fractions)**2 / (len(fractions) * squares) if squares else None,
+                urgent=dict(scheduled_ns=scheduled, issued_ns=issued, completed_ns=completed, wait_ns=issued - scheduled,
+                            result_ns=completed - issued))
+
+
 def verify_mqtt(folder, polls, handlers, summary, result, manifest, reverse, events):
     settings = manifest["plan"]["settings"]["transport"]
     qos = settings["mqtt_qos"]
@@ -256,6 +316,8 @@ def verify_attempt(folder):
     size, = load["payload_bytes"]
     seconds = request["timing"]["measure_s"]
     count = rate * seconds
+    scenario = request.get("scenario", {}).get("id")
+    seed = int(load["seed"])
     summary = read(folder / "summary.json")
     result = read(folder / "result.json")
     adapters = {"T01": ("json", "application/json", "/device/v1/exchange"),
@@ -291,37 +353,54 @@ def verify_attempt(folder):
     require(all(a["sequence"] < b["sequence"] and int(a["time_ns"]) <= int(b["time_ns"])
                 for a, b in zip(events, events[1:])), "control sequence")
     require(run["count"] == str(count) and run["repeat_index"] == repeat, "count")
-    require(digest([str(i * 10**9 // rate) for i in range(count)]) == run["schedule_sha256"], "schedule hash")
+    require(digest([str(REFERENCE["scheduled_ns"](i, count, rate, scenario, seed=seed, repeat=repeat)) for i in range(count)])
+            == run["schedule_sha256"], "schedule hash")
     expected = hashlib.sha256()
     expected_content = {}
+    operations = {}
     for i in range(count):
-        obj = REFERENCE["message"](int(load["seed"]), repeat, i, load["corpus"], size)
+        alert = (scenario == "S02" and i % 20 == 0) or (scenario == "S06" and i % 4 != 0)
+        corpus = "alert" if alert else load["corpus"]
+        obj = REFERENCE["message"](seed, repeat, i, corpus, size, scenario)
         expected.update(encode(obj) + b"\n")
         expected_content[obj["correlation_id"]] = obj["content_sha256"]
+        operations[obj["correlation_id"]] = corpus
     require(run["inputs_sha256"] == expected.hexdigest() == summary["inputs_sha256"], "inputs")
     reverse = load["direction"] == "java_to_cpp"
     require(load["direction"] == summary["direction"], "direction")
     identity = {k: run[k] for k in ("attempt_id", "variant_id", "run_id")}
     identity.update(schema_version=1, study_id=manifest["study_id"], source_id="1", stream_id="main",
-                    operation=load["corpus"], direction=load["direction"], payload_bytes=size)
+                    direction=load["direction"], payload_bytes=size)
     if local or mqtt:
         require(request["placement"] == "same_host" and (mqtt or choice["profile"] == "local")
                 and config["generation"] == result["generation"], "placement or generation")
         identity["generation"] = result["generation"]
     sends = journal(folder, identity, "java" if reverse else "cpp", "sender")
     receipts = journal(folder, identity, "cpp" if reverse else "java", "receiver")
-    report = calculate(sends, receipts, rate, size, seconds, request["timing"]["drain_s"])
+    require(all(row["operation"] == operations.get(row["correlation_id"]) for row in sends + receipts), "operation")
+    report = calculate(sends, receipts, rate, size, seconds, request["timing"]["drain_s"], scenario, seed=seed, repeat=repeat)
     polls = rows(folder / "polls.jsonl")
     handlers = rows(folder / "handler.jsonl")
+    if scenario == "S01":
+        require(request["placement"] == "same_host" and count == 0 and not receipts and not sends
+                and all(row["events"] == 0 for row in polls), "idle workload")
+        verify(idle_metrics(polls, events, result["processes"]), summary["idle"], "idle resources")
+    if scenario in ("S03", "S06"):
+        verify(burst_metrics(polls, sends, rate, count, seconds), summary["burst"], "burst timeline")
+    if scenario == "S06":
+        require(summary["commands"] == 1, "urgent effect")
+        verify(mixed_metrics(sends, receipts, handlers), summary["mixed"], "mixed workload")
     if local or mqtt:
         if adapter == "T07":
             for side in ("before", "after"):
                 require(read(folder / (side + ".json"))["artifacts"]["ring"] == config["ring_sha256"], "ring build")
         order = (verify_mqtt(folder, polls, handlers, summary, result, manifest, reverse, events) if mqtt else
                  verify_ipc(polls, handlers, summary, result, plan["settings"]["transport"], reverse))
+        if request.get("fault_profile") == "command_timeout":
+            order = [entry for entry in order if entry[0] != "1-1"]
         observed = [(row["correlation_id"], row["send_index"]) for row in receipts]
         sequences = [int(key.split("-")[1]) for key, _ in order]
-        require(order == observed and sequences == sorted(set(sequences)), "delivery order")
+        require(order == observed and sequences == sorted(sequences if scenario == "S04" else set(sequences)), "delivery order")
         require(all(row.get("payload_sha256") == expected_content[row["correlation_id"]] and row["ack_level"] == "handler"
                     for row in receipts)
                 and all(row.get("payload_sha256") == expected_content[row["correlation_id"]]
@@ -377,7 +456,7 @@ def verify_attempt(folder):
             require(poll["http"] == "HTTP/2" and poll["session"] == handler["session"] == 1
                     and poll["library_retries"] == 0
                     and poll["peer"] == "ipv4:" + addresses["server"] + ":" + str(handler["server_port"]), "RPC")
-            if i + 1 == len(polls) and report["acknowledged"] == report["planned"]:
+            if count and scenario != "S06" and i + 1 == len(polls) and report["acknowledged"] == report["planned"]:
                 require(poll["half_closed"] and poll["rpc_status"] == 0, "half-close")
         elif stream:
             require(poll["http"] == "WebSocket/13" and handler["session"] == 1 and handler["fragments"] == 2

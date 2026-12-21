@@ -10,7 +10,7 @@ import uuid
 from dataclasses import dataclass
 
 from .passport import ROOT, snapshot
-from .peer import Failure, Peer, group, resources
+from .peer import Failure, Peer, group, process_identity, resources
 
 
 @dataclass(frozen=True)
@@ -76,6 +76,7 @@ class LocalAttempt:
         self.phase = "queued"
         self.reason = "interrupted"
         self.events = []
+        self.tracked_lease = None
         self.plan = json.loads((ROOT / "contracts/benchmark/v1/self-check.json").read_bytes())
         self.plan.update(lease_s=lease_s, idle_ms=int(idle_s * 1000))
         self.encoded = json.dumps(self.plan, sort_keys=True, separators=(",", ":")).encode()
@@ -101,6 +102,14 @@ class LocalAttempt:
     def _provision(self, role, directory):
         (directory / "plan.json").write_bytes(self.encoded)
 
+    def track(self, role, pid):
+        if self.tracked_lease is not None:
+            member = process_identity(pid)
+            if member is None:
+                raise Failure("agent_exit")
+            self.tracked_lease["members"][role] = member
+            store(self.path, "lease", self.tracked_lease)
+
     def prepare(self, cancelled=lambda: False):
         identity = [self.attempt_id, str(self.generation), self.plan_hash]
         until = min(self.deadline, time.monotonic() + 30)
@@ -116,6 +125,7 @@ class LocalAttempt:
                 self.peers[role] = Peer(role, artifact, self.java, directory, identity, self.lease, self.idle,
                                         private=self.plan["adapter"] in ("T06", "T07", "T10"),
                                         native_access=self.plan["adapter"] == "T07")
+                self.track(role, self.peers[role].pid)
         for peer in self.peers.values():
             peer.cancelled = cancelled
             peer.ready(until, self.plan["adapter"])

@@ -13,10 +13,10 @@ import time
 
 
 def start_ticks(pid):
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()[19]
-    except FileNotFoundError:
-        return None
+    from .peer import process_identity
+
+    identity = process_identity(pid)
+    return identity["start_ticks"] if identity else None
 
 
 class Broker:

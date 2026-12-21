@@ -1,7 +1,9 @@
 """One real C++ -> Java mTLS polling attempt with an isolated, synthetic application handler."""
 
+import fcntl
 import hashlib
 import json
+import os
 import uuid
 import secrets
 import shutil
@@ -14,8 +16,9 @@ from lab_credentials import issue_certificates
 
 from .broker import Broker
 from .executor import LocalAttempt, store
-from .passport import ROOT, digest, verify_build
-from .peer import JAVA_FLAGS, Failure, resources
+from .passport import ROOT, digest, snapshot as passport_snapshot, verify_build
+from .peer import JAVA_FLAGS, Failure, group, process_identity, resources
+from .scenarios import interrupt_participant
 
 CONTRACT = ROOT / "contracts/benchmark/v1"
 
@@ -40,11 +43,14 @@ def rows(path):
 class PollAttempt(LocalAttempt):
     def __init__(self, base, cpp, jar, profile="poll-v1", period=2000, *, repeat=0, rate=10, seconds=10,
                  warmup=2, drain=6, cooldown=1, command=False, direction="cpp_to_java", placement="same_host",
-                 manifest=None, generation=1, fault="none", adapter="T01", controls=None, proof=None, qos=1):
+                 manifest=None, generation=1, fault="none", adapter="T01", controls=None, proof=None, qos=1, scenario=None,
+                 resource_profile="smoke", scenario_fault="none", attempt_number=1, coordinator_process=False):
         if profile not in ("poll-v1", "controlled", "local") or period not in (100, 500, 2000) or qos not in (0, 1, 2):
             raise ValueError("profile")
         if profile == "poll-v1" and period != 2000:
             raise ValueError("period")
+        if scenario not in (None, "S01", "S02", "S03", "S04", "S05", "S06", "S07") or attempt_number not in (1, 2):
+            raise ValueError("scenario")
         if manifest is not None:
             adapter = manifest["request"]["variants"][0]["adapter"]
         if adapter not in ("T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10"):
@@ -57,6 +63,7 @@ class PollAttempt(LocalAttempt):
                 directory = Path(work)
                 request = read(CONTRACT, "request.json")
                 settings = read(CONTRACT, "profile.json")
+                request["resource_profile"] = settings["resource_profile"] = resource_profile
                 request["placement"] = placement
                 if adapter in ("T06", "T07"):
                     profile = "local"
@@ -69,6 +76,16 @@ class PollAttempt(LocalAttempt):
                 if direction == "java_to_cpp":
                     request["workload"]["corpus"] = "command"
                 request["workload"]["direction"] = direction
+                if scenario:
+                    request["scenario"] = {"id": scenario, "version": 1}
+                if scenario == "S01":
+                    request["workload"].update(corpus="empty", payload_bytes=[0], rate_per_second=[0])
+                if scenario in ("S02", "S06"):
+                    request["workload"]["corpus"] = "snapshot"
+                if scenario in ("S04", "S05"):
+                    request["workload"].update(direction="java_to_cpp", corpus="command")
+                if scenario in ("S04", "S05", "S07"):
+                    request["fault_profile"] = scenario_fault
                 settings["transport"]["poll_ms"] = period
                 if adapter in ("T03", "T04", "T05", "T06", "T07", "T10"):
                     protocol = {"T05": "grpc", "T06": "uds", "T07": "mmap", "T10": "mqtt"}.get(adapter, "wss")
@@ -96,7 +113,12 @@ class PollAttempt(LocalAttempt):
             raise ValueError("identity")
         self.path = base / self.attempt_id
         self.work = self.path / "work"
-        self.plan = dict(adapter=adapter, manifest=manifest, repeat=repeat, command=command, lease_s=self.lease)
+        self.scenario = manifest["request"].get("scenario", {}).get("id")
+        self.coordinator_process = coordinator_process
+        self.plan = dict(adapter=adapter, manifest=manifest, repeat=repeat, command=command or self.scenario == "S06",
+                         lease_s=self.lease)
+        if self.scenario == "S07":
+            self.plan["attempt_number"] = attempt_number
         self.broker = None
         if adapter in ("T06", "T07", "T10"):
             self.plan["generation"] = generation
@@ -114,6 +136,52 @@ class PollAttempt(LocalAttempt):
             self.plan["test_fault"] = fault
         self.encoded = json.dumps(self.plan, sort_keys=True, separators=(",", ":")).encode()
         self.plan_hash = hashlib.sha256(self.encoded).hexdigest()
+
+    def __enter__(self):
+        super().__enter__()
+        if self.scenario == "S07":
+            self.tracked_lease = {"attempt_id": self.attempt_id, "generation": self.generation, "plan": self.plan_hash,
+                                  "owner": process_identity(os.getpid()), "members": {}}
+            store(self.path, "lease", self.tracked_lease)
+        return self
+
+    def recover_coordinator(self):
+        request = self.plan["manifest"]["request"]
+        if self.scenario != "S07" or request["fault_profile"] != "stop_coordinator_after":
+            return False
+        try:
+            with open(self.path / "lease", "rb") as marker:
+                fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self._recover_coordinator(json.load(marker))
+        except (FileNotFoundError, BlockingIOError, ValueError, KeyError):
+            return False
+
+    def _recover_coordinator(self, lease):
+        fault = read(self.path, "fault.json")
+        if not (self.accepts(lease) and fault["target"] == "coordinator" and fault["confirmed"] > 0
+                and fault["attempt_id"] == self.attempt_id and fault["generation"] == self.generation):
+            return False
+        roles = {"cpp", "java", "broker"} if self.plan["adapter"] == "T10" else {"cpp", "java"}
+        if set(lease["members"]) != roles or process_identity(lease["owner"]["pid"]) == lease["owner"]:
+            return False
+        until = time.monotonic() + 8
+        while any(process_identity(int(proc.name)) for member in lease["members"].values() for proc in group(member["pid"])):
+            if time.monotonic() >= until:
+                return False
+            time.sleep(0.1)
+        if self.work.is_dir():
+            self.preserve_incomplete(("cpp", "java"))
+            if not self.cleanup_channel():
+                return False
+        store(self.path, "after.json", passport_snapshot(self, "after"))
+        result = {"status": "interrupted", "reason": "interrupted", "attempt_id": self.attempt_id,
+                  "generation": self.generation, "plan": self.plan_hash, "last_phase": "measuring", "clean": True,
+                  "complete": False, "processes": {}, "agents": self.agents}
+        store(self.path, "result.json", result)
+        if self.work.is_dir():
+            shutil.rmtree(self.work)
+        (self.path / "lease").unlink()
+        return True
 
     def _provision(self, role, directory):
         super()._provision(role, directory)
@@ -177,6 +245,7 @@ class PollAttempt(LocalAttempt):
             study = self.plan["manifest"]["study_id"]
             self.broker = Broker(executable, credentials, f"kohmar/{study}/{self.attempt_id}/{self.generation}")
             self.broker.start()
+            self.track("broker", self.broker.pid)
             super().prepare(cancelled)
             return
         if self.plan["manifest"]["request"]["placement"] == "two_hosts":
@@ -196,6 +265,8 @@ class PollAttempt(LocalAttempt):
 
     def cleanup_channel(self):
         adapter = self.plan["adapter"]
+        if self.scenario == "S07" and self.reason != "ok" and adapter not in ("T06", "T07", "T10"):
+            self.preserve_incomplete(("cpp", "java"))
         if adapter == "T10":
             if self.reason != "ok":
                 self.preserve_incomplete(("cpp", "java"))
@@ -305,6 +376,21 @@ class PollAttempt(LocalAttempt):
         if settings["protocol"] == "mqtt":
             from check_transport import broker_metrics
             summary["broker"] = broker_metrics(settings["mqtt_qos"], polls, handlers, self.broker.report())
+        if manifest["request"].get("scenario", {}).get("id") == "S01":
+            from check_transport import idle_metrics
+            processes = {role: peer.pid for role, peer in self.peers.items()}
+            summary["idle"] = idle_metrics(polls, self.events, processes)
+        scenario = manifest["request"].get("scenario", {}).get("id")
+        if scenario in ("S03", "S06"):
+            from check_transport import burst_metrics, mixed_metrics
+            blocks = read(self.path / "cpp", "index.json")["blocks"]
+            sends = [row for block in blocks for row in rows(self.path / "cpp" / block["name"])]
+            rate, = manifest["request"]["workload"]["rate_per_second"]
+            summary["burst"] = burst_metrics(polls, sends, rate, int(run["count"]), manifest["request"]["timing"]["measure_s"])
+            if scenario == "S06":
+                receiver_index = read(self.path / "java", "index.json")["blocks"]
+                receipts = [row for block in receiver_index for row in rows(self.path / "java" / block["name"])]
+                summary["mixed"] = mixed_metrics(sends, receipts, handlers)
         store(self.path, "summary.json", summary)
         if not matched or not report["valid"] or sender["http_errors"] or run["inputs_sha256"] != sender["inputs_sha256"]:
             raise Failure("mismatch")
@@ -315,12 +401,16 @@ class PollAttempt(LocalAttempt):
         self.prepare(cancelled)
         self.start()
         timing = self.plan["manifest"]["request"]["timing"]
-        origin = time.monotonic()
+        idle = self.scenario == "S01"
+        origin_ns = time.monotonic_ns()
+        origin = origin_ns / 10**9
         while True:
             if cancelled():
                 raise Failure("cancelled")
             if self.broker is not None and self.broker.process.poll() is not None:
                 raise Failure("broker_exit")
+            if self.scenario == "S07":
+                interrupt_participant(self, origin_ns, timing["warmup_s"])
             states = self.status()
             for role, state in states.items():
                 if state.startswith("failed"):
@@ -331,7 +421,7 @@ class PollAttempt(LocalAttempt):
                 participants = list(self.peers.values())
                 if self.broker is not None:
                     participants.append(self.broker)
-                snapshot = resources(participants, self.work)
+                snapshot = resources(participants, self.work, measure_idle=idle)
                 self.events[-1]["resources"] = snapshot
                 if self.broker is not None:
                     self.broker.samples.append(snapshot["groups"][str(self.broker.pid)])

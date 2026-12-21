@@ -28,4 +28,6 @@ public interface StudyStand {
     void execute(Work work, Path directory, BooleanSupplier cancel, Consumer<Phase> progress,
                  BiConsumer<Long, Long> counts)
             throws IOException, InterruptedException;
+
+    default void recover(Work work, Path directory) throws IOException {}
 }

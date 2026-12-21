@@ -37,7 +37,7 @@ final class T01Planner {
         return adapter.equals("T01") || adapter.equals("T10") ? choice.path("profile").asText() : adapter;
     }
 
-    private StudyMatrix matrix(ObjectNode request, ObjectNode profile) {
+    private StudyMatrix matrix(ObjectNode request, ObjectNode profile, JsonNode catalog) {
         var load = request.path("workload");
         var variants = request.path("variants").valueStream().map(T01Planner::key).toList();
         var input = new Factors(variants, numbers(load.path("payload_bytes")), numbers(load.path("rate_per_second")),
@@ -48,10 +48,31 @@ final class T01Planner {
                 Long.parseUnsignedLong(request.path("order_seed").asText()));
         if (schedule.warmup() + schedule.measure() + schedule.drain() + schedule.cooldown() > 80)
             throw new Rejected("quota", "timing");
+        var scenario = request.path("scenario");
+        boolean scheduled = scenario.isObject();
+        String tier = profile.path("resource_profile").asText();
+        var details = catalog.path("scenarios").valueStream().filter(item -> item.path("id").equals(scenario.path("id")))
+                .findFirst().orElse(catalog.path("scenarios"));
+        var caps = catalog.path("resource_profiles").path(tier);
+        if (scheduled && (!scenario.path("version").equals(catalog.path("version")) || !details.isObject()
+                || !caps.isObject() || details.path("resource_profiles").valueStream().noneMatch(entry -> entry.asText().equals(tier))))
+            throw new Rejected("invalid", "scenario");
+        if (scheduled && schedule.warmup() + schedule.measure() + schedule.drain() + schedule.cooldown() > caps.path("max_seconds").asInt())
+            throw new Rejected("quota", "timing");
+        if (scheduled && details.path("placements").valueStream().noneMatch(entry -> entry.equals(request.path("placement"))))
+            throw new Rejected("invalid", "placement");
         var quotas = profile.path("quotas");
         var limits = new Limits(quotas.path("max_runs").asInt(), quotas.path("max_messages").asLong(),
                 Math.min(environment.space(), StudyQuota.OWNER.bytes()));
-        return StudyMatrix.plan(input, schedule, limits, v -> {
+        return StudyMatrix.plan(input, schedule, limits, request.path("scenario").path("id").asText().equals("S01"), v -> {
+            String adapter = request.path("variants").valueStream().filter(choice -> key(choice).equals(v.transport()))
+                    .findFirst().orElseThrow().path("adapter").asText();
+            if (scheduled && details.path("adapters").valueStream().noneMatch(entry -> entry.asText().equals(adapter)))
+                return "scenario_adapter";
+            if (scheduled && (v.rate() > caps.path("max_rate").asInt() || v.devices() > caps.path("max_devices").asInt()))
+                return "resource_profile";
+            if (details.has("max_messages") && (long) v.rate() * schedule.measure() > details.path("max_messages").asLong())
+                return "scenario_limit";
             if (v.devices() != 1) return "one_device_only";
             if (v.size() > 7600) return "body_limit";
             long bytes = (long) v.rate() * schedule.measure() * (v.size() * 2L + 2048);
@@ -73,18 +94,20 @@ final class T01Planner {
         return parameters;
     }
 
-    Preview resolve(Contract contract, ObjectNode request, ObjectNode profile) {
+    Preview resolve(Contract contract, ObjectNode request, ObjectNode profile, JsonNode catalog) {
         for (var choice : request.path("variants")) {
             Transport.require(choice.path("adapter").asText(), choice.path("codec").asText(), choice.path("profile").asText());
         }
         boolean commands = request.path("workload").path("direction").asText().equals("java_to_cpp");
+        profile.put("resource_profile", request.path("resource_profile").asText("smoke"));
         if (request.path("variants").size() == 1
                 && request.path("variants").path(0).path("profile").asText().equals("controlled"))
             ((ObjectNode) profile.path("transport")).put("poll_ms", commands ? 100 : 500);
-        var matrix = matrix(request, profile);
+        var matrix = matrix(request, profile, catalog);
         var normalized = json.createObjectNode().put("schema_version", 1);
         normalized.set("parameters", Manifest.defaults(request));
         normalized.set("settings", profile);
+        if (request.has("scenario")) normalized.put("scenario_catalog_sha256", Contract.digest(catalog));
         if (matrix.variants().size() > 1 || !matrix.excluded().isEmpty()) {
             normalized.put("scheduler_version", 1);
             normalized.set("exclusions", json.valueToTree(matrix.excluded()));

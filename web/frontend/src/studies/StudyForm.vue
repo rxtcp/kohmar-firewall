@@ -11,6 +11,11 @@ const rates = ref(draft.value.workload.rate_per_second.join(', '))
 const devices = ref(draft.value.workload.devices.join(', '))
 const selection = ref([...new Set(draft.value.variants.map(item => item.adapter))].join('+'))
 const profile = ref(draft.value.variants.filter(item => item.adapter === 'T01').length === 2 ? 'both' : draft.value.variants[0].profile)
+const scenario = ref(draft.value.scenario?.id ?? '')
+const scenarioProfile = computed(() => props.capabilities.scenario_catalog?.scenarios.find(item => item.id === scenario.value))
+const resourceProfiles: Record<string, string> = { smoke: 'Короткая проверка', validation: 'Приёмка', research: 'Исследование' }
+const idle = computed(() => scenario.value === 'S01')
+const telemetry = computed(() => scenario.value === 'S02' || scenario.value === 'S06')
 const commands = computed(() => draft.value.workload.direction === 'java_to_cpp')
 const selected = computed(() => props.capabilities.variants?.filter(item => selection.value.split('+').includes(item.adapter)) ?? [])
 const nodes = computed(() => selected.value.length > 0 && selected.value.every(item => item.nodes))
@@ -22,6 +27,7 @@ function installed(ids: string[]) {
   return ids.every(id => props.capabilities.variants?.some(item => item.adapter === id && item.available))
 }
 watch(selection, () => {
+  if (native.value) scenario.value = ''
   if (!single.value) profile.value = mqtt.value ? 'mqtt-qos1' : native.value || ipc.value ? 'local' : 'controlled'
   if (native.value) {
     draft.value.placement = 'in_process'
@@ -31,6 +37,14 @@ watch(selection, () => {
     if (draft.value.workload.direction === 'java_native') draft.value.workload.direction = 'cpp_to_java'
   }
 })
+watch(scenario, id => {
+  if (id === 'S01' || id === 'S07') draft.value.placement = 'same_host'
+  if (['S01', 'S02', 'S03', 'S06', 'S07'].includes(id)) draft.value.workload.direction = 'cpp_to_java'
+  if (id === 'S04' || id === 'S05') draft.value.workload.direction = 'java_to_cpp'
+  if (id === 'S07') draft.value.fault_profile = 'stop_java_after'
+  else if (id !== 'S04' || !draft.value.fault_profile?.startsWith('command_')) draft.value.fault_profile = 'none'
+  if (!id || !draft.value.resource_profile) draft.value.resource_profile = 'smoke'
+})
 const form = ref<HTMLFormElement>()
 const busy = ref(false)
 const field = ref('')
@@ -39,7 +53,7 @@ const timing = [
   ['warmup_s', 'Прогрев, с'], ['measure_s', 'Измерение, с'],
   ['drain_s', 'Ожидание подтверждений, с'], ['cooldown_s', 'Пауза после прогона, с'],
 ] as const
-watch([draft, sizes, rates, devices, profile, selection], () => {
+watch([draft, sizes, rates, devices, profile, selection, scenario], () => {
   error.value = ''
   field.value = ''
   emit('change')
@@ -58,10 +72,13 @@ async function preview() {
   field.value = ''
   try {
     const request: TransportRequest = JSON.parse(JSON.stringify(draft.value))
-    request.workload.corpus = native.value ? 'bytes' : commands.value ? 'command' : 'alert'
-    request.workload.payload_bytes = numbers(sizes.value, 'payload_bytes')
-    request.workload.rate_per_second = numbers(rates.value, 'rate_per_second')
-    request.workload.devices = numbers(devices.value, 'devices')
+    if (scenario.value && props.capabilities.scenario_catalog)
+      request.scenario = { id: scenario.value, version: props.capabilities.scenario_catalog.version }
+    else delete request.scenario
+    request.workload.corpus = idle.value ? 'empty' : telemetry.value ? 'snapshot' : native.value ? 'bytes' : commands.value ? 'command' : 'alert'
+    request.workload.payload_bytes = idle.value ? [0] : numbers(sizes.value, 'payload_bytes')
+    request.workload.rate_per_second = idle.value ? [0] : numbers(rates.value, 'rate_per_second')
+    request.workload.devices = idle.value ? [1] : numbers(devices.value, 'devices')
     request.variants = selected.value.flatMap(item => {
       const profiles = profile.value === 'both' ? item.profiles
         : [item.profiles.includes(profile.value) ? profile.value : item.profiles[0]]
@@ -96,6 +113,18 @@ async function preview() {
     <fieldset :disabled="busy || !capabilities.operator">
       <legend>Параметры передачи</legend>
       <div class="fields">
+        <label v-if="capabilities.scenario_catalog">Сценарий нагрузки
+          <select v-model="scenario">
+            <option value="">Свой план</option>
+            <option v-for="item in capabilities.scenario_catalog.scenarios" :key="item.id" :value="item.id"
+              :disabled="!selected.every(adapter => item.adapters.includes(adapter.adapter))">{{ item.name }}</option>
+          </select>
+        </label>
+        <label v-if="scenarioProfile">Профиль нагрузки
+          <select v-model="draft.resource_profile" :aria-invalid="field === 'resource_profile'">
+            <option v-for="id in scenarioProfile.resource_profiles" :key="id" :value="id">{{ resourceProfiles[id] ?? id }}</option>
+          </select>
+        </label>
         <label>Адаптер
           <select v-model="selection" aria-label="Адаптер">
             <option v-for="item in capabilities.variants" :key="item.adapter" :value="item.adapter" :disabled="!item.available">
@@ -115,14 +144,34 @@ async function preview() {
           <select v-model="draft.placement">
             <option v-if="native" value="in_process">Вызов внутри процесса агента</option>
             <option v-else value="same_host">{{ ipc ? 'Два процесса на одном хосте' : 'Один хост' }}</option>
-            <option v-if="!ipc && !native && !mqtt" value="two_hosts" :disabled="!nodes">Два изолированных узла</option>
+            <option v-if="!ipc && !native && !mqtt && !idle" value="two_hosts" :disabled="!nodes">Два изолированных узла</option>
           </select>
         </label>
         <label>Направление
           <select v-model="draft.workload.direction">
             <option v-if="native" value="java_native">Java → библиотека C++</option>
-            <option v-else value="cpp_to_java">C++ → Java · тревоги</option>
-            <option v-if="!native" value="java_to_cpp">Java → C++ · команды</option>
+            <option v-else-if="scenario === 'S04' || scenario === 'S05'" value="java_to_cpp">Java → C++ · команды</option>
+            <option v-else value="cpp_to_java">C++ → Java · {{ idle ? 'фоновый обмен' : telemetry ? 'снимки и тревоги' : 'тревоги' }}</option>
+            <option v-if="!native && !scenario" value="java_to_cpp">Java → C++ · команды</option>
+          </select>
+        </label>
+        <label v-if="scenario === 'S04'">Поведение первой команды
+          <select v-model="draft.fault_profile" :aria-invalid="field === 'fault_profile'">
+            <option value="none">Штатное выполнение</option>
+            <option value="command_retry">Потеря первого результата и повтор</option>
+            <option value="command_reject">Подтверждённый отказ</option>
+            <option value="command_timeout">Истечение срока ожидания результата</option>
+          </select>
+        </label>
+        <label v-if="scenario === 'S07'">Управляемый останов
+          <select v-model="draft.fault_profile" :aria-invalid="field === 'fault_profile'">
+            <option value="stop_java_before">Java-агент до первого подтверждения</option>
+            <option value="stop_java_after">Java-агент после первого подтверждения</option>
+            <option value="stop_cpp_before">C++-агент до первого подтверждения</option>
+            <option value="stop_cpp_after">C++-агент после первого подтверждения</option>
+            <option v-if="mqtt" value="stop_broker_before">Брокер MQTT до первого подтверждения</option>
+            <option v-if="mqtt" value="stop_broker_after">Брокер MQTT после первого подтверждения</option>
+            <option value="stop_coordinator_after">Координатор после первого подтверждения</option>
           </select>
         </label>
         <label>Профиль обмена
@@ -136,15 +185,15 @@ async function preview() {
             <option v-if="single" value="both">Оба профиля · парное сравнение</option>
           </select>
         </label>
-        <label>Размер события, байт
+        <label v-if="!idle">Размер события, байт
           <input v-model="sizes" required
             :aria-invalid="field === 'payload_bytes'" :aria-describedby="error ? 'study-error' : undefined">
         </label>
-        <label>Скорость, событий/с
+        <label v-if="!idle">Скорость, событий/с
           <input v-model="rates" required
             :aria-invalid="field === 'rate_per_second'" :aria-describedby="error ? 'study-error' : undefined">
         </label>
-        <label>Имитируемые устройства
+        <label v-if="!idle">Имитируемые устройства
           <input v-model="devices" required :aria-invalid="field === 'devices'" aria-describedby="study-lists">
         </label>
         <label>Повторы
@@ -163,7 +212,8 @@ async function preview() {
       </div>
       <p v-if="error" id="study-error" class="error" role="alert">{{ error }}</p>
     </fieldset>
-    <p v-if="native">Пустой переход, массив, подготовленный буфер и пакет до четырёх элементов. Результат проверяется по эталонной сумме.</p>
+    <p v-if="idle">Нулевая полезная нагрузка. В отчёте будут фоновые обмены и ресурсы процессов.</p>
+    <p v-else-if="native">Пустой переход, массив, подготовленный буфер и пакет до четырёх элементов. Результат проверяется по эталонной сумме.</p>
     <p v-else-if="ipc">Один запрос в обработке. Предел тела Protobuf 1 МиБ. UDS использует четырёхбайтовый префикс, mmap — две очереди по 8 слотов.
       Результат подтверждает обработчик. Суммарная длительность фаз до 80 с на прогон.</p>
     <p v-else-if="commands">Одна команда за опрос. Результат возвращается при следующем опросе.

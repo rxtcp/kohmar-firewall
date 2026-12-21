@@ -85,7 +85,8 @@ def cancelled():
 
 
 def main():
-    build, output = map(Path, sys.argv[1:])
+    build, output = map(Path, sys.argv[1:3])
+    recovering = sys.argv[3:] == ["recover"]
     if output in (Path("probe"), Path("probe-pb"), Path("probe-grpc")):
         from interaction.nodes import probe
         binary = {"probe-pb": "benchmark_agent_pb", "probe-grpc": "benchmark_agent_grpc"}.get(str(output), "benchmark_agent")
@@ -102,8 +103,13 @@ def main():
                                 notify=lambda phase: print(phase, flush=True), proof=job.get("proof"))
     else:
         attempt = ManagedAttempt(output, build / "benchmark_agent", jar, manifest=manifest, repeat=job["ordinal"],
-                                 generation=job["generation"], proof=job.get("proof"))
-    if attempt.attempt_id != job["attempt"] or cancelled():
+                                 generation=job["generation"], proof=job.get("proof"),
+                                 attempt_number=job.get("attempt_number", 1), coordinator_process=not recovering)
+    if attempt.attempt_id != job["attempt"]:
+        return 2
+    if recovering:
+        return 0 if isinstance(attempt, ManagedAttempt) and attempt.recover_coordinator() else 1
+    if cancelled():
         return 2
     result = attempt.execute(cancelled)
     return 0 if result["clean"] else 1

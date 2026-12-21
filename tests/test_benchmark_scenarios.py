@@ -1,0 +1,243 @@
+"""Exercise the scenario catalog through the compiled transport agents."""
+
+import argparse
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from check_transport import verify_attempt  # noqa: E402
+from interaction.executor import identifier, store  # noqa: E402
+from interaction.peer import process_identity  # noqa: E402
+from interaction.t01 import PollAttempt, read, rows  # noqa: E402
+
+
+class Scenarios(unittest.TestCase):
+    def test_participant_faults_prove_confirmation_boundary_cleanup_and_restart(self):
+        profiles = [(adapter, "stop_java_after") for adapter in args.adapters]
+        profiles.extend(("T01", fault) for fault in ("stop_java_before", "stop_cpp_before", "stop_cpp_after"))
+        if "T10" in args.adapters:
+            profiles.extend(("T10", fault) for fault in ("stop_broker_before", "stop_broker_after"))
+        with tempfile.TemporaryDirectory() as work:
+            for adapter, fault in profiles:
+                with self.subTest(adapter=adapter, fault=fault):
+                    attempt = PollAttempt(Path(work), args.cpp, args.jar, profile="controlled", period=100,
+                                          adapter=adapter, scenario="S07", scenario_fault=fault, rate=8,
+                                          seconds=2, warmup=2, drain=5, cooldown=0)
+                    outcome = attempt.execute()
+                    if args.evidence:
+                        shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
+                    self.assertEqual((outcome["status"], outcome["clean"]), ("interrupted", True), outcome)
+                    proof = read(attempt.path, "fault.json")
+                    self.assertEqual(proof["confirmed"] == 0, fault.endswith("before"))
+                    self.assertNotEqual(proof["deviation_ns"], 0)
+                    for pid in outcome["processes"].values():
+                        self.assertIsNone(process_identity(pid))
+                    self.assertFalse(attempt.work.exists() or attempt.quarantined())
+                    if (adapter, fault) in (("T01", "stop_java_after"), ("T10", "stop_broker_after")):
+                        self._check_restart(attempt, proof)
+
+    def _check_restart(self, original, proof):
+        manifest = original.plan["manifest"]
+        replacement = manifest | {"runs": [manifest["runs"][0] | {"attempt_id": identifier()}, *manifest["runs"][1:]]}
+        attempt = PollAttempt(original.path.parent, args.cpp, args.jar, manifest=replacement,
+                              generation=original.generation + 1, attempt_number=2)
+        outcome = attempt.execute()
+        if args.evidence:
+            shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
+        self.assertEqual((outcome["status"], outcome["clean"]), ("complete", True), outcome)
+        report = verify_attempt(attempt.path)
+        self.assertEqual((report["acknowledged"], report["duplicates"]), (report["planned"], "0"))
+        self.assertEqual(replacement["runs"][0]["inputs_sha256"], manifest["runs"][0]["inputs_sha256"])
+        marks = read(attempt.path, "events.json")
+        elapsed = int(marks[0]["time_ns"]) - proof["stand_monotonic_ns"]
+        self.assertGreater(elapsed, 0)
+        store(attempt.path, "test-recovery.json", {"interruption": original.attempt_id, "retry": attempt.attempt_id,
+                                                 "recovery_ns": elapsed, "duplicates": 0})
+        if args.evidence:
+            shutil.copyfile(attempt.path / "test-recovery.json", args.evidence / attempt.attempt_id / "test-recovery.json")
+
+    def test_coordinator_crash_requires_lease_proof_before_retry(self):
+        with tempfile.TemporaryDirectory() as work:
+            attempt = PollAttempt(Path(work), args.cpp, args.jar, profile="controlled", period=100,
+                                  scenario="S07", scenario_fault="stop_coordinator_after", rate=8,
+                                  seconds=2, warmup=2, drain=5, cooldown=0)
+            job = {"attempt": attempt.attempt_id, "generation": attempt.generation, "ordinal": 0,
+                   "manifest": attempt.plan["manifest"], "attempt_number": 1}
+            runner = Path(__file__).resolve().parents[1] / "tools/interaction_job.py"
+            command = [sys.executable, "-B", str(runner), str(args.cpp.resolve().parent), work]
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) as coordinator:
+                try:
+                    coordinator.stdin.write(json.dumps(job).encode() + b"\n")
+                    coordinator.stdin.flush()
+                    self.assertEqual(coordinator.wait(timeout=25), 79)
+                finally:
+                    if coordinator.poll() is None:
+                        coordinator.terminate()
+            self.assertTrue(attempt.quarantined())
+            self.assertFalse((attempt.path / "result.json").exists())
+            participant_set = read(attempt.path, "lease")
+            before_recovery = time.monotonic_ns()
+            completed = subprocess.run([*command, "recover"], input=json.dumps(job).encode() + b"\n", timeout=12)
+            self.assertEqual(completed.returncode, 0, participant_set)
+            outcome = read(attempt.path, "result.json")
+            self.assertEqual((outcome["status"], outcome["clean"]), ("interrupted", True))
+            self.assertFalse(attempt.work.exists() or attempt.quarantined())
+            proof = read(attempt.path, "fault.json")
+            self.assertGreater(proof["confirmed"], 0)
+            store(attempt.path, "test-lease.json", participant_set | {"verified_after_ns": time.monotonic_ns() - before_recovery})
+            if args.evidence:
+                shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
+            self._check_restart(attempt, proof)
+
+    def test_mixed_workload_serves_both_streams_and_confirms_one_urgent_command(self):
+        with tempfile.TemporaryDirectory() as work:
+            for adapter in args.adapters:
+                with self.subTest(adapter=adapter):
+                    attempt = PollAttempt(Path(work), args.cpp, args.jar, profile="controlled", period=500,
+                                          adapter=adapter, scenario="S06", rate=10, seconds=2, warmup=1, drain=5, cooldown=0)
+                    outcome = attempt.execute()
+                    if args.evidence:
+                        shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
+                    self.assertEqual((outcome["status"], outcome["clean"]), ("complete", True), outcome)
+                    report = verify_attempt(attempt.path)
+                    self.assertEqual((report["planned"], report["acknowledged"]), ("20", "20"))
+                    summary = read(attempt.path, "summary.json")
+                    self.assertEqual(summary["commands"], 1)
+                    self.assertEqual(summary["mixed"]["streams"], {
+                        "snapshot": {"planned": 5, "delivered": 5, "missing": 0},
+                        "alert": {"planned": 15, "delivered": 15, "missing": 0},
+                    })
+                    self.assertEqual(summary["mixed"]["fairness"], 1.0)
+                    self.assertGreater(summary["mixed"]["urgent"]["result_ns"], 0)
+
+    def test_rules_and_model_queries_return_the_verified_state(self):
+        with tempfile.TemporaryDirectory() as work:
+            for adapter in args.adapters:
+                with self.subTest(adapter=adapter):
+                    attempt = PollAttempt(Path(work), args.cpp, args.jar, profile="controlled", period=100,
+                                          adapter=adapter, scenario="S05", rate=8, seconds=1, warmup=1, drain=5, cooldown=0)
+                    outcome = attempt.execute()
+                    if args.evidence:
+                        shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
+                    self.assertEqual((outcome["status"], outcome["clean"]), ("complete", True), outcome)
+                    report = verify_attempt(attempt.path)
+                    self.assertEqual((report["planned"], report["acknowledged"], report["errors"]), ("8", "8", "1"))
+                    results = [row["policy_result"] for row in rows(attempt.path / "handler.jsonl") if "policy_result" in row]
+                    self.assertEqual([row["state_version"] for row in results], ["1", "2", "3", "4", "4", "5", "5", "5"])
+                    self.assertEqual(results[4]["status"], "rejected")
+                    self.assertEqual(results[4]["rules"], results[3]["rules"])
+                    self.assertEqual([rule["rule_id"] for rule in results[3]["rules"]], [2, 1])
+                    self.assertEqual(results[-1]["rules"], [{"rule_id": 2, "priority": 50, "enabled": True}])
+                    self.assertEqual(len(results[-2]["cells"]), 4)
+                    self.assertEqual(results[-1]["cells"], results[-2]["cells"][1:2])
+
+    def test_scheduled_commands_preserve_ids_and_distinguish_retries_rejections_and_timeouts(self):
+        profiles = [(adapter, "none") for adapter in args.adapters] + [
+            ("T01", fault) for fault in ("command_retry", "command_reject", "command_timeout")]
+        with tempfile.TemporaryDirectory() as work:
+            for adapter, fault in profiles:
+                with self.subTest(adapter=adapter, fault=fault):
+                    rate = 2 if fault == "none" else 1
+                    attempt = PollAttempt(Path(work), args.cpp, args.jar, profile="controlled", period=100,
+                                          adapter=adapter, scenario="S04", scenario_fault=fault, rate=rate,
+                                          seconds=1, warmup=1, drain=3, cooldown=0)
+                    outcome = attempt.execute()
+                    if args.evidence:
+                        shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
+                    self.assertEqual((outcome["status"], outcome["clean"]), ("complete", True), outcome)
+                    report = verify_attempt(attempt.path)
+                    self.assertEqual(report["planned"], str(rate))
+                    self.assertEqual(report["acknowledged"], "0" if fault == "command_timeout" else str(rate))
+                    summary = read(attempt.path, "summary.json")
+                    self.assertEqual(summary["commands"], 0 if fault in ("command_reject", "command_timeout") else rate)
+                    self.assertEqual(report["duplicates"], "1" if fault == "command_retry" else "0")
+                    self.assertEqual(report["errors"], "1" if fault in ("command_reject", "command_timeout") else "0")
+                    folder = attempt.path / "java"
+                    scheduled = [int(row["scheduled_ns"]) for block in read(folder, "index.json")["blocks"]
+                                 for row in rows(folder / block["name"])]
+                    self.assertGreater(min(scheduled), 0)
+
+    def test_alert_burst_records_the_planned_phases_and_queue_recovery(self):
+        profiles = [(adapter, 10) for adapter in args.adapters] + [("T01", rate) for rate in (100, 1000, 10000)]
+        with tempfile.TemporaryDirectory() as work:
+            for adapter, rate in profiles:
+                with self.subTest(adapter=adapter, rate=rate):
+                    attempt = PollAttempt(Path(work), args.cpp, args.jar, profile="controlled", period=500,
+                                          adapter=adapter, scenario="S03", rate=rate, seconds=1, warmup=1, drain=12, cooldown=0,
+                                          resource_profile="validation" if rate > 100 else "smoke")
+                    outcome = attempt.execute()
+                    if args.evidence:
+                        shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
+                    self.assertEqual((outcome["status"], outcome["clean"]), ("complete", True), outcome)
+                    report = verify_attempt(attempt.path)
+                    self.assertEqual(report["planned"], str(rate))
+                    self.assertEqual(report["acknowledged"], report["submitted"])
+                    metrics = read(attempt.path, "summary.json")["burst"]
+                    self.assertEqual([phase["name"] for phase in metrics["phases"]], ["baseline", "burst", "recovery"])
+                    self.assertEqual(sum(phase["planned"] for phase in metrics["phases"]), rate)
+                    self.assertEqual(metrics["final_queue_depth"], 0)
+                    if rate >= 1000:
+                        self.assertGreater(int(report["unsent"]), 0)
+
+    def test_normal_telemetry_delivers_current_snapshots_and_rare_alerts_in_order(self):
+        with tempfile.TemporaryDirectory() as work:
+            for adapter in args.adapters:
+                with self.subTest(adapter=adapter):
+                    attempt = PollAttempt(Path(work), args.cpp, args.jar, profile="controlled", period=500,
+                                          adapter=adapter, scenario="S02", rate=10, seconds=2, warmup=1, drain=6, cooldown=0)
+                    outcome = attempt.execute()
+                    if args.evidence:
+                        shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
+                    self.assertEqual((outcome["status"], outcome["clean"]), ("complete", True), outcome)
+                    report = verify_attempt(attempt.path)
+                    self.assertEqual([report[key] for key in ("planned", "delivered", "acknowledged")], ["20"] * 3)
+                    folder = attempt.path / "java"
+                    records = [row for block in read(folder, "index.json")["blocks"] for row in rows(folder / block["name"])]
+                    self.assertEqual(Counter(row["operation"] for row in records), {"alert": 1, "snapshot": 19})
+                    self.assertEqual([int(row["sequence"]) for row in records], list(range(1, 21)))
+                    self.assertFalse(any(row["duplicate"] or row["out_of_order"] for row in records))
+
+    def test_idle_records_background_exchanges_without_creating_logical_events(self):
+        with tempfile.TemporaryDirectory() as work:
+            for adapter in args.adapters:
+                with self.subTest(adapter=adapter):
+                    attempt = PollAttempt(Path(work), args.cpp, args.jar, profile="controlled", period=500,
+                                          adapter=adapter, scenario="S01", seconds=3, warmup=1, drain=0, cooldown=0)
+                    outcome = attempt.execute()
+                    if args.evidence:
+                        shutil.copytree(attempt.path, args.evidence / attempt.attempt_id)
+                    self.assertEqual((outcome["status"], outcome["clean"]), ("complete", True), outcome)
+                    report = verify_attempt(attempt.path)
+                    self.assertEqual([report[key] for key in ("planned", "submitted", "delivered", "acknowledged")], ["0"] * 4)
+                    self.assertEqual(report["lossReason"], "no_submissions")
+                    self.assertIsNone(report["lossPercent"])
+                    self.assertIsNone(report["errorPercent"])
+                    metrics = read(attempt.path, "summary.json")["idle"]
+                    self.assertEqual(set(metrics["nodes"]), {"cpp", "java"})
+                    self.assertGreater(metrics["sample_ns"], 10**9)
+                    if adapter in ("T01", "T02"):
+                        self.assertGreater(metrics["background_exchanges"], 1)
+                        self.assertGreater(metrics["request_bytes"], 0)
+                        self.assertGreater(metrics["response_bytes"], 0)
+                    for node in metrics["nodes"].values():
+                        self.assertGreater(node["rss_peak_bytes"], 0)
+                        self.assertGreaterEqual(node["cpu_ns"], 0)
+                        self.assertGreaterEqual(node["voluntary_switches"], 0)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cpp", required=True, type=Path)
+    parser.add_argument("--jar", required=True, type=Path)
+    parser.add_argument("--adapters", default=["T01"], nargs="+")
+    parser.add_argument("--evidence", type=Path, default=os.environ.get("KOHMAR_SCENARIO_EVIDENCE"))
+    args, cases = parser.parse_known_args()
+    unittest.main(argv=[__file__, *cases], verbosity=2)

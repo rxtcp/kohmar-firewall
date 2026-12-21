@@ -37,6 +37,9 @@ message Result {
   optional string command_id = 1;
   optional string status = 2;
   Receipt receipt = 3;
+  optional uint64 state_version = 4;
+  repeated kohmar.codec.v1.Policy rules = 5;
+  repeated kohmar.codec.v1.Som cells = 6;
 }
 
 message Request {

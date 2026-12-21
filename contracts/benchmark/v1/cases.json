@@ -110,6 +110,1348 @@
         }
       ],
       "workload": {
+        "corpus": "empty",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          0
+        ],
+        "rate_per_second": [
+          0
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke",
+      "scenario": {
+        "version": 1,
+        "id": "S01"
+      }
+    }
+  },
+  {
+    "kind": "plan",
+    "value": {
+      "schema_version": 1,
+      "parameters": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T01",
+            "codec": "json",
+            "profile": "poll-v1"
+          }
+        ],
+        "workload": {
+          "corpus": "empty",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            0
+          ],
+          "rate_per_second": [
+            0
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "fault_profile": "none",
+        "resource_profile": "smoke",
+        "scenario": {
+          "version": 1,
+          "id": "S01"
+        }
+      },
+      "settings": {
+        "schema_version": 1,
+        "id": "local-test",
+        "resource_profile": "smoke",
+        "transport": {
+          "protocol": "https",
+          "security": "mtls",
+          "method": "POST",
+          "client": "cpp",
+          "compression": "off",
+          "poll_ms": 2000,
+          "transfer_timeout_ms": 5000,
+          "queue_capacity": 512,
+          "batch_limit": 64,
+          "in_flight": 1,
+          "body_limit": 1048576,
+          "connection": "reuse",
+          "initial_poll": "immediate",
+          "missed_tick": "skip",
+          "retry": "same_id",
+          "ack": "handler",
+          "certificate_profile": "fixture"
+        },
+        "build": {
+          "java": 25,
+          "cxx": 23,
+          "qt": 6,
+          "mode": "Release",
+          "sanitizer": "off"
+        },
+        "quotas": {
+          "cpu_cores": 2,
+          "memory_mib": 512,
+          "disk_mib": 512,
+          "processes": 8,
+          "open_files": 128,
+          "startup_s": 30,
+          "idle_s": 15,
+          "stop_s": 5,
+          "deadline_s": 120,
+          "max_runs": 2000,
+          "max_messages": 100000
+        }
+      }
+    }
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "empty",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          0
+        ],
+        "rate_per_second": [
+          0
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke",
+      "scenario": {
+        "id": "S01",
+        "version": 2
+      }
+    },
+    "error": "range /scenario/version"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "two_hosts",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "empty",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          0
+        ],
+        "rate_per_second": [
+          0
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke",
+      "scenario": {
+        "version": 1,
+        "id": "S01"
+      }
+    },
+    "error": "combination /placement"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "empty",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          0
+        ],
+        "rate_per_second": [
+          1
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke",
+      "scenario": {
+        "version": 1,
+        "id": "S01"
+      }
+    },
+    "error": "combination /workload/rate_per_second"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "empty",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          0
+        ],
+        "rate_per_second": [
+          0
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke"
+    },
+    "error": "range /workload/rate_per_second/0"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "snapshot",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke",
+      "scenario": {
+        "version": 1,
+        "id": "S02"
+      }
+    }
+  },
+  {
+    "kind": "plan",
+    "value": {
+      "schema_version": 1,
+      "parameters": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T01",
+            "codec": "json",
+            "profile": "poll-v1"
+          }
+        ],
+        "workload": {
+          "corpus": "snapshot",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "fault_profile": "none",
+        "resource_profile": "smoke",
+        "scenario": {
+          "version": 1,
+          "id": "S02"
+        }
+      },
+      "settings": {
+        "schema_version": 1,
+        "id": "local-test",
+        "resource_profile": "smoke",
+        "transport": {
+          "protocol": "https",
+          "security": "mtls",
+          "method": "POST",
+          "client": "cpp",
+          "compression": "off",
+          "poll_ms": 2000,
+          "transfer_timeout_ms": 5000,
+          "queue_capacity": 512,
+          "batch_limit": 64,
+          "in_flight": 1,
+          "body_limit": 1048576,
+          "connection": "reuse",
+          "initial_poll": "immediate",
+          "missed_tick": "skip",
+          "retry": "same_id",
+          "ack": "handler",
+          "certificate_profile": "fixture"
+        },
+        "build": {
+          "java": 25,
+          "cxx": 23,
+          "qt": 6,
+          "mode": "Release",
+          "sanitizer": "off"
+        },
+        "quotas": {
+          "cpu_cores": 2,
+          "memory_mib": 512,
+          "disk_mib": 512,
+          "processes": 8,
+          "open_files": 128,
+          "startup_s": 30,
+          "idle_s": 15,
+          "stop_s": 5,
+          "deadline_s": 120,
+          "max_runs": 2000,
+          "max_messages": 100000
+        }
+      }
+    }
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke",
+      "scenario": {
+        "version": 1,
+        "id": "S02"
+      }
+    },
+    "error": "combination /workload/corpus"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke",
+      "scenario": {
+        "version": 1,
+        "id": "S03"
+      }
+    }
+  },
+  {
+    "kind": "plan",
+    "value": {
+      "schema_version": 1,
+      "parameters": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T01",
+            "codec": "json",
+            "profile": "poll-v1"
+          }
+        ],
+        "workload": {
+          "corpus": "alert",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "fault_profile": "none",
+        "resource_profile": "smoke",
+        "scenario": {
+          "version": 1,
+          "id": "S03"
+        }
+      },
+      "settings": {
+        "schema_version": 1,
+        "id": "local-test",
+        "resource_profile": "smoke",
+        "transport": {
+          "protocol": "https",
+          "security": "mtls",
+          "method": "POST",
+          "client": "cpp",
+          "compression": "off",
+          "poll_ms": 2000,
+          "transfer_timeout_ms": 5000,
+          "queue_capacity": 512,
+          "batch_limit": 64,
+          "in_flight": 1,
+          "body_limit": 1048576,
+          "connection": "reuse",
+          "initial_poll": "immediate",
+          "missed_tick": "skip",
+          "retry": "same_id",
+          "ack": "handler",
+          "certificate_profile": "fixture"
+        },
+        "build": {
+          "java": 25,
+          "cxx": 23,
+          "qt": 6,
+          "mode": "Release",
+          "sanitizer": "off"
+        },
+        "quotas": {
+          "cpu_cores": 2,
+          "memory_mib": 512,
+          "disk_mib": 512,
+          "processes": 8,
+          "open_files": 128,
+          "startup_s": 30,
+          "idle_s": 15,
+          "stop_s": 5,
+          "deadline_s": 120,
+          "max_runs": 2000,
+          "max_messages": 100000
+        }
+      }
+    }
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          11
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke",
+      "scenario": {
+        "version": 1,
+        "id": "S03"
+      }
+    },
+    "error": "choice /workload/rate_per_second/0"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "command",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "java_to_cpp",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "command_retry",
+      "resource_profile": "smoke",
+      "scenario": {
+        "version": 1,
+        "id": "S04"
+      }
+    }
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "command",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "java_to_cpp",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "command_retry",
+      "resource_profile": "smoke"
+    },
+    "error": "combination /fault_profile"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "command",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "java_to_cpp",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          8
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke",
+      "scenario": {
+        "version": 1,
+        "id": "S05"
+      }
+    }
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "snapshot",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "none",
+      "resource_profile": "smoke",
+      "scenario": {
+        "version": 1,
+        "id": "S06"
+      }
+    }
+  },
+  {
+    "kind": "plan",
+    "value": {
+      "schema_version": 1,
+      "parameters": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T01",
+            "codec": "json",
+            "profile": "poll-v1"
+          }
+        ],
+        "workload": {
+          "corpus": "snapshot",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "fault_profile": "none",
+        "resource_profile": "smoke",
+        "scenario": {
+          "version": 1,
+          "id": "S06"
+        }
+      },
+      "settings": {
+        "schema_version": 1,
+        "id": "local-test",
+        "resource_profile": "smoke",
+        "transport": {
+          "protocol": "https",
+          "security": "mtls",
+          "method": "POST",
+          "client": "cpp",
+          "compression": "off",
+          "poll_ms": 2000,
+          "transfer_timeout_ms": 5000,
+          "queue_capacity": 512,
+          "batch_limit": 64,
+          "in_flight": 1,
+          "body_limit": 1048576,
+          "connection": "reuse",
+          "initial_poll": "immediate",
+          "missed_tick": "skip",
+          "retry": "same_id",
+          "ack": "handler",
+          "certificate_profile": "fixture"
+        },
+        "build": {
+          "java": 25,
+          "cxx": 23,
+          "qt": 6,
+          "mode": "Release",
+          "sanitizer": "off"
+        },
+        "quotas": {
+          "cpu_cores": 2,
+          "memory_mib": 512,
+          "disk_mib": 512,
+          "processes": 8,
+          "open_files": 128,
+          "startup_s": 30,
+          "idle_s": 15,
+          "stop_s": 5,
+          "deadline_s": 120,
+          "max_runs": 2000,
+          "max_messages": 100000
+        }
+      }
+    }
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "stop_java_after",
+      "resource_profile": "smoke",
+      "scenario": {
+        "version": 1,
+        "id": "S07"
+      }
+    }
+  },
+  {
+    "kind": "plan",
+    "value": {
+      "schema_version": 1,
+      "parameters": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T01",
+            "codec": "json",
+            "profile": "poll-v1"
+          }
+        ],
+        "workload": {
+          "corpus": "alert",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "fault_profile": "stop_java_after",
+        "resource_profile": "smoke",
+        "scenario": {
+          "version": 1,
+          "id": "S07"
+        }
+      },
+      "settings": {
+        "schema_version": 1,
+        "id": "local-test",
+        "resource_profile": "smoke",
+        "transport": {
+          "protocol": "https",
+          "security": "mtls",
+          "method": "POST",
+          "client": "cpp",
+          "compression": "off",
+          "poll_ms": 2000,
+          "transfer_timeout_ms": 5000,
+          "queue_capacity": 512,
+          "batch_limit": 64,
+          "in_flight": 1,
+          "body_limit": 1048576,
+          "connection": "reuse",
+          "initial_poll": "immediate",
+          "missed_tick": "skip",
+          "retry": "same_id",
+          "ack": "handler",
+          "certificate_profile": "fixture"
+        },
+        "build": {
+          "java": 25,
+          "cxx": 23,
+          "qt": 6,
+          "mode": "Release",
+          "sanitizer": "off"
+        },
+        "quotas": {
+          "cpu_cores": 2,
+          "memory_mib": 512,
+          "disk_mib": 512,
+          "processes": 8,
+          "open_files": 128,
+          "startup_s": 30,
+          "idle_s": 15,
+          "stop_s": 5,
+          "deadline_s": 120,
+          "max_runs": 2000,
+          "max_messages": 100000
+        }
+      }
+    }
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "two_hosts",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
+        "corpus": "alert",
+        "generator_version": 1,
+        "seed": "42",
+        "direction": "cpp_to_java",
+        "arrival": "open_loop",
+        "payload_bytes": [
+          256
+        ],
+        "rate_per_second": [
+          10
+        ],
+        "devices": [
+          1
+        ]
+      },
+      "timing": {
+        "warmup_s": 2,
+        "measure_s": 10,
+        "drain_s": 6,
+        "cooldown_s": 1
+      },
+      "repetitions": 2,
+      "order_seed": "1701",
+      "fault_profile": "stop_java_after",
+      "resource_profile": "smoke",
+      "scenario": {
+        "version": 1,
+        "id": "S07"
+      }
+    },
+    "error": "combination /placement"
+  },
+  {
+    "kind": "plan",
+    "value": {
+      "schema_version": 1,
+      "parameters": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T01",
+            "codec": "json",
+            "profile": "poll-v1"
+          }
+        ],
+        "workload": {
+          "corpus": "alert",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "fault_profile": "none",
+        "resource_profile": "validation",
+        "scenario": {
+          "version": 1,
+          "id": "S03"
+        }
+      },
+      "settings": {
+        "schema_version": 1,
+        "id": "local-test",
+        "resource_profile": "validation",
+        "transport": {
+          "protocol": "https",
+          "security": "mtls",
+          "method": "POST",
+          "client": "cpp",
+          "compression": "off",
+          "poll_ms": 2000,
+          "transfer_timeout_ms": 5000,
+          "queue_capacity": 512,
+          "batch_limit": 64,
+          "in_flight": 1,
+          "body_limit": 1048576,
+          "connection": "reuse",
+          "initial_poll": "immediate",
+          "missed_tick": "skip",
+          "retry": "same_id",
+          "ack": "handler",
+          "certificate_profile": "fixture"
+        },
+        "build": {
+          "java": 25,
+          "cxx": 23,
+          "qt": 6,
+          "mode": "Release",
+          "sanitizer": "off"
+        },
+        "quotas": {
+          "cpu_cores": 2,
+          "memory_mib": 512,
+          "disk_mib": 512,
+          "processes": 8,
+          "open_files": 128,
+          "startup_s": 30,
+          "idle_s": 15,
+          "stop_s": 5,
+          "deadline_s": 120,
+          "max_runs": 2000,
+          "max_messages": 100000
+        }
+      }
+    }
+  },
+  {
+    "kind": "plan",
+    "value": {
+      "schema_version": 1,
+      "parameters": {
+        "schema_version": 1,
+        "level": "transport",
+        "placement": "same_host",
+        "stand_profile": "local-test",
+        "variants": [
+          {
+            "adapter": "T01",
+            "codec": "json",
+            "profile": "poll-v1"
+          }
+        ],
+        "workload": {
+          "corpus": "alert",
+          "generator_version": 1,
+          "seed": "42",
+          "direction": "cpp_to_java",
+          "arrival": "open_loop",
+          "payload_bytes": [
+            256
+          ],
+          "rate_per_second": [
+            10
+          ],
+          "devices": [
+            1
+          ]
+        },
+        "timing": {
+          "warmup_s": 2,
+          "measure_s": 10,
+          "drain_s": 6,
+          "cooldown_s": 1
+        },
+        "repetitions": 2,
+        "order_seed": "1701",
+        "fault_profile": "none",
+        "resource_profile": "validation",
+        "scenario": {
+          "version": 1,
+          "id": "S03"
+        }
+      },
+      "settings": {
+        "schema_version": 1,
+        "id": "local-test",
+        "resource_profile": "smoke",
+        "transport": {
+          "protocol": "https",
+          "security": "mtls",
+          "method": "POST",
+          "client": "cpp",
+          "compression": "off",
+          "poll_ms": 2000,
+          "transfer_timeout_ms": 5000,
+          "queue_capacity": 512,
+          "batch_limit": 64,
+          "in_flight": 1,
+          "body_limit": 1048576,
+          "connection": "reuse",
+          "initial_poll": "immediate",
+          "missed_tick": "skip",
+          "retry": "same_id",
+          "ack": "handler",
+          "certificate_profile": "fixture"
+        },
+        "build": {
+          "java": 25,
+          "cxx": 23,
+          "qt": 6,
+          "mode": "Release",
+          "sanitizer": "off"
+        },
+        "quotas": {
+          "cpu_cores": 2,
+          "memory_mib": 512,
+          "disk_mib": 512,
+          "processes": 8,
+          "open_files": 128,
+          "startup_s": 30,
+          "idle_s": 15,
+          "stop_s": 5,
+          "deadline_s": 120,
+          "max_runs": 2000,
+          "max_messages": 100000
+        }
+      }
+    },
+    "error": "combination /settings/resource_profile"
+  },
+  {
+    "kind": "request",
+    "value": {
+      "schema_version": 1,
+      "level": "transport",
+      "placement": "same_host",
+      "stand_profile": "local-test",
+      "variants": [
+        {
+          "adapter": "T01",
+          "codec": "json",
+          "profile": "poll-v1"
+        }
+      ],
+      "workload": {
         "corpus": "alert",
         "generator_version": 1,
         "seed": "42",

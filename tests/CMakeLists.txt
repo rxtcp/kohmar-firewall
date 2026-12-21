@@ -387,6 +387,41 @@ if(TARGET benchmark_agent_mqtt)
     set_tests_properties(test_benchmark_mqtt PROPERTIES LABELS integration TIMEOUT 600)
 endif()
 
+if(TARGET benchmark_agent)
+    set(scenario_adapters T01 T03)
+    if(TARGET benchmark_agent_pb)
+        list(APPEND scenario_adapters T02 T04)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            list(APPEND scenario_adapters T06)
+        endif()
+    endif()
+    if(TARGET benchmark_ipc_ring)
+        list(APPEND scenario_adapters T07)
+    endif()
+    if(TARGET benchmark_agent_grpc)
+        list(APPEND scenario_adapters T05)
+    endif()
+    if(TARGET benchmark_agent_mqtt)
+        list(APPEND scenario_adapters T10)
+    endif()
+    set(scenario_checks
+        participant_faults_prove_confirmation_boundary_cleanup_and_restart
+        coordinator_crash_requires_lease_proof_before_retry
+        idle_records_background_exchanges_without_creating_logical_events
+        normal_telemetry_delivers_current_snapshots_and_rare_alerts_in_order
+        alert_burst_records_the_planned_phases_and_queue_recovery
+        scheduled_commands_preserve_ids_and_distinguish_retries_rejections_and_timeouts
+        rules_and_model_queries_return_the_verified_state
+        mixed_workload_serves_both_streams_and_confirms_one_urgent_command)
+    foreach(check IN LISTS scenario_checks)
+        add_test(NAME "test_benchmark_scenario_${check}"
+            COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_benchmark_scenarios.py" "Scenarios.test_${check}"
+            --cpp "$<TARGET_FILE:benchmark_agent>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar"
+            --adapters ${scenario_adapters})
+        set_tests_properties("test_benchmark_scenario_${check}" PROPERTIES LABELS integration TIMEOUT 300)
+    endforeach()
+endif()
+
 if(TARGET benchmark_native)
     add_test(NAME test_benchmark_native_calls
         COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_native_calls.py"

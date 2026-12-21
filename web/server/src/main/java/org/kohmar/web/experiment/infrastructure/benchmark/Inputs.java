@@ -17,6 +17,10 @@ final class Inputs {
     }
 
     static ObjectNode message(long seed, int repeat, int index, String corpus, int size) {
+        return message(seed, repeat, index, corpus, size, "");
+    }
+
+    private static ObjectNode message(long seed, int repeat, int index, String corpus, int size, String scenario) {
         if (index < 0 || repeat < 0 || repeat > 9999 || size < 0 || size > 65536)
             throw new IllegalArgumentException("Invalid input dimensions");
         long number = word(seed, repeat, index);
@@ -46,6 +50,16 @@ final class Inputs {
             }
             default -> throw new IllegalArgumentException("Unknown corpus");
         }
+        if (scenario.equals("S05") && corpus.equals("command")) {
+            int step = index % 8;
+            int cycle = index / 8;
+            String[] actions = {"create", "create", "edit", "reorder", "edit", "delete", "model_snapshot", "model_cell"};
+            int[] versions = {0, 1, 2, 3, 0, 4, 5, 5};
+            int[] priorities = {100, 200, 150, 50, 300, 0, 0, 0};
+            body.put("policy_action", actions[step]).put("expected_version", Integer.toString(cycle * 5 + versions[step]))
+                    .put("rule_id", step >= 6 ? step - 6 : cycle * 2 + (step == 1 || step == 3 ? 2 : 1))
+                    .put("priority", priorities[step]);
+        }
         if (!corpus.equals("empty") && !corpus.equals("bytes")) {
             int padding = size - Contract.canonical(body.put("pad", "")).length;
             if (padding < 0) throw new IllegalArgumentException("Payload too small");
@@ -58,9 +72,14 @@ final class Inputs {
         return result.put("content_sha256", Contract.digest(result));
     }
 
-    record Sample(long seed, int repeat, String corpus, int size, int count, int rate) {
+    record Sample(long seed, int repeat, String corpus, int size, int count, int rate, String scenario) {
+        Sample(long seed, int repeat, String corpus, int size, int count, int rate) {
+            this(seed, repeat, corpus, size, count, rate, "");
+        }
+
         ObjectNode at(int index) {
-            return message(seed, repeat, index, corpus, size);
+            boolean alert = scenario.equals("S02") && index % 20 == 0 || scenario.equals("S06") && index % 4 != 0;
+            return message(seed, repeat, index, alert ? "alert" : corpus, size, scenario);
         }
 
         String inputsHash() {
@@ -74,8 +93,21 @@ final class Inputs {
 
         String scheduleHash() {
             var times = JSON.arrayNode();
-            for (int i = 0; i < count; i++) times.add(Long.toString(i * 1_000_000_000L / rate));
+            for (int i = 0; i < count; i++) times.add(Long.toString(scheduledNs(i)));
             return Contract.digest(times);
+        }
+
+        long scheduledNs(int index) {
+            if (scenario.equals("S04")) {
+                long start = index * 1_000_000_000L / rate;
+                long end = (index + 1L) * 1_000_000_000L / rate;
+                return start + Long.remainderUnsigned(word(seed, repeat, index), end - start);
+            }
+            if (!scenario.equals("S03") && !scenario.equals("S06")) return index * 1_000_000_000L / rate;
+            int baseline = Math.min(index, count / 4);
+            int burst = Math.min(index - baseline, count / 2);
+            int recovery = index - baseline - burst;
+            return (4L * baseline + burst + 2L * recovery) * 1_000_000_000L / (2 * rate);
         }
     }
 

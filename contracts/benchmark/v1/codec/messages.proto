@@ -52,6 +52,10 @@ message Command {
   optional string command_id = 1;
   optional Type type = 2;
   optional string pad = 3;
+  optional string policy_action = 4;
+  optional uint64 expected_version = 5;
+  optional uint32 rule_id = 6;
+  optional uint32 priority = 7;
 }
 message CommandResult {
   enum Status { STATUS_UNSPECIFIED = 0; APPLIED = 1; PENDING = 2; REJECTED = 3; }

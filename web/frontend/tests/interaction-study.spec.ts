@@ -143,6 +143,85 @@ async function shortPlan(page: Page) {
     await page.getByLabel(label, { exact: true }).fill(value)
 }
 
+if (build) test('idle scenario reports background exchanges and zero logical events', async ({ browser }) => {
+  test.setTimeout(150000)
+  const host = await fixture(browser, true)
+  try {
+    const page = await host.context.newPage()
+    await open(page)
+    await shortPlan(page)
+    await page.getByLabel('Сценарий нагрузки').selectOption('S01')
+    await page.getByLabel('Профиль обмена').selectOption('controlled')
+    await page.getByLabel('Измерение, с', { exact: true }).fill('3')
+    const id = await launch(page)
+    await complete(page)
+    const url = root + '/studies/' + id
+    const api = host.context.request
+    const result = await (await api.get(url + '/runs')).json()
+    const [attempt] = result[0].attempts
+    expect(attempt.selected).toBe(true)
+    expect(attempt.metrics.report).toMatchObject({ planned: '0', delivered: '0', acknowledged: '0', lossPercent: null })
+    expect(attempt.metrics.idle.background_exchanges).toBeGreaterThan(0)
+    expect(attempt.metrics.idle.nodes.java.rss_peak_bytes).toBeGreaterThan(0)
+    await expect(page.getByText('Фоновые обмены', { exact: true }).locator('..').locator('dd'))
+      .toHaveText(String(attempt.metrics.idle.background_exchanges))
+    await saveAttempt(api, url, attempt.files, evidence && resolve(evidence, 'S01-idle'))
+  } finally { await host.close() }
+})
+
+if (build) test('coordinator interruption resumes and reproduces the same fault schedule', async ({ browser }) => {
+  test.setTimeout(240000)
+  const host = await fixture(browser, true)
+  try {
+    const page = await host.context.newPage()
+    const api = host.context.request
+    await open(page)
+    await shortPlan(page)
+    await page.getByLabel('Сценарий нагрузки').selectOption('S07')
+    await page.getByLabel('Управляемый останов').selectOption('stop_coordinator_after')
+    await page.getByLabel('Профиль обмена').selectOption('controlled')
+    await page.getByLabel('Прогрев, с', { exact: true }).fill('2')
+    await page.getByLabel('Скорость, событий/с').fill('8')
+    const completed = []
+    for (let copy = 0; copy < 2; copy++) {
+      let id: string
+      if (copy === 0) id = await launch(page)
+      else {
+        await page.getByRole('button', { name: 'Воспроизвести', exact: true }).press('Enter')
+        await expect(page.getByText('Проверенные условия совпадают')).toBeVisible()
+        await page.getByRole('button', { name: 'Запустить исследование' }).press('Enter')
+        await expect(page.getByRole('heading', { name: 'Исследование', exact: true })).toBeVisible()
+        id = new URL(page.url()).searchParams.get('study')!
+      }
+      const url = root + '/studies/' + id
+      await expect(page.locator('#study-card').locator('..').getByText('Прервано')).toBeVisible({ timeout: 35000 })
+      await shot(page, 'S07-interrupted-' + copy)
+      await page.getByRole('button', { name: 'Продолжить', exact: true }).press('Enter')
+      await complete(page)
+      const [run] = await (await api.get(url + '/runs')).json()
+      expect(run.attempts).toHaveLength(2)
+      const [interrupted, accepted] = run.attempts
+      expect(interrupted.phase).toBe('interrupted')
+      expect(accepted.selected).toBe(true)
+      expect(accepted.metrics.report).toMatchObject({ planned: '16', acknowledged: '16', duplicates: '0' })
+      const faultFile = interrupted.files.find((file: { name: string }) => file.name === 'fault.json')
+      const fault = await (await api.get(url + '/artifacts/' + faultFile.id)).json()
+      expect(fault).toMatchObject({ target: 'coordinator', phase: 'after', planned_ns: 2_000_000_000 })
+      expect(fault.confirmed).toBeGreaterThan(0)
+      expect(fault.deviation_ns).toBe(fault.actual_ns - fault.planned_ns)
+      const planFile = accepted.files.find((file: { name: string }) => file.name === 'plan.json')
+      const plan = await (await api.get(url + '/artifacts/' + planFile.id)).json()
+      const { inputs_sha256, schedule_sha256 } = plan.manifest.runs[plan.repeat]
+      completed.push({ id, fault, inputs_sha256, schedule_sha256 })
+      await saveAttempt(api, url, interrupted.files, evidence && resolve(evidence, 'S07-' + copy, 'interrupted'))
+      await saveAttempt(api, url, accepted.files, evidence && resolve(evidence, 'S07-' + copy, 'accepted'))
+    }
+    expect(completed[1]).toMatchObject({ inputs_sha256: completed[0].inputs_sha256, schedule_sha256: completed[0].schedule_sha256 })
+    expect(completed[1].fault.stand_monotonic_ns).toBeGreaterThan(completed[0].fault.stand_monotonic_ns)
+    save('S07-comparison', completed)
+  } finally { await host.close() }
+})
+
 if (build) test('T01 example, live updates, reconnect, downloads and selection races', async ({ browser }) => {
   test.setTimeout(240000)
   const host = await fixture(browser, true)

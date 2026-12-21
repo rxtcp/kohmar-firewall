@@ -21,6 +21,54 @@ QJsonObject receipt(const pb::Receipt &r) {
           {"content_sha256", QString::fromStdString(r.content_sha256())},
           {"send_index", qint64(r.send_index())}};
 }
+
+void encodeState(const QJsonObject &row, pb::Result &result) {
+  if (!row.contains("state_version"))
+    return;
+  result.set_state_version(row["state_version"].toString().toULongLong());
+  for (const auto &item : row["rules"].toArray()) {
+    const auto rule = item.toObject();
+    auto *output = result.add_rules();
+    output->set_rule_id(rule["rule_id"].toInt());
+    output->set_priority(rule["priority"].toInt());
+    output->set_enabled(rule["enabled"].toBool());
+  }
+  for (const auto &item : row["cells"].toArray()) {
+    const auto cell = item.toObject();
+    auto *output = result.add_cells();
+    output->set_row(cell["row"].toInt());
+    output->set_column(cell["column"].toInt());
+    for (const auto &weight : cell["weights_milli"].toArray())
+      output->add_weights_milli(weight.toInt());
+  }
+}
+
+void decodeState(const pb::Result &result, QJsonObject &row) {
+  if (!result.has_state_version()) {
+    if (result.rules_size() || result.cells_size())
+      throw std::invalid_argument("state_version");
+    return;
+  }
+  QJsonArray rules, cells;
+  for (const auto &rule : result.rules()) {
+    if (!rule.has_rule_id() || !rule.has_priority() || !rule.has_enabled() || rule.has_version() || rule.has_pad())
+      throw std::invalid_argument("rule_state");
+    rules.append(QJsonObject{{"rule_id", qint64(rule.rule_id())}, {"priority", qint64(rule.priority())},
+                             {"enabled", rule.enabled()}});
+  }
+  for (const auto &cell : result.cells()) {
+    if (!cell.has_row() || !cell.has_column() || cell.weights_milli_size() != 8 || cell.has_pad())
+      throw std::invalid_argument("cell_state");
+    QJsonArray weights;
+    for (int weight : cell.weights_milli())
+      weights.append(weight);
+    cells.append(QJsonObject{{"row", qint64(cell.row())}, {"column", qint64(cell.column())},
+                             {"weights_milli", weights}});
+  }
+  row.insert("state_version", QString::number(result.state_version()));
+  row.insert("rules", rules);
+  row.insert("cells", cells);
+}
 } // namespace
 
 QByteArray encode(const QJsonObject &request) {
@@ -55,6 +103,7 @@ QByteArray encode(const QJsonObject &request) {
     ack->set_correlation_id(text(row, "correlation_id"));
     ack->set_content_sha256(text(row, "content_sha256"));
     ack->set_send_index(row["send_index"].toInt());
+    encodeState(row, *result);
   }
   return QByteArray::fromStdString(out.SerializeAsString());
 }
@@ -75,6 +124,7 @@ QJsonObject decode(const QByteArray &response) {
     auto row = receipt(r.receipt());
     row.insert("command_id", QString::fromStdString(r.command_id()));
     row.insert("status", QString::fromStdString(r.status()));
+    decodeState(r, row);
     results.append(row);
   }
   for (const auto &c : in.commands()) {

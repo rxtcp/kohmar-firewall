@@ -21,19 +21,24 @@ public record StudyMatrix(List<Variant> variants, List<Exclusion> excluded, List
         if (values.isEmpty() || new HashSet<>(values).size() != values.size()) throw new Rejected("invalid", field);
     }
 
-    private static void validate(Factors f, Schedule t) {
+    private static void validate(Factors f, Schedule t, boolean idle) {
         distinct(f.transports(), "variants");
         distinct(f.sizes(), "payload_bytes");
         distinct(f.rates(), "rate_per_second");
         distinct(f.devices(), "devices");
-        if (f.sizes().stream().anyMatch(i -> i < 0) || f.rates().stream().anyMatch(i -> i <= 0)
+        if (f.sizes().stream().anyMatch(i -> i < 0) || (idle ? !f.rates().equals(List.of(0)) : f.rates().stream().anyMatch(i -> i <= 0))
                 || f.devices().stream().anyMatch(i -> i <= 0)) throw new Rejected("invalid", "workload");
         if (t.repetitions() <= 0 || t.measure() <= 0 || t.warmup() < 0 || t.drain() < 0 || t.cooldown() < 0)
             throw new Rejected("invalid", "timing");
     }
 
     public static StudyMatrix plan(Factors factors, Schedule time, Limits limits, Function<Variant, String> exclusion) {
-        validate(factors, time);
+        return plan(factors, time, limits, false, exclusion);
+    }
+
+    public static StudyMatrix plan(Factors factors, Schedule time, Limits limits, boolean idle,
+                                   Function<Variant, String> exclusion) {
+        validate(factors, time, idle);
         try {
             return expand(factors, time, limits, exclusion);
         } catch (ArithmeticException overflow) {

@@ -156,7 +156,31 @@ public final class Contract {
                 throw new IllegalArgumentException("combination " + path + "/placement");
             int count = value.path("variants").size();
             var load = value.path("workload");
+            String scenario = value.path("scenario").path("id").asText();
+            String fault = value.path("fault_profile").asText("none");
+            if ((fault.startsWith("stop_") && !scenario.equals("S07")) || (fault.startsWith("command_") && !scenario.equals("S04"))
+                    || (scenario.equals("S07") && !fault.startsWith("stop_")))
+                throw new IllegalArgumentException("combination " + path + "/fault_profile");
+            boolean idle = scenario.equals("S01");
+            if ((idle || scenario.equals("S07")) && !value.path("placement").asText().equals("same_host"))
+                throw new IllegalArgumentException("combination " + path + "/placement");
+            var rates = load.path("rate_per_second");
+            if (idle && (rates.size() != 1 || rates.path(0).asInt() != 0))
+                throw new IllegalArgumentException("combination " + path + "/workload/rate_per_second");
+            if (idle && (!load.path("corpus").asText().equals("empty") || !load.path("direction").asText().equals("cpp_to_java")))
+                throw new IllegalArgumentException("combination " + path + "/workload");
+            if ((scenario.equals("S02") || scenario.equals("S06")) && (!load.path("corpus").asText().equals("snapshot")
+                    || !load.path("direction").asText().equals("cpp_to_java")))
+                throw new IllegalArgumentException("combination " + path + "/workload/corpus");
+            if ((scenario.equals("S03") || scenario.equals("S07")) && (!load.path("corpus").asText().equals("alert")
+                    || !load.path("direction").asText().equals("cpp_to_java")))
+                throw new IllegalArgumentException("combination " + path + "/workload/corpus");
+            if ((scenario.equals("S04") || scenario.equals("S05")) && (!load.path("corpus").asText().equals("command")
+                    || !load.path("direction").asText().equals("java_to_cpp")))
+                throw new IllegalArgumentException("combination " + path + "/workload/corpus");
             for (var variant : value.path("variants")) {
+                if (fault.startsWith("stop_broker_") && !variant.path("adapter").asText().equals("T10"))
+                    throw new IllegalArgumentException("combination " + path + "/fault_profile");
                 boolean nativeCall = java.util.Set.of("T08", "T09").contains(variant.path("adapter").asText());
                 if (value.path("placement").asText().equals("in_process") != nativeCall)
                     throw new IllegalArgumentException("combination " + path + "/placement");
@@ -170,9 +194,16 @@ public final class Contract {
                 int length = load.path(key).size();
                 if (count > 2000 / length) throw new IllegalArgumentException("capacity " + path + "/workload/" + key);
                 var seen = new HashSet<Integer>();
-                for (int i = 0; i < length; i++)
-                    if (!seen.add(load.path(key).path(i).asInt()))
+                for (int i = 0; i < length; i++) {
+                    int number = load.path(key).path(i).asInt();
+                    if (!idle && key.equals("rate_per_second") && number == 0)
+                        throw new IllegalArgumentException("range " + path + "/workload/rate_per_second/" + i);
+                    if (scenario.equals("S03") && key.equals("rate_per_second")
+                            && !java.util.Set.of(10, 100, 1000, 10000).contains(number))
+                        throw new IllegalArgumentException("choice " + path + "/workload/rate_per_second/" + i);
+                    if (!seen.add(number))
                         throw new IllegalArgumentException("duplicate " + path + "/workload/" + key + "/" + i);
+                }
                 count *= length;
             }
             if (count > 2000 / value.path("repetitions").asInt())

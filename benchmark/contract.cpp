@@ -144,6 +144,8 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
   for (auto key : {"fault_profile", "resource_profile"})
     if (!params.contains(key))
       return "required " + prefix + key;
+  if (params["resource_profile"] != plan["settings"].toObject()["resource_profile"])
+    return "combination " + path + "/settings/resource_profile";
   const auto load = params["workload"].toObject();
   const auto limits = plan["settings"].toObject()["quotas"].toObject();
   const auto timing = params["timing"].toObject();
@@ -202,6 +204,10 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
   const auto size = load["payload_bytes"].toArray().first().toInteger();
   const auto repeats = params["repetitions"].toInteger();
   const auto total = rate * timing["measure_s"].toInteger() * repeats;
+  if (params["scenario"].toObject()["id"] == "S05" && rate * timing["measure_s"].toInteger() > 512)
+    return "capacity " + prefix + "workload";
+  if (params["scenario"].toObject()["id"] == "S06" && rate * timing["measure_s"].toInteger() < 4)
+    return "capacity " + prefix + "workload";
   const auto duration = timing["warmup_s"].toInt() + timing["measure_s"].toInt() + timing["drain_s"].toInt() +
                         timing["cooldown_s"].toInt();
   // At best the first poll carries command 1, and poll N + 1 carries its final result.
@@ -216,12 +222,18 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
   return {};
 }
 
+QJsonObject normalizedRequest(QJsonObject request) {
+  if (!request.contains("fault_profile"))
+    request.insert("fault_profile", "none");
+  if (!request.contains("resource_profile"))
+    request.insert("resource_profile", "smoke");
+  return request;
+}
+
 QString validateManifest(const QJsonObject &doc, const QString &path) {
   const auto plan = doc["plan"].toObject();
   const auto params = plan["parameters"].toObject();
-  auto request = doc["request"].toObject();
-  request.insert("fault_profile", "none");
-  request.insert("resource_profile", "smoke");
+  const auto request = normalizedRequest(doc["request"].toObject());
   if (request != params)
     return "mismatch " + path + "/request";
   if (doc["relation"] != "root" && !doc.contains("parent_study_id"))
@@ -292,11 +304,34 @@ QString semantic(const QJsonObject &object, const QString &path) {
   }
   if (object.contains("variants")) {
     const auto workload = object["workload"].toObject();
+    const auto scenario = object["scenario"].toObject()["id"].toString();
+    const auto fault = object["fault_profile"].toString("none");
+    if ((fault.startsWith("stop_") && scenario != "S07") ||
+        (fault.startsWith("command_") && scenario != "S04") || (scenario == "S07" && !fault.startsWith("stop_")))
+      return "combination " + path + "/fault_profile";
+    const bool idle = scenario == "S01";
+    if ((idle || scenario == "S07") && object["placement"] != "same_host")
+      return "combination " + path + "/placement";
+    if (idle && workload["rate_per_second"].toArray() != QJsonArray{0})
+      return "combination " + path + "/workload/rate_per_second";
+    if (idle && (workload["corpus"] != "empty" || workload["direction"] != "cpp_to_java"))
+      return "combination " + path + "/workload";
+    if ((scenario == "S02" || scenario == "S06") &&
+        (workload["corpus"] != "snapshot" || workload["direction"] != "cpp_to_java"))
+      return "combination " + path + "/workload/corpus";
+    if ((scenario == "S03" || scenario == "S07") &&
+        (workload["corpus"] != "alert" || workload["direction"] != "cpp_to_java"))
+      return "combination " + path + "/workload/corpus";
+    if ((scenario == "S04" || scenario == "S05") &&
+        (workload["corpus"] != "command" || workload["direction"] != "java_to_cpp"))
+      return "combination " + path + "/workload/corpus";
     if (workload["direction"] == "java_to_cpp" && workload["corpus"] != "command")
       return "choice " + path + "/workload/direction";
     const auto variants = object["variants"].toArray();
     for (const auto &variant : variants) {
       const auto adapter = variant.toObject().value("adapter");
+      if (fault.startsWith("stop_broker_") && adapter != "T10")
+        return "combination " + path + "/fault_profile";
       const bool native = adapter == "T08" || adapter == "T09";
       if ((object["placement"] == "in_process") != native)
         return "combination " + path + "/placement";
@@ -314,6 +349,11 @@ QString semantic(const QJsonObject &object, const QString &path) {
       QSet<int> seen;
       for (int i = 0; i < length; ++i) {
         auto n = list.at(i).toInt();
+        if (!idle && QString::fromLatin1(factor) == "rate_per_second" && n == 0)
+          return "range " + path + "/workload/rate_per_second/" + QString::number(i);
+        if (scenario == "S03" && QString::fromLatin1(factor) == "rate_per_second" && n != 10 && n != 100 &&
+            n != 1000 && n != 10000)
+          return "choice " + path + "/workload/rate_per_second/" + QString::number(i);
         if (seen.contains(n))
           return "duplicate " + path + "/workload/" + factor + "/" + QString::number(i);
         seen.insert(n);
@@ -427,10 +467,7 @@ std::expected<QJsonObject, QString> Contract::resolve(const QJsonObject &request
     return std::unexpected(error);
   if (auto error = check(QString("profile"), profile, {}); !error.isEmpty())
     return std::unexpected(error);
-  auto parameters = request;
-  parameters.insert("fault_profile", "none");
-  parameters.insert("resource_profile", "smoke");
-  QJsonObject plan{{"schema_version", 1}, {"parameters", parameters}, {"settings", profile}};
+  QJsonObject plan{{"schema_version", 1}, {"parameters", normalizedRequest(request)}, {"settings", profile}};
   if (auto error = validatePlan(plan, {}); !error.isEmpty())
     return std::unexpected(error);
   return plan;

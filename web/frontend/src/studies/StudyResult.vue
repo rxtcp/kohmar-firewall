@@ -59,12 +59,57 @@ async function save(file: { id: string, name: string }) {
               <div><dt>Принято в очередь</dt><dd>{{ count(attempt.metrics.report.submitted) }}</dd></div>
               <div><dt>Доставлено уникальных</dt><dd>{{ count(attempt.metrics.report.delivered) }}</dd></div>
               <div><dt>Подтверждено</dt><dd>{{ count(attempt.metrics.report.acknowledged) }}</dd></div>
+              <div v-if="run.parameters.level === 'transport' && run.parameters.scenario?.id === 'S04'">
+                <dt>Выполнено команд</dt><dd>{{ count(attempt.metrics.commands) }}</dd>
+              </div>
               <div><dt>Отказы очереди</dt><dd>{{ count(attempt.metrics.report.unsent) }}</dd></div>
               <div><dt>Повторы</dt><dd>{{ count(attempt.metrics.report.duplicates) }}</dd></div>
               <div v-if="attempt.metrics.queue_peak != null"><dt>Максимум очереди</dt><dd>{{ attempt.metrics.queue_peak }} / 512</dd></div>
               <div><dt>Медиана RTT, нс</dt><dd>{{ count(attempt.metrics.report.rtt.p50 ?? undefined) }}</dd></div>
               <div><dt>p95 RTT, нс</dt><dd>{{ count(attempt.metrics.report.rtt.p95 ?? undefined) }}</dd></div>
             </dl>
+            <dl v-if="attempt.metrics.idle" class="facts" aria-label="Простой">
+              <div><dt>Фоновые обмены</dt><dd>{{ count(attempt.metrics.idle.background_exchanges) }}</dd></div>
+              <div><dt>Пробуждения цикла обмена</dt><dd>{{ count(attempt.metrics.idle.exchange_wakeups) }}</dd></div>
+              <div><dt>Байты запросов</dt><dd>{{ count(attempt.metrics.idle.request_bytes) }}</dd></div>
+              <div><dt>Байты ответов</dt><dd>{{ count(attempt.metrics.idle.response_bytes) }}</dd></div>
+              <template v-for="(node, role) in attempt.metrics.idle.nodes" :key="role">
+                <div><dt>{{ role === 'cpp' ? 'C++' : 'Java' }} · CPU, нс</dt><dd>{{ count(node.cpu_ns) }}</dd></div>
+                <div><dt>{{ role === 'cpp' ? 'C++' : 'Java' }} · пиковый RSS, байт</dt><dd>{{ count(node.rss_peak_bytes) }}</dd></div>
+                <div><dt>{{ role === 'cpp' ? 'C++' : 'Java' }} · добровольные переключения</dt><dd>{{ count(node.voluntary_switches) }}</dd></div>
+              </template>
+            </dl>
+            <template v-if="attempt.metrics.burst">
+              <p>Пиковая глубина очереди {{ count(attempt.metrics.queue_peak) }}. К концу прогона {{ count(attempt.metrics.burst.final_queue_depth) }}.</p>
+              <table>
+                <caption>Фазы потока тревог</caption>
+                <thead><tr><th>Фаза</th><th>Запланировано</th><th>Принято в очередь</th><th>Подтверждено</th><th>Отказ очереди</th></tr></thead>
+                <tbody>
+                  <tr v-for="(phase, index) in attempt.metrics.burst.phases" :key="phase.name">
+                    <th scope="row">{{ ['Старт', 'Всплеск', 'Восстановление'][index] }}</th>
+                    <td>{{ count(phase.planned) }}</td><td>{{ count(phase.submitted) }}</td>
+                    <td>{{ count(phase.acknowledged) }}</td><td>{{ count(phase.rejected) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </template>
+            <template v-if="attempt.metrics.mixed">
+              <dl class="facts" aria-label="Срочная команда">
+                <div><dt>Ожидание выдачи, нс</dt><dd>{{ count(attempt.metrics.mixed.urgent.wait_ns) }}</dd></div>
+                <div><dt>От выдачи до результата, нс</dt><dd>{{ count(attempt.metrics.mixed.urgent.result_ns) }}</dd></div>
+                <div><dt>Равномерность доставки по Джейну</dt><dd>{{ count(attempt.metrics.mixed.fairness ?? undefined) }}</dd></div>
+              </dl>
+              <table>
+                <caption>Доставка по потокам</caption>
+                <thead><tr><th>Поток</th><th>Запланировано</th><th>Доставлено</th><th>Потери</th></tr></thead>
+                <tbody>
+                  <tr v-for="(row, key) in attempt.metrics.mixed.streams" :key="key">
+                    <th scope="row">{{ key === 'snapshot' ? 'Снимки' : 'Тревоги' }}</th>
+                    <td>{{ count(row.planned) }}</td><td>{{ count(row.delivered) }}</td><td>{{ count(row.missing) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </template>
             <dl v-if="attempt.metrics.broker" class="facts" aria-label="Измерения брокера">
               <template v-if="attempt.metrics.broker.qos">
                 <div><dt>Квитанция брокера для запроса, медиана, нс</dt><dd>{{ count(attempt.metrics.broker.request_broker_ack.p50 ?? undefined) }}</dd></div>

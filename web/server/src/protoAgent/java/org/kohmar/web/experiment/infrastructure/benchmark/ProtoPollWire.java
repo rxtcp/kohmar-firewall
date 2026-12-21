@@ -38,9 +38,26 @@ public final class ProtoPollWire implements PollWire {
         require(result.hasCommandId() && result.hasStatus() && receipt.hasCorrelationId()
                 && receipt.hasContentSha256() && receipt.hasSendIndex() && result.getUnknownFields().asMap().isEmpty()
                 && receipt.getUnknownFields().asMap().isEmpty());
-        return JSON.objectNode().put("command_id", result.getCommandId()).put("status", result.getStatus())
+        var row = JSON.objectNode().put("command_id", result.getCommandId()).put("status", result.getStatus())
                 .put("correlation_id", receipt.getCorrelationId()).put("content_sha256", receipt.getContentSha256())
                 .put("send_index", receipt.getSendIndex());
+        if (result.hasStateVersion()) {
+            row.put("state_version", Long.toUnsignedString(result.getStateVersion()));
+            var rules = row.putArray("rules");
+            result.getRulesList().forEach(rule -> {
+                require(rule.hasRuleId() && rule.hasPriority() && rule.hasEnabled() && !rule.hasVersion() && !rule.hasPad()
+                        && rule.getUnknownFields().asMap().isEmpty());
+                rules.addObject().put("rule_id", rule.getRuleId()).put("priority", rule.getPriority()).put("enabled", rule.getEnabled());
+            });
+            var cells = row.putArray("cells");
+            result.getCellsList().forEach(cell -> {
+                require(cell.hasRow() && cell.hasColumn() && cell.getWeightsMilliCount() == 8 && !cell.hasPad()
+                        && cell.getUnknownFields().asMap().isEmpty());
+                var weights = cells.addObject().put("row", cell.getRow()).put("column", cell.getColumn()).putArray("weights_milli");
+                cell.getWeightsMilliList().forEach(weights::add);
+            });
+        } else require(result.getRulesCount() == 0 && result.getCellsCount() == 0);
+        return row;
     }
 
     @Override public ObjectNode decode(byte[] input) {
@@ -90,9 +107,20 @@ public final class ProtoPollWire implements PollWire {
             out.addCommandsBuilder().setCommandId(row.path("command_id").asText()).setDeviceId(row.path("device_id").asText())
                     .setType(row.path("type").asText()).setSendIndex(row.path("send_index").asInt())
                     .setBenchmark(ProtoCodec.build((ObjectNode) row.path("benchmark")));
-        for (var row : reply.path("result_ack"))
-            out.addResultAckBuilder().setCommandId(row.path("command_id").asText())
+        for (var row : reply.path("result_ack")) {
+            var result = out.addResultAckBuilder().setCommandId(row.path("command_id").asText())
                     .setStatus(row.path("status").asText()).setReceipt(receipt(row));
+            if (row.has("state_version")) {
+                result.setStateVersion(Long.parseUnsignedLong(row.path("state_version").asText()));
+                for (var rule : row.path("rules"))
+                    result.addRulesBuilder().setRuleId(rule.path("rule_id").asInt()).setPriority(rule.path("priority").asInt())
+                            .setEnabled(rule.path("enabled").asBoolean());
+                for (var cell : row.path("cells")) {
+                    var target = result.addCellsBuilder().setRow(cell.path("row").asInt()).setColumn(cell.path("column").asInt());
+                    cell.path("weights_milli").forEach(weight -> target.addWeightsMilli(weight.asInt()));
+                }
+            }
+        }
         return out.build().toByteArray();
     }
 }

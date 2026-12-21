@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "resource_profiles": {
+    "smoke": {"max_seconds": 20, "max_rate": 100, "max_devices": 10},
+    "validation": {"max_seconds": 80, "max_rate": 10000, "max_devices": 1000},
+    "research": {"max_seconds": 259200, "max_rate": 10000, "max_devices": 1000}
+  },
+  "scenarios": [
+    {
+      "id": "S01",
+      "name": "Простой",
+      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10"],
+      "placements": ["same_host"],
+      "resource_profiles": ["smoke", "validation", "research"],
+      "timeline": []
+    },
+    {
+      "id": "S02",
+      "name": "Штатная телеметрия",
+      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10"],
+      "placements": ["same_host", "two_hosts"],
+      "resource_profiles": ["smoke", "validation", "research"],
+      "timeline": []
+    },
+    {
+      "id": "S03",
+      "name": "Поток тревог",
+      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10"],
+      "placements": ["same_host", "two_hosts"],
+      "resource_profiles": ["smoke", "validation", "research"],
+      "timeline": ["baseline", "burst", "recovery"]
+    },
+    {
+      "id": "S04",
+      "name": "Команды",
+      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10"],
+      "placements": ["same_host", "two_hosts"],
+      "resource_profiles": ["smoke", "validation", "research"],
+      "timeline": ["seeded_phase", "result", "result_ack"]
+    },
+    {
+      "id": "S05",
+      "name": "Правила и модели",
+      "max_messages": 512,
+      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10"],
+      "placements": ["same_host", "two_hosts"],
+      "resource_profiles": ["smoke", "validation", "research"],
+      "timeline": ["create", "create", "edit", "reorder", "version_conflict", "delete", "model_snapshot", "model_cell"]
+    },
+    {
+      "id": "S06",
+      "name": "Смешанная нагрузка",
+      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10"],
+      "placements": ["same_host", "two_hosts"],
+      "resource_profiles": ["smoke", "validation", "research"],
+      "timeline": ["baseline", "burst", "urgent_command", "recovery"]
+    },
+    {
+      "id": "S07",
+      "name": "Отказ участников",
+      "adapters": ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T10"],
+      "placements": ["same_host"],
+      "resource_profiles": ["smoke", "validation", "research"],
+      "timeline": ["before_ack", "after_ack", "cleanup", "resume"]
+    }
+  ]
+}

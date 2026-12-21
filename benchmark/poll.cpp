@@ -1,4 +1,5 @@
 #include "poll.h"
+#include "scenario_policy.h"
 
 #include "../ADS/daemon/device_protocol.h"
 #include "contract.h"
@@ -102,6 +103,7 @@ struct Submission {
   qint64 due{};
   std::optional<qint64> submitted;
   std::vector<Transmission> sends;
+  QJsonObject commandState;
 };
 
 struct Settings {
@@ -116,7 +118,10 @@ struct Settings {
   milliseconds interval{};
   seconds warmup{}, duration{}, drain{}, cooldown{};
   QString inputsHash;
+  QString scheduleHash;
   QJsonObject transport;
+  QString scenario;
+  QString scenarioFault;
   bool discardFirstCommandResult{};
 };
 
@@ -174,7 +179,10 @@ Settings settings(const QString &attempt) {
           seconds(times["drain_s"].toInt()),
           seconds(times["cooldown_s"].toInt()),
           run["inputs_sha256"].toString(),
+          run["schedule_sha256"].toString(),
           transport,
+          request["scenario"].toObject()["id"].toString(),
+          request["fault_profile"].toString("none"),
           transport["protocol"] == "mqtt" && config["test_fault"] == "discard_command_result"};
 }
 
@@ -182,14 +190,21 @@ class Workload {
 public:
   explicit Workload(Settings config) : plan(std::move(config)), submissions(plan.count) {
     QCryptographicHash hash(QCryptographicHash::Sha256);
+    QJsonArray schedule;
     for (int i = 0; i < plan.count; ++i) {
-      auto input = message(plan.seed, plan.repeat, i, plan.corpus, plan.size);
+      const bool alert = (plan.scenario == "S02" && i % 20 == 0) || (plan.scenario == "S06" && i % 4 != 0);
+      const auto corpus = alert ? QStringLiteral("alert") : plan.corpus;
+      auto input = message(plan.seed, plan.repeat, i, corpus, plan.size, plan.scenario);
       hash.addData(canonical(input) + '\n');
       inputs.emplace_back(std::move(input));
-      submissions[i].due = i * 1000000000LL / plan.rate;
+      submissions[i].due = scheduledNs(i, plan.count, plan.rate, plan.scenario, plan.seed, plan.repeat);
+      schedule.append(QString::number(submissions[i].due));
     }
     if (QString::fromLatin1(hash.result().toHex()) != plan.inputsHash)
       throw std::runtime_error("input_hash");
+    if (QString::fromLatin1(QCryptographicHash::hash(canonical(schedule), QCryptographicHash::Sha256).toHex()) !=
+        plan.scheduleHash)
+      throw std::runtime_error("schedule_hash");
   }
 
   void produce(std::stop_token token, Clock::time_point origin) {
@@ -199,7 +214,7 @@ public:
         return;
       std::scoped_lock lock(mutex);
       const auto dropped = queue.droppedCount();
-      queue.append(plan.corpus, {{"benchmark", inputs[i]}, {"phase", "measure"}});
+      queue.append(inputs[i]["corpus"].toString(), {{"benchmark", inputs[i]}, {"phase", "measure"}});
       if (queue.droppedCount() == dropped) {
         record.submitted = ns(Clock::now() - origin);
         peak = std::max(peak, ++depth);
@@ -209,6 +224,10 @@ public:
   }
 
   int peakDepth() const { return peak; }
+  int queueDepth() {
+    std::scoped_lock lock(mutex);
+    return depth;
+  }
 
   QJsonArray batch(std::stop_token token, Clock::time_point end, bool waitForData) {
     std::unique_lock lock(mutex);
@@ -262,21 +281,29 @@ public:
       row.insert("payload_sha256", message["content_sha256"]);
     row.insert("received_ns", QString::number(received));
     row.insert("ack_level", "handler");
-    row.insert("outcome", "ok");
+    auto &record = submissions[index];
+    if (!record.submitted && plan.scenario == "S05")
+      record.commandState = policy.execute(message["body"].toObject(), plan.seed, plan.repeat);
+    const bool rejected = (index == 0 && plan.scenarioFault == "command_reject") ||
+                          record.commandState["status"] == "rejected";
+    row.insert("outcome", rejected ? "rejected" : "ok");
     row.insert("content_verified", true);
-    auto &effect = submissions[index].submitted;
+    auto &effect = record.submitted;
     row.insert("duplicate", effect.has_value());
     if (!effect) {
       effect = received;
-      ++effects;
+      if (!rejected)
+        ++effects;
     }
     row.insert("handled_ns", QString::number(ns(Clock::now() - start)));
     log.append(row);
-    return {{"command_id", key},
-            {"correlation_id", key},
-            {"status", "applied"},
-            {"content_sha256", message["content_sha256"]},
-            {"send_index", send}};
+    auto result = record.commandState;
+    result.insert("command_id", key);
+    result.insert("correlation_id", key);
+    result.insert("status", rejected ? "rejected" : "applied");
+    result.insert("content_sha256", message["content_sha256"]);
+    result.insert("send_index", send);
+    return result;
   }
 
   void publish() const {
@@ -286,6 +313,7 @@ public:
       auto base = plan.identity;
       base.insert("sequence", QString::number(i + 1));
       base.insert("correlation_id", inputs[i]["correlation_id"]);
+      base.insert("operation", inputs[i]["corpus"]);
       base.insert("payload_bytes", plan.size);
       if (base.contains("generation"))
         base.insert("payload_sha256", inputs[i]["content_sha256"]);
@@ -334,6 +362,7 @@ public:
   }
 
   const Settings plan;
+  ScenarioPolicy policy;
 
 private:
   Submission &record(const QJsonObject &event) {
@@ -402,7 +431,7 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
   int skipped = 0;
   int commands = 0;
   int errors = 0;
-  bool discardResult = plan.discardFirstCommandResult;
+  bool discardResult = plan.discardFirstCommandResult || plan.scenarioFault == "command_retry";
   quint64 confirmed = 0;
   const bool stream = plan.interval.count() == 0;
   auto due = start;
@@ -434,7 +463,8 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
       throw std::runtime_error("body_limit");
     const auto sent = Clock::now();
 #ifdef KOHMAR_GRPC
-    const bool last = confirmed + quint64(reverse ? results.size() : events.size()) == quint64(plan.count);
+    const bool last = plan.count > 0 && plan.scenario != "S06" &&
+                      confirmed + quint64(reverse ? results.size() : events.size()) == quint64(plan.count);
     auto response = connection.post(body, end, last);
     response.trace.insert("confirmed_before", QString::number(confirmed));
     response.trace.insert(
@@ -458,6 +488,7 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
     auto response = post();
 #endif
     auto &trace = response.trace;
+    bool waitingForResult = false;
     if (!plan.identity.contains("generation") || trace["published"].toBool())
       load.sent(events, frameId, body.size(), ns(sent - origin));
     if (plan.identity.contains("generation")) {
@@ -482,6 +513,8 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
     trace.insert("finished_ns", QString::number(ns(Clock::now() - start)));
     trace.insert("encode_ns", QString::number(ns(sent - now)));
     trace.insert("phase", now < origin ? "warmup" : now < origin + plan.duration ? "measure" : "drain");
+    if (plan.scenario == "S03" || plan.scenario == "S06")
+      trace.insert("queue_depth_before", load.queueDepth());
     const auto &reply = response.reply;
     const bool acknowledged = reply && (*reply)["version"].toInt() == device::protocolVersion &&
                               (*reply)["boot_id"].toString() == plan.attempt &&
@@ -505,8 +538,12 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
         if (reverse) {
           if (!results.isEmpty())
             throw std::runtime_error("command_type");
-          results.append(load.apply(command, start, log, commands));
           trace.insert("command_id", command["command_id"]);
+          if (plan.scenarioFault == "command_timeout" && command["benchmark"].toObject()["sequence"] == "1") {
+            waitingForResult = true;
+            continue;
+          }
+          results.append(load.apply(command, start, log, commands));
           if (discardResult) {
             results = {};
             discardResult = false;
@@ -529,15 +566,17 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
     } else {
       ++errors;
     }
+    if (plan.scenario == "S03" || plan.scenario == "S06")
+      trace.insert("queue_depth", load.queueDepth());
     // One snapshot per exchange. Both values are bounded by the manifest's message limit.
     counts.store((confirmed << 32) | load.dropped().toUInt(), std::memory_order_relaxed);
     traces.append(canonical(trace) + '\n');
     if (stream) {
       if (plan.transport["protocol"] == "mmap" && !acknowledged)
         break;
-      if (confirmed == quint64(plan.count) && results.isEmpty())
+      if (plan.count > 0 && confirmed == quint64(plan.count) && results.isEmpty())
         break;
-      due = Clock::now() + (acknowledged ? milliseconds(0) : milliseconds(100));
+      due = Clock::now() + (acknowledged && !waitingForResult ? milliseconds(0) : milliseconds(100));
       continue;
     }
     due += plan.interval;
@@ -603,7 +642,7 @@ QByteArray Poll::apply(const QByteArray &command, const QByteArray &parameter) {
       } catch (const std::runtime_error &error) {
         const QByteArray reason(error.what());
         for (const auto *name : {"input", "output", "manifest", "attempt", "input_hash", "credential",
-                                 "command_type", "body_limit"})
+                                 "command_type", "body_limit", "schedule_hash"})
           if (reason == name)
             fault = name;
         progress = Progress::Failed;

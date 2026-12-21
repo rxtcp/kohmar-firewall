@@ -9,17 +9,20 @@ const native = computed(() => props.plan.plan.parameters.placement === 'in_proce
 const ipc = computed(() => props.plan.plan.parameters.variants.some(item => ['T06', 'T07'].includes(item.adapter)))
 const names: Record<string, string> = {
   direction: 'Направление', placement: 'Размещение', seed: 'Seed данных', order_seed: 'Seed порядка', repetitions: 'Повторы', variants: 'Профили',
+  scenario: 'Сценарий нагрузки',
   rate_per_second: 'Скорость, событий/с', devices: 'Число устройств', payload_bytes: 'Размер, байт',
   warmup_s: 'Прогрев, с', measure_s: 'Измерение, с', drain_s: 'Ожидание, с', cooldown_s: 'Пауза, с',
   generator_version: 'Версия генератора', scheduler_version: 'Версия планировщика',
   one_device_only: 'Поддерживается одно устройство', memory_limit: 'Лимит памяти',
   disk_limit: 'Лимит диска', body_limit: 'Лимит тела запроса',
+  scenario_adapter: 'Адаптер недоступен для этого сценария', resource_profile: 'Лимит профиля нагрузки',
   cpu_profile: 'Профиль CPU', cpu_allowed: 'Разрешённые CPU', image: 'Образ', cpu_model: 'Процессор',
   plan_sha256: 'План', inputs_sha256: 'Входы', schedule_sha256: 'Расписание', profile_sha256: 'Профиль',
   order_sha256: 'Порядок', java_sha256: 'Агент Java', cpp_sha256: 'Агент C++', kernel: 'Ядро',
 }
 function parameters(request: Request, proof?: Record<string, string>) {
   const entries = { placement: request.placement, ...request.workload, ...(request.level === 'transport' ? request.timing : {}), repetitions: request.repetitions,
+    ...(request.level === 'transport' && request.scenario ? { scenario: request.scenario.id + ' / v' + request.scenario.version } : {}),
     order_seed: request.order_seed, variants: request.variants.map(item => item.adapter + '/' + item.profile), ...proof }
   return Object.fromEntries(Object.entries(entries).map(([key, value]) =>
     [key, Array.isArray(value) ? value.join(', ') : String(value)]))
@@ -54,7 +57,8 @@ onMounted(() => title.value?.focus())
       результат вызова проверяется по ожидаемой сумме. Пакет до четырёх элементов.
     </p>
     <p v-else-if="plan.plan.parameters.level === 'transport'">
-      {{ plan.plan.parameters.workload.direction === 'java_to_cpp' ? 'Java → C++ · команды' : 'C++ → Java · телеметрия' }} ·
+      {{ plan.plan.parameters.scenario?.id === 'S01' ? 'Простой · нулевая полезная нагрузка'
+        : plan.plan.parameters.workload.direction === 'java_to_cpp' ? 'Java → C++ · команды' : 'C++ → Java · телеметрия' }} ·
       подтверждение тестового обработчика · без сжатия.
       <span v-for="item in plan.plan.parameters.variants" :key="item.adapter + item.profile">
         {{ item.adapter }} / {{ item.codec }} / {{ item.profile }} ·

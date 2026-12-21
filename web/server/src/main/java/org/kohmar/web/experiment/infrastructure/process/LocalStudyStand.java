@@ -125,18 +125,9 @@ class LocalStudyStand implements StudyStand {
                                   BiConsumer<Long, Long> counts)
             throws IOException, InterruptedException {
         if (!available() || cancel.getAsBoolean()) return;
-        var builder = new ProcessBuilder("python3", "-B", "tools/interaction_job.py", build.toString(), directory.toString())
-                .directory(root.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
-        String path = builder.environment().getOrDefault("PATH", "/usr/bin:/bin");
-        builder.environment().clear();
-        builder.environment().put("PATH", path);
-        builder.environment().put("LANG", "C.UTF-8");
-        var process = builder.start();
+        var process = coordinator(directory, false).start();
         try (var input = process.getOutputStream(); var output = process.inputReader()) {
-            String job = "{\"attempt\":\"" + work.attempt().value() + "\",\"ordinal\":" + work.repeat()
-                    + ",\"generation\":" + work.generation() + ",\"manifest\":" + work.manifest()
-                    + ",\"proof\":" + work.proof() + "}\n";
-            input.write(job.getBytes(StandardCharsets.UTF_8));
+            input.write(job(work));
             input.flush();
             long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
             while (true) {
@@ -160,5 +151,40 @@ class LocalStudyStand implements StudyStand {
                 process.destroyForcibly().waitFor();
             }
         }
+    }
+
+    @Override public void recover(Work work, Path directory) throws IOException {
+        var request = new ObjectMapper().readTree(work.manifest()).path("request");
+        if (!request.path("scenario").path("id").asText().equals("S07")
+                || !request.path("fault_profile").asText().equals("stop_coordinator_after")) return;
+        var process = coordinator(directory, true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        try {
+            try (var input = process.getOutputStream()) {
+                input.write(job(work));
+            }
+            process.waitFor(12, TimeUnit.SECONDS);
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
+        }
+    }
+
+    private ProcessBuilder coordinator(Path directory, boolean recover) {
+        var builder = new ProcessBuilder("python3", "-B", "tools/interaction_job.py", build.toString(), directory.toString())
+                .directory(root.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
+        if (recover) builder.command().add("recover");
+        String path = builder.environment().getOrDefault("PATH", "/usr/bin:/bin");
+        builder.environment().clear();
+        builder.environment().put("PATH", path);
+        builder.environment().put("LANG", "C.UTF-8");
+        return builder;
+    }
+
+    private byte[] job(Work work) {
+        String job = "{\"attempt\":\"" + work.attempt().value() + "\",\"ordinal\":" + work.repeat()
+                + ",\"generation\":" + work.generation() + ",\"attempt_number\":" + work.number()
+                + ",\"manifest\":" + work.manifest() + ",\"proof\":" + work.proof() + "}\n";
+        return job.getBytes(StandardCharsets.UTF_8);
     }
 }

@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import runpy
 import secrets
+import socket
 import ssl
 import subprocess
 from urllib.request import build_opener, HTTPCookieProcessor, HTTPSHandler
@@ -43,9 +44,13 @@ class Installation:
         self.project = project
         self.files = files
         self.secrets = secret_directory
+        # Pin the loopback port so the browser reconnects to the same origin after a hard restart.
+        with socket.socket() as selection:
+            selection.bind(('127.0.0.1', 0))
+            port = selection.getsockname()[1]
         self.environment = os.environ | {
             'KOHMAR_WEB_CREDENTIALS': str(secret_directory), 'KOHMAR_RESEARCH_INSTALL': str(install),
-            'KOHMAR_INTERACTION_USERS': 'fixture,second', 'KOHMAR_WEB_BIND': '127.0.0.1', 'KOHMAR_WEB_PORT': '0',
+            'KOHMAR_INTERACTION_USERS': 'fixture,second', 'KOHMAR_WEB_BIND': '127.0.0.1', 'KOHMAR_WEB_PORT': str(port),
         }
 
     def compose(self, *command, **kwargs):

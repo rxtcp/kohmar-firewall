@@ -304,7 +304,19 @@ for (const adapter of build ? ['T01', ...(process.env.KOHMAR_TEST_UDS_JSON ? ['T
       if (adapter !== 'T01') await expect(page.getByText('Причина · interrupted', { exact: true })).toBeVisible()
       await shot(page, prefix + '-interrupted-' + copy)
       await page.getByRole('button', { name: 'Продолжить', exact: true }).press('Enter')
-      await complete(page)
+      try {
+        await complete(page)
+      } catch (reason) {
+        const status = await (await api.get(url)).json()
+        const runs = await (await api.get(url + '/runs')).json()
+        save(prefix + '-recovery-failed-' + copy, { status, runs })
+        for (const run of runs) {
+          for (const attempt of run.attempts) {
+            await saveAttempt(api, url, attempt.files, evidence && resolve(evidence, prefix + '-recovery-' + copy, attempt.id))
+          }
+        }
+        throw reason
+      }
       const [run] = await (await api.get(url + '/runs')).json()
       expect(run.attempts).toHaveLength(2)
       const [interrupted, accepted] = run.attempts

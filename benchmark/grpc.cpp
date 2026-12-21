@@ -38,10 +38,14 @@ void recordPath(QJsonObject &trace, const grpc::ClientContext &context, const st
     if (found == headers.end())
       throw std::runtime_error("credential");
     auto value = QString::fromLatin1(found->second.data(), qsizetype(found->second.size()));
-    trace.insert(key, header.endsWith("-port") ? QJsonValue(value.toInt()) : QJsonValue(value));
+    trace.insert(key, header.endsWith("-port") || header == "x-benchmark-transport-id"
+                          ? QJsonValue(value.toInt())
+                          : QJsonValue(value));
   };
   for (auto key : {"cipher", "tls"})
     collect(key);
+  if (trace.contains("channel"))
+    collect("transport_id");
   if (unixSocket) {
     for (auto key : {"socket_family", "socket_path", "socket_driver"})
       collect(key);

@@ -1,6 +1,7 @@
 package org.kohmar.web.experiment.infrastructure.benchmark;
 
 import com.google.protobuf.InvalidProtocolBufferException;
+import io.grpc.Attributes;
 import io.grpc.BindableService;
 import io.grpc.Context;
 import io.grpc.MethodDescriptor;
@@ -16,6 +17,7 @@ import io.grpc.Server;
 import io.grpc.ServerCall;
 import io.grpc.ServerCallHandler;
 import io.grpc.ServerInterceptor;
+import io.grpc.ServerTransportFilter;
 import io.grpc.Status;
 import io.grpc.netty.shaded.io.grpc.netty.GrpcSslContexts;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
@@ -44,11 +46,20 @@ import org.kohmar.agent.proto.TransportFrames.Request;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
-/** One authenticated HTTP/2 RPC at a time, with explicit inbound demand. */
+/** Authenticated HTTP/2 with explicit stream demand and bound unary concurrency. */
 public final class GrpcServer implements RpcServer {
     private static final Context.Key<ObjectNode> META = Context.key("exchange");
+    private static final Attributes.Key<Integer> TRANSPORT_ID = Attributes.Key.create("benchmark-transport");
     private @Nullable Server server;
     private @Nullable EpollEventLoopGroup unixLoops;
+
+    private static final class Connections extends ServerTransportFilter {
+        private final AtomicInteger next = new AtomicInteger();
+
+        @Override public Attributes transportReady(Attributes attributes) {
+            return attributes.toBuilder().set(TRANSPORT_ID, next.incrementAndGet()).build();
+        }
+    }
 
     private record Identity(Certificate client, boolean unixSocket, AtomicInteger sessions) implements ServerInterceptor {
         @Override public <I, O> ServerCall.Listener<I> interceptCall(ServerCall<I, O> call, Metadata headers,
@@ -65,6 +76,8 @@ public final class GrpcServer implements RpcServer {
             var info = JsonNodeFactory.instance.objectNode().put("tls", tls.getProtocol()).put("cipher", tls.getCipherSuite())
                     .put("route", "/" + call.getMethodDescriptor().getFullMethodName()).put("session", sessions.incrementAndGet())
                     .put("compression", "off").put("media", "application/grpc+proto").put("http", "HTTP/2");
+            var transportId = call.getAttributes().get(TRANSPORT_ID);
+            if (transportId != null) info.put("transport_id", transportId);
             String[] pathFields;
             if (unixSocket && local instanceof DomainSocketAddress path && remote instanceof DomainSocketAddress) {
                 info.put("socket_family", "AF_UNIX").put("socket_path", path.path()).put("socket_driver", "netty-epoll");
@@ -85,6 +98,7 @@ public final class GrpcServer implements RpcServer {
                 @Override public void sendHeaders(Metadata response) {
                     header(response, "tls");
                     header(response, "cipher");
+                    if (info.has("transport_id")) header(response, "transport_id");
                     for (String name : pathFields) header(response, name);
                     super.sendHeaders(response);
                 }
@@ -216,6 +230,7 @@ public final class GrpcServer implements RpcServer {
         var builder = NettyServerBuilder.forAddress(endpoint).sslContext(tls).maxConcurrentCallsPerConnection(unary ? 4 : 1)
                 .maxInboundMessageSize(1048576).flowControlWindow(65535)
                 .intercept(new Identity(client, unixSocket, new AtomicInteger())).addService(service);
+        if (unary) builder.addTransportFilter(new Connections());
         if (unixSocket) {
             probeUnix();
             UnixSocketServer.privateDirectory();

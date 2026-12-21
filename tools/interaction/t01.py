@@ -418,6 +418,8 @@ class PollAttempt(LocalAttempt):
         if self.plan["adapter"] == "T16":
             fields = ("request_bytes", "response_bytes", "request_frame_bytes", "response_frame_bytes", "snapshot", "protocol",
                       "framing", "session", "tls", "cipher", "client", "server", "client_port", "server_port", "request_sha256", "response_sha256")
+        if self.plan["adapter"] == "T17":
+            fields += ("transport_id", "session")
         if self.plan["adapter"] == "T13":
             fields += ("socket_family", "socket_path", "socket_driver")
         if self.plan["adapter"] == "T14":

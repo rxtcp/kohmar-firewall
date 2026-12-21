@@ -1061,12 +1061,13 @@ class UnaryRpc(AgentCase):
         for profile in ("unary-reuse", "unary-cold"):
             for direction in ("cpp_to_java", "java_to_cpp"):
                 with self.subTest(profile=profile, direction=direction):
-                    attempt = self.attempt(profile=profile, direction=direction, rate=25, seconds=4, warmup=2, drain=8)
+                    rate = 10 if profile == "unary-cold" else 25
+                    attempt = self.attempt(profile=profile, direction=direction, rate=rate, seconds=100 // rate, warmup=2, drain=10)
                     outcome = attempt.execute()
+                    self.keep(attempt)
                     self.assertEqual(outcome["status"], "complete", outcome)
                     report = verify_attempt(attempt.path)
                     self.assertEqual((report["planned"], report["acknowledged"], report["duplicates"]), ("100", "100", "0"))
-                    self.keep(attempt)
 
 
 if __name__ == "__main__":

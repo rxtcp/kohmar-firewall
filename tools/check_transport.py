@@ -611,7 +611,7 @@ def verify_attempt(folder):
                 and settings["method"] == "POST", "HTTP settings")
     tcp_fields = ("client", "server", "client_port", "server_port")
     unix_fields = {"socket_family": "AF_UNIX", "socket_path": "../ipc.sock", "socket_driver": "netty-epoll"}
-    sessions = {row["session"] if unix_rpc else (row["client_port"], row["server_port"]) for row in polls}
+    sessions = {row["transport_id"] if unary else row["session"] if unix_rpc else (row["client_port"], row["server_port"]) for row in polls}
     expected_sessions = {"two": 2, "cold": len(polls)}.get(settings["connection"], int(bool(polls)))
     require(len(sessions) == expected_sessions, "connections")
     timing = request["timing"]
@@ -643,6 +643,7 @@ def verify_attempt(folder):
             cold = settings["connection"] == "cold"
             require(poll["http"] == "HTTP/2" and poll["session"] == handler["session"] == i + 1
                     and poll["channel"] == (i + 1 if cold else 1) and poll["reused"] == (not cold and i > 0)
+                    and poll["transport_id"] == handler["transport_id"] > 0
                     and ("setup_and_first_reply_ns" in poll) == (cold or i == 0) and poll["library_retries"] == 0
                     and "half_closed" not in poll and poll["rpc_status"] == 0 and 0 < poll["deadline_ms"] <= 5000
                     and poll["peer"] == "ipv4:" + addresses["server"] + ":" + str(handler["server_port"])
@@ -872,7 +873,8 @@ def format_pairs(folders, *, transports=False, local_ipc=False, uds_formats=Fals
                                    peer=polls[0]["peer"], tls=conditions["tls"], artifacts=conditions["artifacts"],
                                    jvm=environment["jvm"])
             if grpc_calls:
-                observation.update(connections=len({row["client_port"] for row in polls}), tls=conditions["tls"],
+                connection_key = "transport_id" if adapter == "T17" else "client_port"
+                observation.update(connections=len({row[connection_key] for row in polls}), tls=conditions["tls"],
                                    artifacts=conditions["artifacts"],
                                    setup_ns=distribution(int(row["setup_and_first_reply_ns"]) for row in polls if "setup_and_first_reply_ns" in row))
         else:

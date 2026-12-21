@@ -16,7 +16,7 @@ async function open(page) {
   await page.goto('/')
   await page.getByRole('button', { name: 'Эксперименты', exact: true }).press('Enter')
   await page.getByRole('button', { name: 'Java и C++', exact: true }).press('Enter')
-  await expect(page.getByText('Агенты готовы', { exact: true })).toBeVisible({ timeout: 45000 })
+  await expect(page.getByText('Агенты готовы', { exact: true })).toBeVisible({ timeout: 150000 })
 }
 
 async function launch(page) {

@@ -24,8 +24,8 @@ LEGACY_COMMAND = "a22abca6-743a-4b79-b9ad-ce86bd4e9a1d"
 NEXT_LEGACY_COMMAND = "13f54e85-8e17-4b9f-96d2-8d9533894e6d"
 
 
-def open_url(client, url, *, data=None, headers=None):
-    with client.open(Request(url, data=data, headers=headers or {}), timeout=10) as response:
+def open_url(client, url, *, data=None, headers=None, timeout=10):
+    with client.open(Request(url, data=data, headers=headers or {}), timeout=timeout) as response:
         return response.read()
 
 

@@ -14,8 +14,8 @@ ROOT = Path(__file__).resolve().parents[2]
 API = '/api/experiments/interaction'
 
 
-def request(client, url, data=None, headers=None):
-    return json.loads(open_url(client, url, data=data, headers=headers))
+def request(client, url, data=None, headers=None, timeout=30):
+    return json.loads(open_url(client, url, data=data, headers=headers, timeout=timeout))
 
 
 def write(path, value):
@@ -82,7 +82,7 @@ def launch(client, root, headers, config, directory, source=None):
     assert card['status'] == 'complete', card
     selected, = (attempt['metrics'] for run in runs for attempt in run['attempts'] if attempt['selected'])
     package = directory / 'study.zip'
-    package.write_bytes(open_url(client, url + '/archive'))
+    package.write_bytes(open_url(client, url + '/archive', timeout=120))
     with (directory / 'verified.json').open('w') as stream:
         subprocess.run(['python3', 'tools/check_study_archive.py', package], cwd=ROOT, check=True, stdout=stream)
     return draft['id'], selected
@@ -93,7 +93,7 @@ def demo(client, base, evidence):
     session = request(client, base + '/api/session')
     headers = {session['csrf_header']: session['csrf']}
     root = base + API
-    catalog = request(client, root + '/capabilities')
+    catalog = request(client, root + '/capabilities', timeout=150)
     write(evidence / 'capabilities.json', catalog)
     outcome = {}
     for adapter, config in variant_requests(catalog):

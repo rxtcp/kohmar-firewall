@@ -130,6 +130,7 @@ public final class PollServer implements AutoCloseable {
     public static void probe(String adapter) throws IOException {
         if (adapter.equals("T06") || adapter.equals("T12")) UnixSocketServer.probe();
         if (adapter.equals("T13")) RpcServer.load().probeUnix();
+        if (adapter.equals("T18")) ZmqServer.load().probe();
         PollWire.load(adapter).size(JSON.createObjectNode());
     }
 

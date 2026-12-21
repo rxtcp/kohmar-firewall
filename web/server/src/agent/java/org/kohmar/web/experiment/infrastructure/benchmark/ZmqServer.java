@@ -9,6 +9,7 @@ public interface ZmqServer extends AutoCloseable {
         return ServiceLoader.load(ZmqServer.class).findFirst().orElseThrow();
     }
 
+    void probe();
     void start(PollServer handler, boolean testMissingRoute) throws IOException;
     int port();
     boolean failed();

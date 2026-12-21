@@ -36,6 +36,8 @@ public final class CurveRouter implements ZmqServer {
     private int port;
     private @Nullable Thread worker;
 
+    @Override public void probe() { ZMQ.Curve.generateKeyPair(); }
+
     @Override public void start(PollServer handler, boolean testMissingRoute) throws IOException {
         worker = Thread.ofPlatform().daemon().name("benchmark-curve-router").start(() -> serve(handler, testMissingRoute));
         try {

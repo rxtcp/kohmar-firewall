@@ -1331,8 +1331,8 @@ if (build && process.env.KOHMAR_TEST_JNA_DISABLED) test('T11 remains unavailable
     const page = await host.context.newPage()
     await open(page)
     const adapters = page.getByLabel('Адаптер')
-    await expect(adapters.locator('option[value="T11"]')).toBeDisabled({ timeout: 60000 })
-    await expect(adapters.locator('option[value="T08"]')).toBeEnabled()
+    await expect(adapters.locator('option[value="T11"]')).toHaveJSProperty('disabled', true, { timeout: 60000 })
+    await expect(adapters.locator('option[value="T08"]')).toHaveJSProperty('disabled', false)
     const api = host.context.request
     const session = await (await api.get('/api/session')).json()
     const { example } = await (await api.get(root + '/capabilities')).json()

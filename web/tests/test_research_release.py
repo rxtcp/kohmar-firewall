@@ -7,6 +7,7 @@ from http.cookiejar import CookieJar
 import json
 import os
 from pathlib import Path
+import runpy
 import secrets
 import ssl
 import subprocess
@@ -15,7 +16,7 @@ from uuid import uuid4
 
 from serve_fixture import generate, PASSWORD_HASH, ROOT
 from research_release_demos import demo
-from test_docker import expect_http_error, open_url
+from test_docker import expect_http_error, experiment, open_url
 from tools.lab_credentials import WEB_SECRETS
 
 
@@ -62,8 +63,10 @@ class Installation:
     def base(self):
         return 'https://' + self.compose('port', 'web', '9443', capture_output=True).stdout.strip()
 
-    def client(self):
+    def client(self, device=None):
         context = ssl.create_default_context(cafile=str(self.secrets / 'device-ca.pem'))
+        if device:
+            context.load_cert_chain(self.secrets / f'{device}.pem', self.secrets / f'{device}.key')
         return build_opener(HTTPSHandler(context=context), HTTPCookieProcessor(CookieJar()))
 
     def instance_versions(self):
@@ -111,6 +114,31 @@ print(json.dumps(files, sort_keys=True))
             expect_http_error(404, client, url + ROOT_API + '/studies/' + excluded, headers=headers)
 
 
+def fixture_data(installation, work):
+    base = installation.base()
+    frame = (ROOT / 'contracts/v1/exchange.json').read_bytes()
+    receipt = json.loads(open_url(installation.client('device'), base + '/device/v1/exchange',
+                                  data=frame, headers={'Content-Type': 'application/json'}))
+    assert receipt['ack_sequence'] == '3'
+    client = installation.client()
+    session = json.loads(open_url(client, base + '/api/session'))
+    capture = work / 'fixture.pcap'
+    fixture = runpy.run_path(str(ROOT / 'tests/pcap_fixture.py'))
+    fixture['pcap'](capture, [(fixture['START'], fixture['ethernet'](fixture['udp']()))])
+    return experiment(client, base, {session['csrf_header']: session['csrf']},
+                      {'mode': 'score', 'input': capture.name, 'capture': 'fixture'},
+                      {capture.name: capture.read_bytes()})
+
+
+def restored_data(installation, evaluation):
+    base = installation.base()
+    client = installation.client()
+    events = json.loads(open_url(client, base + '/api/devices/lab'))['events']
+    report = json.loads(open_url(client, base + f'/api/experiments/{evaluation}/report?path=score%2Frun.json'))
+    assert len(events) == 3
+    assert report['status'] == 'complete' and report['counts']['accepted'] == 1
+
+
 def test(args, work):
     group = 'kohmar-stage15-' + uuid4().hex[:12]
     original = work / 'original'
@@ -140,17 +168,19 @@ def test(args, work):
         container = start.compose('ps', '-q', 'web', capture_output=True).stdout.strip()
         subprocess.run(['node', 'web/tests/research_release_browser.cjs'], cwd=ROOT, check=True,
                        env=os.environ | {'KOHMAR_RELEASE_EVIDENCE': str(evidence), 'KOHMAR_RELEASE_URL': start.base(),
-                                         'NODE_PATH': os.environ.get('NODE_PATH', str(ROOT / 'web/frontend/node_modules')),
                                          'KOHMAR_RELEASE_TEST_CONTAINER': container})
         ids = json.loads((evidence / 'browser.json').read_bytes())
         start.owner_checks(ids['id'], ids['sampleRun'])
         accepted = 5 + demo(start.client(), start.base(), evidence / 'demos')
+        evaluation = fixture_data(start, work)
+        restored_data(start, evaluation)
         before = start.snapshot()
         assert before['files'] and f'accepted|{accepted}' in before['database'], before['database'][:len(TABLES) + 1]
         start.backup('backup', archive)
         start.compose('down')
         recovery.backup('restore', archive)
         recovery.owner_checks(ids['id'], ids['sampleRun'])
+        restored_data(recovery, evaluation)
         after = recovery.snapshot()
         with (evidence / 'restore.json').open('w') as stream:
             json.dump({'source': before, 'restored': after, 'equal': before == after}, stream, indent=2)

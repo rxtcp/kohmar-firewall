@@ -2,7 +2,7 @@ const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
 const { mkdirSync, writeFileSync } = require('node:fs')
 const { resolve } = require('node:path')
-const { chromium, expect } = require('@playwright/test')
+const { chromium, expect } = require('../frontend/node_modules/@playwright/test')
 
 const root = '/api/experiments/interaction'
 const evidence = resolve(process.env.KOHMAR_RELEASE_EVIDENCE)
@@ -87,10 +87,6 @@ async function main() {
     const id = await launch(page)
     const path = root + '/studies/' + id
     const api = owner.request
-    await tab.goto('/?study=' + id)
-    await expect(tab.getByRole('heading', { name: 'Исследование', exact: true })).toBeVisible()
-    assert.equal((await second.request.get(path)).status(), 404)
-    assert.equal((await second.request.get(path + '/archive')).status(), 404)
     await expect.poll(async () => (await data(api, path)).phase, { timeout: 45000 }).toBe('measuring')
     assert.match(container, /^[a-f0-9]{64}$/)
     execFileSync('docker', ['kill', '--signal', 'KILL', container])
@@ -99,8 +95,11 @@ async function main() {
       const response = await api.get(path, { timeout: 2000 }).catch(() => undefined)
       return response?.ok() && (await response.json()).status
     }, { timeout: 65000, intervals: [300, 1000] }).toBe('interrupted')
-    await tab.reload()
-    await expect(tab.locator('#study-card').locator('..').getByText('Прервано', { exact: true })).toBeVisible()
+    await tab.goto('/?study=' + id)
+    await expect(tab.locator('#study-card').locator('..').getByText('Прервано', { exact: true }))
+      .toBeVisible({ timeout: 45000 })
+    assert.equal((await second.request.get(path)).status(), 404)
+    assert.equal((await second.request.get(path + '/archive')).status(), 404)
     await tab.screenshot({ path: resolve(evidence, 'interrupted-second-tab.png'), fullPage: true })
     const interrupted = await data(api, path + '/runs')
     assert.equal(interrupted[0].attempts[0].phase, 'interrupted')

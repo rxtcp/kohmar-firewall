@@ -52,7 +52,8 @@ def launch(client, root, headers, config, directory, source=None):
     preview = request(client, root + '/preview', body, post)
     assert preview['available'] and preview['runs'] == 1, preview
     route = '/studies' if source is None else '/studies/' + source + '/reproduce'
-    draft = request(client, root + route, body, post | {'Idempotency-Key': str(uuid4())})
+    draft = request(client, root + route, body, post | {'Idempotency-Key': str(uuid4()),
+                                                        'X-Study-Fingerprint': preview['fingerprint']})
     url = f"{root}/studies/{draft['id']}"
     start = headers | {'Idempotency-Key': str(uuid4()), 'If-Match': str(draft['version']),
                        'X-Plan-SHA256': preview['plan_sha256']}

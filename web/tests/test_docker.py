@@ -117,7 +117,8 @@ def check(compose, directory):
     compose("exec", "-T", "web", "python3", "-c", "import os; from pathlib import Path; "
             "assert os.geteuid() != 0; assert os.statvfs('/').f_flag & os.ST_RDONLY; "
             "assert int(Path('/proc/self/status').read_text().split('CapEff:')[1].split()[0], 16) == 0; "
-            "assert not Path('/dev/ads_drv_setup').exists(); assert not Path('/var/run/docker.sock').exists()")
+            "assert not Path('/dev/ads_drv_setup').exists(); assert not Path('/var/run/docker.sock').exists(); "
+            "assert not Path('/opt/kohmar-research').exists()")
     browser = api_client()
     base = base_url()
     html = open_url(browser, base + "/index.html")

@@ -191,7 +191,7 @@ class LocalStudyStand implements StudyStand {
     }
 
     private void isolateNetwork(ProcessBuilder builder) throws IOException {
-        builder.command().addAll(0, List.of("unshare", "--user", "--map-root-user", "--net", "--"));
+        builder.command().addAll(0, List.of("unshare", "--user", "--map-current-user", "--net", "--keep-caps", "--"));
         builder.environment().put("KOHMAR_PARENT_NETNS", Files.readSymbolicLink(Path.of("/proc/self/ns/net")).toString());
     }
 

@@ -18,7 +18,7 @@ def command(*args):
 
 
 def scope(parent):
-    if not parent or os.readlink("/proc/self/ns/net") == parent:
+    if os.geteuid() == 0 or not parent or os.readlink("/proc/self/ns/net") == parent:
         raise Failure("network_not_isolated")
     if [link["ifname"] for link in json.loads(command("ip", "-j", "link", "show"))] != ["lo"]:
         raise Failure("network_not_isolated")
@@ -58,7 +58,7 @@ class NetworkFault:
     def tick(self, elapsed_ns, acknowledged):
         if self.active and elapsed_ns >= self.report["applied"]["actual_ns"] + self.duration_ns:
             self.restore(elapsed_ns, acknowledged)
-        elif self.report["applied"] is None and elapsed_ns >= self.start_ns:
+        elif self.report["applied"] is None and elapsed_ns >= self.start_ns and acknowledged > 0:
             self.apply(elapsed_ns, acknowledged)
         elif (self.report["restored"] and self.report["first_recovered_ack"] is None
               and acknowledged > self.report["restored"]["acknowledged"]):

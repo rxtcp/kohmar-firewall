@@ -77,6 +77,7 @@ class LocalAttempt:
         self.reason = "interrupted"
         self.events = []
         self.tracked_lease = None
+        self.drop_peer_caps = False
         self.plan = json.loads((ROOT / "contracts/benchmark/v1/self-check.json").read_bytes())
         self.plan.update(lease_s=lease_s, idle_ms=int(idle_s * 1000))
         self.encoded = json.dumps(self.plan, sort_keys=True, separators=(",", ":")).encode()
@@ -124,7 +125,7 @@ class LocalAttempt:
             else:
                 self.peers[role] = Peer(role, artifact, self.java, directory, identity, self.lease, self.idle,
                                         private=self.plan["adapter"] in ("T06", "T07", "T10"),
-                                        native_access=self.plan["adapter"] == "T07")
+                                        native_access=self.plan["adapter"] == "T07", drop_caps=self.drop_peer_caps)
                 self.track(role, self.peers[role].pid)
         for peer in self.peers.values():
             peer.cancelled = cancelled

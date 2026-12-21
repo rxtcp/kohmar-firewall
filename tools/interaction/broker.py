@@ -20,7 +20,7 @@ def start_ticks(pid):
 
 
 class Broker:
-    def __init__(self, executable, directory, topic):
+    def __init__(self, executable, directory, topic, *, drop_caps=False):
         self.executable = executable
         self.directory = directory
         self.topic = topic
@@ -28,10 +28,11 @@ class Broker:
         self.port = 0
         self.version = ""
         self.samples = []
+        self.drop_caps = drop_caps
 
-    def start(self):
+    def start(self, startup_s=4):
         from .executor import store
-        from .peer import Failure
+        from .peer import DROP_CAPS, Failure
 
         with socket.socket() as reserve:
             reserve.bind(("127.0.0.1", 0))
@@ -47,14 +48,17 @@ class Broker:
             "max_connections 8\nmax_inflight_messages 1\nmax_queued_messages 512\nmax_queued_bytes 67108864\n"
             "max_packet_size 1052672\nmessage_size_limit 1048576\nlog_dest stdout\n")
         log = self.directory / "broker.log"
+        command = [sys.executable, "-B", __file__, str(os.getpid()), str(self.executable)]
+        if self.drop_caps:
+            command = [*DROP_CAPS, *command]
         with log.open("wb") as stream:
             self.process = subprocess.Popen(
-                [sys.executable, "-B", __file__, str(os.getpid()), str(self.executable)],
+                command,
                 cwd=self.directory, stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT,
                 start_new_session=True, umask=0o077,
                 env={"PATH": "/usr/bin:/bin", "LANG": "C"})
         store(self.directory, "broker-owner.json", {"pid": self.pid, "start_ticks": start_ticks(self.pid)})
-        until = time.monotonic() + 4
+        until = time.monotonic() + startup_s
         while time.monotonic() < until and self.process.poll() is None:
             ready = re.search(rb"mosquitto version ([0-9.]+) running", log.read_bytes())
             if ready:

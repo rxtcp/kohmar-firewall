@@ -268,7 +268,7 @@ def network_metrics(evidence, polls, manifest):
     require(evidence["planned_start_ns"] == expected_start and evidence["planned_duration_ns"] == duration
             and applied["deviation_ns"] == start - expected_start >= 0 and end - start >= duration
             and recovered["recovery_ns"] == recovered["actual_ns"] - end > 0
-            and recovered["acknowledged"] > restored["acknowledged"] >= applied["acknowledged"], "network timeline")
+            and recovered["acknowledged"] > restored["acknowledged"] >= applied["acknowledged"] > 0, "network timeline")
     require(all(item["kind"] != "netem" for item in evidence["before"] + restored["state"]), "network cleanup")
     queues = [item for item in restored["impact"] if item["kind"] == "netem" and item["handle"] == "1:"]
     require(len(queues) == 1, "network discipline")

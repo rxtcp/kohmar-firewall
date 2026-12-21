@@ -454,7 +454,7 @@ TLS-аутентификацию. Клиентские сертификаты C+
 
 ```bash
 KOHMAR_PARENT_NETNS="$(readlink /proc/self/ns/net)" \
-  unshare --user --map-root-user --net -- python3 -B tools/interaction_job.py build probe-network
+  unshare --user --map-current-user --net --keep-caps -- python3 -B tools/interaction_job.py build probe-network
 ```
 
 S09 хранит номер устройства, собственную последовательность и подтверждение

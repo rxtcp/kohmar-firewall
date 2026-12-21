@@ -18,6 +18,7 @@ FD_COUNT_IN_STAT = Path("/proc/self/fd").stat().st_size > 0
 JAVA_FLAGS = ["-Xmx40m", "-Xms8m", "-XX:ActiveProcessorCount=2", "-XX:MaxMetaspaceSize=48m",
               "-XX:CompressedClassSpaceSize=16m", "-XX:ReservedCodeCacheSize=32m", "-XX:+UseSerialGC",
               "-XX:-UsePerfData", "-Xss512k", "-XX:ErrorFile=/dev/null", "-Djava.io.tmpdir=."]
+DROP_CAPS = ["/usr/bin/setpriv", "--inh-caps=-all", "--ambient-caps=-all", "--"]
 
 
 def group(pid):
@@ -92,7 +93,8 @@ def resources(peers, work, *, measure_idle=False, measure_descriptors=False):
 
 
 class ProcessGroup:
-    def __init__(self, role, artifact, java, directory, arguments, lease, *, private=False, native_access=False, check_jni=False):
+    def __init__(self, role, artifact, java, directory, arguments, lease, *, private=False, native_access=False, check_jni=False,
+                 drop_caps=False):
         access = ["--enable-native-access=ALL-UNNAMED"] if native_access else []
         access += ["-Xcheck:jni"] if check_jni else []
         binary = [str(artifact)] if role == "cpp" else [java, *JAVA_FLAGS, *access, "-jar", str(artifact)]
@@ -105,6 +107,8 @@ class ProcessGroup:
         command = ["/usr/bin/taskset", "-c", cpus, "/usr/bin/prlimit", *address_space,
                    "--nofile=64", "--core=0", f"--cpu={lease}", "--fsize=268435456", "--",
                    *binary, *arguments]
+        if drop_caps:
+            command = [*DROP_CAPS, *command]
         self.process = subprocess.Popen(command, start_new_session=True, cwd=directory, bufsize=0,
                                         umask=0o077 if private else -1,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None if diagnostic or check_jni else subprocess.DEVNULL,
@@ -133,9 +137,10 @@ class ProcessGroup:
 
 
 class Peer(ProcessGroup):
-    def __init__(self, role, artifact, java, directory, identity, lease, idle, *, private=False, native_access=False, check_jni=False):
+    def __init__(self, role, artifact, java, directory, identity, lease, idle, *, private=False, native_access=False, check_jni=False,
+                 drop_caps=False):
         super().__init__(role, artifact, java, directory, [*identity, str(lease)], lease,
-                         private=private, native_access=native_access, check_jni=check_jni)
+                         private=private, native_access=native_access, check_jni=check_jni, drop_caps=drop_caps)
         self.initialize(role, identity, idle)
 
     def initialize(self, role, identity, idle):

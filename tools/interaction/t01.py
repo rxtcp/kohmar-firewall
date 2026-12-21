@@ -123,6 +123,7 @@ class PollAttempt(LocalAttempt):
         self.path = base / self.attempt_id
         self.work = self.path / "work"
         self.scenario = manifest["request"].get("scenario", {}).get("id")
+        self.drop_peer_caps = self.scenario == "S08"
         self.coordinator_process = coordinator_process
         self.network = None
         self.network_origin_ns = 0
@@ -273,8 +274,13 @@ class PollAttempt(LocalAttempt):
                                 "file:server.ssl.key-store-password"], cwd=credentials, check=True,
                                stdout=log, stderr=subprocess.STDOUT, timeout=5)
             study = self.plan["manifest"]["study_id"]
-            self.broker = Broker(executable, credentials, f"kohmar/{study}/{self.attempt_id}/{self.generation}")
-            self.broker.start()
+            self.broker = Broker(executable, credentials, f"kohmar/{study}/{self.attempt_id}/{self.generation}",
+                                 drop_caps=self.drop_peer_caps)
+            if self.network is None:
+                self.broker.start()
+            else:
+                startup = self.plan["manifest"]["plan"]["settings"]["quotas"]["startup_s"]
+                self.broker.start(max(0, min(startup, self.deadline - time.monotonic())))
             self.track("broker", self.broker.pid)
             super().prepare(cancelled)
             return

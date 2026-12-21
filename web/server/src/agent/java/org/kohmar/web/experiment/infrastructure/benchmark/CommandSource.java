@@ -29,6 +29,7 @@ final class CommandSource {
     private int peak;
     private int issued;
     private int completed;
+    private boolean stopping;
     private @Nullable ObjectNode lastResult;
 
     CommandSource(Inputs.Sample sample, ObservationLog observations, JsonNode manifest, JsonNode run, PollWire wire, int generation) {
@@ -123,7 +124,7 @@ final class CommandSource {
             long start = System.nanoTime();
             long budget = TimeUnit.MILLISECONDS.toNanos(holdMs);
             boolean parked = false;
-            while (queue.isEmpty() && completed + dropped < sample.count()) {
+            while (!stopping && queue.isEmpty() && completed + dropped < sample.count()) {
                 try {
                     if (stream) {
                         wait();
@@ -138,6 +139,7 @@ final class CommandSource {
                     throw new IOException(stopped);
                 }
             }
+            if (stopping) throw new IOException("poll_stopped");
             if (canWait) {
                 long waited = parked ? System.nanoTime() - start : 0;
                 trace.put("poll_wait_ns", Long.toString(waited))
@@ -162,6 +164,11 @@ final class CommandSource {
         row.put("send_index", issued++).put("batch_id", frame.path("snapshot_sequence").asText())
                 .put("batch_count", 1).put("encoded_bytes", Integer.toString(wire.size(message)))
                 .put("framed_bytes", Integer.toString(wire.encode(reply).length));
+    }
+
+    synchronized void stopWaiting() {
+        stopping = true;
+        notifyAll();
     }
 
     void finish() throws IOException {

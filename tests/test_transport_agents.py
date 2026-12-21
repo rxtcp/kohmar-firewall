@@ -554,6 +554,23 @@ class GrpcUnix(Transport):
 
 
 class HttpsLongPoll(Transport):
+    def test_disconnect_pending_long_poll_keeps_control(self):
+        attempt = self.attempt(direction="java_to_cpp", rate=1, warmup=5)
+        with attempt:
+            attempt.prepare()
+            attempt.start()
+            time.sleep(0.25)
+            before = time.monotonic()
+            attempt.drop_data()
+            elapsed = time.monotonic() - before
+            states = attempt.status()
+            store(attempt.path, "long-poll-disconnect.json", {"control": states, "elapsed_s": elapsed})
+            self.assertEqual(states["java"], "disconnected")
+            self.assertLess(elapsed, 2.0)
+            attempt._both("stop", "stopped")
+            attempt.stop("cancelled")
+        self.keep(attempt)
+
     def test_idle_wait_disconnect_ready_command_and_idempotent_result(self):
         attempt = self.attempt(direction="java_to_cpp", rate=1, warmup=6, drain=3)
         with attempt:

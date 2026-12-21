@@ -430,9 +430,9 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
   MappedLink mmap(token, plan.identity["generation"].toInt());
 #endif
   if (!udsProfile && !mmapProfile) {
-    connection.emplace(port, plan.transport);
+    connection.emplace(port, plan.transport, token);
     if (plan.transport["connection"] == "two")
-      second.emplace(port, plan.transport);
+      second.emplace(port, plan.transport, token);
   }
 #endif
   const auto start = Clock::now();

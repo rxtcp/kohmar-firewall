@@ -43,9 +43,9 @@ QByteArray credential(const QString &name) {
 }
 } // namespace
 
-Https::Https(quint16 port, const QJsonObject &transport)
+Https::Https(quint16 port, const QJsonObject &transport, std::stop_token stop)
     : port(port), compressed(transport["compression"] == "deflate_request"),
-      stream(transport["protocol"] == "wss"), longPoll(transport.contains("hold_ms")) {
+      stream(transport["protocol"] == "wss"), longPoll(transport.contains("hold_ms")), stop(stop) {
   QSslConfiguration config = QSslConfiguration::defaultConfiguration();
   config.setProtocol(transport["security"] == "mtls12" ? QSsl::TlsV1_2 : QSsl::TlsV1_2OrLater);
   config.setPeerVerifyMode(QSslSocket::VerifyPeer);
@@ -70,9 +70,14 @@ QByteArray Https::readBody(QJsonObject &trace, Clock::time_point end) {
   qsizetype start = -1;
   int length = -1;
   bool media = false;
-  while (remaining(end) > 0) {
-    if (!socket.bytesAvailable() && !socket.waitForReadyRead(remaining(end)))
+  while (remaining(end) > 0 && !stop.stop_requested()) {
+    const auto wait = longPoll ? std::min(remaining(end), 50) : remaining(end);
+    if (!socket.bytesAvailable() && !socket.waitForReadyRead(wait)) {
+      if (longPoll && socket.state() == QAbstractSocket::ConnectedState &&
+          socket.error() == QAbstractSocket::SocketTimeoutError)
+        continue;
       return {};
+    }
     bytes += socket.readAll();
     if (start < 0) {
       auto boundary = bytes.indexOf("\r\n\r\n");

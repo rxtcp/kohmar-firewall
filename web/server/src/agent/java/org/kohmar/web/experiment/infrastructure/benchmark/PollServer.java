@@ -78,7 +78,7 @@ public final class PollServer implements AutoCloseable {
     private final long urgentDueNs;
     private volatile long measureOrigin;
     private long urgentIssuedNs = -1;
-    private boolean closed;
+    private volatile boolean closed;
     private volatile boolean failed;
 
     private static Certificate certificate(String file) throws Exception {
@@ -203,7 +203,14 @@ public final class PollServer implements AutoCloseable {
                     parameters.setSSLParameters(defaults);
                 }
             });
-            server.createContext(wire.route(), exchange -> handle((HttpsExchange) exchange));
+            server.createContext(wire.route(), exchange -> {
+                if (holdMs != 0) {
+                    synchronized (this) {
+                        if (closed) exchange.close();
+                        else handle((HttpsExchange) exchange);
+                    }
+                } else handle((HttpsExchange) exchange);
+            });
             server.start();
         }
     }
@@ -439,6 +446,7 @@ public final class PollServer implements AutoCloseable {
                 reply = acknowledge(frame, received, meta);
                 if (action.equals("after")) return;
             } catch (IllegalArgumentException | IOException invalid) {
+                if (holdMs != 0 && closed) return;
                 exchange.sendResponseHeaders("conflict".equals(invalid.getMessage()) ? 409 : 400, -1);
                 return;
             }
@@ -468,7 +476,9 @@ public final class PollServer implements AutoCloseable {
                 meta.put("reply_write_failed", true);
             }
             record(meta);
-        } catch (RuntimeException | IOException problem) {
+        } catch (IOException problem) {
+            if (!closed || holdMs == 0) failed = true;
+        } catch (RuntimeException problem) {
             failed = true;
         }
     }
@@ -477,15 +487,18 @@ public final class PollServer implements AutoCloseable {
     public void close() throws IOException {
         if (closed) return;
         closed = true;
+        if (holdMs != 0 && source != null) source.stopWaiting();
         if (server != null) server.stop(0);
         if (rpc != null) rpc.close();
         if (stream != null) stream.close();
         if (unix != null) unix.close();
         if (mapped != null) mapped.close();
         if (mqtt != null) mqtt.close();
-        try (frames; observations) {
-            if (source != null) source.finish();
-            frames.flush();
+        synchronized (this) {
+            try (frames; observations) {
+                if (source != null) source.finish();
+                frames.flush();
+            }
         }
         var index = JSON.createObjectNode().put("missing", Long.toString(observations.missing()));
         if (unix != null) index.set("ipc_errors", JSON.valueToTree(unix.errors()));

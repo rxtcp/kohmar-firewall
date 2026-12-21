@@ -4,6 +4,7 @@
 #include <QSslSocket>
 #include <chrono>
 #include <optional>
+#include <stop_token>
 
 namespace benchmark {
 using Clock = std::chrono::steady_clock;
@@ -16,7 +17,7 @@ struct HttpResult {
 
 class Https {
 public:
-  Https(quint16 port, const QJsonObject &transport);
+  Https(quint16 port, const QJsonObject &transport, std::stop_token stop);
   bool closeStream();
   HttpResult post(const QByteArray &body, Clock::time_point end);
 
@@ -27,6 +28,7 @@ private:
   bool compressed;
   bool stream;
   bool longPoll;
+  std::stop_token stop;
   QString host{"127.0.0.1"};
 };
 } // namespace benchmark

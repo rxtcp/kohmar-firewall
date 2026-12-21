@@ -1,5 +1,6 @@
 """Run one server-authorized manifest. EOF on the parent control channel cancels the lease."""
 
+import ctypes
 import json
 import os
 import select
@@ -86,6 +87,27 @@ def cancelled():
     return bool(select.select([sys.stdin], [], [], 0)[0])
 
 
+def supervise(attempt):
+    # Keep a process outside the measured coordinator to reap its children after a crash.
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(36, 1, 0, 0, 0) != 0:  # Linux PR_SET_CHILD_SUBREAPER
+        return 2
+    coordinator = os.fork()
+    if coordinator == 0:
+        return 0 if attempt.execute(cancelled)["clean"] else 1
+    _, status = os.waitpid(coordinator, 0)
+    exit_code = os.waitstatus_to_exitcode(status)
+    until = time.monotonic() + 8
+    while time.monotonic() < until:
+        try:
+            child, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return exit_code if exit_code >= 0 else 128 - exit_code
+        if not child:
+            time.sleep(0.05)
+    return 1
+
+
 def main():
     build, output = map(Path, sys.argv[1:3])
     recovering = sys.argv[3:] == ["recover"]
@@ -115,6 +137,8 @@ def main():
         return 0 if isinstance(attempt, ManagedAttempt) and attempt.recover_coordinator() else 1
     if cancelled():
         return 2
+    if isinstance(attempt, ManagedAttempt) and attempt.scenario == "S07" and manifest["request"]["fault_profile"] == "stop_coordinator_after":
+        return supervise(attempt)
     result = attempt.execute(cancelled)
     return 0 if result["clean"] else 1
 

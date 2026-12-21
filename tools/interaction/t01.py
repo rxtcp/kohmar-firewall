@@ -186,7 +186,7 @@ class PollAttempt(LocalAttempt):
         if set(lease["members"]) != roles or process_identity(lease["owner"]["pid"]) == lease["owner"]:
             return False
         until = time.monotonic() + 8
-        while any(process_identity(int(proc.name)) for member in lease["members"].values() for proc in group(member["pid"])):
+        while any(group(member["pid"]) for member in lease["members"].values()):
             if time.monotonic() >= until:
                 return False
             time.sleep(0.1)

@@ -199,6 +199,8 @@ class Scenarios(unittest.TestCase):
             self.assertTrue(attempt.quarantined())
             self.assertFalse((attempt.path / "result.json").exists())
             participant_set = read(attempt.path, "lease")
+            for identity in participant_set["members"].values():
+                self.assertFalse(Path(f"/proc/{identity['pid']}").exists())
             before_recovery = time.monotonic_ns()
             completed = subprocess.run([*command, "recover"], input=json.dumps(job).encode() + b"\n", timeout=12)
             self.assertEqual(completed.returncode, 0, participant_set)

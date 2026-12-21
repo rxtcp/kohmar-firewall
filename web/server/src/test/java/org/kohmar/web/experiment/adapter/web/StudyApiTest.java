@@ -1,14 +1,23 @@
 package org.kohmar.web.experiment.adapter.web;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.List;
+import java.util.HexFormat;
+import java.util.Map;
 import java.util.Objects;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.Executors;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 import org.assertj.core.api.Assertions;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
@@ -137,6 +146,54 @@ class StudyApiTest extends PostgresTest {
     }
 
     @Test
+    void comparisonOfEmptyStudiesReportsConditionsAndChecksEachOwner() throws Exception {
+        var control = draft().path("id").asText();
+        var candidate = draft().path("id").asText();
+        var endpoint = API + "/comparisons";
+        var comparison = send(get(endpoint).param("control", control).param("candidate", candidate), 200);
+        assertThat(comparison.path("control").asText()).isEqualTo(control);
+        var row = comparison.path("comparisons").path(0);
+        assertThat(row.path("candidate").asText()).isEqualTo(candidate);
+        assertThat(row.path("differences").size()).isZero();
+        assertThat(row.path("status").asText()).isEqualTo("empty");
+        assertThat(row.path("pairs").asInt()).isZero();
+        send(get(endpoint).param("control", control).param("candidate", control), 400);
+
+        as("bob", "ROLE_OPERATOR");
+        var owned = draft().path("id").asText();
+        send(get(endpoint).param("control", owned).param("candidate", candidate), 404);
+        send(delete(LIST + "/" + owned), 200);
+        as("alice", "ROLE_OPERATOR");
+        send(delete(LIST + "/" + candidate), 200);
+        send(delete(LIST + "/" + control), 200);
+    }
+
+    @Test
+    void comparisonDownloadsShareTheSelectionAndExplicitFilter() throws Exception {
+        var control = draft().path("id").asText();
+        var candidate = draft().path("id").asText();
+        var request = get(API + "/comparisons").param("control", control).param("candidate", candidate)
+                .param("payloadBytes", "256").param("offeredRate", "10").secure(true).session(session);
+        var report = mapper.readTree(mvc.perform(request).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+        assertThat(report.path("filter").path("payload_bytes").asInt()).isEqualTo(256);
+        assertThat(report.path("comparisons").path(0).path("pairs").asInt()).isZero();
+        var csv = mvc.perform(request.param("format", "csv")).andExpect(status().isOk()).andReturn().getResponse();
+        assertThat(csv.getContentType()).startsWith("text/csv");
+        assertThat(csv.getContentAsString(java.nio.charset.StandardCharsets.UTF_8)).contains(control, candidate, "256", "10", "empty");
+
+        var pdf = mvc.perform(get(API + "/comparisons").param("control", control).param("candidate", candidate)
+                        .param("payloadBytes", "256").param("offeredRate", "10").param("format", "pdf").secure(true).session(session))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        assertThat(pdf.getContentType()).isEqualTo("application/pdf");
+        assertThat(pdf.getContentAsString(java.nio.charset.StandardCharsets.ISO_8859_1)).startsWith("%PDF-");
+        analysisEvidence("comparison.json", mapper.writeValueAsBytes(report));
+        analysisEvidence("comparison.csv", csv.getContentAsByteArray());
+        analysisEvidence("comparison.pdf", pdf.getContentAsByteArray());
+        send(delete(LIST + "/" + candidate), 200);
+        send(delete(LIST + "/" + control), 200);
+    }
+
+    @Test
     void foreignAccountCannotFetchOrMutateDraftAndOnlyOperatorsCanSubmit() throws Exception {
         var draft = draft();
         var url = LIST + "/" + draft.path("id").asText();
@@ -227,13 +284,259 @@ class StudyApiTest extends PostgresTest {
     @Value("${kohmar.data}") Path data;
 
     private String queueOne() throws Exception {
-        String shortInput = request.replace("\"repetitions\": 2", "\"repetitions\": 1")
+        return queueOne(request);
+    }
+
+    private String queueOne(String input) throws Exception {
+        String shortInput = input.replace("\"repetitions\": 2", "\"repetitions\": 1")
                 .replace("\"warmup_s\": 2", "\"warmup_s\": 0")
                 .replace("\"measure_s\": 10", "\"measure_s\": 1")
                 .replace("\"drain_s\": 6", "\"drain_s\": 3");
         var study = send(post(LIST).header("Idempotency-Key", UUID.randomUUID()).content(shortInput), 200);
         send(start(study, UUID.randomUUID()), 200);
         return LIST + "/" + study.path("id").asText();
+    }
+
+    @TestFactory
+    List<DynamicTest> realAnalysis() {
+        if (System.getenv("KOHMAR_TEST_INTERACTION_BUILD") == null) return List.of();
+        return List.of(DynamicTest.dynamicTest("verified observation pages retain row identity", this::observationPages),
+                DynamicTest.dynamicTest("paired effects exclude damaged primary evidence", this::verifiedComparison));
+    }
+
+    @TestFactory
+    List<DynamicTest> realArchives() {
+        if (System.getenv("KOHMAR_TEST_INTERACTION_BUILD") == null) return List.of();
+        return List.of(DynamicTest.dynamicTest("portable archive survives removing the source study", this::portableArchive),
+                DynamicTest.dynamicTest("last observation block is accessible in a large live study", this::largeObservationPage));
+    }
+
+    private void largeObservationPage() throws Exception {
+        var plan = mapper.readTree(request).asObject().put("repetitions", 1);
+        plan.path("timing").asObject().put("warmup_s", 1).put("measure_s", 20).put("drain_s", 3).put("cooldown_s", 0);
+        plan.path("workload").asObject().putArray("rate_per_second").add(1000);
+        plan.path("variants").path(0).asObject().put("profile", "controlled");
+        var draft = send(post(LIST).header("Idempotency-Key", UUID.randomUUID()).content(plan.toString()), 200);
+        String study = LIST + "/" + draft.path("id").asText();
+        send(start(draft, UUID.randomUUID()), 200);
+        worker.step();
+        var run = send(get(study + "/runs"), 200).path(0);
+        var attempt = run.path("attempts").path(0);
+        assertThat(attempt.path("selected").asBoolean()).as(attempt.toString()).isTrue();
+        long blocks = attempt.path("files").valueStream().filter(item -> item.path("name").asText().matches("cpp/block-[0-9]+\\.jsonl")).count();
+        assertThat(blocks).isGreaterThan(35);
+        String endpoint = study + "/runs/" + run.path("id").asText() + "/attempts/" + attempt.path("id").asText()
+                + "/observations";
+        var page = send(get(endpoint).param("offset", "19998").param("limit", "2"), 200);
+        assertThat(page.path("total").asInt()).isEqualTo(20000);
+        assertThat(page.path("rows").path(1).path("value").path("correlation_id").asText()).isEqualTo("1-20000");
+        assertThat(page.path("next").isNull()).isTrue();
+        assertThat(mapper.writeValueAsBytes(page)).hasSizeLessThan(8192);
+        var overview = send(get(endpoint + "/series").param("metric", "rtt").param("bins", "64"), 200);
+        assertThat(overview.path("total").asInt()).isEqualTo(20000);
+        assertThat(overview.path("points").size()).isLessThanOrEqualTo(192);
+        assertThat(overview.path("points").valueStream().anyMatch(point -> point.path("value").isNull())).isTrue();
+        assertThat(mapper.writeValueAsBytes(overview)).hasSizeLessThan(45000);
+        analysisEvidence("large-observation-tail.json", mapper.writeValueAsBytes(page));
+        analysisEvidence("large-observation-overview.json", mapper.writeValueAsBytes(overview));
+        analysisEvidence("large-study.zip", downloadArchive(study));
+        send(delete(study), 200);
+    }
+
+    private byte[] downloadArchive(String study) throws Exception {
+        var response = mvc.perform(get(study + "/archive").secure(true).session(session))
+                .andExpect(status().isOk()).andReturn();
+        var archived = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch(response))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        assertThat(archived.getContentType()).isEqualTo("application/zip");
+        assertThat(archived.getHeader("X-Archive-SHA256")).matches("[0-9a-f]{64}");
+        return archived.getContentAsByteArray();
+    }
+
+    private void portableArchive() throws Exception {
+        String study = queueOne();
+        worker.step();
+        var source = send(get(study), 200);
+        assertThat(source.path("status").asText()).isEqualTo("complete");
+        byte[] intact = downloadArchive(study);
+        var entries = new TreeMap<String, byte[]>();
+        try (var zip = new ZipInputStream(new ByteArrayInputStream(intact))) {
+            for (ZipEntry entry; (entry = zip.getNextEntry()) != null;) entries.put(entry.getName(), zip.readAllBytes());
+        }
+        assertThat(entries).containsKeys("manifest.json", "plan/request.json", "plan/resolved.json", "plan/schedule.jsonl",
+                "inputs/index.json", "analysis/method.json", "analysis/summary.json", "analysis/summary.csv", "report.pdf",
+                "checksums.sha256", "README.md");
+        assertThat(mapper.readTree(entries.get("manifest.json")).path("provenance").path("study_id")).isEqualTo(source.path("id"));
+
+        send(delete(study), 200);
+        send(get(study), 404);
+        var imported = uploadArchive(intact, 200);
+        var importedUrl = API + "/archives/" + imported.path("id").asText();
+        var metadata = send(get(importedUrl), 200);
+        assertThat(metadata.path("provenance").path("study_id")).isEqualTo(source.path("id"));
+        assertThat(metadata.path("analysis").path("accepted_runs").asInt()).isEqualTo(1);
+        as("bob", "ROLE_OPERATOR");
+        send(get(importedUrl), 404);
+        as("alice", "ROLE_OPERATOR");
+
+        analysisEvidence("portable-study.zip", intact);
+        analysisEvidence("imported-metadata.json", mapper.writeValueAsBytes(metadata));
+        var damaged = new TreeMap<>(entries);
+        damaged.put("analysis/summary.json", "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(uploadArchive(repack(damaged), 422).path("field").asText()).isEqualTo("checksums");
+
+        var missing = new TreeMap<>(entries);
+        var block = missing.keySet().stream().filter(name -> name.endsWith("/cpp/block-0.jsonl")).findFirst().orElseThrow();
+        missing.remove(block);
+        uploadArchive(reseal(missing), 422);
+
+        var extra = new TreeMap<>(entries);
+        extra.put("unreferenced.json", "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(uploadArchive(reseal(extra), 422).path("field").asText()).isEqualTo("archive_summary");
+
+        var unsupported = new TreeMap<>(entries);
+        var manifest = mapper.readTree(entries.get("manifest.json")).asObject().put("archive_version", 2);
+        unsupported.put("manifest.json", mapper.writeValueAsBytes(manifest));
+        assertThat(uploadArchive(reseal(unsupported), 422).path("field").asText()).isEqualTo("archive_version");
+
+        var otherMetrics = new TreeMap<>(entries);
+        var otherManifest = mapper.readTree(entries.get("manifest.json")).asObject().put("metrics_version", 2);
+        otherMetrics.put("manifest.json", mapper.writeValueAsBytes(otherManifest));
+        assertThat(uploadArchive(reseal(otherMetrics), 422).path("field").asText()).isEqualTo("archive_version");
+
+        var incorrectOrder = new TreeMap<>(entries);
+        incorrectOrder.put("plan/schedule.jsonl", "{}\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(uploadArchive(reseal(incorrectOrder), 422).path("field").asText()).isEqualTo("archive_schedule");
+
+        var forged = new TreeMap<>(entries);
+        var resultName = forged.keySet().stream().filter(name -> name.endsWith("/result.json")).findFirst().orElseThrow();
+        var result = mapper.readTree(entries.get(resultName)).asObject().put("status", "failed");
+        forged.put(resultName, mapper.writeValueAsBytes(result));
+        assertThat(uploadArchive(reseal(forged), 422).path("field").asText()).isEqualTo("archive_status");
+
+        var oversized = new ByteArrayOutputStream();
+        try (var zip = new ZipOutputStream(oversized)) {
+            zip.putNextEntry(new ZipEntry("manifest.json"));
+            var chunk = new byte[65536];
+            for (int i = 0; i < 1025; i++) zip.write(chunk);
+            zip.closeEntry();
+        }
+        assertThat(uploadArchive(oversized.toByteArray(), 429).path("field").asText()).isEqualTo("archive");
+    }
+
+    private static void analysisEvidence(String name, byte[] value) throws IOException {
+        String evidence = System.getenv("KOHMAR_TEST_ANALYSIS_EVIDENCE");
+        if (evidence != null) Files.write(Files.createDirectories(Path.of(evidence)).resolve(name), value);
+    }
+
+    private static byte[] repack(Map<String, byte[]> entries) throws IOException {
+        var altered = new ByteArrayOutputStream();
+        try (var zip = new ZipOutputStream(altered)) {
+            for (var entry : entries.entrySet()) {
+                zip.putNextEntry(new ZipEntry(entry.getKey()));
+                zip.write(entry.getValue());
+                zip.closeEntry();
+            }
+        }
+        return altered.toByteArray();
+    }
+
+    private static byte[] reseal(Map<String, byte[]> entries) throws Exception {
+        var digest = MessageDigest.getInstance("SHA-256");
+        var index = new StringBuilder();
+        for (var entry : entries.entrySet()) if (!entry.getKey().equals("checksums.sha256"))
+            index.append(HexFormat.of().formatHex(digest.digest(entry.getValue()))).append("  ").append(entry.getKey()).append('\n');
+        entries.put("checksums.sha256", index.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return repack(entries);
+    }
+
+    private JsonNode uploadArchive(byte[] archive, int statusCode) throws Exception {
+        var response = mvc.perform(post(API + "/archives").secure(true).session(session).contentType("application/zip")
+                        .header("X-CSRF-TOKEN", csrf).content(archive))
+                .andReturn().getResponse();
+        assertThat(response.getStatus()).as(response.getContentAsString()).isEqualTo(statusCode);
+        return mapper.readTree(response.getContentAsByteArray());
+    }
+
+    private void verifiedComparison() throws Exception {
+        String control = queueOne();
+        worker.step();
+        String candidate = queueOne();
+        worker.step();
+        var left = send(get(control + "/runs"), 200).path(0).path("attempts").path(0);
+        var right = send(get(candidate + "/runs"), 200).path(0).path("attempts").path(0);
+        assertThat(left.path("selected").asBoolean() && right.path("selected").asBoolean()).isTrue();
+        var compare = get(API + "/comparisons").param("control", control.substring(LIST.length() + 1))
+                .param("candidate", candidate.substring(LIST.length() + 1));
+        var result = send(compare, 200).path("comparisons").path(0);
+        assertThat(result.path("pairs").asInt()).isEqualTo(1);
+        long difference = right.path("metrics").path("report").path("rtt").path("p50").asLong()
+                - left.path("metrics").path("report").path("rtt").path("p50").asLong();
+        assertThat(result.path("effect").path("median").asLong()).isEqualTo(difference);
+        assertThat(result.path("effect").path("adjusted").path("low").asLong()).isEqualTo(difference);
+        assertThat(result.path("effect").path("sufficient").asBoolean()).isFalse();
+        String alternative = queueOne(request.replace("\"poll-v1\"", "\"controlled\""));
+        worker.step();
+        var architecture = send(get(API + "/comparisons").param("control", control.substring(LIST.length() + 1))
+                .param("candidate", alternative.substring(LIST.length() + 1)), 200).path("comparisons").path(0);
+        assertThat(architecture.path("status").asText()).isEqualTo("conditions_differ");
+        assertThat(architecture.path("pairs").asInt()).isZero();
+        var isolated = send(get(API + "/comparisons").param("control", control.substring(LIST.length() + 1))
+                        .param("candidate", alternative.substring(LIST.length() + 1)).param("mode", "single_factor").param("factor", "transport"), 200)
+                .path("comparisons").path(0);
+        assertThat(isolated.path("pairs").asInt()).as(isolated.toString()).isEqualTo(1);
+        analysisEvidence("single-factor.json", mapper.writeValueAsBytes(isolated));
+        send(delete(alternative), 200);
+        var report = data.resolve("interaction/published").resolve(right.path("id").asText()).resolve("report.json");
+        byte[] intact = Files.readAllBytes(report);
+        try {
+            Files.writeString(report, "\n", java.nio.file.StandardOpenOption.APPEND);
+            var changed = send(compare, 200).path("comparisons").path(0);
+            assertThat(changed.path("pairs").asInt()).isZero();
+            assertThat(changed.path("candidate_exclusions").asInt()).isEqualTo(1);
+        } finally {
+            Files.write(report, intact);
+            send(delete(candidate), 200);
+            send(delete(control), 200);
+        }
+    }
+
+    private void observationPages() throws Exception {
+        String study = queueOne();
+        worker.step();
+        var run = send(get(study + "/runs"), 200).path(0);
+        var attempt = run.path("attempts").path(0);
+        assertThat(attempt.path("selected").asBoolean()).isTrue();
+        String endpoint = study + "/runs/" + run.path("id").asText() + "/attempts/" + attempt.path("id").asText()
+                + "/observations";
+        var page = send(get(endpoint).param("kind", "sender").param("offset", "8").param("limit", "2"), 200);
+        assertThat(page.path("total").asLong()).isEqualTo(10);
+        assertThat(page.path("next").isNull()).isTrue();
+        var rows = page.path("rows");
+        assertThat(rows.size()).isEqualTo(2);
+        for (int i = 0; i < rows.size(); i++) {
+            assertThat(rows.path(i).path("value").path("correlation_id").asText()).isEqualTo("1-" + (9 + i));
+            assertThat(rows.path(i).path("row").asInt()).isEqualTo(8 + i);
+            assertThat(rows.path(i).path("artifact_id").asText()).matches("[0-9a-f-]{36}");
+        }
+        var all = send(get(endpoint).param("kind", "sender").param("limit", "10"), 200).path("rows");
+        var actual = all.valueStream().map(row -> row.path("value"))
+                .mapToLong(row -> row.path("submitted_ns").asLong() - row.path("scheduled_ns").asLong()).summaryStatistics();
+        var series = send(get(endpoint + "/series").param("kind", "sender").param("metric", "lag").param("bins", "2"), 200);
+        assertThat(series.path("total").asLong()).isEqualTo(10);
+        assertThat(series.path("points").size()).isLessThanOrEqualTo(6);
+        var sampled = series.path("points").valueStream().mapToLong(point -> point.path("value").asLong()).summaryStatistics();
+        assertThat(sampled.getMin()).isEqualTo(actual.getMin());
+        assertThat(sampled.getMax()).isEqualTo(actual.getMax());
+        for (var point : series.path("points")) {
+            var source = all.path(point.path("offset").asInt());
+            assertThat(point.path("artifact_id")).isEqualTo(source.path("artifact_id"));
+            assertThat(point.path("row")).isEqualTo(source.path("row"));
+        }
+        as("bob", "ROLE_OPERATOR");
+        send(get(endpoint).param("kind", "sender"), 404);
+        as("alice", "ROLE_OPERATOR");
+        send(delete(study), 200);
     }
 
     private void publication() throws Exception {
@@ -444,9 +747,32 @@ class StudyApiTest extends PostgresTest {
         if (System.getenv("KOHMAR_TEST_CODECS") == null) return List.of();
         var tests = new java.util.ArrayList<DynamicTest>();
         tests.add(DynamicTest.dynamicTest("K01 measurements published from both agents", () -> codec("K01", "json")));
-        if (System.getenv("KOHMAR_TEST_PROTOBUF") != null)
+        if (System.getenv("KOHMAR_TEST_PROTOBUF") != null) {
             tests.add(DynamicTest.dynamicTest("K02 measurements published from both agents", () -> codec("K02", "protobuf")));
+            tests.add(DynamicTest.dynamicTest("paired codec measurements preserve matching batch inputs", this::compareCodecs));
+        }
         return tests;
+    }
+
+    private void compareCodecs() throws Exception {
+        String input = Files.readString(Path.of("../../contracts/benchmark/v1/codec/request.json"))
+                .replace("\"repetitions\": 2", "\"repetitions\": 1");
+        var control = send(post(LIST).header("Idempotency-Key", UUID.randomUUID()).content(input), 200);
+        var candidate = send(post(LIST).header("Idempotency-Key", UUID.randomUUID())
+                .content(input.replace("K01", "K02").replace("json", "protobuf")), 200);
+        send(start(control, UUID.randomUUID()), 200);
+        worker.step();
+        send(start(candidate, UUID.randomUUID()), 200);
+        worker.step();
+        String controlId = control.path("id").asText();
+        String candidateId = candidate.path("id").asText();
+        var comparison = send(get(API + "/comparisons").param("control", controlId).param("candidate", candidateId)
+                .param("mode", "single_factor").param("factor", "codec").param("metric", "codec_cpp_encode_ns"), 200);
+        analysisEvidence("single-factor-codec.json", mapper.writeValueAsBytes(comparison));
+        var effect = comparison.path("comparisons").path(0);
+        assertThat(effect.path("pairs").asInt()).as(comparison.toString()).isEqualTo(1);
+        send(delete(LIST + "/" + controlId), 200);
+        send(delete(LIST + "/" + candidateId), 200);
     }
 
     private void codec(String adapter, String codec) throws Exception {

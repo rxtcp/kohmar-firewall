@@ -143,6 +143,107 @@ async function shortPlan(page: Page) {
     await page.getByLabel(label, { exact: true }).fill(value)
 }
 
+if (build) test('compares two selected studies with an explicit keyboard-selected control', async ({ browser }) => {
+  test.setTimeout(90000)
+  const host = await fixture(browser, true)
+  try {
+    const api = host.context.request
+    const session = await (await api.get('/api/session')).json()
+    const { example } = await (await api.get(root + '/capabilities')).json()
+    const ids: string[] = []
+    for (const request of [example, { ...example, workload: { ...example.workload, seed: '43' } }]) {
+      const response = await api.post(root + '/studies', {
+        headers: { [session.csrf_header]: session.csrf, 'Idempotency-Key': crypto.randomUUID() }, data: request,
+      })
+      expect(response.ok()).toBe(true)
+      ids.push((await response.json()).id)
+    }
+    const page = await host.context.newPage()
+    await open(page)
+    const history = page.getByRole('region', { name: 'История исследований' })
+    for (const id of ids) await history.getByRole('checkbox', { name: 'Сравнить исследование ' + id.slice(-8) }).press('Space')
+    await page.getByRole('combobox', { name: 'Контрольное исследование' }).selectOption(ids[0])
+    await page.getByRole('button', { name: 'Сопоставить исследования', exact: true }).press('Enter')
+    const conditions = page.getByRole('table', { name: 'Различия условий' })
+    await expect(conditions.getByRole('row', { name: '/workload/seed 42 43' })).toBeVisible()
+    await expect(page.getByText('Нет принятых прогонов для сравнения.')).toBeVisible()
+    await shot(page, 'study-comparison-empty')
+  } finally { await host.close() }
+})
+
+if (build) test('opens the two primary observations with the same receipt timestamp by keyboard and pointer', async ({ browser }) => {
+  test.setTimeout(150000)
+  const host = await fixture(browser, true)
+  try {
+    const page = await host.context.newPage()
+    page.setDefaultTimeout(15000)
+    await open(page)
+    await shortPlan(page)
+    await launch(page)
+    await complete(page)
+    await page.getByText('График и строки наблюдений', { exact: true }).press('Enter')
+    await page.getByRole('combobox', { name: 'Источник', exact: true }).selectOption('receiver')
+    const first = page.getByRole('button', { name: 'Открыть строку 1, событие 1-1', exact: true })
+    const second = page.getByRole('button', { name: 'Открыть строку 2, событие 1-2', exact: true })
+    await first.waitFor()
+    const timestamp = await first.locator('xpath=ancestor::tr').getByRole('cell').first().textContent()
+    expect(timestamp).toMatch(/^\d+$/)
+    await expect(second.locator('xpath=ancestor::tr').getByRole('cell').first()).toHaveText(timestamp ?? '')
+    await first.press('Enter')
+    const source = page.getByRole('region', { name: 'Исходное наблюдение' })
+    await expect(source.locator('pre')).toContainText('"correlation_id": "1-1"')
+    await second.click()
+    await expect(source.locator('pre')).toContainText('"correlation_id": "1-2"')
+    await shot(page, 'observation-row-identity')
+    await page.getByRole('button', { name: 'Весь прогон', exact: true }).press('Enter')
+    await expect(page.getByText('Экстремумы прогона и пропуски · 20 строк', { exact: true })).toBeVisible()
+    const graph = page.getByRole('combobox', { name: 'Вид графика', exact: true })
+    await graph.selectOption('histogram')
+    await expect(page.getByRole('table', { name: 'Корзины гистограммы · нс' })).toBeVisible()
+    await graph.selectOption('ecdf')
+    await expect(page.getByRole('table', { name: 'Эмпирическая функция распределения · нс' }).getByText('100.00', { exact: true })).toBeVisible()
+    await graph.selectOption('box')
+    await expect(page.getByRole('table', { name: 'Минимум, квартили и максимум · нс' })).toBeVisible()
+  } finally { await host.close() }
+})
+
+if (build) test('downloads and imports a portable study then resolves its plan on the local stand', async ({ browser }) => {
+  test.setTimeout(180000)
+  const host = await fixture(browser, true)
+  try {
+    const page = await host.context.newPage()
+    page.setDefaultTimeout(20000)
+    await open(page)
+    await shortPlan(page)
+    const id = await launch(page)
+    await complete(page)
+    const received = page.waitForEvent('download')
+    await page.getByRole('link', { name: 'Скачать архив исследования', exact: true }).press('Enter')
+    const archive = await received
+    expect(await archive.failure()).toBeNull()
+    const localFile = await archive.path()
+    if (evidence) {
+      mkdirSync(evidence, { recursive: true })
+      await archive.saveAs(resolve(evidence, 'browser-portable-study.zip'))
+    }
+    const api = host.context.request
+    const session = await (await api.get('/api/session')).json()
+    expect((await api.delete(root + '/studies/' + id, { headers: { [session.csrf_header]: session.csrf } })).ok()).toBe(true)
+    await page.getByText('Импорт архива исследования', { exact: true }).press('Enter')
+    await page.getByLabel('Архив ZIP').setInputFiles(localFile)
+    await page.getByRole('button', { name: 'Импортировать архив', exact: true }).press('Enter')
+    const imported = page.getByRole('region', { name: 'Импортированное исследование' })
+    await expect(imported).toContainText(id)
+    await expect(imported).toContainText('принято прогонов 1 из 1')
+    await page.setViewportSize({ width: 360, height: 800 })
+    await shot(page, 'archive-import-360')
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await imported.getByRole('button', { name: 'Проверить план воспроизведения', exact: true }).press('Enter')
+    await expect(page.getByRole('heading', { name: 'План проверен' })).toBeVisible()
+    await shot(page, 'archive-replay-1280')
+  } finally { await host.close() }
+})
+
 if (build) test('idle scenario reports background exchanges and zero logical events', async ({ browser }) => {
   test.setTimeout(150000)
   const host = await fixture(browser, true)

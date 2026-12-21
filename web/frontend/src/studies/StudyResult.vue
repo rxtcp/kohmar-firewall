@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import CodecResult from './CodecResult.vue'
 import NativeResult from './NativeResult.vue'
+import StudyObservations from './StudyObservations.vue'
 import { download } from '../api'
 import { count } from '../format'
 import { explain, label, pageSize, path, type Run } from './studies'
@@ -40,7 +41,7 @@ async function save(file: { id: string, name: string }) {
         {{ run.parameters.placement === 'in_process' ? 'одна JVM' : run.parameters.placement === 'two_hosts' ? 'два узла' : 'один хост' }} · {{ run.parameters.variants[0].profile }} · {{ run.parameters.workload.payload_bytes[0] }} байт ·
         {{ run.parameters.workload.rate_per_second[0] }} событий/с · повтор {{ run.repeat_index + 1 }}</p>
       <p v-if="!run.attempts?.length">Ожидает запуска</p>
-      <div class="series" v-for="attempt in run.attempts" :key="attempt.id">
+      <div class="series" v-for="attempt in run.attempts" :key="attempt.id" :id="'attempt-' + attempt.id" tabindex="-1">
         <p>Попытка {{ attempt.id }} · {{ attempt.selected ? 'Выбрана · ' : '' }}{{ label(attempt.phase) }} · {{ label(attempt.validity) }}
           <span v-if="attempt.reason"> · {{ attempt.reason }} · {{ label(attempt.last_phase ?? attempt.phase) }}</span>
         </p>
@@ -178,6 +179,8 @@ async function save(file: { id: string, name: string }) {
             <p>Java · SHA-256 {{ attempt.metrics.builds.java }}</p>
           </details>
         </template>
+        <StudyObservations v-if="attempt.files.some(file => file.name.endsWith('/index.json') && file.state === 'published')"
+          :study="id" :run="run" :attempt="attempt" />
         <details v-if="attempt.files.length">
           <summary>Первичные данные и отчёты · {{ attempt.files.length }}</summary>
           <div class="actions">

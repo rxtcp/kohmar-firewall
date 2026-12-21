@@ -80,6 +80,10 @@ type Metrics = { revision: string, dirty: boolean, builds: { java: string, cpp: 
   } })
 export type Run = { id: string, variant_id: string, ordinal: number, repeat_index: number, parameters: Request, attempts: { id: string, reason?: string, phase: string, validity: string,
   last_phase?: string, selected: boolean, files: Artifact[], metrics?: Metrics }[] }
+export type MatrixSample = {
+  run: string, attempt: string, adapter: string, bytes: number, rate: number | null, p95: number | null,
+  useful_rate: number | null, error_percent: number | null, observation_count: number | null,
+}
 
 export const pageSize = 50
 export const root = '/api/experiments/interaction'

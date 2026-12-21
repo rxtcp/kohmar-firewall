@@ -1,12 +1,14 @@
 package org.kohmar.web.experiment.infrastructure.filesystem;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
+import java.security.DigestInputStream;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -57,7 +59,7 @@ class DiskStudyFiles implements StudyFiles {
         return directory((published ? "published/" : "staging/") + attempt.value());
     }
 
-    private static byte[] bytes(Path directory, String name) throws IOException {
+    private static Path filePath(Path directory, String name) throws IOException {
         Path path;
         try {
             path = ExperimentPaths.within(directory, name);
@@ -67,18 +69,25 @@ class DiskStudyFiles implements StudyFiles {
         if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) throw new NoSuchFileException(name);
         if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.size(path) > 64L << 20)
             throw new IOException("invalid_file");
+        return path;
+    }
+
+    private static byte[] bytes(Path directory, String name) throws IOException {
+        Path path = filePath(directory, name);
         try (var stream = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
             return stream.readNBytes((64 << 20) + 1);
         }
     }
 
-    private static String hash(byte[] data) {
+    private static MessageDigest digest() {
         try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+            return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException missing) {
             throw new IllegalStateException(missing);
         }
     }
+
+    private static String hash(byte[] data) { return HexFormat.of().formatHex(digest().digest(data)); }
 
     @Override public boolean busy(AttemptId attempt) {
         try {
@@ -262,6 +271,16 @@ class DiskStudyFiles implements StudyFiles {
 
     @Override public byte[] read(Artifact file) throws IOException {
         return verify(location(file.attempt(), true), file);
+    }
+
+    @Override public void transfer(Artifact file, OutputStream target) throws IOException {
+        var path = filePath(location(file.attempt(), true), file.name());
+        if (file.size() != Files.size(path)) throw new IOException("corrupt");
+        var digest = digest();
+        try (var stream = new DigestInputStream(Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS), digest)) {
+            Storage.copyExactly(stream, target, file.size());
+        }
+        if (!HexFormat.of().formatHex(digest.digest()).equals(file.sha256())) throw new IOException("corrupt");
     }
 
     @Override public Optional<String> damage(Artifact file) {

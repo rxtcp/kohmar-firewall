@@ -2,19 +2,26 @@ package org.kohmar.web.experiment.adapter.web;
 
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
+import org.kohmar.web.experiment.application.StudyAnalysis;
+import org.kohmar.web.experiment.application.StudyArchives;
 import org.kohmar.web.experiment.application.StudyCommands;
 import org.kohmar.web.experiment.application.StudyFiles;
+import org.kohmar.web.experiment.application.StudyObservations;
 import org.kohmar.web.experiment.application.StudyPlanner;
+import org.kohmar.web.experiment.application.StudyReportExports;
 import org.kohmar.web.experiment.application.StudyStand;
 import org.kohmar.web.experiment.application.StudyViews;
 import org.kohmar.web.experiment.domain.ExperimentId;
 import org.kohmar.web.experiment.domain.JobKey;
 import org.kohmar.web.experiment.domain.CodecFormat;
 import org.kohmar.web.experiment.domain.Study;
+import org.kohmar.web.experiment.domain.Study.ArchiveId;
+import org.kohmar.web.experiment.domain.Study.AttemptId;
 import org.kohmar.web.experiment.domain.Study.FileId;
 import org.kohmar.web.experiment.domain.Study.Phase;
 import org.kohmar.web.experiment.domain.Study.Rejected;
@@ -40,6 +47,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -49,6 +57,10 @@ class StudyApi {
     private final StudyPlanner planner;
     private final StudyStand stand;
     private final StudyViews views;
+    private final StudyAnalysis analysis;
+    private final StudyObservations observations;
+    private final StudyReportExports exports;
+    private final StudyArchives archives;
     private final StudyStreams streams;
     private final StudyCommands commands;
     private final StudyFiles files;
@@ -57,10 +69,17 @@ class StudyApi {
     private final List<String> users;
 
     StudyApi(StudyPlanner planner, StudyStand stand, StudyViews views, StudyCommands commands, StudyFiles files,
-             ObjectMapper json, Access access, StudyStreams streams, @Value("${kohmar.interaction.users:}") List<String> users) {
+             StudyAnalysis analysis, StudyObservations observations, StudyReportExports exports, StudyArchives archives,
+             ObjectMapper json, Access access,
+             StudyStreams streams,
+             @Value("${kohmar.interaction.users:}") List<String> users) {
         this.planner = planner;
         this.stand = stand;
         this.views = views;
+        this.analysis = analysis;
+        this.observations = observations;
+        this.exports = exports;
+        this.archives = archives;
         this.streams = streams;
         this.commands = commands;
         this.files = files;
@@ -206,6 +225,24 @@ class StudyApi {
         return views.history(user, offset, limit).stream().map(json::readTree).toList();
     }
 
+    @GetMapping("/comparisons")
+    ResponseEntity<byte[]> compare(@BrowserUser String user, @RequestParam String control, @RequestParam List<String> candidate,
+                                   @RequestParam(defaultValue = "architecture") String mode, @RequestParam(defaultValue = "") String factor,
+                                   @RequestParam @Nullable Integer payloadBytes, @RequestParam @Nullable Integer offeredRate,
+                                   @RequestParam(defaultValue = "rtt_p50_ns") String metric,
+                                   @RequestParam(defaultValue = "json") String format) {
+        var selection = ValuedEnum.fromValue(StudyAnalysis.Mode.class, mode).orElseThrow(() -> new Rejected("invalid", "mode"));
+        var export = ValuedEnum.fromValue(StudyReportExports.Format.class, format)
+                .orElseThrow(() -> new Rejected("invalid", "format"));
+        var measure = ValuedEnum.fromValue(StudyAnalysis.Metric.class, metric).orElseThrow(() -> new Rejected("invalid", "metric"));
+        var report = analysis.compare(key(user, control), candidate.stream().map(id -> key(user, id)).toList(),
+                selection, factor, new StudyAnalysis.Filter(payloadBytes, offeredRate), measure);
+        var response = ResponseEntity.ok().contentType(MediaType.parseMediaType(export.mediaType()));
+        if (export != StudyReportExports.Format.JSON)
+            response.header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=benchmark-comparison." + export.value());
+        return response.body(exports.render(report, export));
+    }
+
     @GetMapping(value = "/studies/{id}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     SseEmitter stream(@BrowserUser String user, @PathVariable String id) {
         return streams.open(key(user, id));
@@ -274,6 +311,26 @@ class StudyApi {
         return json.readTree(views.run(key(user, id), new RunId(uuid(run))));
     }
 
+    @GetMapping("/studies/{id}/runs/{run}/attempts/{attempt}/observations")
+    JsonNode observations(@BrowserUser String user, @PathVariable String id, @PathVariable String run, @PathVariable String attempt,
+                          @RequestParam(defaultValue = "sender") String kind, @RequestParam(defaultValue = "0") long offset,
+                          @RequestParam(defaultValue = "40") int limit) {
+        var selected = ValuedEnum.fromValue(StudyObservations.Kind.class, kind)
+                .orElseThrow(() -> new Rejected("invalid", "kind"));
+        return json.readTree(observations.page(key(user, id), new RunId(uuid(run)), new AttemptId(uuid(attempt)), selected,
+                offset, limit));
+    }
+
+    @GetMapping("/studies/{id}/runs/{run}/attempts/{attempt}/observations/series")
+    JsonNode observationSeries(@BrowserUser String user, @PathVariable String id, @PathVariable String run, @PathVariable String attempt,
+                               @RequestParam(defaultValue = "sender") String kind, @RequestParam String metric,
+                               @RequestParam(defaultValue = "100") int bins) {
+        var selected = ValuedEnum.fromValue(StudyObservations.Kind.class, kind)
+                .orElseThrow(() -> new Rejected("invalid", "kind"));
+        return json.readTree(observations.series(key(user, id), new RunId(uuid(run)), new AttemptId(uuid(attempt)), selected,
+                metric, bins));
+    }
+
     @GetMapping("/studies/{id}/artifacts/{artifact}")
     ResponseEntity<byte[]> download(@BrowserUser String user, @PathVariable String id, @PathVariable String artifact) {
         var file = commands.download(key(user, id), new FileId(uuid(artifact)));
@@ -284,6 +341,43 @@ class StudyApi {
         } catch (IOException failure) {
             throw new Rejected("integrity", "artifact");
         }
+    }
+
+    @GetMapping("/studies/{id}/archive")
+    ResponseEntity<StreamingResponseBody> archive(@BrowserUser String user, @PathVariable String id) {
+        var archive = archives.export(key(user, id));
+        StreamingResponseBody stream = output -> {
+            try { Files.copy(archive.path(), output); }
+            finally { Files.deleteIfExists(archive.path()); }
+        };
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType("application/zip")).contentLength(archive.size())
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=study-" + id + ".zip")
+                .header("X-Archive-SHA256", archive.sha256()).body(stream);
+    }
+
+    @PostMapping(value = "/archives", consumes = "application/zip")
+    JsonNode importArchive(@BrowserUser String user, HttpServletRequest request) throws IOException {
+        return json.readTree(archives.importArchive(user, request.getInputStream()));
+    }
+
+    @GetMapping("/archives/{archive}")
+    JsonNode archived(@BrowserUser String user, @PathVariable String archive) {
+        return json.readTree(archives.summary(user, new ArchiveId(uuid(archive))));
+    }
+
+    @GetMapping("/archives/{archive}/request")
+    JsonNode archivedRequest(@BrowserUser String user, @PathVariable String archive) {
+        return json.readTree(archives.request(user, new ArchiveId(uuid(archive))));
+    }
+
+    @GetMapping("/archives/{archive}/files")
+    ResponseEntity<StreamingResponseBody> archivedFile(@BrowserUser String user, @PathVariable String archive,
+                                                       @RequestParam String name) {
+        var file = archives.file(user, new ArchiveId(uuid(archive)), name);
+        StreamingResponseBody stream = output -> Files.copy(file.path(), output);
+        return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM).contentLength(file.size())
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=" + name.replace('/', '-'))
+                .header("X-Artifact-SHA256", file.sha256()).body(stream);
     }
 
     @DeleteMapping("/studies/{id}")

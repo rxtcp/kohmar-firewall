@@ -62,6 +62,7 @@ public record Study(JobKey key, Status status, long version, String request, Str
 
     public record RunId(UUID value) implements UuidIdentifier {}
     public record AttemptId(UUID value) implements UuidIdentifier {}
+    public record ArchiveId(UUID value) implements UuidIdentifier {}
     public record FileId(UUID value) implements UuidIdentifier {
         public static FileId generate() { return new FileId(ExperimentId.generate(Instant.now()).value()); }
     }

@@ -1,6 +1,7 @@
 package org.kohmar.web.experiment.application;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
@@ -16,6 +17,7 @@ public interface StudyFiles {
     Outcome inspect(Work work) throws IOException;
     void publish(AttemptId attempt, List<Artifact> indexed) throws IOException;
     byte[] read(Artifact file) throws IOException;
+    void transfer(Artifact file, OutputStream target) throws IOException;
     Optional<String> damage(Artifact file);
     void delete(List<AttemptId> attempts) throws IOException;
 }

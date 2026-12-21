@@ -109,16 +109,15 @@ struct ZmqLink::State {
     return false;
   }
 
-  bool receive(QByteArray &packet, bool continuation) const {
+  int receive(QByteArray &packet, bool continuation) const {
     const auto size = zmq_recv(socket, packet.data(), size_t(packet.size()), ZMQ_DONTWAIT);
     if (size < 0 || size > packet.size())
-      return false;
+      return -1;
     int more{};
     size_t bytes = sizeof(more);
     if (zmq_getsockopt(socket, ZMQ_RCVMORE, &more, &bytes) != 0 || bool(more) != continuation)
-      return false;
-    packet.resize(size);
-    return true;
+      return -1;
+    return size;
   }
 };
 
@@ -158,15 +157,16 @@ HttpResult ZmqLink::post(const QByteArray &body, Clock::time_point end, int snap
                    QString::fromLatin1(QCryptographicHash::hash(body, QCryptographicHash::Sha256).toHex()));
       reason = "response";
       QByteArray responseId(sizeof(quint64), Qt::Uninitialized);
-      s.reply.resize(device::maxBodyBytes);
-      if (s.ready(ZMQ_POLLIN, until) && s.receive(responseId, true) && s.receive(s.reply, false) &&
+      if (s.ready(ZMQ_POLLIN, until) && s.receive(responseId, true) == responseId.size() &&
           responseId == requestId) {
-        trace.insert("response_bytes", QString::number(s.reply.size()));
-        trace.insert("response_frame_bytes", QString::number(s.reply.size() + responseId.size()));
+        const auto size = s.receive(s.reply, false);
+        const auto reply = size > 0 ? QByteArray::fromRawData(s.reply.constData(), size) : QByteArray{};
+        trace.insert("response_bytes", QString::number(reply.size()));
+        trace.insert("response_frame_bytes", QString::number(reply.size() + responseId.size()));
         trace.insert(
             "response_sha256",
-            QString::fromLatin1(QCryptographicHash::hash(s.reply, QCryptographicHash::Sha256).toHex()));
-        auto decoded = wire::decode(s.reply);
+            QString::fromLatin1(QCryptographicHash::hash(reply, QCryptographicHash::Sha256).toHex()));
+        auto decoded = wire::decode(reply);
         if (!decoded.isEmpty())
           answer = std::move(decoded);
         else

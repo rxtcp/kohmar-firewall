@@ -270,7 +270,8 @@ if (build) test('idle scenario reports background exchanges and zero logical eve
   } finally { await host.close() }
 })
 
-if (build) test('coordinator interruption resumes and reproduces the same fault schedule', async ({ browser }) => {
+for (const adapter of build ? ['T01', ...(process.env.KOHMAR_TEST_UDS_JSON ? ['T12'] : [])] : [])
+  test((adapter === 'T12' ? 'T12 ' : '') + 'coordinator interruption resumes and reproduces the same fault schedule', async ({ browser }) => {
   test.setTimeout(240000)
   const host = await fixture(browser, true)
   try {
@@ -278,9 +279,11 @@ if (build) test('coordinator interruption resumes and reproduces the same fault 
     const api = host.context.request
     await open(page)
     await shortPlan(page)
+    if (adapter === 'T12') await page.getByLabel('Адаптер').selectOption(adapter)
+    const prefix = adapter === 'T12' ? 'T12-S07' : 'S07'
     await page.getByLabel('Сценарий нагрузки').selectOption('S07')
     await page.getByLabel('Управляемый останов').selectOption('stop_coordinator_after')
-    await page.getByLabel('Профиль обмена').selectOption('controlled')
+    await page.getByLabel('Профиль обмена').selectOption(adapter === 'T12' ? 'local' : 'controlled')
     await page.getByLabel('Прогрев, с', { exact: true }).fill('2')
     await page.getByLabel('Скорость, событий/с').fill('8')
     const completed = []
@@ -296,7 +299,8 @@ if (build) test('coordinator interruption resumes and reproduces the same fault 
       }
       const url = root + '/studies/' + id
       await expect(page.locator('#study-card').locator('..').getByText('Прервано')).toBeVisible({ timeout: 35000 })
-      await shot(page, 'S07-interrupted-' + copy)
+      if (adapter === 'T12') await expect(page.getByText('Причина · interrupted', { exact: true })).toBeVisible()
+      await shot(page, prefix + '-interrupted-' + copy)
       await page.getByRole('button', { name: 'Продолжить', exact: true }).press('Enter')
       await complete(page)
       const [run] = await (await api.get(url + '/runs')).json()
@@ -314,12 +318,12 @@ if (build) test('coordinator interruption resumes and reproduces the same fault 
       const plan = await (await api.get(url + '/artifacts/' + planFile.id)).json()
       const { inputs_sha256, schedule_sha256 } = plan.manifest.runs[plan.repeat]
       completed.push({ id, fault, inputs_sha256, schedule_sha256 })
-      await saveAttempt(api, url, interrupted.files, evidence && resolve(evidence, 'S07-' + copy, 'interrupted'))
-      await saveAttempt(api, url, accepted.files, evidence && resolve(evidence, 'S07-' + copy, 'accepted'))
+      await saveAttempt(api, url, interrupted.files, evidence && resolve(evidence, prefix + '-' + copy, 'interrupted'))
+      await saveAttempt(api, url, accepted.files, evidence && resolve(evidence, prefix + '-' + copy, 'accepted'))
     }
     expect(completed[1]).toMatchObject({ inputs_sha256: completed[0].inputs_sha256, schedule_sha256: completed[0].schedule_sha256 })
     expect(completed[1].fault.stand_monotonic_ns).toBeGreaterThan(completed[0].fault.stand_monotonic_ns)
-    save('S07-comparison', completed)
+    save(prefix + '-comparison', completed)
   } finally { await host.close() }
 })
 

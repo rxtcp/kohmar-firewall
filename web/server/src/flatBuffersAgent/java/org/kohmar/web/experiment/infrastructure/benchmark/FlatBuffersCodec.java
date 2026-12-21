@@ -105,6 +105,8 @@ public final class FlatBuffersCodec implements Codec {
             fields[i] = Value.endValue(output);
         }
         int body = Envelope.createBodyVector(output, fields);
+        // Generated Java adders suppress zero even for optional scalars in the schema.
+        output.forceDefaults(true);
         Envelope.startEnvelope(output);
         Envelope.addSequence(output, value.sequence());
         Envelope.addBody(output, body);
@@ -116,7 +118,9 @@ public final class FlatBuffersCodec implements Codec {
         Envelope.addSourceId(output, source);
         Envelope.addSchemaVersion(output, value.version());
         Envelope.addCorpus(output, value.corpus());
-        Envelope.finishEnvelopeBuffer(output, Envelope.endEnvelope(output));
+        int envelope = Envelope.endEnvelope(output);
+        output.forceDefaults(false);
+        Envelope.finishEnvelopeBuffer(output, envelope);
         var bytes = output.dataBuffer();
         return new Frame(bytes.array(), bytes.arrayOffset() + bytes.position(), bytes.remaining());
     }

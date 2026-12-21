@@ -691,6 +691,16 @@ if (process.env.KOHMAR_TEST_CODECS) for (const codec of testedCodecs) {
           writeFileSync(destination, bytes)
         }
       }
+      if (codec === 'K05') {
+        const [download] = await Promise.all([page.waitForEvent('download'),
+          page.getByRole('link', { name: 'Скачать архив исследования', exact: true }).press('Enter')])
+        const archive = await download.path()
+        const verification = JSON.parse(execFileSync('python3', ['../../tools/check_study_archive.py', archive],
+          { encoding: 'utf8' }))
+        expect(verification.attempts).toBe(1)
+        if (evidence) writeFileSync(resolve(evidence, 'K05-study.zip'), readFileSync(archive))
+        save('K05-archive-verified', verification)
+      }
       await page.getByRole('button', { name: 'Воспроизвести', exact: true }).press('Enter')
       await expect(page.getByText('Проверенные условия совпадают')).toBeVisible()
       await page.getByRole('button', { name: 'Запустить исследование' }).press('Enter')

@@ -18,7 +18,7 @@ final class StudyArchiveLayout {
             "analysis/summary.csv", "report.pdf", "README.md");
     private static final Set<String> ARTIFACTS = Set.of("result.json", "events.json", "before.json", "after.json", "plan.json",
             "report.json", "summary.json", "schema.json", "sender.json", "source.json", "fault.json", "network.json", "broker.json",
-            "handler.jsonl", "polls.jsonl", "messages.proto", "messages.fbs", "messages.capnp", "transport.proto", "service.proto",
+            "handler.jsonl", "polls.jsonl", "messages.proto", "messages.fbs", "messages.capnp", "transport.proto", "service.proto", "unary.proto",
             "binary-v1.json", "cpp/frame.bin", "java/frame.bin");
 
     private StudyArchiveLayout() {}

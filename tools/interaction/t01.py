@@ -392,8 +392,10 @@ class PollAttempt(LocalAttempt):
             for name in ("messages.proto", "transport.proto"):
                 shutil.copy(CONTRACT / "codec" / name, self.path)
         if self.plan["adapter"] in RPC_ADAPTERS:
-            service = "service_unary.proto" if self.plan["adapter"] == "T17" else "service.proto"
-            shutil.copy(CONTRACT / "codec" / service, self.path)
+            if self.plan["adapter"] == "T17":
+                shutil.copy(CONTRACT / "codec/service_unary.proto", self.path / "unary.proto")
+            else:
+                shutil.copy(CONTRACT / "codec/service.proto", self.path)
         self.phase = "validating"
         study_tool(self.java, self.jar, self.path, "analyze")
         report = read(self.path, "report.json")

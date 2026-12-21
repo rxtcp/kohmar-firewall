@@ -472,7 +472,7 @@ def verify_attempt(folder):
     if adapter in ("T05", "T13"):
         require((folder / "service.proto").read_bytes() == (REFERENCE["ROOT"] / "codec/service.proto").read_bytes(), "service")
     if unary:
-        require((folder / "service_unary.proto").read_bytes() == (REFERENCE["ROOT"] / "codec/service_unary.proto").read_bytes(), "unary service")
+        require((folder / "unary.proto").read_bytes() == (REFERENCE["ROOT"] / "codec/service_unary.proto").read_bytes(), "unary service")
     if adapter in ("T02", "T04", "T05", "T06", "T07", "T10", "T13", "T16", "T17"):
         for name in ("messages.proto", "transport.proto"):
             require((folder / name).read_bytes() == (REFERENCE["ROOT"] / "codec" / name).read_bytes(), "schema")

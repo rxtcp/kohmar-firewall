@@ -5,7 +5,7 @@ export type DatasetSource = { job: string, path: string, imported: boolean, repo
 export const metricLabels = {
   precision: 'Precision', recall: 'Recall', f1: 'F1', false_alerts_per_hour: 'Ложные тревоги в час',
 }
-type MetricName = keyof typeof metricLabels
+export type MetricName = keyof typeof metricLabels
 type MetricValue = { value: number | null | undefined, reason?: string }
 type Cells = { TP: number, FP: number, TN: number, FN: number }
 type DetectorReport = {
@@ -53,7 +53,7 @@ export const comparisonReasons = {
   unavailable_metric: 'Для расчёта нужны определённые значения с обеих сторон.',
   quality_within_dataset: 'Дельты качества доступны в режиме «Контроль и кандидат».',
 }
-type Reason = keyof typeof comparisonReasons
+export type Reason = keyof typeof comparisonReasons
 type Difference = { delta: number | null, reason: Reason | null }
 
 const method = 'dataset-evaluation-v1'
@@ -216,28 +216,54 @@ function sameFields(first: RecordValue, second: RecordValue) {
   return keys.length === Object.keys(second).length && keys.every(key => Object.hasOwn(second, key) && first[key] === second[key])
 }
 
-function refusal(first: DatasetReport, second: DatasetReport, mode: ComparisonMode, left: Metadata, right: Metadata): Reason | null {
-  if (left.cohort.partial || right.cohort.partial) return 'partial_cohort'
+function sameDataset(first: DatasetReport, second: DatasetReport) {
+  return first.dataset === second.dataset && first.version === second.version &&
+    first.split === second.split && first.labelFormat === second.labelFormat
+}
+
+function evaluatorDifference(left: Metadata, right: Metadata) {
   const revisionsKnown = left.revision !== null && right.revision !== null
   const evaluatorsKnown = left.evaluator !== null && right.evaluator !== null
   if ([left.revisionStatus, right.revisionStatus, left.evaluatorStatus, right.evaluatorStatus].includes('mixed') ||
     (!revisionsKnown && !evaluatorsKnown)) return 'unknown_revision'
   const sameEvaluator = (!revisionsKnown || left.revision === right.revision) &&
     (!evaluatorsKnown || left.evaluator === right.evaluator) && left.featureVersion === right.featureVersion
+  return sameEvaluator ? null : 'different_evaluator'
+}
+
+function cohortDifference(left: Metadata, right: Metadata) {
+  if (left.cohort.partial || right.cohort.partial) return 'partial_cohort'
+  return left.cohort.sha256 === right.cohort.sha256 ? null : 'different_cohort'
+}
+
+export function configurationChecks(first: DatasetReport, second: DatasetReport) {
+  const left = first.metadata, right = second.metadata
+  const available = left.status === 'verified' && right.status === 'verified'
+  const evaluator = available ? evaluatorDifference(left, right) : 'unknown_revision'
+  const cohort = available ? cohortDifference(left, right) : undefined
+  return {
+    dataset: sameDataset(first, second),
+    evaluator: evaluator === 'unknown_revision' ? undefined : evaluator === null,
+    cohort: cohort === undefined || cohort === 'partial_cohort' ? undefined : cohort === null,
+  }
+}
+
+function refusal(first: DatasetReport, second: DatasetReport, mode: ComparisonMode, left: Metadata, right: Metadata): Reason | null {
+  const cohort = cohortDifference(left, right)
+  if (cohort === 'partial_cohort') return cohort
+  const evaluator = evaluatorDifference(left, right)
+  if (evaluator === 'unknown_revision') return evaluator
   if (mode === 'datasets') {
     if (first.dataset === second.dataset) return 'same_dataset'
     if (first.split !== second.split) return 'different_split'
-    if (!sameEvaluator ||
+    if (evaluator ||
       !sameFields(left.parameters, right.parameters) || !sameFields(left.thresholds, right.thresholds) ||
       left.profile.length !== right.profile.length || !left.profile.every((value, index) => value === right.profile[index]))
       return 'different_configuration'
-  } else {
-    if (first.dataset !== second.dataset || first.version !== second.version || first.split !== second.split ||
-      first.labelFormat !== second.labelFormat) return 'different_dataset'
-    if (!sameEvaluator) return 'different_evaluator'
-    if (left.cohort.sha256 !== right.cohort.sha256) return 'different_cohort'
+    return null
   }
-  return null
+  if (!sameDataset(first, second)) return 'different_dataset'
+  return evaluator ?? cohort
 }
 
 function difference(first: MetricValue, second: MetricValue, reason: Reason | null, scale: number): Difference {

@@ -152,7 +152,7 @@ async function open(page: Page) {
   await page.goto('/')
   await page.getByRole('button', { name: 'Эксперименты', exact: true }).press('Enter')
   await page.getByRole('button', { name: 'Сравнение отчётов', exact: true }).press('Enter')
-  await expect(page.getByRole('heading', { name: 'Сравнение отчётов датасетов', exact: true })).toBeFocused()
+  await expect(page.getByRole('heading', { name: 'Сравнение отчётов', exact: true })).toBeFocused()
 }
 
 function slot(pair: Locator, name: string) { return pair.getByRole('group', { name, exact: true }) }
@@ -162,9 +162,21 @@ async function select(pair: Locator, name: string, id: string) {
 
 test('imported comparison uses both modes, labels units and opens the exact source at narrow widths', async ({ page }) => {
   const cic = await importReports(page.request, { 'metrics.json': report(), 'selected-cic.json': report() })
-  const iot = await importReports(page.request, { 'iot.json': report('iot23') })
+  const iotReport = report('iot23')
+  iotReport.detectors.pst.benign_exposure_ns = '7200000000000'
+  iotReport.detectors.pst.benign_alerts = 16
+  iotReport.detectors.som.benign_alerts = 0
+  iotReport.detectors.som.false_alerts_per_hour = { value: 0, reason: null }
+  const iot = await importReports(page.request, { 'iot.json': iotReport })
   const cicCandidate = await importReports(page.request, { 'cic-candidate.json': report('ciciot2023', true) })
-  const iotCandidate = await importReports(page.request, { 'iot-candidate.json': report('iot23', true) })
+  const iotVariant = report('iot23', true)
+  Object.assign(iotVariant.detectors.pst, {
+    confusion: { TP: 1, FP: 1, FN: 3, TN: 5 },
+    precision: { value: .5, reason: null }, recall: { value: .25, reason: null },
+    f1: { value: 1 / 3, reason: null },
+    benign_exposure_ns: '7200000000000', benign_alerts: 14, false_alerts_per_hour: { value: 7, reason: null },
+  })
+  const iotCandidate = await importReports(page.request, { 'iot-candidate.json': iotVariant })
   await page.setViewportSize({ width: 1280, height: 900 })
   await open(page)
   const datasets = page.getByRole('region', { name: 'Два датасета', exact: true })
@@ -173,33 +185,101 @@ test('imported comparison uses both modes, labels units and opens the exact sour
   await select(datasets, 'B', iot)
   await expect(datasets.getByRole('row', { name: /^F1/ })).toContainText('Разные единицы оценки')
   await expect(datasets.getByRole('row', { name: /^F1/ })).toContainText('50 %')
-  await expect(datasets.getByRole('row', { name: /Ложные тревоги/ })).toContainText('+2 тревоги/ч')
-  await page.getByLabel('Детектор сравнения').selectOption('som')
-  await expect(datasets.getByText('Полностью размеченное окно ADS одного класса')).toBeVisible()
-  await expect(datasets.getByText('Покрытие оценок').first()).toBeVisible()
-  await expect(datasets.getByText('Размечено пакетов')).toBeVisible()
+  const rates = datasets.getByRole('group', { name: 'Ложные тревоги в час', exact: true })
+  await expect(rates.getByText('+2 тревоги/ч')).toBeVisible()
+  await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 1280)
   const evidence = process.env.KOHMAR_DATASET_EVIDENCE
   if (evidence) await page.screenshot({ path: join(evidence, 'datasets.png'), fullPage: true })
+  const cicBar = rates.getByRole('button', { name: /CICIoT2023.*6 тревоги/ })
+  await cicBar.hover()
+  await expect(rates.getByRole('tooltip')).toHaveText(/Тревоги · 6.*Длительность · 3\s?600 с/)
+  await page.getByRole('radio', { name: 'PST', exact: true }).focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(page.getByRole('radio', { name: 'SOM', exact: true })).toBeChecked()
+  const zeroBar = rates.getByRole('button', { name: /IoT-23.*0 тревоги/ })
+  await zeroBar.focus()
+  await expect(rates.getByRole('tooltip')).toContainText('Тревоги · 0')
+  await zeroBar.press('Escape')
+  await expect(rates.getByRole('tooltip')).toHaveCount(0)
+  await expect(rates.getByText('−6 тревоги/ч')).toBeVisible()
+  await expect(slot(datasets, 'B').getByRole('paragraph').filter({ hasText: 'Полностью размеченное окно ADS одного класса' })).toBeVisible()
+  await slot(datasets, 'A').getByText('Исходный отчёт', { exact: true }).press('Enter')
+  await slot(datasets, 'B').getByText('Исходный отчёт', { exact: true }).press('Enter')
+  await expect(datasets.getByText('Покрытие оценок').first()).toBeVisible()
+  await expect(datasets.getByText('Размечено пакетов')).toBeVisible()
 
-  await page.getByLabel('Режим сравнения').selectOption('configuration')
+  await page.getByRole('radio', { name: 'PST', exact: true }).check()
+  await page.getByRole('radio', { name: 'Контроль и кандидат' }).check()
   const first = page.getByRole('region', { name: 'Пара 1', exact: true })
   const second = page.getByRole('region', { name: 'Пара 2', exact: true })
   await select(first, 'Контроль', cic)
   await select(first, 'Кандидат', cicCandidate)
-  await expect(first.getByRole('row', { name: /^F1/ })).toContainText('+25 п. п.')
-  await expect(first.getByRole('row', { name: /Ложные тревоги/ })).toContainText('−3 тревоги/ч')
+  const firstF1 = first.getByRole('group', { name: 'F1', exact: true })
+  await expect(firstF1.getByText('+25 п. п.')).toBeVisible()
+  await expect(firstF1.getByRole('button', { name: /Кандидат.*75\s?%/ })).toBeVisible()
+  await expect(firstF1.getByText('−3 тревоги/ч', { exact: true })).toBeVisible()
   await first.getByText('Различия конфигураций', { exact: true }).press('Enter')
   await expect(first.getByText('Порог SOM · 1 → 2')).toBeVisible()
+  await first.getByText('Различия конфигураций', { exact: true }).press('Enter')
   await select(second, 'Контроль', iot)
   await select(second, 'Кандидат', iotCandidate)
-  await expect(second.getByRole('row', { name: /^F1/ })).toContainText('+25 п. п.')
-  if (evidence) await page.screenshot({ path: join(evidence, 'configurations.png'), fullPage: true })
+  const secondF1 = second.getByRole('group', { name: 'F1', exact: true })
+  await expect(secondF1.getByText('−16,667 п. п.')).toBeVisible()
+  await expect(secondF1.getByText('−1 тревоги/ч', { exact: true })).toBeVisible()
+  if (evidence) {
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.screenshot({ path: join(evidence, 'configurations.png'), fullPage: true })
+  }
 
+  await page.getByRole('radio', { name: 'Два датасета', exact: true }).check()
+  await expect(rates.getByText('+2 тревоги/ч')).toBeVisible()
   await page.setViewportSize({ width: 360, height: 800 })
   await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 360)
+  await page.getByRole('radio', { name: 'Контроль и кандидат' }).check()
+  await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 360)
+  await slot(second, 'Кандидат').getByText('Исходный отчёт', { exact: true }).press('Enter')
   await slot(second, 'Кандидат').getByRole('button', { name: 'Открыть источник' }).press('Enter')
   await expect(page.getByRole('heading', { name: 'Результат Готово' })).toBeFocused()
   await expect(page.getByLabel('Просмотр отчёта')).toHaveValue('iot-candidate.json')
+})
+
+test('a different capture set shows the original values and explains which condition failed', async ({ page }) => {
+  const control = await importReports(page.request, { 'control.json': report('iot23') })
+  const incompatible = report('iot23', true)
+  incompatible.captures.push({})
+  incompatible.comparison.cohort.planned = incompatible.comparison.cohort.evaluated = 3
+  incompatible.comparison.cohort.planned_sha256 = incompatible.comparison.cohort.evaluated_sha256 = 'f'.repeat(64)
+  const candidate = await importReports(page.request, { 'candidate.json': incompatible })
+  await open(page)
+  await page.getByRole('radio', { name: 'Контроль и кандидат' }).check()
+  const pair = page.getByRole('region', { name: 'Пара 1', exact: true })
+  await select(pair, 'Контроль', control)
+  await select(pair, 'Кандидат', candidate)
+  await expect(pair.getByText('Дельты недоступны', { exact: true })).toBeVisible()
+  await expect(pair.getByRole('group', { name: 'F1', exact: true })).toHaveCount(0)
+  await expect(pair.getByRole('row', { name: /^F1/ })).toContainText(/50\s?%.*75\s?%/)
+  const check = pair.getByRole('button', { name: 'Проверить источники', exact: true })
+  await check.press('Enter')
+  const inspection = pair.getByRole('region', { name: 'Проверка сопоставимости', exact: true })
+  await expect(inspection.getByRole('heading')).toBeFocused()
+  await expect(inspection.getByText('Совпадает', { exact: true })).toHaveCount(2)
+  await expect(inspection.getByText('Различается', { exact: true })).toBeVisible()
+  await expect(inspection.getByText('2 захвата', { exact: true })).toBeVisible()
+  await expect(inspection.getByText('3 захвата', { exact: true })).toBeVisible()
+  await expect(inspection.getByText(/Состав захватов, группы или разметка различаются/)).toBeVisible()
+  const evidence = process.env.KOHMAR_DATASET_EVIDENCE
+  if (evidence) {
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.screenshot({ path: join(evidence, 'compatibility.png'), fullPage: true })
+  }
+  await page.setViewportSize({ width: 360, height: 800 })
+  await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 360)
+  await expect(inspection.getByRole('button', { name: 'Выбрать другой отчёт' })).toBeVisible()
+  await inspection.getByRole('button', { name: 'Закрыть проверку' }).press('Enter')
+  await expect(check).toBeFocused()
+  await check.press('Enter')
+  await inspection.getByRole('button', { name: 'Выбрать другой отчёт' }).press('Enter')
+  await expect(slot(pair, 'Кандидат').getByLabel('Задание')).toBeFocused()
 })
 
 test('reads calculated and legacy reports and checks artifact ownership', async ({ page }) => {
@@ -237,6 +317,7 @@ test('reads calculated and legacy reports and checks artifact ownership', async 
     await select(datasets, 'B', imported)
     await expect(datasets.getByRole('heading', { name: 'A · CICIoT2023' })).toBeVisible()
     await expect(datasets.getByRole('row', { name: /Ложные тревоги/ })).toContainText('В старом отчёте отсутствуют сведения')
+    await slot(datasets, 'A').getByText('Исходный отчёт', { exact: true }).press('Enter')
     await slot(datasets, 'A').getByRole('button', { name: 'Открыть источник' }).press('Enter')
     await expect(page.getByLabel('Просмотр отчёта')).toHaveValue('metrics.json')
   } finally { rmSync(directory, { recursive: true, force: true }) }

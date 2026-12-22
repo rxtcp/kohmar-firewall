@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { api, errorMessage, HttpError } from './api'
-import { readDatasetReport, type DatasetJob, type DatasetSource } from './datasetComparison'
-import { localTime } from './format'
+import { readDatasetReport, type DatasetJob, type DatasetSource, type Detector } from './datasetComparison'
+import { datasetName, unitName } from './datasetComparisonLabels'
+import DatasetReportDetails from './DatasetReportDetails.vue'
+import { count, localTime } from './format'
 
-const props = defineProps<{ label: string, jobs: DatasetJob[] }>()
+const props = defineProps<{ label: string, side: 'control' | 'candidate', mode: 'datasets' | 'configuration', detector: Detector, jobs: DatasetJob[] }>()
 const emit = defineEmits<{ change: [source?: DatasetSource], open: [source: DatasetSource] }>()
 const selected = ref('')
+const jobSelect = ref<HTMLSelectElement>()
 const path = ref('')
 const paths = ref<string[]>([])
 const source = ref<DatasetSource>()
@@ -16,6 +19,8 @@ const jobLoading = ref(false)
 const reportLoading = ref(false)
 const job = computed(() => props.jobs.find(item => item.id === selected.value))
 const available = computed(() => Boolean(job.value))
+
+defineExpose({ focusJob: () => jobSelect.value?.focus() })
 
 function endpoint(id: string) { return '/api/experiments/' + encodeURIComponent(id) }
 function unavailable(reason: unknown) {
@@ -69,14 +74,18 @@ watch([selected, path], async ([id, name], _, onCleanup) => {
 </script>
 
 <template>
-  <fieldset class="source">
-    <legend>{{ label }}</legend>
+  <fieldset class="source" :class="[side, mode]" :aria-label="label">
+    <legend><span class="source-marker" aria-hidden="true">{{ mode === 'datasets' ? label : '' }}</span>{{ mode === 'datasets' ? 'Отчёт' : label }}</legend>
+    <template v-if="source && mode === 'datasets'">
+      <h3 :aria-label="label + ' · ' + datasetName(source.report.dataset)">{{ datasetName(source.report.dataset) }}</h3>
+      <p>Выборка {{ source.report.split }} · версия {{ source.report.version }}</p>
+    </template>
     <label>Задание
-      <select v-model="selected">
+      <select v-model="selected" ref="jobSelect">
         <option value="">Выберите задание</option>
         <option v-if="selected && !available" :value="selected">Задание недоступно</option>
         <option v-for="item in jobs" :key="item.id" :value="item.id">
-          {{ item.options.mode === 'import' ? 'Импорт' : item.options.dataset || 'Датасет' }} ·
+          {{ item.options.mode === 'import' ? 'Импорт' : datasetName(item.options.dataset || 'Датасет') }} ·
           {{ localTime(item.created_at) }} · {{ item.id.slice(-8) }}
         </option>
       </select>
@@ -90,12 +99,28 @@ watch([selected, path], async ([id, name], _, onCleanup) => {
         <option v-for="file in paths" :key="file" :value="file">{{ file }}</option>
       </select>
     </label>
-    <button v-if="source" class="link" @click="emit('open', source)">Открыть источник</button>
+    <div v-if="source && mode === 'datasets'" class="source-unit">
+      <p>{{ unitName(source.report.detectors[detector].unit) }}</p>
+      <p>Оценено · {{ count(source.report.detectors[detector].scored) }}</p>
+    </div>
+    <DatasetReportDetails v-if="source" :key="source.job + '/' + source.path" :source="source" :detector="detector"
+      @open="emit('open', $event)" />
   </fieldset>
 </template>
 
 <style scoped>
-.source { display: grid; gap: .6rem; min-width: 0; margin: 0; padding: .8rem; border: 1px solid var(--border); border-radius: 9px }
-.source legend { padding-inline: .35rem; font-weight: 650 }
-.source button { justify-self: start }
+.source { display: grid; align-content: start; gap: .6rem; min-width: 0; margin: 0; padding: .8rem; border: 1px solid var(--border); border-radius: 10px; background: white }
+.configuration { padding: .65rem; background: #f7f9fd }
+.source legend { padding-inline: .35rem; font-size: .88rem; font-weight: 650 }
+.source-marker {
+  display: inline-grid; vertical-align: middle; place-items: center; margin-inline-end: .4rem;
+  min-width: 18px; height: 18px; border-radius: 4px; background: #ebeaff; color: #3933a7; font-size: .75rem;
+}
+.candidate .source-marker { background: #ddf4ef; color: #086359 }
+.configuration .source-marker { min-width: 8px; height: 8px; background: var(--comparison-control) }
+.configuration.candidate .source-marker { background: var(--comparison-candidate) }
+.source h3 { font-size: 1.15rem }
+.source h3 + p { margin-top: -.45rem }
+.source-unit { display: flex; gap: .3rem .9rem; flex-wrap: wrap; border-top: 1px solid #e8edf4; padding-top: .55rem }
+.source-unit p { font-size: .84rem }
 </style>

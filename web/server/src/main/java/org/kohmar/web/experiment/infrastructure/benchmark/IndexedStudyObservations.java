@@ -109,6 +109,7 @@ class IndexedStudyObservations implements StudyObservations {
         for (var block : source.blocks()) {
             var artifact = artifact(source, block);
             visit(artifact, block.rows(), 0, block.rows(), (row, value) -> {
+                if (value.path("phase").asText().equals("warmup")) return;
                 long ordinal = block.first() + row;
                 int bucket = (int) (ordinal * bins / source.total());
                 String clock = switch (kind) {

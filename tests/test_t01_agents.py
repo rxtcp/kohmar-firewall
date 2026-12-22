@@ -1,6 +1,7 @@
 """End-to-end mTLS tests for poll-v1 and controlled T01 profiles."""
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -14,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
-from interaction.t01 import PollAttempt  # noqa: E402
+from interaction.t01 import PollAttempt, duration_trace, study_tool  # noqa: E402
 from check_transport import verify_attempt  # noqa: E402
 
 
@@ -69,6 +70,49 @@ class T01(unittest.TestCase):
                 self.assertIsNone(report["oneWay"]["mean"])
                 self.assertGreater(int(summary["wait_max_ns"]), 0)
                 self.assertTrue(any(0 < t["events"] < 64 for t in ticks))
+
+    def test_payload_warmup_keeps_measured_counts_and_sequence(self):
+        summary, ticks = self.series("poll-v1", 2000, rate=4, seconds=2, warmup=4, drain=5, cooldown=0)
+        self.assertTrue(any(tick["phase"] == "warmup" and tick["events"] > 0 for tick in ticks))
+        self.assertEqual(summary["report"]["planned"], "8")
+        self.assertEqual(summary["report"]["acknowledged"], "8")
+        self.assertEqual(summary["report"]["reordered"], "0")
+        self.assertEqual(summary["report"]["duplicates"], "0")
+        directory, = self.directory.iterdir()
+        self.assertEqual(verify_attempt(directory)["acknowledged"], "8")
+
+    def test_streaming_trace_summary_matches_a_real_attempt(self):
+        summary, ticks = self.series("poll-v1", 2000, rate=2, seconds=2, warmup=0, drain=3, cooldown=0)
+        directory, = self.directory.iterdir()
+        for filename in ("polls.jsonl", "handler.jsonl"):
+            with gzip.open(directory / (filename + ".gz"), "wb") as output:
+                output.write((directory / filename).read_bytes())
+        self.assertEqual(duration_trace(directory, "https", "cpp_to_java"),
+                         (len(ticks), 1, int(summary["request_bytes"]), int(summary["response_bytes"]), 0))
+
+    def test_endurance_starts_real_agents_and_can_be_cancelled(self):
+        work = self.directory / "input"
+        work.mkdir()
+        contracts = ROOT / "contracts/benchmark/v1"
+        shutil.copy(contracts / "schema.json", work)
+        request = json.loads((contracts / "request.json").read_bytes())
+        profile = json.loads((contracts / "profile.json").read_bytes())
+        request.update(resource_profile="research", scenario={"id": "S10", "version": 1, "duration_profile": "24h"},
+                       repetitions=1, timing={"warmup_s": 0, "measure_s": 86400, "drain_s": 1, "cooldown_s": 0})
+        request["workload"]["rate_per_second"] = [1]
+        profile["resource_profile"] = "research"
+        profile["quotas"].update(deadline_s=87001, startup_s=120, max_messages=1000000, disk_mib=4096)
+        for name, value in (("request.json", request), ("profile.json", profile)):
+            (work / name).write_text(json.dumps(value))
+        study_tool(shutil.which("java"), args.jar.resolve(), work, "prepare", long_run=True)
+        manifest = json.loads((work / "manifest.json").read_bytes())
+        attempt = PollAttempt(self.directory, args.cpp.resolve(), args.jar.resolve(), manifest=manifest)
+        result = attempt.execute(lambda: attempt.phase == "measuring")
+        self.assertEqual(attempt.lease, 87001)
+        self.assertEqual((result["status"], result["clean"]), ("cancelled", True), result)
+        self.assertEqual(set(result["processes"]), {"cpp", "java"})
+        self.assertTrue((attempt.path / "resource-0.jsonl").is_file())
+        self.assertFalse((attempt.path / "lease").exists())
 
     def test_commands_require_a_correlated_application_result(self):
         summary, ticks = self.series("controlled", 100, seconds=2, rate=4, warmup=1, drain=2,

@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { MatrixSample } from './studies'
+import { groupMatrixRuns } from './studyMatrix'
 const props = defineProps<{ runs: MatrixSample[], title: string }>()
 const emit = defineEmits<{ open: [run: string, attempt: string] }>()
 const canvas = ref<HTMLCanvasElement>()
 const palette = ['#147b78', '#90462f', '#4b65a3', '#925ba7', '#496629']
-const adapter = ref('')
-const adapters = computed(() => [...new Set(props.runs.filter(run => run.rate !== null).map(run => run.adapter))].sort())
-watch(adapters, ids => { if (!ids.includes(adapter.value)) adapter.value = ids[0] ?? '' }, { immediate: true })
-const filtered = computed(() => props.runs.filter(run => run.adapter === adapter.value && run.rate !== null))
+const selection = ref('')
+const groups = computed(() => groupMatrixRuns(props.runs))
+watch(groups, value => { if (!value.has(selection.value)) selection.value = value.keys().next().value ?? '' }, { immediate: true })
+const group = computed(() => groups.value.get(selection.value))
+const filtered = computed(() => group.value?.runs ?? [])
+const rateLabel = computed(() => group.value?.rateBasis === 'per_device' ? 'событий/с на устройство' : 'событий/с всего')
 const sizes = computed(() => [...new Set(filtered.value.map(run => run.bytes))].sort((a, b) => a - b))
 const rates = computed(() => [...new Set(filtered.value.map(run => run.rate as number))].sort((a, b) => a - b))
 const cells = computed(() => sizes.value.map(bytes => rates.value.map(rate => {
@@ -80,15 +83,16 @@ function open(run: MatrixSample | undefined) {
 </script>
 
 <template>
-  <section v-if="adapters.length" class="series" :aria-label="title + ': матрица нагрузки'">
+  <section v-if="groups.size" class="series" :aria-label="title + ': матрица нагрузки'">
     <h5>{{ title }} · матрица нагрузки</h5>
-    <label v-if="adapters.length > 1">Адаптер матрицы <select v-model="adapter">
-      <option v-for="item in adapters" :key="item">{{ item }}</option>
+    <label v-if="groups.size > 1">Условия матрицы <select v-model="selection">
+      <option v-for="[key, item] in groups" :key="key" :value="key">{{ item.label }}</option>
     </select></label>
+    <p v-else>{{ group?.label }}</p>
     <div class="matrix-scroll" tabindex="0" aria-label="Тепловая карта задержки">
       <table class="report">
         <caption>Медиана p95 RTT по повторам, нс</caption>
-        <thead><tr><th>Байт / событий в секунду</th><th v-for="rate in rates" :key="rate">{{ rate }}</th></tr></thead>
+        <thead><tr><th>Байт / {{ rateLabel }}</th><th v-for="rate in rates" :key="rate">{{ rate }}</th></tr></thead>
         <tbody><tr v-for="(row, index) in cells" :key="sizes[index]">
           <th scope="row">{{ sizes[index] }}</th>
           <td v-for="cell in row" :key="cell.rate" :style="{ backgroundColor: cell.latency === null ? '' : `rgb(20 123 120 / ${.12 + .45 * cell.latency / maximum})` }">
@@ -100,13 +104,13 @@ function open(run: MatrixSample | undefined) {
       </table>
     </div>
     <template v-if="rates.length > 1">
-      <p>Кривые насыщения · заданная и полезная скорость, событий/с.</p>
+      <p>Кривые насыщения · заданная скорость ({{ rateLabel }}) и суммарная полезная скорость (событий/с).</p>
       <canvas ref="canvas" role="img" :aria-label="title + ': полезная скорость по размерам сообщений'" />
       <ul class="curve-legend"><li v-for="(size, i) in sizes" :key="size"><span :style="{ backgroundColor: palette[i % palette.length] }"></span>{{ size }} байт</li></ul>
       <div class="matrix-scroll" tabindex="0" aria-label="Таблица полезной скорости">
         <table class="report">
           <caption>Полезная скорость, медиана по повторам</caption>
-          <thead><tr><th>Байт / событий в секунду</th><th v-for="rate in rates" :key="rate">{{ rate }}</th></tr></thead>
+          <thead><tr><th>Байт / {{ rateLabel }}</th><th v-for="rate in rates" :key="rate">{{ rate }}</th></tr></thead>
           <tbody><tr v-for="(row, index) in cells" :key="sizes[index]">
             <th scope="row">{{ sizes[index] }}</th><td v-for="cell in row" :key="cell.rate">{{ cell.throughput?.toFixed(2) ?? '—' }}</td>
           </tr></tbody>

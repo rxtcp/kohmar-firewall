@@ -287,11 +287,23 @@ int main(int argc, char **argv) {
   if (argc != 5)
     return 1;
   const auto lease = QByteArray(argv[4]).toUInt();
-  if (lease < 1 || lease > 120 ||
+  if (lease < 1 || lease > 280000 ||
       !QRegularExpression("^[0-9a-f-]{36}$").match(QString::fromLatin1(argv[1])).hasMatch() ||
       !QRegularExpression("^[1-9][0-9]{0,8}$").match(QString::fromLatin1(argv[2])).hasMatch() ||
       !matchesPlan(argv[3]))
     return 1;
+  if (lease > 120) {
+    QFile file("plan.json");
+    if (!file.open(QIODevice::ReadOnly))
+      return 1;
+    const auto manifest = QJsonDocument::fromJson(file.readAll()).object()["manifest"].toObject();
+    const auto scenario = manifest["request"].toObject()["scenario"].toObject();
+    const auto duration = scenario["duration_profile"];
+    const auto quotas = manifest["plan"].toObject()["settings"].toObject()["quotas"].toObject();
+    if (scenario["id"] != "S10" || (duration != "24h" && duration != "72h") ||
+        quotas["deadline_s"].toInt() != int(lease))
+      return 1;
+  }
   alarm(lease);
   const auto identity = QByteArray("1 ") + argv[1] + ' ' + argv[2] + ' ' + argv[3] + ' ';
   return Control(identity, QString::fromLatin1(argv[1])).run();

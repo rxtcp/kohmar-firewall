@@ -42,10 +42,10 @@ class StoredStudyAnalysis implements StudyAnalysis {
             "poll_ms", Set.of("/controls/poll_ms", "/settings/transport/poll_ms", "/poll_ms"));
 
     private record StudyData(JsonNode request, List<Sample> samples, Map<String, Integer> exclusions) {}
-    private record Source(String run, String attempt, String report, int repeat, String adapter, int bytes,
-                          @Nullable Integer rate, @Nullable Long latency, @Nullable Long p95,
+    private record Source(String run, String attempt, String report, int repeat, String adapter, String codec, String profile, int devices,
+                          String rateBasis, int bytes, @Nullable Integer rate, @Nullable Long latency, @Nullable Long p95,
                           @Nullable Double usefulRate, @Nullable Double errorPercent, @Nullable Long observationCount) {}
-    private record Sample(Source source, String input, String schedule, JsonNode conditions) {}
+    private record Sample(Source source, String input, String schedule, JsonNode parameters, JsonNode conditions) {}
     private record Difference(String path, JsonNode control, JsonNode candidate) {}
 
     private final StudyViews views;
@@ -166,14 +166,16 @@ class StoredStudyAnalysis implements StudyAnalysis {
         var params = row.path("parameters");
         var workload = params.path("workload");
         var offered = workload.path("rate_per_second").path(0);
-        String adapter = params.path("variants").path(0).path("adapter").asText();
+        var variant = params.path("variants").path(0);
         var rtt = report.path("rtt");
         var source = new Source(row.path("id").asText(), attempt.path("id").asText(),
                 evidence.artifact(attempt, "report.json").id().value().toString(), row.path("repeat_index").asInt(),
-                adapter, workload.path("payload_bytes").path(0).asInt(), offered.isIntegralNumber() ? offered.asInt() : null,
+                variant.path("adapter").asText(), variant.path("codec").asText(), variant.path("profile").asText(),
+                workload.path("devices").path(0).asInt(1), workload.path("rate_basis").asText("total"),
+                workload.path("payload_bytes").path(0).asInt(), offered.isIntegralNumber() ? offered.asInt() : null,
                 latency(report, metric), integer(rtt.path("p95")), decimal(report.path("usefulRate")),
                 decimal(report.path("errorPercent")), integer(rtt.path("count")));
-        return new Sample(source, input, schedule, conditions);
+        return new Sample(source, input, schedule, params, conditions);
     }
 
     private static @Nullable Long latency(JsonNode report, Metric metric) {
@@ -273,9 +275,24 @@ class StoredStudyAnalysis implements StudyAnalysis {
     }
 
     private static void add(Map<String, List<Sample>> pairs, Sample sample, Set<String> allowed) {
-        String input = allowed.contains("/inputs_sha256") ? "" : sample.input();
-        String schedule = allowed.contains("/schedule_sha256") ? "" : sample.schedule();
-        pairs.computeIfAbsent(sample.source().repeat() + ":" + input + ":" + schedule, ignored -> new ArrayList<>()).add(sample);
+        String key = pairKey(sample.source().repeat(), sample.input(), sample.schedule(), sample.parameters(), allowed);
+        pairs.computeIfAbsent(key, ignored -> new ArrayList<>()).add(sample);
+    }
+
+    static String pairKey(int repeat, String input, String schedule, JsonNode parameters, Set<String> allowed) {
+        var dimensions = ((ObjectNode) parameters).deepCopy();
+        var choice = (ObjectNode) dimensions.path("variants").path(0);
+        for (String field : List.of("adapter", "codec", "profile"))
+            if (allowed.contains("/variants/0/" + field)) choice.remove(field);
+        var workload = (ObjectNode) dimensions.path("workload");
+        for (String field : List.of("payload_bytes", "rate_per_second"))
+            if (allowed.contains("/workload/" + field + "/")) workload.remove(field);
+        if (allowed.contains("/controls/poll_ms") && dimensions.path("controls") instanceof ObjectNode controls) {
+            controls.remove("poll_ms");
+            if (controls.isEmpty()) dimensions.remove("controls");
+        }
+        return repeat + ":" + (allowed.contains("/inputs_sha256") ? "" : input)
+                + ":" + (allowed.contains("/schedule_sha256") ? "" : schedule) + ":" + Contract.digest(dimensions);
     }
 
     private static boolean allowed(Difference change, Set<String> paths) {

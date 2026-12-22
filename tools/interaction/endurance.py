@@ -12,6 +12,7 @@ from .peer import Failure
 
 RESERVE = 64 << 20
 PILOT_LIMIT = 4 << 20
+RESEARCH_LIMIT = 384 << 20
 MAX_BLOCK = 2 << 20
 INDEX = "resource-index.json"
 
@@ -148,7 +149,7 @@ def projection(duration, rate, pilot, budget):
             "reserve_bytes": RESERVE, "required_bytes": required, "budget_bytes": budget, "fits": budget >= required}
 
 
-def metrics(path):
+def metrics(path, profile="pilot"):
     peak = {"queue": 0, "disk": 0}
     nodes = {}
     gaps = []
@@ -177,7 +178,7 @@ def metrics(path):
         raise Failure("resource_samples")
     index = document(path / INDEX)
     wall = previous["elapsed_ns"] - first["elapsed_ns"]
-    return {"profile": "pilot", "samples": index["rows"], "blocks": len(index["blocks"]), "peak": peak,
+    return {"profile": profile, "samples": index["rows"], "blocks": len(index["blocks"]), "peak": peak,
             "collector_cpu_ns": previous["collector_cpu_ns"] - first["collector_cpu_ns"], "sample_window_ns": wall,
             "gc_count": previous["gc_count"] - first["gc_count"], "gc_ns": previous["gc_ns"] - first["gc_ns"],
             "acknowledged_per_second": (previous["confirmed"] - first["confirmed"]) * 10**9 / wall,

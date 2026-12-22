@@ -9,9 +9,10 @@ type CommonRequest = {
   repetitions: number
   order_seed: string
 }
+export type DurationProfile = 'pilot' | '24h' | '72h'
 export type TransportRequest = CommonRequest & {
   level: 'transport'
-  scenario?: { version: number, id: string, duration_profile?: 'pilot' | '24h' | '72h' }
+  scenario?: { version: number, id: string, duration_profile?: DurationProfile }
   resource_profile?: string
   fault_profile?: string
   workload: { direction: string, rate_per_second: number[], devices: number[], rate_basis?: 'total' | 'per_device' }
@@ -24,7 +25,9 @@ export type CodecCatalog = { example: CodecRequest, paired: { available: boolean
 }[] }
 export type Capabilities = { available: boolean, operator: boolean, reason: string, example?: TransportRequest,
   variants?: { adapter: string, codec: string, protocol: string, profiles: string[], available: boolean, nodes: boolean, reason: string }[],
-  scenario_catalog?: { version: number, scenarios: { id: string, name: string, adapters: string[], placements: string[], resource_profiles: string[] }[] },
+  scenario_catalog?: { version: number, scenarios: { id: string, name: string, adapters: string[], placements: string[], resource_profiles: string[],
+    duration_profiles?: Partial<Record<DurationProfile, { seconds?: number }>>,
+    duration_variants?: { adapter: string, profile: string }[] }[] },
   codecs?: CodecCatalog }
 export type Variant = { transport: string, rate: number, size: number, devices: number }
 export type Origin = { study: Study, relation: 'derive' | 'reproduce' }
@@ -87,7 +90,8 @@ type Metrics = { revision: string, dirty: boolean, builds: { java: string, cpp: 
 export type Run = { id: string, variant_id: string, ordinal: number, repeat_index: number, parameters: Request, attempts: { id: string, reason?: string, phase: string, validity: string,
   last_phase?: string, selected: boolean, files: Artifact[], metrics?: Metrics }[] }
 export type MatrixSample = {
-  run: string, attempt: string, adapter: string, bytes: number, rate: number | null, p95: number | null,
+  run: string, attempt: string, adapter: string, codec: string, profile: string, devices: number,
+  rate_basis: 'total' | 'per_device', bytes: number, rate: number | null, p95: number | null,
   useful_rate: number | null, error_percent: number | null, observation_count: number | null,
 }
 

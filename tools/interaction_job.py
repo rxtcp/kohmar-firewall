@@ -33,7 +33,11 @@ class ManagedAttempt(PollAttempt):
         self.progress()
 
     def progress(self):
-        elapsed = time.monotonic() - self.origin - self.timing["warmup_s"]
+        if self.long_run and not self.network_origin_ns:
+            self.notify("warming_up")
+            return
+        origin = self.network_origin_ns / 10**9 if self.long_run else self.origin
+        elapsed = time.monotonic() - origin - self.timing["warmup_s"]
         if elapsed < 0:
             self.notify("warming_up")
         else:
@@ -65,6 +69,9 @@ class ManagedAttempt(PollAttempt):
                 marker.unlink(missing_ok=True)
         states = super().status()
         now = time.monotonic()
+        if self.long_run and now >= getattr(self, "next_heartbeat", 0):
+            print("heartbeat", flush=True)
+            self.next_heartbeat = now + 5
         if now >= getattr(self, "next_sample", 0) or states["cpp"] == "complete":
             self.next_sample = now + 1
             peer = self.peers["cpp"]

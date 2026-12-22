@@ -26,7 +26,9 @@ final class ArchiveZip {
     static final long MAX_ARCHIVE = 512L << 20;
     static final long MAX_ENTRY = 64L << 20;
     static final long MAX_EXPANDED = 1L << 30;
-    private static final int MAX_FILES = 16384;
+    // Keep the v1 archive below the ZIP64 entry-count boundary, including the checksum index.
+    private static final int MAX_FILES = 60000;
+    private static final long MAX_CHECKSUMS = (MAX_FILES - 1L) * (256 + 67);
     private static final String CHECKSUMS = "checksums.sha256";
 
     private ArchiveZip() {}
@@ -37,6 +39,7 @@ final class ArchiveZip {
         private final ZipOutputStream zip;
         private final Map<String, String> checksums = new LinkedHashMap<>();
         private long total;
+        private long checksumBytes;
 
         Writer(Path path) throws IOException { zip = new ZipOutputStream(Files.newOutputStream(path)); }
 
@@ -46,9 +49,12 @@ final class ArchiveZip {
 
         void entry(String name, long size, Content content) throws IOException {
             name(name);
-            if (checksums.size() >= MAX_FILES - 1 || size < 0 || size > MAX_ENTRY || (total += size) > MAX_EXPANDED)
+            long indexBytes = checksumBytes + name.length() + 67;
+            if (checksums.size() >= MAX_FILES - 1 || size < 0 || size > MAX_ENTRY || total + size + indexBytes > MAX_EXPANDED)
                 throw new Rejected("quota", "archive");
             if (name.equals(CHECKSUMS) || checksums.containsKey(name)) throw new Rejected("integrity", "archive_entry");
+            total += size;
+            checksumBytes = indexBytes;
             zip.putNextEntry(new ZipEntry(name));
             var digest = digest();
             content.write(new DigestOutputStream(zip, digest));
@@ -94,7 +100,7 @@ final class ArchiveZip {
                     throw new Rejected("integrity", "archive_entry");
                 name(name);
                 long size = entry.getSize();
-                if (size < 0 || size > MAX_ENTRY || (name.equals(CHECKSUMS) && size > 8L << 20)
+                if (size < 0 || size > MAX_ENTRY || (name.equals(CHECKSUMS) && size > MAX_CHECKSUMS)
                         || (total += size) > MAX_EXPANDED) throw new Rejected("quota", "archive");
                 var file = ExperimentPaths.within(target, name);
                 Files.createDirectories(file.getParent());
@@ -117,7 +123,7 @@ final class ArchiveZip {
         try (var reader = Files.newBufferedReader(index, StandardCharsets.UTF_8)) {
             for (String line; (line = reader.readLine()) != null;) {
                 if (line.length() < 67 || !line.substring(0, 64).matches("[0-9a-f]{64}") || !line.startsWith("  ", 64)
-                        || listed.size() >= MAX_FILES) throw new Rejected("integrity", "checksums");
+                        || listed.size() >= MAX_FILES - 1) throw new Rejected("integrity", "checksums");
                 var name = line.substring(66);
                 name(name);
                 if (listed.putIfAbsent(name, line.substring(0, 64)) != null) throw new Rejected("integrity", "checksums");

@@ -24,7 +24,7 @@ async function shot(page: Page, name: string) {
   if (evidence) await page.screenshot({ path: resolve(evidence, name + '.png'), fullPage: true })
 }
 
-async function fixture(browser: Browser, agents: boolean, isolated = false, withDevice = false) {
+async function fixture(browser: Browser, agents: boolean, isolated = false, withDevice = false, endurance = false) {
   const dir = mkdtempSync(resolve(tmpdir(), 'kohmar-ui-'))
   const directory = isolated ? resolve(dir, 'agents') : build
   const context = await browser.newContext({ baseURL, ignoreHTTPSErrors: true })
@@ -44,6 +44,7 @@ async function fixture(browser: Browser, agents: boolean, isolated = false, with
       server = spawn(command[0], [...command.slice(1), '../tests/serve_fixture.py'], { stdio: ['ignore', fd, fd], env: {
         ...process.env, KOHMAR_WEB_FIXTURE_DIR: dir, KOHMAR_WEB_FIXTURE_PORT: fixturePort,
         KOHMAR_INTERACTION_USERS: 'fixture', KOHMAR_INTERACTION_ROOT: resolve('../..'),
+        KOHMAR_INTERACTION_ENDURANCE: String(endurance),
         KOHMAR_INTERACTION_CPU_PROFILE: narrow ? 'single' : 'local',
         KOHMAR_TEST_NO_DEVICES: withDevice ? '' : '1', KOHMAR_INTERACTION_BUILD: agents ? directory : '',
       } })
@@ -426,6 +427,35 @@ if (build) test('scale and duration pilot expose verified counts and resource bl
       .toHaveText(String(duration.attempts[0].metrics.endurance.blocks))
     await shot(page, 'S10-resource-blocks')
     await saveAttempt(api, url, duration.attempts[0].files, evidence && resolve(evidence, 'S10-resource-blocks'))
+  } finally { await host.close() }
+})
+
+if (build) test('endurance profile launches a real 24-hour plan and can be cancelled', async ({ browser }) => {
+  test.setTimeout(240000)
+  const host = await fixture(browser, true, false, false, true)
+  const api = host.context.request
+  try {
+    const page = await host.context.newPage()
+    await open(page)
+    await shortPlan(page)
+    await page.getByLabel('Сценарий нагрузки').selectOption('S10')
+    await page.getByLabel('Профиль длительности').selectOption('24h')
+    await page.getByLabel('Профиль обмена').selectOption('poll-v1')
+    await expect(page.getByLabel('Измерение, с', { exact: true })).toHaveValue('86400')
+    const url = root + '/studies/' + await launch(page)
+    await expect.poll(async () => Number((await (await api.get(url)).json()).acknowledged ?? 0),
+      { timeout: 145000 }).toBeGreaterThan(0)
+    const before = await (await api.get(url)).json()
+    expect(before.request.timing.measure_s).toBe(86400)
+    const session = await (await api.get('/api/session')).json()
+    const stopped = await api.post(url + '/cancel', { headers: {
+      [session.csrf_header]: session.csrf, 'Idempotency-Key': crypto.randomUUID(),
+    } })
+    expect(stopped.ok()).toBe(true)
+    await expect.poll(async () => (await (await api.get(url)).json()).status, { timeout: 35000 }).toBe('cancelled')
+    const [run] = await (await api.get(url + '/runs')).json()
+    expect(run.attempts[0].phase).toBe('cancelled')
+    expect(run.attempts[0].files.some((file: { name: string }) => file.name === 'resource-index.json')).toBe(true)
   } finally { await host.close() }
 })
 

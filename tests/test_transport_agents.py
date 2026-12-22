@@ -181,7 +181,10 @@ class Transport(AgentCase):
             self.assertEqual(report["duplicates"], "0")
             if args.adapter in ("T03", "T04"):
                 self.assertEqual(result["status"], "complete")
-                self.assertEqual(len(rows(attempt.path / "handler.jsonl")), 101)
+                polls = rows(attempt.path / "polls.jsonl")
+                self.assertEqual(len(rows(attempt.path / "handler.jsonl")), len(polls))
+                measured_and_cold = [poll for poll in polls if poll["phase"] != "warmup" or not poll["events"]]
+                self.assertEqual(len(measured_and_cold), 101)
                 self.reject_changed_frame(attempt.path)
 
     def reject_changed_frame(self, folder):

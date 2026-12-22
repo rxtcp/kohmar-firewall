@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { api, HttpError, json } from '../api'
-import { explain, root, type Capabilities, type Preview, type TransportRequest } from './studies'
+import { explain, root, type Capabilities, type Preview, type DurationProfile, type TransportRequest } from './studies'
 
 const props = defineProps<{ capabilities: Capabilities, example: TransportRequest }>()
 const emit = defineEmits<{ checked: [request: TransportRequest, preview: Preview], change: [] }>()
@@ -13,6 +13,8 @@ const selection = ref([...new Set(draft.value.variants.map(item => item.adapter)
 const pairedProfiles = draft.value.variants.length === 2 && ['T01', 'T17', 'T22'].includes(selection.value)
 const profile = ref(pairedProfiles ? 'both' : draft.value.variants[0].profile)
 const scenario = ref(draft.value.scenario?.id ?? '')
+const duration = ref<DurationProfile>(draft.value.scenario?.duration_profile ?? 'pilot')
+const extended = computed(() => scenario.value === 'S10' && duration.value !== 'pilot')
 const scenarioProfile = computed(() => props.capabilities.scenario_catalog?.scenarios.find(item => item.id === scenario.value))
 const resourceProfiles: Record<string, string> = { smoke: 'Короткая проверка', validation: 'Приёмка', research: 'Исследование' }
 const idle = computed(() => scenario.value === 'S01')
@@ -58,6 +60,13 @@ watch(scenario, id => {
   else if (id === 'S08') draft.value.fault_profile = 'network_delay'
   else if (id !== 'S04' || !draft.value.fault_profile?.startsWith('command_')) draft.value.fault_profile = 'none'
   if (!id || !draft.value.resource_profile) draft.value.resource_profile = 'smoke'
+  if (id !== 'S10') duration.value = 'pilot'
+})
+watch(extended, value => {
+  if (value) {
+    draft.value.resource_profile = 'research'
+    rates.value = '1'
+  }
 })
 const form = ref<HTMLFormElement>()
 const busy = ref(false)
@@ -67,7 +76,7 @@ const timing = [
   ['warmup_s', 'Прогрев, с'], ['measure_s', 'Измерение, с'],
   ['drain_s', 'Ожидание подтверждений, с'], ['cooldown_s', 'Пауза после прогона, с'],
 ] as const
-watch([draft, sizes, rates, devices, profile, selection, scenario], () => {
+watch([draft, sizes, rates, devices, profile, selection, scenario, duration], () => {
   error.value = ''
   field.value = ''
   emit('change')
@@ -89,7 +98,14 @@ async function preview() {
     if (scenario.value && props.capabilities.scenario_catalog)
       request.scenario = { id: scenario.value, version: props.capabilities.scenario_catalog.version }
     else delete request.scenario
-    if (request.scenario?.id === 'S10') request.scenario.duration_profile = 'pilot'
+    if (request.scenario?.id === 'S10') {
+      request.scenario.duration_profile = duration.value
+      const seconds = scenarioProfile.value?.duration_profiles?.[duration.value]?.seconds
+      if (seconds !== undefined) {
+        request.resource_profile = 'research'
+        request.timing.measure_s = seconds
+      }
+    }
     request.workload.corpus = idle.value ? 'empty' : telemetry.value ? 'snapshot' : native.value ? 'bytes' : commands.value ? 'command' : 'alert'
     request.workload.payload_bytes = idle.value ? [0] : numbers(sizes.value, 'payload_bytes')
     request.workload.rate_per_second = idle.value ? [0] : numbers(rates.value, 'rate_per_second')
@@ -136,11 +152,19 @@ async function preview() {
           </select>
         </label>
         <label v-if="scenarioProfile">Профиль нагрузки
-          <select v-model="draft.resource_profile" :aria-invalid="field === 'resource_profile'">
+          <select v-model="draft.resource_profile" :disabled="extended" :aria-invalid="field === 'resource_profile'">
             <option v-for="id in scenarioProfile.resource_profiles" :key="id" :value="id">{{ resourceProfiles[id] ?? id }}</option>
           </select>
         </label>
-        <p v-if="scenario === 'S10'">На локальном стенде доступна короткая проверка журналов и восстановления. Серии на 24 и 72 часа требуют исследовательского стенда.</p>
+        <label v-if="scenario === 'S10'">Профиль длительности
+          <select v-model="duration">
+            <option value="pilot">Короткий пилот</option>
+            <option value="24h">24 часа</option>
+            <option value="72h">72 часа</option>
+          </select>
+        </label>
+        <p v-if="extended">Требуется исследовательский стенд. Поддерживаются T01 со штатным опросом и T03, до 1 события/с и 512 байт.</p>
+        <p v-else-if="scenario === 'S10'">Серии на 24 и 72 часа требуют исследовательского стенда.</p>
         <label>Адаптер
           <select v-model="selection" aria-label="Адаптер">
             <option v-for="item in capabilities.variants" :key="item.adapter" :value="item.adapter" :disabled="!item.available">
@@ -256,7 +280,9 @@ async function preview() {
           <input v-model="draft.order_seed" inputmode="numeric" required :aria-invalid="field === 'order_seed'" :aria-describedby="error ? 'study-error' : undefined">
         </label>
         <label v-for="[key, title] in timing" :key="key">{{ title }}
-          <input v-model.number="draft.timing[key]" type="number" :min="key === 'measure_s' ? 1 : 0" required
+          <input v-if="key === 'measure_s' && extended" type="number" readonly
+            :value="scenarioProfile?.duration_profiles?.[duration]?.seconds">
+          <input v-else v-model.number="draft.timing[key]" type="number" :min="key === 'measure_s' ? 1 : 0" required
             :aria-invalid="field === key" :aria-describedby="error ? 'study-error' : undefined">
         </label>
       </div>

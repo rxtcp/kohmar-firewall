@@ -139,6 +139,14 @@ public final class Agent {
         }
     }
 
+    private static boolean enduranceLease(int lease) {
+        var manifest = new tools.jackson.databind.ObjectMapper().readTree(Path.of("plan.json")).path("manifest");
+        var scenario = manifest.path("request").path("scenario");
+        var duration = scenario.path("duration_profile").asText();
+        return scenario.path("id").asText().equals("S10") && (duration.equals("24h") || duration.equals("72h"))
+                && manifest.path("plan").path("settings").path("quotas").path("deadline_s").asInt() == lease;
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length == 2 && args[0].equals("probe")) {
             PollServer.probe(args[1]);
@@ -164,7 +172,8 @@ public final class Agent {
                 || !matchesPlan(args[2]))
             throw new IllegalArgumentException("identity");
         int lease = Integer.parseInt(args[3]);
-        if (lease < 1 || lease > 120) throw new IllegalArgumentException("lease");
+        if (lease < 1 || lease > 280000 || (lease > 120 && !enduranceLease(lease)))
+            throw new IllegalArgumentException("lease");
         watch(lease);
         String prefix = "1 " + args[0] + " " + args[1] + " " + args[2] + " ";
         try (var echo = new Echo();

@@ -1,19 +1,21 @@
 """One real C++ -> Java mTLS polling attempt with an isolated, synthetic application handler."""
 
+import gzip
 import hashlib
 import json
-import uuid
+from pathlib import Path
 import secrets
 import shutil
 import subprocess
 import tempfile
 import time
-from pathlib import Path
+import uuid
 
 from lab_credentials import issue_certificates
 
 from .broker import Broker
-from .endurance import PILOT_LIMIT, RESERVE, ResourceJournal, metrics as endurance_metrics, profiles as duration_profiles
+from .endurance import (PILOT_LIMIT, RESEARCH_LIMIT, RESERVE, ResourceJournal, metrics as endurance_metrics,
+                        profiles as duration_profiles)
 from .executor import LocalAttempt, store
 from .netem import NetworkFault
 from .passport import ROOT, digest, kafka_runtime_artifacts, verify_build
@@ -26,10 +28,11 @@ from .scenarios import interrupt_participant
 CONTRACT = ROOT / "contracts/benchmark/v1"
 
 
-def study_tool(java, jar, directory, action):
-    command = [java, *JAVA_FLAGS, "-cp", str(jar), "org.kohmar.web.experiment.infrastructure.benchmark.StudyTool", action]
+def study_tool(java, jar, directory, action, *, long_run=False):
+    heap = ["-Xmx768m"] if long_run else []
+    command = [java, *JAVA_FLAGS, *heap, "-cp", str(jar), "org.kohmar.web.experiment.infrastructure.benchmark.StudyTool", action]
     try:
-        subprocess.run(command, cwd=directory, check=True, timeout=30, stdout=subprocess.DEVNULL,
+        subprocess.run(command, cwd=directory, check=True, timeout=480 if long_run else 30, stdout=subprocess.DEVNULL,
                        env={"LANG": "C", "MALLOC_ARENA_MAX": "2", "PATH": "/usr/bin:/bin"})
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         raise Failure("study_" + action) from error
@@ -41,6 +44,40 @@ def read(directory, name):
 
 def rows(path):
     return [json.loads(line) for line in path.read_bytes().splitlines()]
+
+
+def duration_trace(directory, protocol, direction):
+    fields = ("request_bytes", "response_bytes", "snapshot", "uncompressed_bytes",
+              "http", "client", "server", "client_port", "server_port", "cipher", "tls",
+              "media", "route", "compression")
+    if direction != "cpp_to_java" or protocol not in ("https", "wss"):
+        raise Failure("duration_variant")
+    requests = responses = count = previous = unmatched = 0
+    with gzip.open(directory / "polls.jsonl.gz", "rt", encoding="utf-8") as polls, \
+            gzip.open(directory / "handler.jsonl.gz", "rt", encoding="utf-8") as handlers:
+        records = map(json.loads, handlers)
+        handler = next(records, None)
+        for poll in map(json.loads, polls):
+            snapshot = int(poll["snapshot"])
+            while handler is not None and int(handler["snapshot"]) < snapshot:
+                unmatched += 1
+                handler = next(records, None)
+            matched = handler is not None and int(handler["snapshot"]) == snapshot
+            if poll["acknowledged"] and (not matched or any(poll.get(key) != handler.get(key) for key in fields)):
+                raise Failure("mismatch")
+            if matched:
+                handler = next(records, None)
+            else:
+                unmatched += 1
+            if int(poll["sent_ns"]) < previous:
+                raise Failure("trace_order")
+            previous = int(poll["finished_ns"])
+            requests += int(poll.get("request_bytes", "0"))
+            responses += int(poll.get("response_bytes", "0"))
+            count += 1
+        if handler is not None:
+            unmatched += 1 + sum(1 for _ in records)
+    return count, int(count > 0), requests, responses, unmatched
 
 
 UDS_ADAPTERS = ("T06", "T12")
@@ -83,7 +120,13 @@ class PollAttempt(LocalAttempt):
             cpp = cpp.with_name("benchmark_agent_grpc")
         elif adapter in ("T02", "T04", "T06", "T07", "T10", "T16"):
             cpp = cpp.with_name("benchmark_agent_mqtt" if adapter == "T10" else "benchmark_agent_pb")
-        super().__init__(base, cpp.resolve(), jar.resolve(), lease_s=120, generation=generation)
+        self.duration_profile = (manifest or {}).get("request", {}).get("scenario", {}).get("duration_profile", "pilot")
+        self.long_run = self.duration_profile in ("24h", "72h")
+        if self.long_run and (adapter, manifest["request"]["variants"][0]["profile"]) not in (
+                ("T01", "poll-v1"), ("T03", "controlled")):
+            raise Failure("duration_variant")
+        deadline = manifest["plan"]["settings"]["quotas"]["deadline_s"] if self.long_run else 120
+        super().__init__(base, cpp.resolve(), jar.resolve(), lease_s=deadline, generation=generation, long_run=self.long_run)
         if manifest is None:
             with tempfile.TemporaryDirectory() as work:
                 directory = Path(work)
@@ -178,6 +221,7 @@ class PollAttempt(LocalAttempt):
         self.network_origin_ns = 0
         self.network_saved = False
         self.resource_journal = None
+        self.last_confirmation = (0, 0)
         if self.scenario == "S08":
             details = next(item for item in read(CONTRACT, "scenarios.json")["scenarios"] if item["id"] == "S08")
             request = manifest["request"]
@@ -213,7 +257,8 @@ class PollAttempt(LocalAttempt):
     def __enter__(self):
         super().__enter__()
         if self.scenario == "S10":
-            self.resource_journal = ResourceJournal(self.path, duration_profiles()["pilot"]["block_rows"])
+            self.resource_journal = ResourceJournal(self.path, duration_profiles()[self.duration_profile]["block_rows"],
+                                                    RESEARCH_LIMIT if self.long_run else PILOT_LIMIT)
         return self
 
     def recovery_phase(self, lease):
@@ -284,10 +329,16 @@ class PollAttempt(LocalAttempt):
                                         for name in ("jeromq-0.6.0.jar", "jnacl-1.0.0.jar")})
         if self.resource_journal is not None:
             manifest = self.plan["manifest"]
-            if manifest["request"]["scenario"]["duration_profile"] != "pilot":
-                raise Failure("duration_stand_unavailable")
             events = int(manifest["runs"][self.plan["repeat"]]["count"])
-            if shutil.disk_usage(self.work).free < RESERVE + PILOT_LIMIT + 4096 * events:
+            journal_limit = RESEARCH_LIMIT if self.long_run else PILOT_LIMIT
+            if self.long_run:
+                duration = duration_profiles()[self.duration_profile]
+                load = manifest["request"]["workload"]
+                if (manifest["request"]["timing"]["measure_s"] != duration["seconds"]
+                        or load["rate_per_second"][0] > duration["max_rate"]
+                        or load["payload_bytes"][0] > duration["max_payload_bytes"]):
+                    raise Failure("duration_workload")
+            if shutil.disk_usage(self.work).free < RESERVE + journal_limit + 4096 * events:
                 raise Failure("disk_limit")
         if self.network is not None:
             self.network.prepare()
@@ -400,7 +451,7 @@ class PollAttempt(LocalAttempt):
             from .nodes import probe
             self.nodes = probe(self.cpp, self.jar)
         host = self.nodes["java"]["ip"] if self.nodes else "127.0.0.1"
-        issue_certificates(credentials, ["device"], days=1, server_ip=host)
+        issue_certificates(credentials, ["device"], days=5 if self.long_run else 1, server_ip=host)
         super().prepare(cancelled)
 
     def ring(self, operation):
@@ -419,7 +470,7 @@ class PollAttempt(LocalAttempt):
                 self.resource_journal.flush()
             except (OSError, Failure):
                 self.reason = "disk_limit"
-        if self.scenario == "S07" and self.reason != "ok" and adapter not in (*LOCAL_IPC, *BROKER_ADAPTERS, "T13"):
+        if (self.long_run or (self.scenario == "S07" and adapter not in (*LOCAL_IPC, *BROKER_ADAPTERS, "T13"))) and self.reason != "ok":
             self.preserve_incomplete(("cpp", "java"))
         if adapter in BROKER_ADAPTERS:
             if self.reason != "ok":
@@ -470,7 +521,12 @@ class PollAttempt(LocalAttempt):
                 shutil.copy(item, target)
             self.agents[role] = {"resolution_ns": self.peers[role].resolution, "plan": self.plan_hash}
         for role, name in (("cpp", "sender.json"), ("cpp", "polls.jsonl"), ("java", "handler.jsonl")):
-            shutil.copy(self.work / role / name, self.path)
+            source = self.work / role / name
+            if self.long_run and name.endswith(".jsonl"):
+                with source.open("rb") as data, gzip.open(self.path / (name + ".gz"), "wb", compresslevel=3) as compressed:
+                    shutil.copyfileobj(data, compressed, length=1 << 20)
+            else:
+                shutil.copy(source, self.path)
         shutil.copy(CONTRACT / "schema.json", self.path)
         if self.plan["adapter"] in ("T02", "T04", "T06", "T07", "T16", "T18", "T19", *BROKER_ADAPTERS, *RPC_ADAPTERS):
             for name in ("messages.proto", "transport.proto"):
@@ -481,8 +537,11 @@ class PollAttempt(LocalAttempt):
             else:
                 shutil.copy(CONTRACT / "codec/service.proto", self.path)
         self.phase = "validating"
-        study_tool(self.java, self.jar, self.path, "analyze")
+        study_tool(self.java, self.jar, self.path, "analyze", long_run=self.long_run)
         report = read(self.path, "report.json")
+        if self.long_run:
+            self.collect_duration(report)
+            return
         polls = rows(self.path / "polls.jsonl")
         handlers = rows(self.path / "handler.jsonl")
         all_handlers = handlers
@@ -622,6 +681,31 @@ class PollAttempt(LocalAttempt):
         if self.plan["command"] and not (sender["commands"] == 1 and any(h["applied"] for h in handlers)):
             raise Failure("command")
 
+    def collect_duration(self, report):
+        manifest = self.plan["manifest"]
+        run = manifest["runs"][self.plan["repeat"]]
+        protocol = manifest["plan"]["settings"]["transport"]["protocol"]
+        direction = manifest["request"]["workload"]["direction"]
+        count, peak, request_bytes, response_bytes, unmatched = duration_trace(self.path, protocol, direction)
+        sender = read(self.path, "sender.json")
+        if (not report["valid"] or run["inputs_sha256"] != sender["inputs_sha256"]
+                or (protocol == "wss" and not sender["stream_closed"])):
+            raise Failure("mismatch")
+        sample = endurance_metrics(self.path, self.duration_profile)
+        sample["observed_ns"] = self.duration_elapsed_ns
+        if sample["observed_ns"] < manifest["request"]["timing"]["measure_s"] * 10**9:
+            raise Failure("duration_incomplete")
+        summary = dict(sender, direction=direction, adapter=self.plan["adapter"], kind="agents-mtls", level="transport",
+                       ack="handler", profile=manifest["request"]["variants"][0]["profile"],
+                       poll_ms=manifest["plan"]["settings"]["transport"]["poll_ms"], max_in_flight=peak,
+                       http_requests=count, request_bytes=str(request_bytes), response_bytes=str(response_bytes),
+                       bytes_match=unmatched == 0, trace_unmatched=unmatched, report=report,
+                       plan_sha256=manifest["plan_sha256"], synthetic_handler=True,
+                       endurance=sample, trace_format="gzip-jsonl")
+        if protocol == "wss":
+            summary.update(protocol=protocol, messages=summary.pop("http_requests"), stream_errors=summary.pop("http_errors"))
+        store(self.path, "summary.json", summary)
+
     def finish_network(self):
         if self.network is None or self.network_saved:
             return True
@@ -643,16 +727,24 @@ class PollAttempt(LocalAttempt):
         participants = {role: snapshot["groups"][str(peer.pid)] for role, peer in self.peers.items()}
         if self.broker is not None:
             participants["broker"] = snapshot["groups"][str(self.broker.pid)]
-        self.resource_journal.append(dict(elapsed_ns=time.monotonic_ns() - origin_ns, confirmed=confirmed, dropped=dropped,
+        elapsed = time.monotonic_ns() - origin_ns
+        if confirmed != self.last_confirmation[0]:
+            self.last_confirmation = confirmed, elapsed
+        timing = self.plan["manifest"]["request"]["timing"]
+        warmup_ns = timing["warmup_s"] * 10**9
+        if warmup_ns <= elapsed < warmup_ns + timing["measure_s"] * 10**9:
+            link_up = link_up and elapsed - max(warmup_ns, self.last_confirmation[1]) <= 10 * 10**9
+        self.resource_journal.append(dict(elapsed_ns=elapsed, confirmed=confirmed, dropped=dropped,
                                           link_up=link_up, queue=queue, disk_bytes=snapshot["disk"], gc_count=gc_count,
                                           gc_ns=gc_ms * 10**6, collector_cpu_ns=time.process_time_ns(), participants=participants))
 
     def network_origin(self, barrier_start):
         peer = self.peers["cpp"]
-        until = min(self.deadline, time.monotonic() + self.idle)
+        limit = self.plan["manifest"]["plan"]["settings"]["quotas"]["startup_s"] if self.long_run else self.idle
+        until = min(self.deadline, time.monotonic() + limit)
         while time.monotonic() < until:
             peer.send("origin")
-            origin = int(peer.receive(until))
+            origin = int(peer.receive(min(until, time.monotonic() + self.idle)))
             if barrier_start <= origin <= time.monotonic_ns():
                 return origin
             time.sleep(0.05)
@@ -665,10 +757,12 @@ class PollAttempt(LocalAttempt):
         timing = self.plan["manifest"]["request"]["timing"]
         idle = self.scenario == "S01"
         origin_ns = time.monotonic_ns()
-        if self.network is not None:
+        if self.network is not None or self.long_run:
             origin_ns = self.network_origin(barrier_start)
         self.network_origin_ns = origin_ns
         origin = origin_ns / 10**9
+        next_sample = 0
+        sample_seconds = duration_profiles()[self.duration_profile]["sample_ms"] / 1000 if self.resource_journal else 0.2
         while True:
             if cancelled():
                 raise Failure("cancelled")
@@ -685,20 +779,27 @@ class PollAttempt(LocalAttempt):
             for role, state in states.items():
                 if state.startswith("failed"):
                     raise Failure(role + "_" + state)
-            if states["cpp"] == "complete":
+            complete = states["cpp"] == "complete"
+            if complete and not self.long_run:
                 break
-            if not self.nodes:
+            now = time.monotonic()
+            if not self.nodes and (now >= next_sample or complete):
+                next_sample = now + sample_seconds
                 participants = list(self.peers.values())
                 if self.broker is not None:
                     participants.append(self.broker)
-                snapshot = resources(participants, self.work, measure_idle=idle,
+                snapshot = resources(participants, self.path if self.long_run else self.work, measure_idle=idle,
                                      measure_descriptors=self.resource_journal is not None)
-                self.events[-1]["resources"] = snapshot
+                if not self.long_run:
+                    self.events[-1]["resources"] = snapshot
                 if self.broker is not None:
                     self.broker.samples.append(snapshot["groups"][str(self.broker.pid)])
                 if self.resource_journal is not None:
                     self.observe_endurance(snapshot, origin_ns, states["java"] == "running")
             elapsed = time.monotonic() - origin - timing["warmup_s"]
+            if complete:
+                self.duration_elapsed_ns = int(elapsed * 1e9)
+                break
             if elapsed >= timing["measure_s"]:
                 self.phase = "draining"
             elif elapsed >= 0:

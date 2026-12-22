@@ -98,10 +98,11 @@
       "placements": ["same_host"],
       "resource_profiles": ["smoke", "validation", "research"],
       "timeline": ["start", "periodic_samples", "rotate", "validate"],
+      "duration_variants": [{"adapter": "T01", "profile": "poll-v1"}, {"adapter": "T03", "profile": "controlled"}],
       "duration_profiles": {
         "pilot": {"max_seconds": 80, "sample_ms": 200, "block_rows": 8},
-        "24h": {"seconds": 86400, "sample_ms": 1000, "block_rows": 900},
-        "72h": {"seconds": 259200, "sample_ms": 1000, "block_rows": 900}
+        "24h": {"seconds": 86400, "sample_ms": 1000, "block_rows": 900, "max_rate": 1, "max_payload_bytes": 512},
+        "72h": {"seconds": 259200, "sample_ms": 1000, "block_rows": 900, "max_rate": 1, "max_payload_bytes": 512}
       }
     }
   ]

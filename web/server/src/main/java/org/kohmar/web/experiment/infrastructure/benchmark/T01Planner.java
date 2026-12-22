@@ -3,6 +3,7 @@ package org.kohmar.web.experiment.infrastructure.benchmark;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import org.kohmar.web.experiment.domain.Study;
 import org.kohmar.web.experiment.domain.Study.Level;
 import org.kohmar.web.experiment.domain.Study.Preview;
 import org.kohmar.web.experiment.domain.Study.Rejected;
@@ -49,9 +50,10 @@ final class T01Planner {
         var schedule = new Schedule(timing.path("warmup_s").asInt(), timing.path("measure_s").asInt(),
                 timing.path("drain_s").asInt(), timing.path("cooldown_s").asInt(), request.path("repetitions").asInt(),
                 Long.parseUnsignedLong(request.path("order_seed").asText()));
-        if (schedule.warmup() + schedule.measure() + schedule.drain() + schedule.cooldown() > 80)
-            throw new Rejected("quota", "timing");
+        int seconds = schedule.warmup() + schedule.measure() + schedule.drain() + schedule.cooldown();
         var scenario = request.path("scenario");
+        boolean endurance = Manifest.endurance(request);
+        if (!endurance && seconds > 80) throw new Rejected("quota", "timing");
         boolean scheduled = scenario.isObject();
         String tier = profile.path("resource_profile").asText();
         var details = catalog.path("scenarios").valueStream().filter(item -> item.path("id").equals(scenario.path("id")))
@@ -60,8 +62,10 @@ final class T01Planner {
         if (scheduled && (!scenario.path("version").equals(catalog.path("version")) || !details.isObject()
                 || !caps.isObject() || details.path("resource_profiles").valueStream().noneMatch(entry -> entry.asText().equals(tier))))
             throw new Rejected("invalid", "scenario");
-        if (scheduled && schedule.warmup() + schedule.measure() + schedule.drain() + schedule.cooldown() > caps.path("max_seconds").asInt())
+        if (scheduled && !endurance && seconds > caps.path("max_seconds").asInt())
             throw new Rejected("quota", "timing");
+        var duration = details.path("duration_profiles").path(scenario.path("duration_profile").asText());
+        if (endurance && duration.path("seconds").asInt() != schedule.measure()) throw new Rejected("invalid", "timing");
         if (scheduled && details.path("placements").valueStream().noneMatch(entry -> entry.equals(request.path("placement"))))
             throw new Rejected("invalid", "placement");
         var quotas = profile.path("quotas");
@@ -69,9 +73,16 @@ final class T01Planner {
                 Math.min(environment.space(), StudyQuota.OWNER.bytes()));
         boolean scale = scenario.path("id").asText().equals("S09");
         boolean ratePerDevice = !scale || load.path("rate_basis").asText().equals("per_device");
-        return StudyMatrix.plan(input, schedule, limits, scenario.path("id").asText().equals("S01"), ratePerDevice, v -> {
-            String adapter = request.path("variants").valueStream().filter(choice -> key(choice).equals(v.transport()))
-                    .findFirst().orElseThrow().path("adapter").asText();
+        var matrix = StudyMatrix.plan(input, schedule, limits, scenario.path("id").asText().equals("S01"), ratePerDevice, v -> {
+            var choice = request.path("variants").valueStream().filter(item -> key(item).equals(v.transport()))
+                    .findFirst().orElseThrow();
+            String adapter = choice.path("adapter").asText();
+            if (endurance) {
+                if (details.path("duration_variants").valueStream().noneMatch(item -> item.path("adapter").equals(choice.path("adapter"))
+                        && item.path("profile").equals(choice.path("profile")))) return "duration_variant";
+                if (v.rate() > duration.path("max_rate").asInt() || v.size() > duration.path("max_payload_bytes").asInt())
+                    return "duration_workload";
+            }
             if (scheduled && details.path("adapters").valueStream().noneMatch(entry -> entry.asText().equals(adapter)))
                 return "scenario_adapter";
             long rate = (long) v.rate() * (ratePerDevice ? v.devices() : 1);
@@ -83,10 +94,15 @@ final class T01Planner {
             if (scale && rate * schedule.measure() < v.devices()) return "not_enough_events_for_sources";
             if (v.size() > 7600) return "body_limit";
             long bytes = rate * schedule.measure() * (v.size() * 2L + 2048);
-            if (bytes > 64L << 20) return "memory_limit";
+            if (!endurance && bytes > 64L << 20) return "memory_limit";
             if (bytes * schedule.repetitions() > quotas.path("disk_mib").asLong() << 20) return "disk_limit";
             return "";
         });
+        if (!endurance) return matrix;
+        // The resource journal and free space reserve are needed even at a low event rate.
+        long bytes = matrix.bytes() + (448L << 20) * matrix.order().size() * Study.MAX_ATTEMPTS;
+        if (bytes > limits.bytes()) throw new Rejected("quota", "bytes");
+        return new StudyMatrix(matrix.variants(), matrix.excluded(), matrix.order(), matrix.messages(), matrix.seconds(), bytes);
     }
 
     private static ObjectNode single(ObjectNode request, Variant variant) {
@@ -107,6 +123,13 @@ final class T01Planner {
         }
         boolean commands = request.path("workload").path("direction").asText().equals("java_to_cpp");
         profile.put("resource_profile", request.path("resource_profile").asText("smoke"));
+        if (Manifest.endurance(request)) {
+            var timing = request.path("timing");
+            int seconds = timing.path("warmup_s").asInt() + timing.path("measure_s").asInt()
+                    + timing.path("drain_s").asInt() + timing.path("cooldown_s").asInt();
+            profile.withObjectProperty("quotas").put("deadline_s", seconds + 600)
+                    .put("startup_s", 120).put("max_messages", 1_000_000).put("disk_mib", 4096);
+        }
         if (request.path("variants").size() == 1
                 && request.path("variants").path(0).path("profile").asText().equals("controlled"))
             ((ObjectNode) profile.path("transport")).put("poll_ms", commands ? 100 : 500);

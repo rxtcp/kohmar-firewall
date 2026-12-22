@@ -129,9 +129,13 @@ def demo(client, base, evidence, *, full_catalog=False):
             samples.append(second['report'])
             outcome[adapter]['replay'] = replay
         if adapter.startswith('K'):
+            operations = {'loop', 'encode', 'encode_reuse', 'decode'}
+            if adapter in {'K05', 'K06'}:
+                operations.update({'validate', 'read_fields'})
             for result in samples:
-                assert len(result['operations']) == 8
-                assert {operation['language'] for operation in result['operations']} == {'cpp', 'java'}
+                measured = [(entry['language'], entry['operation']) for entry in result['operations']]
+                assert len(measured) == 2 * len(operations)
+                assert set(measured) == {(language, operation) for language in ('cpp', 'java') for operation in operations}
         else:
             native = first['level'] == 'native'
             counts = ('planned', 'acknowledged', 'errors') if native else (

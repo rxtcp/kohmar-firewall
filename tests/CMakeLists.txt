@@ -543,7 +543,12 @@ if(TARGET benchmark_agent)
             COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_benchmark_scenarios.py" "Scenarios.test_${check}"
             --cpp "$<TARGET_FILE:benchmark_agent>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar"
             --adapters ${scenario_adapters})
-        set_tests_properties("test_benchmark_scenario_${check}" PROPERTIES LABELS integration TIMEOUT 300)
+        set(scenario_timeout 300)
+        if(check MATCHES "^(scale|participant_faults|alert_burst)_")
+            # These groups run extra attempts and controls in addition to the full adapter list.
+            set(scenario_timeout 600)
+        endif()
+        set_tests_properties("test_benchmark_scenario_${check}" PROPERTIES LABELS integration TIMEOUT "${scenario_timeout}")
     endforeach()
 endif()
 

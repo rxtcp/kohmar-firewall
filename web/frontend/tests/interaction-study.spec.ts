@@ -123,6 +123,45 @@ test('study entry preserves file modes and explains unavailable agents', async (
   } finally { await host.close() }
 })
 
+if (build) test('catalog lists each transport family and workload scenario once', async ({ browser }) => {
+  test.setTimeout(120000)
+  const host = await fixture(browser, true)
+  try {
+    const page = await host.context.newPage()
+    await open(page)
+    const expected = (prefix: string, count: number) => Array.from({ length: count },
+      (_, index) => prefix + String(index + 1).padStart(2, '0'))
+    const transportIds = expected('T', 22)
+    const scenarioIds = expected('S', 10)
+    const response = await host.context.request.get(root + '/capabilities')
+    expect(response.ok()).toBe(true)
+    const catalog = await response.json()
+    expect(catalog.variants.map((variant: { adapter: string }) => variant.adapter)).toEqual(transportIds)
+    expect(catalog.scenario_catalog.scenarios.map((scenario: { id: string }) => scenario.id)).toEqual(scenarioIds)
+    expect(catalog.codecs.formats.map((format: { id: string }) => format.id)).toEqual(expected('K', 7))
+    for (const variant of catalog.variants) {
+      const native = ['T08', 'T09', 'T11'].includes(variant.adapter)
+      expect(variant).toMatchObject({ level: native ? 'native' : 'transport', ack: native ? 'local' : 'handler',
+        directions: native ? ['java_native'] : ['cpp_to_java', 'java_to_cpp'] })
+      expect(variant.profiles.length).toBeGreaterThan(0)
+    }
+    const adapters = page.getByLabel('Адаптер')
+    const workloads = page.getByLabel('Сценарий нагрузки')
+    const optionValues = (options: Element[]) => options.map(option => (option as HTMLOptionElement).value)
+    expect((await adapters.locator('option').evaluateAll(optionValues)).filter(id => /^T\d{2}$/.test(id))).toEqual(transportIds)
+    expect((await workloads.locator('option').evaluateAll(optionValues)).filter(Boolean)).toEqual(scenarioIds)
+    const nats = catalog.variants.find((variant: { adapter: string }) => variant.adapter === 'T22')
+    expect(nats).toMatchObject({ profiles: ['nats-core', 'nats-jetstream'], nodes: false, security: 'mtls13' })
+    if (nats.available) {
+      await adapters.selectOption('T22')
+      await expect(page.getByLabel('Размещение').locator('option[value="two_hosts"]')).toHaveCount(0)
+      expect(await page.getByLabel('Профиль обмена').locator('option').evaluateAll(optionValues))
+        .toEqual(['nats-core', 'nats-jetstream', 'both'])
+    }
+    save('catalog', { variants: catalog.variants, scenarios: scenarioIds, codecs: catalog.codecs.formats })
+  } finally { await host.close() }
+})
+
 async function launch(page: Page, twice = false) {
   await page.getByRole('button', { name: 'Проверить план' }).press('Enter')
   await expect(page.getByRole('heading', { name: 'План проверен' })).toBeFocused({ timeout: 25000 })

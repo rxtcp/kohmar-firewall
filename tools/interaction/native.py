@@ -55,6 +55,7 @@ class NativeAttempt(LocalAttempt):
         identity = [self.attempt_id, str(self.generation), self.plan_hash]
         agent = Peer("java", self.jar, self.java, location, identity, self.lease, self.idle, private=True, native_access=True, check_jni=self.check_jni)
         self.peers["java"] = agent
+        self.track("java", agent.pid)
         agent.cancelled = cancelled
         agent.ready(min(self.deadline, time.monotonic() + 30), self.plan["adapter"])
         self._both("link", "ready", "0:" + self.nonce)

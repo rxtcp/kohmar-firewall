@@ -106,6 +106,7 @@ class CodecAttempt(LocalAttempt):
         artifact = self.jar if role == "java" else self.cpp
         peer = ProcessGroup(role, artifact, self.java, directory, arguments, self.lease)
         self.peers[directory.name] = peer
+        self.track(directory.name, peer.pid)
         ready = None
         measured = None
         deadline = min(self.deadline, time.monotonic() + 30)

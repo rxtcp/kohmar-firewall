@@ -1,5 +1,6 @@
 """Unprivileged local coordinator for the echo self-check, independent of the data socket."""
 
+import fcntl
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import shutil
 import time
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 
 from .passport import ROOT, snapshot
 from .peer import Failure, Peer, group, process_identity, resources
@@ -92,7 +94,10 @@ class LocalAttempt:
 
     def __enter__(self):
         self.path.mkdir(mode=0o700, parents=True, exist_ok=False)
-        (self.path / "lease").touch(exist_ok=False)
+        self.tracked_lease = {"attempt_id": self.attempt_id, "generation": self.generation, "plan": self.plan_hash,
+                              "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                              "owner": process_identity(os.getpid()), "members": {}}
+        store(self.path, "lease", self.tracked_lease)
         (self.path / "plan.json").write_bytes(self.encoded)
         store(self.path, "before.json", snapshot(self, "before"))
         self.work.mkdir(mode=0o700)
@@ -306,6 +311,66 @@ class LocalAttempt:
             shutil.rmtree(self.work)
         (self.path / "lease").unlink(missing_ok=True)
         return True
+
+    def recovery_phase(self, lease):
+        return "unknown"
+
+    def _work_has_process(self):
+        directory = self.work.resolve()
+        for entry in Path("/proc").iterdir():
+            try:
+                if entry.name.isdecimal() and entry.stat().st_uid == os.getuid():
+                    if (entry / "cwd").readlink().is_relative_to(directory):
+                        return True
+            except (FileNotFoundError, PermissionError, ProcessLookupError):
+                continue
+        return False
+
+    def recover_local(self):
+        request = self.plan.get("manifest", {}).get("request", {})
+        if request.get("placement") == "two_hosts" or request.get("scenario", {}).get("id") == "S08":
+            return False
+        marker = self.path / "lease"
+        try:
+            # The active coordinator replaces its marker as it registers participants.
+            fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd, "rb") as locked:
+                fcntl.flock(locked, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lease = json.load(locked)
+                if not self.accepts(lease) or not lease["owner"]:
+                    return False
+                boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+                same_boot = lease.get("boot_id", boot) == boot
+                if same_boot and process_identity(lease["owner"]["pid"]) == lease["owner"]:
+                    return False
+                until = time.monotonic() + 8
+                while self._work_has_process() or (same_boot and any(
+                        process_identity(int(process.name)) for member in lease["members"].values()
+                        for process in group(member["pid"]))):
+                    if time.monotonic() >= until:
+                        return False
+                    time.sleep(0.1)
+                if not os.path.samestat(os.fstat(locked.fileno()), marker.stat(follow_symlinks=False)):
+                    return False
+                phase = self.recovery_phase(lease)
+                for name in ("lease.part", "result.json.part", "after.json.part"):
+                    (self.path / name).unlink(missing_ok=True)
+                if (self.path / "result.json").exists():
+                    return self.reconcile()
+                if self.work.is_dir():
+                    self.preserve_incomplete(("cpp", "java"))
+                    if not self.cleanup_channel():
+                        return False
+                    shutil.rmtree(self.work)
+                store(self.path, "after.json", snapshot(self, "after"))
+                store(self.path, "result.json", {"status": "interrupted", "reason": "interrupted",
+                      "attempt_id": self.attempt_id, "generation": self.generation, "plan": self.plan_hash,
+                      "last_phase": phase, "clean": True, "complete": False, "processes": {}, "agents": self.agents,
+                      "recovery": {"owner": lease["owner"], "members": lease["members"], "boot_id": lease.get("boot_id")}})
+                marker.unlink()
+                return True
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return False
 
     def execute(self, cancelled=lambda: False):
         if self.quarantined():

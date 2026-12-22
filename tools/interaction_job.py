@@ -134,7 +134,7 @@ def main():
     if attempt.attempt_id != job["attempt"]:
         return 2
     if recovering:
-        return 0 if isinstance(attempt, ManagedAttempt) and attempt.recover_coordinator() else 1
+        return 0 if attempt.recover_local() else 1
     if cancelled():
         return 2
     if isinstance(attempt, ManagedAttempt) and attempt.scenario == "S07" and manifest["request"]["fault_profile"] == "stop_coordinator_after":

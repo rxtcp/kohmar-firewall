@@ -1,9 +1,7 @@
 """One real C++ -> Java mTLS polling attempt with an isolated, synthetic application handler."""
 
-import fcntl
 import hashlib
 import json
-import os
 import uuid
 import secrets
 import shutil
@@ -18,11 +16,11 @@ from .broker import Broker
 from .endurance import PILOT_LIMIT, RESERVE, ResourceJournal, metrics as endurance_metrics, profiles as duration_profiles
 from .executor import LocalAttempt, store
 from .netem import NetworkFault
-from .passport import ROOT, digest, kafka_runtime_artifacts, snapshot as passport_snapshot, verify_build
+from .passport import ROOT, digest, kafka_runtime_artifacts, verify_build
 from .rabbit import RabbitBroker
 from .kafka import KafkaBroker
 from .nats import NatsBroker
-from .peer import JAVA_FLAGS, Failure, group, process_identity, resources
+from .peer import JAVA_FLAGS, Failure, resources
 from .scenarios import interrupt_participant
 
 CONTRACT = ROOT / "contracts/benchmark/v1"
@@ -213,49 +211,19 @@ class PollAttempt(LocalAttempt):
         super().__enter__()
         if self.scenario == "S10":
             self.resource_journal = ResourceJournal(self.path, duration_profiles()["pilot"]["block_rows"])
-        if self.scenario == "S07":
-            self.tracked_lease = {"attempt_id": self.attempt_id, "generation": self.generation, "plan": self.plan_hash,
-                                  "owner": process_identity(os.getpid()), "members": {}}
-            store(self.path, "lease", self.tracked_lease)
         return self
 
-    def recover_coordinator(self):
+    def recovery_phase(self, lease):
         request = self.plan["manifest"]["request"]
-        if self.scenario != "S07" or request["fault_profile"] != "stop_coordinator_after":
-            return False
-        try:
-            with open(self.path / "lease", "rb") as marker:
-                fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return self._recover_coordinator(json.load(marker))
-        except (FileNotFoundError, BlockingIOError, ValueError, KeyError):
-            return False
-
-    def _recover_coordinator(self, lease):
+        if (self.scenario != "S07" or request["fault_profile"] != "stop_coordinator_after"
+                or not (self.path / "fault.json").exists()):
+            return super().recovery_phase(lease)
         fault = read(self.path, "fault.json")
-        if not (self.accepts(lease) and fault["target"] == "coordinator" and fault["confirmed"] > 0
-                and fault["attempt_id"] == self.attempt_id and fault["generation"] == self.generation):
-            return False
         roles = {"cpp", "java", "broker"} if self.plan["adapter"] in BROKER_ADAPTERS else {"cpp", "java"}
-        if set(lease["members"]) != roles or process_identity(lease["owner"]["pid"]) == lease["owner"]:
-            return False
-        until = time.monotonic() + 8
-        while any(group(member["pid"]) for member in lease["members"].values()):
-            if time.monotonic() >= until:
-                return False
-            time.sleep(0.1)
-        if self.work.is_dir():
-            self.preserve_incomplete(("cpp", "java"))
-            if not self.cleanup_channel():
-                return False
-        store(self.path, "after.json", passport_snapshot(self, "after"))
-        result = {"status": "interrupted", "reason": "interrupted", "attempt_id": self.attempt_id,
-                  "generation": self.generation, "plan": self.plan_hash, "last_phase": "measuring", "clean": True,
-                  "complete": False, "processes": {}, "agents": self.agents}
-        store(self.path, "result.json", result)
-        if self.work.is_dir():
-            shutil.rmtree(self.work)
-        (self.path / "lease").unlink()
-        return True
+        if (fault["target"] != "coordinator" or fault["confirmed"] <= 0 or fault["attempt_id"] != self.attempt_id
+                or fault["generation"] != self.generation or set(lease["members"]) != roles):
+            raise ValueError("coordinator_proof")
+        return "measuring"
 
     def _provision(self, role, directory):
         super()._provision(role, directory)

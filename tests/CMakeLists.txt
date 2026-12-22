@@ -531,6 +531,7 @@ if(TARGET benchmark_agent)
         scale_proves_separate_logical_devices_and_real_connection_group
         participant_faults_prove_confirmation_boundary_cleanup_and_restart
         coordinator_crash_requires_lease_proof_before_retry
+        unplanned_coordinator_exit_reclaims_local_lease
         idle_records_background_exchanges_without_creating_logical_events
         normal_telemetry_delivers_current_snapshots_and_rare_alerts_in_order
         alert_burst_records_the_planned_phases_and_queue_recovery

@@ -180,8 +180,7 @@ class LocalStudyStand implements StudyStand {
 
     @Override public void recover(Work work, Path directory) throws IOException {
         var request = new ObjectMapper().readTree(work.manifest()).path("request");
-        if (!request.path("scenario").path("id").asText().equals("S07")
-                || !request.path("fault_profile").asText().equals("stop_coordinator_after")) return;
+        if (request.path("placement").asText().equals("two_hosts") || network(request)) return;
         var process = coordinator(directory, true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
         try {
             try (var input = process.getOutputStream()) {

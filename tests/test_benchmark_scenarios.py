@@ -2,9 +2,11 @@
 
 import argparse
 from collections import Counter
+import ctypes
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import subprocess
 import sys
@@ -228,6 +230,59 @@ class Scenarios(unittest.TestCase):
             if args.evidence:
                 save_attempt(attempt)
             self._check_restart(attempt, proof)
+
+    def test_unplanned_coordinator_exit_reclaims_local_lease(self):
+        self.assertEqual(ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0), 0)
+        with tempfile.TemporaryDirectory() as work:
+            attempt = scenario_attempt(Path(work), args.cpp, args.jar, profile="controlled", period=100,
+                                       adapter="T01", rate=8, seconds=8, warmup=2, drain=4, cooldown=0)
+            job = {"attempt": attempt.attempt_id, "generation": attempt.generation, "ordinal": 0,
+                   "manifest": attempt.plan["manifest"], "attempt_number": 1}
+            runner = Path(__file__).resolve().parents[1] / "tools/interaction_job.py"
+            command = [sys.executable, "-B", str(runner), str(args.cpp.resolve().parent), work]
+            payload = json.dumps(job).encode() + b"\n"
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as worker:
+                try:
+                    worker.stdin.write(payload)
+                    deadline = time.monotonic() + 25
+                    while True:
+                        delay = deadline - time.monotonic()
+                        self.assertTrue(delay > 0 and select.select([worker.stdout], [], [], delay)[0])
+                        line = worker.stdout.readline()
+                        self.assertTrue(line, "coordinator exited before measuring")
+                        if line == b"measuring\n":
+                            break
+                    lease = read(attempt.path, "lease")
+                    self.assertEqual(lease["owner"], process_identity(worker.pid))
+                    self.assertEqual(set(lease["members"]), {"cpp", "java"})
+                    live = subprocess.run([*command, "recover"], input=payload, timeout=12, capture_output=True)
+                    self.assertEqual(live.returncode, 1)
+                    self.assertTrue(attempt.quarantined())
+                    stopped = time.monotonic_ns()
+                finally:
+                    if worker.poll() is None:
+                        worker.kill()
+                    worker.wait(timeout=10)
+
+            for identity in lease["members"].values():
+                deadline = time.monotonic() + 10
+                while not os.waitpid(identity["pid"], os.WNOHANG)[0]:
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.05)
+                self.assertIsNone(process_identity(identity["pid"]))
+            with (subprocess.Popen([*command, "recover"], stdin=subprocess.PIPE) as first,
+                  subprocess.Popen([*command, "recover"], stdin=subprocess.PIPE) as second):
+                for contender in (first, second):
+                    contender.stdin.write(payload)
+                    contender.stdin.close()
+                self.assertEqual(sorted(contender.wait(timeout=12) for contender in (first, second)), [0, 1])
+            outcome = read(attempt.path, "result.json")
+            self.assertEqual((outcome["status"], outcome["clean"]), ("interrupted", True))
+            self.assertEqual(outcome["recovery"]["members"], lease["members"])
+            self.assertFalse(attempt.quarantined() or attempt.work.exists())
+            if args.evidence:
+                save_attempt(attempt)
+            self._check_restart(attempt, {"stand_monotonic_ns": stopped})
 
     def test_mixed_workload_serves_both_streams_and_confirms_one_urgent_command(self):
         with tempfile.TemporaryDirectory() as work:

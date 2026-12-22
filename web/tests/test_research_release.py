@@ -144,11 +144,11 @@ def restored_data(installation, evaluation):
     assert report['status'] == 'complete' and report['counts']['accepted'] == 1
 
 
-def verify_data(start, recovery, work, evidence):
+def verify_data(start, recovery, work, evidence, *, full_catalog=False):
     ids = json.loads((evidence / 'browser.json').read_bytes())
     start.owner_checks(ids['id'], ids['sampleRun'])
     accepted = sum(len(ids[group]) for group in ('runs', 'controlRuns', 'repeatRuns', 'sampleRuns'))
-    accepted += demo(start.client(), start.base(), evidence / 'demos')
+    accepted += demo(start.client(), start.base(), evidence / 'demos', full_catalog=full_catalog)
     evaluation = fixture_data(start, work)
     restored_data(start, evaluation)
     before = start.snapshot()
@@ -194,7 +194,7 @@ def test(args, work):
         subprocess.run(['node', 'web/tests/research_release_browser.cjs'], cwd=ROOT, check=True,
                        env=os.environ | {'KOHMAR_RELEASE_EVIDENCE': str(evidence), 'KOHMAR_RELEASE_URL': start.base(),
                                          'KOHMAR_RELEASE_TEST_CONTAINER': container})
-        verify_data(start, recovery, work, evidence)
+        verify_data(start, recovery, work, evidence, full_catalog=args.full_catalog)
     finally:
         for installation in (start, recovery):
             if installation.secrets.exists() and not args.keep:
@@ -207,6 +207,7 @@ def main():
         parser.add_argument('--' + option, required=True, type=lambda value: Path(value).resolve())
     parser.add_argument('--keep', action='store_true', help='Retain isolated containers for diagnostics')
     parser.add_argument('--probe', action='store_true', help='Check only whether the research image boots')
+    parser.add_argument('--full-catalog', action='store_true', help='Verify every transport and codec in the release')
     parser.add_argument('--image', help='Use a locally loaded research image for the container checks')
     args = parser.parse_args()
     args.evidence.mkdir(exist_ok=True, parents=True)

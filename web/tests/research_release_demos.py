@@ -100,13 +100,17 @@ def launch(client, root, headers, config, directory, source=None):
     return draft['id'], selected
 
 
-def demo(client, base, evidence):
+def demo(client, base, evidence, *, full_catalog=False):
     evidence.mkdir(exist_ok=True)
     session = request(client, base + '/api/session')
     headers = {session['csrf_header']: session['csrf']}
     root = base + API
     catalog = request(client, root + '/capabilities', timeout=150)
     write(evidence / 'capabilities.json', catalog)
+    if full_catalog:
+        assert [item['adapter'] for item in catalog['variants']] == [f'T{index:02}' for index in range(1, 23)]
+        assert [item['id'] for item in catalog['codecs']['formats']] == [f'K{index:02}' for index in range(1, 8)]
+        assert all(item['available'] for item in catalog['variants'] + catalog['codecs']['formats']), catalog
     outcome = {}
     for adapter, config in variant_requests(catalog):
         test = evidence / adapter
@@ -117,25 +121,29 @@ def demo(client, base, evidence):
         else:
             write(input_file, config)
         original, first = launch(client, root, headers, config, test / 'original')
-        replay, second = launch(client, root, headers, config, test / 'replay', original)
-        assert first['inputs_sha256'] == second['inputs_sha256'], adapter
+        outcome[adapter] = {'source': original}
+        samples = [first['report']]
+        if not full_catalog:
+            replay, second = launch(client, root, headers, config, test / 'replay', original)
+            assert first['inputs_sha256'] == second['inputs_sha256'], adapter
+            samples.append(second['report'])
+            outcome[adapter]['replay'] = replay
         if adapter.startswith('K'):
-            for result in (first['report'], second['report']):
+            for result in samples:
                 assert len(result['operations']) == 8
                 assert {operation['language'] for operation in result['operations']} == {'cpp', 'java'}
         else:
             native = first['level'] == 'native'
             counts = ('planned', 'acknowledged', 'errors') if native else (
                 'planned', 'acknowledged', 'delivered', 'duplicates')
-            for result in (first['report'], second['report']):
+            for result in samples:
                 assert result['valid'] and result['planned'] == result['acknowledged'], result
                 if native:
                     assert result['ackLevel'] == 'local' and result['errors'] == '0', result
                 else:
                     assert result['delivered'] == result['planned'] and result['duplicates'] == '0', result
-            for key in counts:
-                assert first['report'][key] == second['report'][key], adapter
-        outcome[adapter] = {'source': original, 'replay': replay}
+            for result in samples[1:]:
+                assert all(samples[0][key] == result[key] for key in counts), adapter
         write(evidence / 'outcome.json', outcome)
     assert {*(f'T{index:02}' for index in range(1, 11)), 'K01', 'K02'} <= set(outcome)
-    return len(outcome) * 2
+    return sum(len(ids) for ids in outcome.values())

@@ -182,7 +182,7 @@ def run(parent, runtime, cluster):
             "-XX:ReservedCodeCacheSize=32m", "-XX:-UsePerfData", "-Djava.io.tmpdir=.", "-Dkafka.logs.dir=logs",
             "-cp", broker_classpath(runtime)]
     setup = [*java, f"-Dlog4j2.configurationFile={runtime / 'config/tools-log4j2.yaml'}", "kafka.tools.StorageTool",
-             "format", "--config", "kafka.properties", "--cluster-id", cluster]
+             "format", "--config", "kafka.properties", f"--cluster-id={cluster}"]
     active = subprocess.Popen(setup)
     result = active.wait()
     if result != 0 or os.getppid() != parent:

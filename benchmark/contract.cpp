@@ -210,8 +210,7 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
   const bool rabbit = adapter == "T20";
   const bool kafka = adapter == "T21";
   const bool tls13 = quic || rabbit || kafka;
-  const bool stream =
-      mqtt || local || grpc || tcp || curve || tls13 || adapter == "T03" || adapter == "T04";
+  const bool stream = mqtt || local || grpc || tcp || curve || tls13 || adapter == "T03" || adapter == "T04";
   const bool longPoll = adapter == "T14";
   const bool sseRest = adapter == "T15";
   const bool waitingForCommand = (longPoll || sseRest) && load["direction"] == "java_to_cpp";
@@ -235,11 +234,11 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
       transport.contains("ring_abi") != mmap || transport.contains("slot_capacity") != mmap ||
       transport.contains("certificate_profile") == (local || native || curve) ||
       transport.contains("key_profile") != curve ||
-      (native           ? transport["security"] != "agent_process"
-       : local          ? transport["security"] != "same_uid"
-       : curve          ? transport["security"] != "curve"
-       : tls13          ? transport["security"] != "mtls13"
-                        : (transport["security"] != "mtls" && transport["security"] != "mtls12")))
+      (native  ? transport["security"] != "agent_process"
+       : local ? transport["security"] != "same_uid"
+       : curve ? transport["security"] != "curve"
+       : tls13 ? transport["security"] != "mtls13"
+               : (transport["security"] != "mtls" && transport["security"] != "mtls12")))
     return "combination " + path + "/settings/transport";
   if (native) {
     if (transport["protocol"] != nativeBinding || transport["method"] != "call" || interval != 0 ||
@@ -251,10 +250,10 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
     if (transport["protocol"] != protocol || transport["method"] != (unary ? "unary" : "stream") ||
         interval != 0 || transport["batch_limit"].toInt() != 1 || transport["initial_poll"] != "none" ||
         transport["missed_tick"] != "none" ||
-        transport["security"] != (local            ? "same_uid"
-                                  : curve          ? "curve"
-                                  : tls13          ? "mtls13"
-                                                   : "mtls") ||
+        transport["security"] != (local   ? "same_uid"
+                                  : curve ? "curve"
+                                  : tls13 ? "mtls13"
+                                          : "mtls") ||
         transport["compression"] != "off" || transport["connection"] != (cold ? "cold" : "reuse"))
       return "combination " + path + "/settings/transport";
   } else if (transport["protocol"] != "https" || transport["method"] != "POST" ||

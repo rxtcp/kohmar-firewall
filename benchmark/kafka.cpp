@@ -73,7 +73,8 @@ struct Kafka::State {
       : stop(stop), request(name + ".request"), response(name + ".response"), producer(publisher(port)),
         consumer(subscriber(port, name + ".cpp")) {
     PartitionList partitions(rd_kafka_topic_partition_list_new(1), rd_kafka_topic_partition_list_destroy);
-    rd_kafka_topic_partition_list_add(partitions.get(), response.constData(), 0)->offset = RD_KAFKA_OFFSET_STORED;
+    rd_kafka_topic_partition_list_add(partitions.get(), response.constData(), 0)->offset =
+        RD_KAFKA_OFFSET_STORED;
     if (rd_kafka_assign(consumer.get(), partitions.get()) != RD_KAFKA_RESP_ERR_NO_ERROR)
       throw std::runtime_error("kafka assignment");
   }
@@ -88,13 +89,14 @@ struct Kafka::State {
     option(config, "queue.buffering.max.messages", "8");
     option(config, "message.timeout.ms", "5000");
     rd_kafka_conf_set_opaque(config.get(), this);
-    rd_kafka_conf_set_dr_msg_cb(config.get(), [](rd_kafka_t *, const rd_kafka_message_t *message, void *owner) {
-      auto &self = *static_cast<State *>(owner);
-      self.delivery = message->err == RD_KAFKA_RESP_ERR_NO_ERROR && message->partition == 0
-                          ? std::optional<int64_t>(message->offset)
-                          : std::nullopt;
-      self.pending = false;
-    });
+    rd_kafka_conf_set_dr_msg_cb(
+        config.get(), [](rd_kafka_t *, const rd_kafka_message_t *message, void *owner) {
+          auto &self = *static_cast<State *>(owner);
+          self.delivery = message->err == RD_KAFKA_RESP_ERR_NO_ERROR && message->partition == 0
+                              ? std::optional<int64_t>(message->offset)
+                              : std::nullopt;
+          self.pending = false;
+        });
     return client(RD_KAFKA_PRODUCER, std::move(config));
   }
 
@@ -132,7 +134,8 @@ struct Kafka::State {
           return {};
         continue;
       }
-      const auto bytes = QByteArray::fromRawData(static_cast<const char *>(message->payload), qsizetype(message->len));
+      const auto bytes =
+          QByteArray::fromRawData(static_cast<const char *>(message->payload), qsizetype(message->len));
       auto reply = wire::decode(bytes);
       if (reply.isEmpty())
         return {};
@@ -156,9 +159,10 @@ struct Kafka::State {
 };
 
 Kafka::Kafka(quint16 port, std::stop_token stop, const QJsonObject &identity)
-    : state(std::make_unique<State>(port, stop, "kohmar." + identity["study_id"].toString().toLatin1() + '.' +
-                                                identity["attempt_id"].toString().toLatin1() + '.' +
-                                                QByteArray::number(identity["generation"].toInt()))) {}
+    : state(std::make_unique<State>(port, stop,
+                                    "kohmar." + identity["study_id"].toString().toLatin1() + '.' +
+                                        identity["attempt_id"].toString().toLatin1() + '.' +
+                                        QByteArray::number(identity["generation"].toInt()))) {}
 
 Kafka::~Kafka() = default;
 
@@ -167,8 +171,12 @@ HttpResult Kafka::post(const QByteArray &body, Clock::time_point end, int snapsh
   const auto start = Clock::now();
   const auto until = std::min(start + seconds(5), end);
   const auto id = QByteArray::number(snapshot);
-  QJsonObject trace{{"protocol", "kafka"}, {"security", "mtls13"}, {"key", "lab"}, {"partition", 0},
-                    {"request_topic", QString::fromLatin1(s.request)}, {"response_topic", QString::fromLatin1(s.response)},
+  QJsonObject trace{{"protocol", "kafka"},
+                    {"security", "mtls13"},
+                    {"key", "lab"},
+                    {"partition", 0},
+                    {"request_topic", QString::fromLatin1(s.request)},
+                    {"response_topic", QString::fromLatin1(s.response)},
                     {"request_bytes", QString::number(body.size())}};
   std::optional<QJsonObject> reply;
   while (s.pending && s.active(until))
@@ -180,8 +188,8 @@ HttpResult Kafka::post(const QByteArray &body, Clock::time_point end, int snapsh
                           RD_KAFKA_V_MSGFLAGS(RD_KAFKA_MSG_F_COPY),
                           RD_KAFKA_V_VALUE(const_cast<char *>(body.constData()), size_t(body.size())),
                           RD_KAFKA_V_KEY(key.data(), size_t(key.size())),
-                          RD_KAFKA_V_HEADER(correlationHeader, id.constData(), size_t(id.size())), RD_KAFKA_V_END) ==
-        RD_KAFKA_RESP_ERR_NO_ERROR) {
+                          RD_KAFKA_V_HEADER(correlationHeader, id.constData(), size_t(id.size())),
+                          RD_KAFKA_V_END) == RD_KAFKA_RESP_ERR_NO_ERROR) {
       s.pending = true;
       trace.insert("published", true);
       trace.insert("request_publish_ns", duration(publishing));

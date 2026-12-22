@@ -467,6 +467,74 @@ def verify_rabbit(folder, polls, handlers, summary, result, manifest, reverse, e
     return order
 
 
+def kafka_metrics(polls, handlers, broker):
+    def timing(records, field):
+        return distribution(int(row[field]) for row in records if field in row)
+
+    return dict(version=broker["version"], persistence=True, key=broker["key"], partitions=broker["partition_count"],
+                replicas=broker["replicas"], request_publish=timing(polls, "request_publish_ns"),
+                request_broker_ack=timing(polls, "request_broker_ack_ns"), handler=timing(handlers, "handle_ns"),
+                request_consumer_ack=timing(handlers, "request_commit_ns"), request_lag=timing(handlers, "request_lag"),
+                response_publish=timing(handlers, "response_publish_ns"),
+                response_broker_ack=timing(handlers, "response_broker_ack_ns"),
+                response_commit=timing(polls, "response_commit_ns"),
+                cpu_ns=max((x["cpu_ns"] for x in broker["resources"]), default=0),
+                rss_bytes=max((x["rss"] for x in broker["resources"]), default=0), persisted_bytes=broker["persisted_bytes"])
+
+
+def verify_kafka(folder, polls, handlers, summary, result, manifest, reverse, events):
+    broker = read(folder / "broker.json")
+    settings = manifest["plan"]["settings"]["transport"]
+    namespace = f"kohmar.{manifest['study_id']}.{result['attempt_id']}.{result['generation']}"
+    expected = dict(clean=True, placement="same_host", topic=namespace, protocol="Kafka", security="mtls13",
+                    partition_count=1, replicas=1, key="lab", batch_size=1, linger_ms=0, acknowledgments="all",
+                    auto_commit=False, flush_interval_messages=1)
+    require(all(broker[k] == value for k, value in expected.items()) and broker["persisted_bytes"] > 0, "Kafka policy")
+    require(settings["security"] == "mtls13" and settings["protocol"] == summary["protocol"] == "kafka"
+            and settings["ack"] == summary["ack"] == "handler" and settings["poll_ms"] == summary["poll_ms"] == 0
+            and summary["profile"] == "kafka-ordered", "Kafka profile")
+    pids = result["processes"]
+    require(pids.keys() == {"cpp", "java"} and len({*pids.values(), broker["pid"]}) == 3, "Kafka isolation")
+    resources = [event["resources"]["groups"][str(broker["pid"])] for event in events if "resources" in event]
+    require(resources == broker["resources"], "Kafka resources")
+    require(len(polls) == len(handlers) == summary["messages"] > 0 and summary["stream_closed"]
+            and not summary["stream_errors"], "Kafka completion")
+    order = []
+    end = -1
+    for offset, (poll, handler) in enumerate(zip(polls, handlers, strict=True)):
+        snapshot = str(offset + 1)
+        require(poll["acknowledged"] and poll["published"] and poll["snapshot"] == handler["snapshot"]
+                == handler["kafka_snapshot"] == snapshot, "Kafka handler receipt")
+        require(all(poll[k] == handler[k] == value for k, value in dict(
+            protocol="kafka", security="mtls13", key="lab", partition=0, request_topic=namespace + ".request",
+            response_topic=namespace + ".response", request_offset=str(offset), response_offset=str(offset)).items()), "Kafka record order")
+        require(end <= int(poll["sent_ns"]) <= int(poll["finished_ns"]), "Kafka exchange order")
+        end = int(poll["finished_ns"])
+        require(0 <= int(poll["request_publish_ns"]) <= int(poll["request_broker_ack_ns"]) <= int(poll["response_ns"])
+                and 0 <= int(handler["response_publish_ns"]) <= int(handler["response_broker_ack_ns"])
+                and int(poll["response_commit_ns"]) >= 0 and int(handler["request_commit_ns"]) >= 0
+                and int(handler["request_lag"]) >= 0, "Kafka broker and offset confirmations")
+        for role in ("request", "response"):
+            require(poll[role + "_bytes"] == handler[role + "_bytes"] == poll.get("uncompressed_bytes" if role == "request" else "response_bytes")
+                    and 2 <= int(poll[role + "_bytes"]) <= settings["body_limit"]
+                    and poll[role + "_sha256"] == handler[role + "_sha256"]
+                    and re.fullmatch(r"[a-f0-9]{64}", poll[role + "_sha256"]), "Kafka body")
+        if reverse:
+            require(poll.get("result_id") == handler.get("result_id") and poll.get("command_id") == handler.get("command_id"),
+                    "Kafka command trace")
+            if "command_id" in poll:
+                order.append((poll["command_id"], handler["send_index"]))
+        elif poll["events"]:
+            require(poll["events"] == 1 and all(poll[k] == handler[k] for k in ("event_id", "event_sha256", "event_send_index")),
+                    "Kafka event")
+            order.append((poll["event_id"], poll["event_send_index"]))
+    for role in ("request", "response"):
+        field = role + "_bytes"
+        require(sum(int(row[field]) for row in polls) == int(summary[field]), "Kafka totals")
+    verify(kafka_metrics(polls, handlers, broker), summary["broker"], "Kafka broker metrics")
+    return order
+
+
 def long_poll_metrics(polls, hold_ms):
     return dict(hold_ms=hold_ms, empty_timeouts=sum(row.get("poll_outcome") == "timeout" for row in polls),
                 command_waits=sum(row.get("poll_outcome") == "command" and int(row["poll_wait_ns"]) > 0 for row in polls),
@@ -541,7 +609,8 @@ def verify_attempt(folder):
                     T12=("json", None, None), T13=adapters["T05"], T14=("json", "application/json", "/benchmark/v1/long-poll"),
                     T15=("json", "application/json", "/benchmark/v1/sse/results"), T16=("protobuf", None, None),
                     T17=("protobuf", "application/grpc+proto", "/kohmar.transport.v1.ExchangeUnary/Transfer"),
-                    T18=("protobuf", None, None), T19=("protobuf", None, None), T20=("protobuf", None, None))
+                    T18=("protobuf", None, None), T19=("protobuf", None, None), T20=("protobuf", None, None),
+                    T21=("protobuf", None, None))
     adapter = config["adapter"]
     local = adapter in ("T06", "T07", "T12")
     unix_rpc = adapter == "T13"
@@ -553,6 +622,7 @@ def verify_attempt(folder):
     quic = adapter == "T19"
     mqtt = adapter == "T10"
     rabbit = adapter == "T20"
+    kafka = adapter == "T21"
     require(adapter in adapters and adapter == choice["adapter"] == summary["adapter"], "adapter")
     codec, media, route = adapters[adapter]
     require(choice["codec"] == codec, "codec")
@@ -599,8 +669,8 @@ def verify_attempt(folder):
     identity = {k: run[k] for k in ("attempt_id", "variant_id", "run_id")}
     identity.update(schema_version=1, study_id=manifest["study_id"], stream_id="main",
                     direction=load["direction"], payload_bytes=size)
-    if local or mqtt or rabbit:
-        require(request["placement"] == "same_host" and (mqtt or rabbit or choice["profile"] == "local")
+    if local or mqtt or rabbit or kafka:
+        require(request["placement"] == "same_host" and (mqtt or rabbit or kafka or choice["profile"] == "local")
                 and config["generation"] == result["generation"], "placement or generation")
         identity["generation"] = result["generation"]
     sends = journal(folder, identity, "java" if reverse else "cpp", "sender")
@@ -641,7 +711,7 @@ def verify_attempt(folder):
     if scenario == "S10":
         from interaction.endurance import metrics
         verify(metrics(folder), summary["endurance"], "endurance observations")
-    if local or mqtt or rabbit:
+    if local or mqtt or rabbit or kafka:
         if adapter == "T07":
             for side in ("before", "after"):
                 require(read(folder / (side + ".json"))["artifacts"]["ring"] == config["ring_sha256"], "ring build")
@@ -653,6 +723,8 @@ def verify_attempt(folder):
                         and sum(row["duplicate"] for row in receipts) == 1, "RabbitMQ consumer redelivery")
             else:
                 require(not any(row["request_redelivered"] for row in handlers), "unexpected RabbitMQ redelivery")
+        elif kafka:
+            order = verify_kafka(folder, polls, handlers, summary, result, manifest, reverse, events)
         elif mqtt:
             order = verify_mqtt(folder, polls, handlers, summary, result, manifest, reverse, events)
         else:

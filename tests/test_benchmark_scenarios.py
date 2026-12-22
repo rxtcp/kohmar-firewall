@@ -24,7 +24,7 @@ def network_cases(adapters):
     cases = [(adapter, "network_delay", False) for adapter in adapters if adapter not in ("T06", "T07", "T12", "T13")]
     cases.extend(("T01", "network_" + profile, False) for profile in ("jitter", "loss", "rate", "outage"))
     cases.append(("T01", "network_outage", True))
-    for adapter in sorted(set(adapters).intersection(("T14", "T15", "T16", "T17", "T18", "T19", "T20"))):
+    for adapter in sorted(set(adapters).intersection(("T14", "T15", "T16", "T17", "T18", "T19", "T20", "T21"))):
         cases.extend((adapter, "network_outage", cancel) for cancel in (False, True))
     return cases
 
@@ -143,7 +143,8 @@ class Scenarios(unittest.TestCase):
     def test_participant_faults_prove_confirmation_boundary_cleanup_and_restart(self):
         profiles = [(adapter, "stop_java_after") for adapter in args.adapters]
         profiles.extend(("T01", fault) for fault in ("stop_java_before", "stop_cpp_before", "stop_cpp_after"))
-        for broker in ("T10", "T20"):
+        brokers = ("T10", "T20", "T21")
+        for broker in brokers:
             if broker in args.adapters:
                 profiles.extend((broker, fault) for fault in ("stop_broker_before", "stop_broker_after"))
         with tempfile.TemporaryDirectory() as work:
@@ -162,7 +163,8 @@ class Scenarios(unittest.TestCase):
                     for pid in outcome["processes"].values():
                         self.assertIsNone(process_identity(pid))
                     self.assertFalse(attempt.work.exists() or attempt.quarantined())
-                    if (adapter in ("T01", "T12", "T13", "T14", "T15", "T16", "T17", "T18", "T19", "T20") and fault == "stop_java_after") or (adapter in ("T10", "T20") and fault == "stop_broker_after"):
+                    if (fault == "stop_java_after" and (adapter in ("T01", "T12", "T13", "T14", "T15", "T16", "T17", "T18", "T19", "T20", "T21"))
+                            or fault == "stop_broker_after" and adapter in brokers):
                         self._check_restart(attempt, proof)
 
     def _check_restart(self, original, proof):

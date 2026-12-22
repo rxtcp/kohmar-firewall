@@ -1579,3 +1579,25 @@ python3 -B tools/check_transport.py <каталог-принятой-попыт�
 `KOHMAR_TEST_INTERACTION_BUILD` и выберите тест
 `T20 remains unavailable without the RabbitMQ agent`. Для S08 нужен реальный
 `sch_netem` в отдельном сетевом пространстве.
+
+### T21. Apache Kafka
+
+Соберите `benchmark_agent_kafka` с `KOHMAR_BUILD_KAFKA=ON` и Java с
+`KOHMAR_KAFKA_SDK` и SDK Protobuf. Разместите `kafka-runtime` рядом с агентом.
+Для независимых проверок установите `confluent-kafka==2.13.2`.
+
+```sh
+ctest --test-dir build/research --output-on-failure --no-tests=error -R '^test_benchmark_kafka$'
+KOHMAR_TEST_INTERACTION_BUILD="$PWD/build/research" KOHMAR_TEST_KAFKA=1 \
+  python3 web/tests/run_playwright.py interaction-study.spec.ts --workers=1 \
+  --grep 'T21 (transport commands|coordinator interruption)'
+python3 -B tools/check_transport.py <каталог-принятой-попытки>
+```
+
+Независимый клиент проверяет mTLS, предел тела, порядок по ключу, повторное
+чтение записи после перезапуска потребителя и сохранение следующей позиции.
+Для отдельной проверки отключённой зависимости установите
+`KOHMAR_TEST_KAFKA_DISABLED=1`, укажите базовую сборку в
+`KOHMAR_TEST_INTERACTION_BUILD` и выберите тест
+`T21 remains unavailable without the Kafka agent`. Сценарий S08 выполняется
+с реальным `sch_netem` в отдельном сетевом пространстве.

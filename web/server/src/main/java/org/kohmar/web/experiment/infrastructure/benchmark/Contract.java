@@ -138,7 +138,7 @@ public final class Contract {
             String adapter = value.path("adapter").asText();
             boolean nativeCall = NativeProfiles.supports(adapter);
             boolean local = nativeCall || java.util.Set.of("T06", "T07", "T12", "T13").contains(adapter);
-            boolean binary = java.util.Set.of("T02", "T04", "T05", "T06", "T07", "T10", "T13", "T16", "T17", "T18", "T19", "T20").contains(adapter);
+            boolean binary = java.util.Set.of("T02", "T04", "T05", "T06", "T07", "T10", "T13", "T16", "T17", "T18", "T19", "T20", "T21").contains(adapter);
             if (!value.path("codec").asText().equals(nativeCall ? "bytes" : binary ? "protobuf" : "json"))
                 throw new IllegalArgumentException("choice " + path + "/codec");
             String profile = value.path("profile").asText();
@@ -147,6 +147,7 @@ public final class Contract {
                     : adapter.equals("T15") ? profile.equals("sse-rest")
                     : adapter.equals("T17") ? java.util.Set.of("unary-reuse", "unary-cold").contains(profile)
                     : adapter.equals("T20") ? profile.equals("rabbit-durable")
+                    : adapter.equals("T21") ? profile.equals("kafka-ordered")
                     : local ? profile.equals("local")
                     : profile.equals("controlled") || adapter.equals("T01") && profile.equals("poll-v1");
             if (!supported)
@@ -156,7 +157,7 @@ public final class Contract {
         if (value.has("runs")) Manifest.validate(value, path);
         if (value.has("variants") && !value.path("level").asText().equals("codec")) {
             if (!value.path("placement").asText().equals("same_host") && value.path("variants").valueStream()
-                    .anyMatch(variant -> java.util.Set.of("T06", "T07", "T10", "T12", "T13", "T18", "T19", "T20").contains(variant.path("adapter").asText())))
+                    .anyMatch(variant -> java.util.Set.of("T06", "T07", "T10", "T12", "T13", "T18", "T19", "T20", "T21").contains(variant.path("adapter").asText())))
                 throw new IllegalArgumentException("combination " + path + "/placement");
             int count = value.path("variants").size();
             var load = value.path("workload");
@@ -199,7 +200,7 @@ public final class Contract {
             for (var variant : value.path("variants")) {
                 String adapter = variant.path("adapter").asText();
                 boolean nativeCall = NativeProfiles.supports(adapter);
-                if (fault.startsWith("stop_broker_") && !adapter.equals("T10") && !adapter.equals("T20"))
+                if (fault.startsWith("stop_broker_") && !java.util.Set.of("T10", "T20", "T21").contains(adapter))
                     throw new IllegalArgumentException("combination " + path + "/fault_profile");
                 if (network && (nativeCall || java.util.Set.of("T06", "T07", "T12", "T13").contains(adapter)))
                     throw new IllegalArgumentException("combination " + path + "/variants");

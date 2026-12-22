@@ -18,8 +18,9 @@ from .broker import Broker
 from .endurance import PILOT_LIMIT, RESERVE, ResourceJournal, metrics as endurance_metrics, profiles as duration_profiles
 from .executor import LocalAttempt, store
 from .netem import NetworkFault
-from .passport import ROOT, digest, snapshot as passport_snapshot, verify_build
+from .passport import ROOT, digest, kafka_runtime_artifacts, snapshot as passport_snapshot, verify_build
 from .rabbit import RabbitBroker
+from .kafka import KafkaBroker
 from .peer import JAVA_FLAGS, Failure, group, process_identity, resources
 from .scenarios import interrupt_participant
 
@@ -46,8 +47,10 @@ def rows(path):
 UDS_ADAPTERS = ("T06", "T12")
 LOCAL_IPC = (*UDS_ADAPTERS, "T07")
 RPC_ADAPTERS = ("T05", "T13", "T17")
+BROKER_ADAPTERS = ("T10", "T20", "T21")
 STREAM_PROTOCOLS = {"T03": "wss", "T04": "wss", "T05": "grpc", "T06": "uds", "T07": "mmap", "T10": "mqtt",
-                    "T12": "uds", "T13": "grpc", "T16": "tcp", "T17": "grpc", "T18": "zmq", "T19": "quic", "T20": "rabbitmq"}
+                    "T12": "uds", "T13": "grpc", "T16": "tcp", "T17": "grpc", "T18": "zmq", "T19": "quic",
+                    "T20": "rabbitmq", "T21": "kafka"}
 
 
 class PollAttempt(LocalAttempt):
@@ -56,7 +59,7 @@ class PollAttempt(LocalAttempt):
                  manifest=None, generation=1, fault="none", adapter="T01", controls=None, proof=None, qos=1, scenario=None,
                  resource_profile="smoke", scenario_fault="none", attempt_number=1, coordinator_process=False,
                  device_count=1, rate_basis="total"):
-        if profile not in ("poll-v1", "controlled", "local", "long-poll", "sse-rest", "unary-reuse", "unary-cold", "rabbit-durable") or period not in (100, 500, 2000) or qos not in (0, 1, 2):
+        if profile not in ("poll-v1", "controlled", "local", "long-poll", "sse-rest", "unary-reuse", "unary-cold", "rabbit-durable", "kafka-ordered") or period not in (100, 500, 2000) or qos not in (0, 1, 2):
             raise ValueError("profile")
         if profile == "poll-v1" and period != 2000:
             raise ValueError("period")
@@ -68,6 +71,8 @@ class PollAttempt(LocalAttempt):
             raise ValueError("adapter")
         if adapter == "T20":
             cpp = cpp.with_name("benchmark_agent_rabbit")
+        elif adapter == "T21":
+            cpp = cpp.with_name("benchmark_agent_kafka")
         elif adapter in ("T18", "T19"):
             cpp = cpp.with_name("benchmark_agent_zmq" if adapter == "T18" else "benchmark_agent_quic")
         elif adapter in RPC_ADAPTERS:
@@ -90,12 +95,14 @@ class PollAttempt(LocalAttempt):
                     profile = "controlled"
                 if adapter == "T20":
                     profile = "rabbit-durable"
+                if adapter == "T21":
+                    profile = "kafka-ordered"
                 if adapter == "T10":
                     profile = f"mqtt-qos{qos}"
                 if adapter in ("T14", "T15"):
                     profile = "long-poll" if adapter == "T14" else "sse-rest"
                 request["variants"][0].update(adapter=adapter, profile=profile,
-                                              codec="protobuf" if adapter in ("T02", "T04", "T06", "T07", "T10", "T16", "T18", "T19", "T20", *RPC_ADAPTERS) else "json")
+                                              codec="protobuf" if adapter in ("T02", "T04", "T06", "T07", "T16", "T18", "T19", *BROKER_ADAPTERS, *RPC_ADAPTERS) else "json")
                 request["timing"].update(warmup_s=warmup, measure_s=seconds, drain_s=drain, cooldown_s=cooldown)
                 request["workload"]["rate_per_second"] = [rate]
                 if direction == "java_to_cpp":
@@ -123,7 +130,7 @@ class PollAttempt(LocalAttempt):
                                                  initial_poll="none", missed_tick="none")
                 if adapter == "T17":
                     settings["transport"].update(method="unary", connection="cold" if profile == "unary-cold" else "reuse")
-                if adapter in ("T19", "T20"):
+                if adapter in ("T19", "T20", "T21"):
                     settings["transport"]["security"] = "mtls13"
                 if adapter == "T18":
                     settings["transport"].update(security="curve", key_profile="curve-fixture")
@@ -172,9 +179,9 @@ class PollAttempt(LocalAttempt):
             self.plan["attempt_number"] = attempt_number
         self.broker = None
         self.broker_report = None
-        if adapter in (*LOCAL_IPC, "T10", "T20"):
+        if adapter in (*LOCAL_IPC, *BROKER_ADAPTERS):
             self.plan["generation"] = generation
-        if adapter in (*LOCAL_IPC, "T10", "T13", "T18", "T19", "T20"):
+        if adapter in (*LOCAL_IPC, *BROKER_ADAPTERS, "T13", "T18", "T19"):
             if manifest["request"]["placement"] != "same_host":
                 raise ValueError("placement")
         self.proof = proof
@@ -219,7 +226,7 @@ class PollAttempt(LocalAttempt):
         if not (self.accepts(lease) and fault["target"] == "coordinator" and fault["confirmed"] > 0
                 and fault["attempt_id"] == self.attempt_id and fault["generation"] == self.generation):
             return False
-        roles = {"cpp", "java", "broker"} if self.plan["adapter"] in ("T10", "T20") else {"cpp", "java"}
+        roles = {"cpp", "java", "broker"} if self.plan["adapter"] in BROKER_ADAPTERS else {"cpp", "java"}
         if set(lease["members"]) != roles or process_identity(lease["owner"]["pid"]) == lease["owner"]:
             return False
         until = time.monotonic() + 8
@@ -258,6 +265,12 @@ class PollAttempt(LocalAttempt):
             if role == "java":
                 shutil.copyfile(self.cpp.with_name("libkohmar_quic.so"), directory / "quic.so")
             return
+        if self.plan["adapter"] == "T21":
+            for name in ("ca.pem", role + ".pem", role + ".key"):
+                shutil.copyfile(credentials / name, directory / name)
+            if role == "java":
+                (directory / "kafka-port").write_text(str(self.broker.port))
+            return
         if self.plan["adapter"] in ("T10", "T20"):
             shutil.copyfile(credentials / "ca.pem", directory / "ca.pem")
             if role == "cpp":
@@ -279,7 +292,7 @@ class PollAttempt(LocalAttempt):
     def prepare(self, cancelled=lambda: False):
         if self.plan["adapter"] in ("T14", "T15", "T16", "T17", "T18", "T19"):
             verify_build(self.proof, java_sha256=self.jar, **{self.plan["adapter"] + "_sha256": self.cpp})
-        if self.plan["adapter"] in ("T16", "T17", "T18", "T19", "T20"):
+        if self.plan["adapter"] in ("T16", "T17", "T18", "T19", "T20", "T21"):
             verify_build(self.proof, messages_sha256=CONTRACT / "codec/messages.proto",
                          transport_sha256=CONTRACT / "codec/transport.proto")
         if self.plan["adapter"] == "T17":
@@ -333,6 +346,27 @@ class PollAttempt(LocalAttempt):
         credentials = self.work / "tls"
         credentials.mkdir(mode=0o700)
         (credentials / "server.ssl.key-store-password").write_text(secrets.token_hex(18))
+        if self.plan["adapter"] == "T21":
+            runtime = self.cpp.with_name("kafka-runtime")
+            server = runtime / "libs/kafka_2.13-4.2.0.jar"
+            if not server.is_file():
+                raise Failure("broker_unavailable")
+            artifacts = kafka_runtime_artifacts(runtime)
+            if self.proof is not None and {key for key in self.proof if key.startswith("kafka_runtime/")} != artifacts.keys():
+                raise Failure("build_changed")
+            verify_build(self.proof, java_sha256=self.jar, T21_sha256=self.cpp,
+                         kafka_sha256=ROOT / "tools/interaction/kafka.py", **artifacts,
+                         **{name: self.jar.parent / "agent-libs" / name
+                            for name in ("kafka-clients-4.2.0.jar", "slf4j-api-2.0.17.jar")})
+            issue_certificates(credentials, ["cpp", "java"], days=1, server_localhost=True, server_client_usage=True)
+            study = self.plan["manifest"]["study_id"]
+            topic = f"kohmar.{study}.{self.attempt_id}.{self.generation}"
+            self.broker = KafkaBroker(runtime, credentials, topic, self.java, drop_caps=self.drop_peer_caps)
+            startup = self.plan["manifest"]["plan"]["settings"]["quotas"]["startup_s"]
+            self.broker.start(max(0, min(startup, self.deadline - time.monotonic())))
+            self.track("broker", self.broker.pid)
+            super().prepare(cancelled)
+            return
         if self.plan["adapter"] in ("T10", "T20"):
             rabbit = self.plan["adapter"] == "T20"
             runtime = self.cpp.with_name("rabbit-runtime")
@@ -393,9 +427,9 @@ class PollAttempt(LocalAttempt):
                 self.resource_journal.flush()
             except (OSError, Failure):
                 self.reason = "disk_limit"
-        if self.scenario == "S07" and self.reason != "ok" and adapter not in (*LOCAL_IPC, "T10", "T13", "T20"):
+        if self.scenario == "S07" and self.reason != "ok" and adapter not in (*LOCAL_IPC, *BROKER_ADAPTERS, "T13"):
             self.preserve_incomplete(("cpp", "java"))
-        if adapter in ("T10", "T20"):
+        if adapter in BROKER_ADAPTERS:
             if self.reason != "ok":
                 self.preserve_incomplete(("cpp", "java"))
             broker_clean = self._stop_broker() if self.broker is not None else Broker.cleaned(self.work / "tls")
@@ -446,7 +480,7 @@ class PollAttempt(LocalAttempt):
         for role, name in (("cpp", "sender.json"), ("cpp", "polls.jsonl"), ("java", "handler.jsonl")):
             shutil.copy(self.work / role / name, self.path)
         shutil.copy(CONTRACT / "schema.json", self.path)
-        if self.plan["adapter"] in ("T02", "T04", "T06", "T07", "T10", "T16", "T18", "T19", "T20", *RPC_ADAPTERS):
+        if self.plan["adapter"] in ("T02", "T04", "T06", "T07", "T16", "T18", "T19", *BROKER_ADAPTERS, *RPC_ADAPTERS):
             for name in ("messages.proto", "transport.proto"):
                 shutil.copy(CONTRACT / "codec" / name, self.path)
         if self.plan["adapter"] in RPC_ADAPTERS:
@@ -495,6 +529,9 @@ class PollAttempt(LocalAttempt):
         if settings["protocol"] == "rabbitmq":
             fields = ("request_bytes", "response_bytes", "snapshot", "protocol", "security", "exchange",
                       "request_route", "response_route", "request_sha256", "response_sha256")
+        if settings["protocol"] == "kafka":
+            fields = ("request_bytes", "response_bytes", "snapshot", "protocol", "security", "key", "partition",
+                      "request_topic", "response_topic", "request_offset", "response_offset", "request_sha256", "response_sha256")
         if settings["protocol"] == "mqtt":
             fields = ("request_bytes", "response_bytes", "snapshot", "protocol", "mqtt_qos", "request_topic", "response_topic")
         by_id = {h["snapshot"]: h for h in handlers}
@@ -515,7 +552,7 @@ class PollAttempt(LocalAttempt):
                        request_bytes=str(sum(int(p.get("request_bytes", "0")) for p in polls)),
                        response_bytes=str(sum(int(p.get("response_bytes", "0")) for p in polls)),
                        plan_sha256=manifest["plan_sha256"], synthetic_handler=True)
-        if settings["protocol"] in ("wss", "grpc", "uds", "mmap", "mqtt", "tcp", "zmq", "quic", "rabbitmq"):
+        if settings["protocol"] in ("wss", "grpc", "uds", "mmap", "mqtt", "tcp", "zmq", "quic", "rabbitmq", "kafka"):
             summary.update(protocol=settings["protocol"], messages=summary.pop("http_requests"), stream_errors=summary.pop("http_errors"))
         if local or settings["protocol"] in ("tcp", "zmq", "quic"):
             summary.update(kind="agents-" + settings["protocol"], security=settings["security"],
@@ -534,6 +571,10 @@ class PollAttempt(LocalAttempt):
             from check_transport import rabbit_metrics
             self.broker_report = self.broker.report()
             summary["broker"] = rabbit_metrics(polls, handlers, self.broker_report)
+        if settings["protocol"] == "kafka":
+            from check_transport import kafka_metrics
+            self.broker_report = self.broker.report()
+            summary["broker"] = kafka_metrics(polls, handlers, self.broker_report)
         if settings["protocol"] == "quic":
             from check_transport import quic_metrics
             summary["quic"] = quic_metrics(polls)

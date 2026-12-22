@@ -107,6 +107,22 @@ public class StudyEnvironment {
             proof.put("rabbit_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "rabbit-runtime/rabbitmq/sbin/rabbitmq-server")));
             proof.put("rabbit_beam_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "rabbit-runtime/erlang/erts-15.2.7/bin/beam.smp")));
         }
+        if (variants.contains("T21")) {
+            proof.put("T21_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "benchmark_agent_kafka")));
+            proof.put("kafka_sha256", hash(root.resolve("tools/interaction/kafka.py")));
+            if (!build.isBlank()) {
+                Path runtime = Path.of(build, "kafka-runtime");
+                for (String config : List.of("log4j2.yaml", "tools-log4j2.yaml")) {
+                    proof.put("kafka_runtime/" + config, hash(runtime.resolve("config").resolve(config)));
+                }
+                try (var libraries = Files.list(runtime.resolve("libs"))) {
+                    libraries.filter(path -> path.getFileName().toString().endsWith(".jar"))
+                            .forEach(path -> proof.put("kafka_runtime/" + path.getFileName(), hash(path)));
+                } catch (IOException missing) {
+                    proof.put("kafka_runtime/unavailable", "unavailable");
+                }
+            }
+        }
         if (variants.contains("T19")) {
             proof.put("T19_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "benchmark_agent_quic")));
             proof.put("quic_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "libkohmar_quic.so")));
@@ -128,7 +144,7 @@ public class StudyEnvironment {
         }
         if (variants.contains("T11"))
             proof.put("jna_sha256", hash(root.resolve("web/server/build/libs/agent-libs/jna-5.19.1.jar")));
-        boolean protobuf = variants.stream().anyMatch(id -> List.of("T02", "T04", "T05", "T06", "T07", "T10", "T13", "T16", "T17", "T18", "T19", "T20").contains(id));
+        boolean protobuf = variants.stream().anyMatch(id -> List.of("T02", "T04", "T05", "T06", "T07", "T10", "T13", "T16", "T17", "T18", "T19", "T20", "T21").contains(id));
         if (protobuf) {
             String binary = build.isBlank() ? "unavailable" : hash(Path.of(build, "benchmark_agent_pb"));
             if (variants.contains("T06")) proof.put("T06_sha256", binary);

@@ -6,6 +6,9 @@
 #ifdef KOHMAR_RABBIT
 #include "rabbit.h"
 #endif
+#ifdef KOHMAR_KAFKA
+#include "kafka.h"
+#endif
 #ifdef KOHMAR_QUIC
 #include "quic/transport.h"
 #endif
@@ -23,7 +26,7 @@
 #include <QTcpSocket>
 #include <array>
 #include <chrono>
-#if defined(KOHMAR_MQTT) || defined(KOHMAR_RABBIT)
+#if defined(KOHMAR_MQTT) || defined(KOHMAR_RABBIT) || defined(KOHMAR_KAFKA)
 #include <csignal>
 #endif
 #include <iostream>
@@ -241,7 +244,7 @@ private:
 } // namespace
 
 int main(int argc, char **argv) {
-#if defined(KOHMAR_MQTT) || defined(KOHMAR_RABBIT)
+#if defined(KOHMAR_MQTT) || defined(KOHMAR_RABBIT) || defined(KOHMAR_KAFKA)
   // OpenSSL can encounter a closed broker socket during a write or disconnect.
   std::signal(SIGPIPE, SIG_IGN);
 #endif
@@ -267,6 +270,8 @@ int main(int argc, char **argv) {
     return benchmark::wire::supports(id) && benchmark::curveAvailable() ? 0 : 1;
 #elif defined(KOHMAR_RABBIT)
     return benchmark::wire::supports(id) && benchmark::rabbitAvailable() ? 0 : 1;
+#elif defined(KOHMAR_KAFKA)
+    return benchmark::wire::supports(id) && benchmark::kafkaAvailable() ? 0 : 1;
 #elif defined(KOHMAR_QUIC)
     return benchmark::wire::supports(id) && kohmar_quic_probe() ? 0 : 1;
 #else

@@ -25,18 +25,19 @@ const native = computed(() => selected.value.some(item => item.codec === 'bytes'
 const ipc = computed(() => selected.value.some(item => ['uds', 'mmap', 'grpc_uds'].includes(item.protocol)))
 const mqtt = computed(() => selection.value === 'T10')
 const rabbit = computed(() => selection.value === 'T20')
-const broker = computed(() => mqtt.value || rabbit.value)
+const kafka = computed(() => selection.value === 'T21')
+const broker = computed(() => mqtt.value || rabbit.value || kafka.value)
 const longPoll = computed(() => selection.value === 'T14')
 const sseRest = computed(() => selection.value === 'T15')
 const unary = computed(() => selection.value === 'T17')
-const loopback = computed(() => ['T18', 'T19', 'T20'].includes(selection.value))
+const loopback = computed(() => ['T18', 'T19', 'T20', 'T21'].includes(selection.value))
 function installed(ids: string[]) {
   return ids.every(id => props.capabilities.variants?.some(item => item.adapter === id && item.available))
 }
 watch(selection, () => {
   if (native.value) scenario.value = ''
   if (!broker.value && draft.value.fault_profile?.startsWith('stop_broker_')) draft.value.fault_profile = 'stop_java_after'
-  if (!single.value) profile.value = rabbit.value ? 'rabbit-durable' : mqtt.value ? 'mqtt-qos1' : longPoll.value ? 'long-poll'
+  if (!single.value) profile.value = kafka.value ? 'kafka-ordered' : rabbit.value ? 'rabbit-durable' : mqtt.value ? 'mqtt-qos1' : longPoll.value ? 'long-poll'
     : sseRest.value ? 'sse-rest' : unary.value ? 'unary-reuse' : native.value || ipc.value ? 'local' : 'controlled'
   if (native.value) {
     draft.value.placement = 'in_process'
@@ -211,6 +212,7 @@ async function preview() {
               <option v-for="qos in [0, 1, 2]" :key="qos" :value="'mqtt-qos' + qos">MQTT QoS {{ qos }}</option>
             </template>
             <option v-else-if="rabbit" value="rabbit-durable">rabbit-durable · постоянные очереди</option>
+            <option v-else-if="kafka" value="kafka-ordered">kafka-ordered · упорядоченная доставка</option>
             <option v-else-if="native || ipc" value="local">local · {{ native ? 'C ABI' : 'локальный IPC' }}</option>
             <option v-else-if="longPoll" value="long-poll">long-poll · ожидание команд до 750 мс</option>
             <option v-else-if="sseRest" value="sse-rest">sse-rest · уведомления SSE и результаты через HTTPS</option>

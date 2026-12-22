@@ -85,6 +85,7 @@ onMounted(() => title.value?.focus())
         <template v-else-if="item.adapter === 'T15'">mTLS · команды через SSE · результаты и телеметрия через HTTPS REST</template>
         <template v-else-if="item.adapter === 'T16'">TCP с mTLS · 4 байта длины · кадр Protobuf до 1 МиБ</template>
         <template v-else-if="item.adapter === 'T20'">RabbitMQ · постоянные очереди · подтверждение публикации и подтверждение обработчика</template>
+        <template v-else-if="item.adapter === 'T21'">Kafka · один раздел на поток · подтверждение публикации и запись позиции чтения</template>
         <template v-else-if="item.adapter === 'T19'">QUIC · TLS 1.3 с взаимной аутентификацией · отдельные потоки команд и телеметрии</template>
         <template v-else-if="item.adapter === 'T18'">ZeroMQ ROUTER/DEALER · CURVE · TCP на одном хосте</template>
         <template v-else-if="item.adapter === 'T17'">gRPC Unary с mTLS · {{ item.profile === 'unary-cold' ? 'новый канал на вызов' : 'один канал на серию' }}</template>

@@ -23,6 +23,11 @@ constexpr auto adapter = "T20";
 constexpr auto stream = "T20";
 constexpr auto route = "rabbitmq";
 constexpr auto media = "application/x-protobuf";
+#elif defined(KOHMAR_KAFKA)
+constexpr auto adapter = "T21";
+constexpr auto stream = "T21";
+constexpr auto route = "kafka";
+constexpr auto media = "application/x-protobuf";
 #elif defined(KOHMAR_QUIC)
 constexpr auto adapter = "T19";
 constexpr auto stream = "T19";

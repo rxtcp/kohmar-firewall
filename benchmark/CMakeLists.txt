@@ -208,6 +208,25 @@ if(KOHMAR_BUILD_RABBIT)
         Threads::Threads protobuf::libprotobuf "${RABBIT_LIBRARY}")
 endif()
 
+option(KOHMAR_BUILD_KAFKA "Enable the optional Kafka benchmark agent" OFF)
+if(KOHMAR_BUILD_KAFKA)
+    if(NOT KOHMAR_BUILD_BENCHMARK OR NOT KOHMAR_BUILD_PROTOBUF OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR "Kafka requires the Linux benchmark and Protobuf targets")
+    endif()
+    find_path(KAFKA_INCLUDE_DIR librdkafka/rdkafka.h HINTS "$ENV{KOHMAR_KAFKA_SDK}/opt/usr/include" REQUIRED)
+    find_library(KAFKA_LIBRARY rdkafka HINTS "$ENV{KOHMAR_KAFKA_SDK}/opt/usr/lib/x86_64-linux-gnu" REQUIRED)
+    add_executable(benchmark_agent_kafka agent.cpp kafka.cpp proto_wire.cpp poll.cpp codec/protobuf.cpp
+        ../ADS/daemon/device_protocol.cpp)
+    protobuf_generate(TARGET benchmark_agent_kafka LANGUAGE cpp APPEND_PATH
+        PROTOS "${codec_contract}/messages.proto" "${codec_contract}/transport.proto")
+    set_target_properties(benchmark_agent_kafka PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+    target_compile_definitions(benchmark_agent_kafka PRIVATE KOHMAR_WIRE_PROTO KOHMAR_KAFKA)
+    target_include_directories(benchmark_agent_kafka PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_include_directories(benchmark_agent_kafka SYSTEM PRIVATE "${KAFKA_INCLUDE_DIR}")
+    target_link_libraries(benchmark_agent_kafka PRIVATE benchmark_contract Qt6::Core Qt6::Network
+        Threads::Threads protobuf::libprotobuf "${KAFKA_LIBRARY}")
+endif()
+
 option(KOHMAR_BUILD_QUIC "Enable the optional QUIC benchmark agent" OFF)
 if(KOHMAR_BUILD_QUIC)
     if(NOT KOHMAR_BUILD_BENCHMARK OR NOT KOHMAR_BUILD_PROTOBUF OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")

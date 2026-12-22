@@ -49,13 +49,16 @@ class LocalStudyStand implements StudyStand {
         boolean curve = transport == Transport.ZMQ;
         boolean quic = transport == Transport.QUIC;
         boolean rabbit = transport == Transport.RABBIT;
+        boolean kafka = transport == Transport.KAFKA;
         if (grpc && !Files.isRegularFile(root.resolve(transport == Transport.GRPC_UNARY
                 ? "contracts/benchmark/v1/codec/service_unary.proto" : "contracts/benchmark/v1/codec/service.proto"))) return false;
-        if (nodes) return !mqtt && !curve && !quic && !rabbit && !transport.local() && nodesAvailable(binary, grpc);
+        if (nodes) return !mqtt && !curve && !quic && !rabbit && !kafka && !transport.local() && nodesAvailable(binary, grpc);
         if (mqtt && !Files.isExecutable(build.resolve("mqtt-broker"))) return false;
         if (rabbit && !Files.isExecutable(build.resolve("rabbit-runtime/rabbitmq/sbin/rabbitmq-server"))) return false;
+        if (kafka && !Files.isRegularFile(build.resolve("kafka-runtime/libs/kafka_2.13-4.2.0.jar"))) return false;
         var executable = build.resolve(mqtt ? "benchmark_agent_mqtt" : rabbit ? "benchmark_agent_rabbit"
-                : quic ? "benchmark_agent_quic" : curve ? "benchmark_agent_zmq" : grpc ? "benchmark_agent_grpc" : binary ? "benchmark_agent_pb" : "benchmark_agent");
+                : kafka ? "benchmark_agent_kafka" : quic ? "benchmark_agent_quic" : curve ? "benchmark_agent_zmq"
+                : grpc ? "benchmark_agent_grpc" : binary ? "benchmark_agent_pb" : "benchmark_agent");
         if (!Files.isExecutable(executable)) return false;
         if (binary && !Files.isRegularFile(root.resolve("contracts/benchmark/v1/codec/transport.proto"))) return false;
         try {

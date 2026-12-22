@@ -1162,6 +1162,125 @@ sys.stdin.read(1)
                 self.assertEqual((report["planned"], report["acknowledged"], report["duplicates"]), ("100", "100", "0"))
 
 
+class KafkaOrdered(AgentCase):
+    def test_one_hundred_handler_receipts_in_each_direction(self):
+        for direction in ("cpp_to_java", "java_to_cpp"):
+            with self.subTest(direction=direction):
+                attempt = self.attempt(direction=direction, rate=10, seconds=10, warmup=2, drain=5)
+                outcome = attempt.execute()
+                self.keep(attempt)
+                self.assertEqual(outcome["status"], "complete", outcome)
+                report = verify_attempt(attempt.path)
+                self.assertEqual((report["planned"], report["acknowledged"], report["duplicates"]), ("100", "100", "0"))
+
+    def test_slow_consumer_has_bounded_backpressure(self):
+        attempt = self.attempt(warmup=2, rate=1000, drain=12, fault="slow_reader")
+        outcome = attempt.execute()
+        self.keep(attempt)
+        self.assertEqual(outcome["status"], "complete", outcome)
+        report = verify_attempt(attempt.path)
+        self.assertEqual(read(attempt.path, "summary.json")["queue_peak"], 512)
+        self.assertGreater(int(report["unsent"]), 0)
+        self.assertEqual((report["acknowledged"], report["duplicates"]), (report["submitted"], "0"))
+        delayed, = [entry for entry in rows(attempt.path / "handler.jsonl") if entry.get("read_pause_ms")]
+        self.assertEqual(delayed["read_pause_ms"], 750)
+
+    def options(self, attempt):
+        tls = attempt.work / "tls"
+        return {"bootstrap.servers": f"localhost:{attempt.broker.port}", "security.protocol": "SSL",
+                "broker.address.family": "v4", "socket.nagle.disable": True,
+                "ssl.ca.location": str(tls / "ca.pem"), "socket.timeout.ms": 4000,
+                "ssl.certificate.location": str(tls / "cpp.pem"), "ssl.key.location": str(tls / "cpp.key")}
+
+    def test_tls_boundaries_and_consumer_restart_from_committed_offset(self):
+        from confluent_kafka import Consumer, KafkaException, OFFSET_STORED, Producer, TopicPartition
+        from confluent_kafka.admin import AdminClient
+
+        attempt = self.attempt(warmup=2, rate=8)
+        with attempt:
+            attempt.prepare()
+            options = self.options(attempt)
+            admin = AdminClient({key: value for key, value in options.items()
+                                 if key not in ("ssl.certificate.location", "ssl.key.location")})
+            with self.assertRaises(KafkaException):
+                admin.list_topics(timeout=2)
+            producer = Producer(options | {"acks": "all", "enable.idempotence": True, "batch.num.messages": 1,
+                                           "message.max.bytes": 1024**2 + 4096})
+            request = attempt.broker.topic + ".request"
+            response = attempt.broker.topic + ".response"
+            sent, received, lags = [], [], []
+
+            def publish(sequence, body):
+                offsets = []
+
+                def delivered(error, record):
+                    self.assertIsNone(error)
+                    self.assertEqual((record.key(), record.partition()), (b"lab", 0))
+                    offsets.append(record.offset())
+
+                producer.produce(request, key=b"lab", value=body, partition=0,
+                                 headers={"snapshot": str(sequence).encode()}, on_delivery=delivered)
+                self.assertEqual(producer.flush(6), 0)
+                offset, = offsets
+                sent.append(offset)
+
+            def consumer():
+                instance = Consumer(options | {"group.id": attempt.broker.topic + ".restart-test",
+                                               "enable.auto.commit": False, "enable.auto.offset.store": False,
+                                               "auto.offset.reset": "earliest"})
+                instance.assign([TopicPartition(response, 0, OFFSET_STORED)])
+                return instance
+
+            expected = []
+            publish(1, protobuf_request(attempt.attempt_id, version=2))
+            publish(2, protobuf_request(attempt.attempt_id, 1048577, snapshot=2))
+            publish(3, protobuf_request(attempt.attempt_id, 1048576, snapshot=3))
+            for sequence in (4, 5):
+                raw, reply = alert_rpc(attempt.attempt_id, sequence)
+                expected.append(reply)
+                publish(sequence, raw)
+
+            def receive(instance, offset, sequence):
+                record = instance.poll(6)
+                self.assertIsNotNone(record)
+                self.assertIsNone(record.error())
+                self.assertEqual((record.key(), record.partition(), record.offset()), (b"lab", 0, offset))
+                self.assertEqual(dict(record.headers())["snapshot"], str(sequence).encode())
+                received.append(record.offset())
+                return record
+
+            first = consumer()
+            try:
+                initial = receive(first, 0, 3)
+                self.assertIn(attempt.attempt_id.encode(), initial.value())
+                first.commit(message=initial, asynchronous=False)
+                self.assertEqual(receive(first, 1, 4).value(), expected[0])
+            finally:
+                first.close()
+            second = consumer()
+            try:
+                for offset, sequence in ((1, 4), (2, 5)):
+                    current = receive(second, offset, sequence)
+                    self.assertEqual(current.value(), expected[offset - 1])
+                    committed, = second.commit(message=current, asynchronous=False)
+                    self.assertEqual(committed.offset, offset + 1)
+                    _, end = second.get_watermark_offsets(TopicPartition(response, 0), timeout=4)
+                    lags.append(end - committed.offset)
+            finally:
+                second.close()
+            self.assertEqual(sent, [0, 1, 2, 3, 4])
+            self.assertEqual(received, [0, 1, 1, 2])
+            self.assertEqual(lags, [1, 0])
+            attempt._both("stop", "stopped")
+            attempt.stop("cancelled")
+            handled = rows(attempt.work / "java/handler.jsonl")
+            self.assertEqual([row["snapshot"] for row in handled], ["3", "4", "5"])
+            self.assertEqual(handled[0]["request_bytes"], "1048576")
+            store(attempt.path, "kafka-consumer-restart.json", {"request_offsets": sent, "response_offsets": received,
+                  "lag_after_commit": lags, "cert_required": True, "handler_rows": handled})
+        self.keep(attempt)
+
+
 class QuicStreams(AgentCase):
     def test_slow_telemetry_stream_does_not_hold_commands(self):
         from aioquic.asyncio import connect
@@ -1512,10 +1631,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--cpp", type=Path, required=True)
     parser.add_argument("--jar", type=Path, required=True)
-    parser.add_argument("--adapter", choices=("T01", "T02", "T03", "T04", "T14", "T15", "T16", "T17", "T18", "T19", "T20", *RPC_ADAPTERS), default="T01")
+    parser.add_argument("--adapter", choices=("T01", "T02", "T03", "T04", "T14", "T15", "T16", "T17", "T18", "T19", "T20", "T21", *RPC_ADAPTERS), default="T01")
     parser.add_argument("--placement", choices=("same_host", "two_hosts"), default="same_host")
     parser.add_argument("--evidence", type=Path, default=os.environ.get("KOHMAR_TRANSPORT_EVIDENCE"))
     args, remaining = parser.parse_known_args()
     default = {"T13": "GrpcUnix", "T14": "HttpsLongPoll", "T15": "SseRest", "T16": "TlsTcp", "T17": "UnaryRpc",
-               "T18": "CurveRouter", "T19": "QuicStreams", "T20": "RabbitMq"}.get(args.adapter, "Transport")
+               "T18": "CurveRouter", "T19": "QuicStreams", "T20": "RabbitMq", "T21": "KafkaOrdered"}.get(args.adapter, "Transport")
     unittest.main(argv=[sys.argv[0], *remaining], defaultTest=default, verbosity=2)

@@ -32,6 +32,11 @@ def verify_build(proof, **artifacts):
         raise Failure("build_unavailable") from missing
 
 
+def kafka_runtime_artifacts(runtime):
+    files = [runtime / "config/log4j2.yaml", runtime / "config/tools-log4j2.yaml", *sorted((runtime / "libs").glob("*.jar"))]
+    return {f"kafka_runtime/{path.name}": path for path in files}
+
+
 def command(*argv):
     return subprocess.check_output(argv, cwd=ROOT, timeout=5, stderr=subprocess.DEVNULL).decode().strip()
 
@@ -137,6 +142,10 @@ def snapshot(run, side):
         rabbit = run.cpp.with_name("rabbit-runtime")
         artifacts["broker"] = rabbit / "rabbitmq/sbin/rabbitmq-server"
         artifacts["broker_vm"] = rabbit / "erlang/erts-15.2.7/bin/beam.smp"
+    if run.plan.get("adapter") == "T21":
+        artifacts["broker"] = ROOT / "tools/interaction/kafka.py"
+        for name, path in kafka_runtime_artifacts(run.cpp.with_name("kafka-runtime")).items():
+            libraries_by_name[name] = read(name, lambda path=path: digest(path))
     if run.plan.get("adapter") == "T10":
         artifacts["broker"] = run.cpp.with_name("mqtt-broker")
     if run.plan.get("adapter") in ("T08", "T09", "T11"):

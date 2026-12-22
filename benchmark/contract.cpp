@@ -208,8 +208,10 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
   const bool curve = adapter == "T18";
   const bool quic = adapter == "T19";
   const bool rabbit = adapter == "T20";
+  const bool kafka = adapter == "T21";
+  const bool tls13 = quic || rabbit || kafka;
   const bool stream =
-      mqtt || local || grpc || tcp || curve || quic || rabbit || adapter == "T03" || adapter == "T04";
+      mqtt || local || grpc || tcp || curve || tls13 || adapter == "T03" || adapter == "T04";
   const bool longPoll = adapter == "T14";
   const bool sseRest = adapter == "T15";
   const bool waitingForCommand = (longPoll || sseRest) && load["direction"] == "java_to_cpp";
@@ -221,6 +223,7 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
                         : curve  ? "zmq"
                         : quic   ? "quic"
                         : rabbit ? "rabbitmq"
+                        : kafka  ? "kafka"
                         : stream ? "wss"
                                  : "https";
   if (transport.contains("native_abi") != native || transport["ack"] != (native ? "local" : "handler") ||
@@ -235,7 +238,7 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
       (native           ? transport["security"] != "agent_process"
        : local          ? transport["security"] != "same_uid"
        : curve          ? transport["security"] != "curve"
-       : quic || rabbit ? transport["security"] != "mtls13"
+       : tls13          ? transport["security"] != "mtls13"
                         : (transport["security"] != "mtls" && transport["security"] != "mtls12")))
     return "combination " + path + "/settings/transport";
   if (native) {
@@ -250,7 +253,7 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
         transport["missed_tick"] != "none" ||
         transport["security"] != (local            ? "same_uid"
                                   : curve          ? "curve"
-                                  : quic || rabbit ? "mtls13"
+                                  : tls13          ? "mtls13"
                                                    : "mtls") ||
         transport["compression"] != "off" || transport["connection"] != (cold ? "cold" : "reuse"))
       return "combination " + path + "/settings/transport";
@@ -360,7 +363,8 @@ QString semantic(const QJsonObject &object, const QString &path) {
     const bool native = nativeProtocol(adapter) != nullptr;
     const bool binary = adapter == "T02" || adapter == "T04" || adapter == "T05" || adapter == "T06" ||
                         adapter == "T07" || adapter == "T10" || adapter == "T13" || adapter == "T16" ||
-                        adapter == "T17" || adapter == "T18" || adapter == "T19" || adapter == "T20";
+                        adapter == "T17" || adapter == "T18" || adapter == "T19" || adapter == "T20" ||
+                        adapter == "T21";
     if (object["codec"] != (native ? "bytes" : binary ? "protobuf" : "json"))
       return "choice " + path + "/codec";
     const auto profile = object.value("profile").toString();
@@ -370,6 +374,7 @@ QString semantic(const QJsonObject &object, const QString &path) {
                            : adapter == "T15" ? profile == "sse-rest"
                            : adapter == "T17" ? profile == "unary-reuse" || profile == "unary-cold"
                            : adapter == "T20" ? profile == "rabbit-durable"
+                           : adapter == "T21" ? profile == "kafka-ordered"
                            : local            ? profile == "local"
                                    : profile == "controlled" || (adapter == "T01" && profile == "poll-v1");
     if (!supported)
@@ -425,7 +430,7 @@ QString semantic(const QJsonObject &object, const QString &path) {
     for (const auto &variant : variants) {
       const auto adapter = variant.toObject().value("adapter");
       const bool native = nativeProtocol(adapter) != nullptr;
-      if (fault.startsWith("stop_broker_") && adapter != "T10" && adapter != "T20")
+      if (fault.startsWith("stop_broker_") && adapter != "T10" && adapter != "T20" && adapter != "T21")
         return "combination " + path + "/fault_profile";
       if (network && (adapter == "T06" || adapter == "T07" || adapter == "T12" || adapter == "T13" || native))
         return "combination " + path + "/variants";
@@ -434,7 +439,7 @@ QString semantic(const QJsonObject &object, const QString &path) {
       if ((workload["direction"] == "java_native") != native || (native && workload["corpus"] != "bytes"))
         return "choice " + path + "/workload/direction";
       if ((adapter == "T06" || adapter == "T07" || adapter == "T10" || adapter == "T12" || adapter == "T13" ||
-           adapter == "T18" || adapter == "T19" || adapter == "T20") &&
+           adapter == "T18" || adapter == "T19" || adapter == "T20" || adapter == "T21") &&
           object["placement"] != "same_host")
         return "combination " + path + "/placement";
     }

@@ -14,7 +14,7 @@ from interaction import passport
 
 
 CORE_PROGRAMS = ('benchmark_agent', 'benchmark_codec')
-OPTIONAL_PROGRAMS = ('benchmark_agent_pb', 'benchmark_agent_grpc', 'benchmark_agent_mqtt', 'benchmark_agent_zmq', 'benchmark_agent_quic', 'benchmark_agent_rabbit',
+OPTIONAL_PROGRAMS = ('benchmark_agent_pb', 'benchmark_agent_grpc', 'benchmark_agent_mqtt', 'benchmark_agent_zmq', 'benchmark_agent_quic', 'benchmark_agent_rabbit', 'benchmark_agent_kafka',
                      'benchmark_codec_pb', 'benchmark_codec_msgpack', 'benchmark_codec_cbor', 'benchmark_codec_flatbuffers',
                      'benchmark_codec_capnp', 'benchmark_codec_binary')
 OPTIONAL_LIBRARIES = ('libbenchmark_ipc_ring.so', 'libbenchmark_native.so', 'libkohmar_quic.so')
@@ -88,6 +88,8 @@ def install(args, root):
             executable(source, agents / name, args.patchelf, '$ORIGIN/runtime')
     if args.rabbit_runtime:
         shutil.copytree(args.rabbit_runtime, agents / 'rabbit-runtime', symlinks=True)
+    if args.kafka_runtime:
+        shutil.copytree(args.kafka_runtime, agents / 'kafka-runtime', symlinks=True)
     if args.broker:
         dependencies(args.broker, runtime)
         broker = agents / 'mqtt-broker'
@@ -128,6 +130,7 @@ def main():
     for name in ('build', 'java-libraries', 'qt-plugins', 'destination'):
         parser.add_argument('--' + name, type=lambda value: Path(value).resolve(), required=True)
     parser.add_argument('--rabbit-runtime', type=lambda value: Path(value).resolve())
+    parser.add_argument('--kafka-runtime', type=lambda value: Path(value).resolve())
     parser.add_argument('--broker', type=lambda value: Path(value).resolve())
     parser.add_argument('--patchelf', default='patchelf')
     args = parser.parse_args()

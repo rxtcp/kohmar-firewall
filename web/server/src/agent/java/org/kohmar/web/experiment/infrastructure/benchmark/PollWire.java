@@ -21,6 +21,7 @@ public interface PollWire {
         if (adapter.equals("T18")) ZmqServer.load();
         if (adapter.equals("T19")) QuicServer.load();
         if (adapter.equals("T20")) RabbitServer.load().probe();
+        if (adapter.equals("T21")) KafkaServer.load().probe();
         if (adapter.equals("T01") || adapter.equals("T03") || adapter.equals("T12") || adapter.equals("T14") || adapter.equals("T15")) return new JsonPollWire(adapter);
         return ServiceLoader.load(PollWire.class).stream().map(ServiceLoader.Provider::get)
                 .findFirst().orElseThrow().forAdapter(adapter);

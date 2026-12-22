@@ -79,6 +79,7 @@ public final class PollServer implements AutoCloseable {
     private final @Nullable ZmqServer zmq;
     private final @Nullable QuicServer quic;
     private final @Nullable RabbitServer rabbit;
+    private final @Nullable KafkaServer kafka;
     private final @Nullable TlsFrameServer tcp;
     private final int generation;
     private final Inputs.Sample sample;
@@ -174,10 +175,11 @@ public final class PollServer implements AutoCloseable {
         boolean curve = wire.adapter().equals("T18");
         boolean quicProfile = wire.adapter().equals("T19");
         boolean rabbitProfile = wire.adapter().equals("T20");
-        this.generation = local || brokered || rabbitProfile ? generation : 0;
+        boolean kafkaProfile = wire.adapter().equals("T21");
+        this.generation = local || brokered || rabbitProfile || kafkaProfile ? generation : 0;
         if (this.generation != 0 && plan.path("generation").asInt() != generation)
             throw new IOException("generation");
-        client = local || brokered || curve || quicProfile || rabbitProfile ? null : certificate("device.pem");
+        client = local || brokered || curve || quicProfile || rabbitProfile || kafkaProfile ? null : certificate("device.pem");
         boolean remote = manifest.path("request").path("placement").asText().equals("two_hosts");
         if (remote != Files.exists(Path.of("node.ip"))) throw new IOException("placement");
         String address = remote ? Files.readString(Path.of("node.ip")) : "127.0.0.1";
@@ -196,6 +198,7 @@ public final class PollServer implements AutoCloseable {
         zmq = curve ? ZmqServer.load() : null;
         quic = quicProfile ? QuicServer.load() : null;
         rabbit = rabbitProfile ? RabbitServer.load() : null;
+        kafka = kafkaProfile ? KafkaServer.load() : null;
         if (local) {
             tcp = null;
             server = null;
@@ -221,6 +224,15 @@ public final class PollServer implements AutoCloseable {
             stream = null;
             if (remote) throw new IOException("placement");
             zmq.start(this, fault.equals("missing_route"));
+            return;
+        }
+        if (kafka != null) {
+            tcp = null;
+            server = null;
+            stream = null;
+            if (remote) throw new IOException("placement");
+            int port = Integer.parseInt(Files.readString(Path.of("kafka-port")).strip());
+            kafka.start(this, port, "kohmar." + study + "." + attempt + "." + generation);
             return;
         }
         var credentials = credentials();
@@ -293,6 +305,7 @@ public final class PollServer implements AutoCloseable {
 
     public int port() {
         if (rabbit != null) return rabbit.port();
+        if (kafka != null) return kafka.port();
         if (quic != null) return quic.port();
         if (zmq != null) return zmq.port();
         if (mqtt != null) return mqtt.port();
@@ -305,7 +318,8 @@ public final class PollServer implements AutoCloseable {
 
     public boolean failed() {
         return failed || mapped != null && !mapped.reason().equals("ok") || mqtt != null && mqtt.failed()
-                || zmq != null && zmq.failed() || quic != null && quic.failed() || rabbit != null && rabbit.failed();
+                || zmq != null && zmq.failed() || quic != null && quic.failed() || rabbit != null && rabbit.failed()
+                || kafka != null && kafka.failed();
     }
 
     private void validate(JsonNode event) throws IOException {
@@ -517,6 +531,8 @@ public final class PollServer implements AutoCloseable {
             throw new IOException("snapshot_topic");
         if (meta.has("rabbit_snapshot") && !meta.path("rabbit_snapshot").equals(frame.path("snapshot_sequence")))
             throw new IOException("snapshot_route");
+        if (meta.has("kafka_snapshot") && !meta.path("kafka_snapshot").equals(frame.path("snapshot_sequence")))
+            throw new IOException("snapshot_record");
         if (meta.has("zmq_snapshot") && !meta.path("zmq_snapshot").equals(frame.path("snapshot_sequence")))
             throw new IOException("snapshot_frame");
         if (quic != null && (meta.path("lane").asText().equals("commands")
@@ -685,7 +701,9 @@ public final class PollServer implements AutoCloseable {
     public void close() throws IOException {
         if (closed) return;
         closed = true;
-        if ((holdMs != 0 || notifications != null || tcp != null || zmq != null || quic != null || rabbit != null) && source != null) source.stopWaiting();
+        if ((holdMs != 0 || notifications != null || tcp != null || zmq != null || quic != null || rabbit != null || kafka != null)
+                && source != null) source.stopWaiting();
+        if (kafka != null) kafka.close();
         if (rabbit != null) rabbit.close();
         if (quic != null) quic.close();
         if (zmq != null) zmq.close();

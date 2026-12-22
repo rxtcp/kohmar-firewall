@@ -50,8 +50,10 @@ in separate named volumes. The web image includes Vue and the offline evaluation
 [Build profiles](docs/BUILDING.md) · [Kernel ABI](docs/KERNEL-ABI.md) ·
 [Experiments and CLI](docs/DATASET-EVALUATION.md)
 
-The optional Java/C++ interaction benchmarks include the `T20/rabbit-durable`
-profile for local AMQP traffic. [Transport contract](benchmark/README.md#t20-rabbitmq) ·
+The optional Java/C++ interaction benchmarks include `T20/rabbit-durable` for
+local AMQP traffic and `T21/kafka-ordered` for ordered publication and consumer
+offset tracking. [RabbitMQ contract](benchmark/README.md#t20-rabbitmq) ·
+[Kafka contract](benchmark/README.md#t21-apache-kafka) ·
 [Build and installation](docs/WEB-OPERATIONS.md#установить-исследовательский-профиль)
 
 ### Current architecture

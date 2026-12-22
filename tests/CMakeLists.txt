@@ -467,6 +467,13 @@ if(TARGET benchmark_agent_rabbit)
     set_tests_properties(test_benchmark_rabbit PROPERTIES LABELS integration TIMEOUT 600)
 endif()
 
+if(TARGET benchmark_agent_kafka)
+    add_test(NAME test_benchmark_kafka
+        COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_transport_agents.py"
+        --cpp "$<TARGET_FILE:benchmark_agent_kafka>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar" --adapter T21)
+    set_tests_properties(test_benchmark_kafka PROPERTIES LABELS integration TIMEOUT 600)
+endif()
+
 if(TARGET benchmark_agent_quic)
     add_test(NAME test_benchmark_quic
         COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_transport_agents.py"
@@ -505,6 +512,9 @@ if(TARGET benchmark_agent)
     endif()
     if(TARGET benchmark_agent_rabbit)
         list(APPEND scenario_adapters T20)
+    endif()
+    if(TARGET benchmark_agent_kafka)
+        list(APPEND scenario_adapters T21)
     endif()
     set(scenario_checks
         endurance_pilot_rotates_verifies_and_recovers_within_budget

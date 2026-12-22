@@ -28,6 +28,9 @@
 #ifdef KOHMAR_RABBIT
 #include "rabbit.h"
 #endif
+#ifdef KOHMAR_KAFKA
+#include "kafka.h"
+#endif
 #ifdef KOHMAR_QUIC
 #include "quic_link.h"
 #endif
@@ -178,7 +181,7 @@ Settings settings(const QString &attempt) {
                        {"duplicate", false},
                        {"out_of_order", false}};
   if (transport["protocol"] == "uds" || transport["protocol"] == "mmap" || transport["protocol"] == "mqtt" ||
-      transport["protocol"] == "rabbitmq") {
+      transport["protocol"] == "rabbitmq" || transport["protocol"] == "kafka") {
     const auto generation = config["generation"].toInt();
     if (generation < 1 || generation > 999999999)
       throw std::runtime_error("manifest");
@@ -440,6 +443,8 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
   ZmqLink connection(port, token);
 #elif defined(KOHMAR_RABBIT)
   Rabbit connection(port, token, plan.identity);
+#elif defined(KOHMAR_KAFKA)
+  Kafka connection(port, token, plan.identity);
 #elif defined(KOHMAR_QUIC)
   QuicLink connection(port, token);
 #else
@@ -557,7 +562,7 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
     else if (!events.isEmpty())
       response.trace.insert("pending_id",
                             events.first().toObject()["benchmark"].toObject()["correlation_id"]);
-#elif defined(KOHMAR_MQTT) || defined(KOHMAR_ZMQ) || defined(KOHMAR_RABBIT)
+#elif defined(KOHMAR_MQTT) || defined(KOHMAR_ZMQ) || defined(KOHMAR_RABBIT) || defined(KOHMAR_KAFKA)
     auto response = connection.post(body, end, frameId);
 #elif defined(KOHMAR_QUIC)
     auto response = connection.post(body, end, commandLane);
@@ -727,7 +732,7 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
       return mmap.closeStream();
 #endif
 #if defined(KOHMAR_GRPC) || defined(KOHMAR_MQTT) || defined(KOHMAR_ZMQ) || defined(KOHMAR_QUIC) ||           \
-    defined(KOHMAR_RABBIT)
+    defined(KOHMAR_RABBIT) || defined(KOHMAR_KAFKA)
     return connection.closeStream();
 #else
     return connection->closeStream();

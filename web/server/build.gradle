@@ -202,13 +202,19 @@ if (protobufSdk.isPresent()) {
         sourceSets.agent.resources.srcDir('src/quicAgent/resources')
     }
     def rabbitSdk = providers.environmentVariable('KOHMAR_RABBIT_SDK')
+    def kafkaSdk = providers.environmentVariable('KOHMAR_KAFKA_SDK')
     if (rabbitSdk.isPresent()) {
         sourceSets.agent.java.srcDir('src/rabbitAgent/java')
         sourceSets.agent.resources.srcDir('src/rabbitAgent/resources')
-        dependencies {
-            agentImplementation files(new File(rabbitSdk.get(), 'share/java/amqp-client-5.39.0.jar'),
-                    new File(rabbitSdk.get(), 'share/java/slf4j-api-2.0.17.jar'))
-        }
+        dependencies { agentImplementation files(new File(rabbitSdk.get(), 'share/java/amqp-client-5.39.0.jar')) }
+    }
+    if (kafkaSdk.isPresent()) {
+        sourceSets.agent.java.srcDir('src/kafkaAgent/java')
+        sourceSets.agent.resources.srcDir('src/kafkaAgent/resources')
+        dependencies { agentImplementation files(new File(kafkaSdk.get(), 'share/java/kafka-clients-4.2.0.jar')) }
+    }
+    if (rabbitSdk.isPresent() || kafkaSdk.isPresent()) {
+        dependencies { agentImplementation files(new File(rabbitSdk.orElse(kafkaSdk).get(), 'share/java/slf4j-api-2.0.17.jar')) }
     }
     def zmqSdk = providers.environmentVariable('KOHMAR_ZMQ_SDK')
     if (zmqSdk.isPresent()) {

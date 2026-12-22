@@ -5,10 +5,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
 import tempfile
+from zipfile import ZipFile
 
 from interaction import passport
 
@@ -19,6 +21,7 @@ OPTIONAL_PROGRAMS = ('benchmark_agent_pb', 'benchmark_agent_grpc', 'benchmark_ag
                      'benchmark_codec_capnp', 'benchmark_codec_binary')
 OPTIONAL_LIBRARIES = ('libbenchmark_ipc_ring.so', 'libbenchmark_native.so', 'libkohmar_quic.so')
 SYSTEM = {'libc.so.6', 'libm.so.6', 'libpthread.so.0', 'libdl.so.2', 'librt.so.1', 'libresolv.so.2'}
+JAVA_NATIVE_ARCH = {'x86_64': ('x86-64', 'x86_64'), 'aarch64': ('aarch64', 'aarch_64')}
 
 
 def executable(source, target, tool, rpath):
@@ -60,7 +63,22 @@ def java_assets(root, libraries):
     jar = root / 'web/server/build/libs'
     jar.mkdir(parents=True, exist_ok=True)
     shutil.copy2(libraries / 'benchmark-agent.jar', jar)
-    shutil.copytree(libraries / 'agent-libs', jar / 'agent-libs')
+    dependencies = jar / 'agent-libs'
+    shutil.copytree(libraries / 'agent-libs', dependencies)
+    architecture = JAVA_NATIVE_ARCH.get(platform.machine())
+    if architecture is None:
+        return
+    jna, netty = architecture
+    # Keep the pinned libraries on the read-only installation mount so that /tmp can stay noexec.
+    native = dependencies / 'native'
+    for pattern, entry in (
+            ('jna-*.jar', f'com/sun/jna/linux-{jna}/libjnidispatch.so'),
+            ('grpc-netty-shaded-*.jar', f'META-INF/native/libio_grpc_netty_shaded_netty_transport_native_epoll_{netty}.so')):
+        for dependency in sorted(dependencies.glob(pattern)):
+            with ZipFile(dependency) as archive:
+                if entry in archive.namelist():
+                    native.mkdir(exist_ok=True)
+                    (native / Path(entry).name).write_bytes(archive.read(entry))
 
 
 def install(args, root):

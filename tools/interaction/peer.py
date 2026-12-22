@@ -97,6 +97,9 @@ class ProcessGroup:
                  drop_caps=False, file_limit=64, address_mib=None):
         access = ["--enable-native-access=ALL-UNNAMED"] if native_access else []
         access += ["-Xcheck:jni"] if check_jni else []
+        bundled = artifact.parent / "agent-libs/native"
+        if role == "java" and native_access and bundled.is_dir():
+            access.append(f"-Djava.library.path={bundled}")
         binary = [str(artifact)] if role == "cpp" else [java, *JAVA_FLAGS, *access, "-jar", str(artifact)]
         cpus = ",".join(map(str, sorted(os.sched_getaffinity(0))[:2]))
         limit = address_mib or (1024 if role == "java" or (directory / "device.key").is_file() else 384)

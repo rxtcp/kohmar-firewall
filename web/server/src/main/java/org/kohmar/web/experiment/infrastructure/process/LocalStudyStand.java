@@ -79,7 +79,8 @@ class LocalStudyStand implements StudyStand {
             }
             if (transport == Transport.GRPC_UDS)
                 return InstalledCodecs.probe("java", "--enable-native-access=ALL-UNNAMED", "-Xmx40m", "-XX:ActiveProcessorCount=2",
-                        "-XX:-UsePerfData", "-jar", root.resolve("web/server/build/libs/benchmark-agent.jar").toString(),
+                        "-XX:-UsePerfData", "-Djava.library.path=" + root.resolve("web/server/build/libs/agent-libs/native"),
+                        "-jar", root.resolve("web/server/build/libs/benchmark-agent.jar").toString(),
                         "probe", transport.value());
             return InstalledCodecs.probe("java", "-Xmx40m", "-XX:ActiveProcessorCount=2", "-XX:-UsePerfData",
                     "-jar", root.resolve("web/server/build/libs/benchmark-agent.jar").toString(), "probe", transport.value());

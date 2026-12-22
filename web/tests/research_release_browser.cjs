@@ -87,7 +87,12 @@ async function main() {
     const id = await launch(page)
     const path = root + '/studies/' + id
     const api = owner.request
-    await expect.poll(async () => (await data(api, path)).phase, { timeout: 45000 }).toBe('measuring')
+    try {
+      await expect.poll(async () => (await data(api, path)).phase, { timeout: 45000 }).toBe('measuring')
+    } catch (failure) {
+      record('startup-failure', { study: await data(api, path), runs: await data(api, path + '/runs') })
+      throw failure
+    }
     assert.match(container, /^[a-f0-9]{64}$/)
     execFileSync('docker', ['stop', '--time', '45', container])
     execFileSync('docker', ['start', container])

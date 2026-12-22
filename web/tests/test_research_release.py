@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from serve_fixture import generate, PASSWORD_HASH, ROOT
 from research_release_demos import demo
-from test_docker import expect_http_error, experiment, open_url
+from test_docker import application_service, expect_http_error, experiment, open_url
 from tools.lab_credentials import WEB_SECRETS
 
 
@@ -171,7 +171,8 @@ def test(args, work):
     restored = work / 'restored'
     credentials(original)
     fixed_image = work / 'image.yaml'
-    fixed_image.write_text(json.dumps({'services': {'web': {'image': args.image or f'{group}:research'}}}))
+    fixed_image.write_text(json.dumps({'services': {'web': application_service(
+        args.image or f'{group}:research', args.application_dir)}}))
     files = [ROOT / 'web/compose.yaml', ROOT / 'web/compose.research.yaml', fixed_image]
     if os.environ.get('KOHMAR_WEB_BUILD_CA'):
         files.append(ROOT / 'web/compose.build-ca.yaml')
@@ -209,7 +210,11 @@ def main():
     parser.add_argument('--probe', action='store_true', help='Check only whether the research image boots')
     parser.add_argument('--full-catalog', action='store_true', help='Verify every transport and codec in the release')
     parser.add_argument('--image', help='Use a locally loaded research image for the container checks')
+    parser.add_argument('--application-dir', type=lambda value: Path(value).resolve(),
+                        help='Mount a built application in the selected runtime image')
     args = parser.parse_args()
+    if args.application_dir and not args.image:
+        parser.error('--application-dir requires --image')
     args.evidence.mkdir(exist_ok=True, parents=True)
     args.work.mkdir(mode=0o700)
     test(args, args.work)

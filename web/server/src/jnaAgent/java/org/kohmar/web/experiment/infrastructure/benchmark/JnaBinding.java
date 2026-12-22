@@ -12,7 +12,9 @@ import com.sun.jna.Pointer;
 import java.io.IOException;
 import java.lang.foreign.ValueLayout;
 import java.lang.ref.Reference;
+import java.net.URISyntaxException;
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.Objects;
@@ -22,6 +24,14 @@ public final class JnaBinding implements NativeCalls.JnaProvider {
         // The separate JVM uses the dispatch library shipped in the pinned JAR.
         System.clearProperty("jna.boot.library.path");
         System.setProperty("jna.nosys", "true");
+        try {
+            var archive = Path.of(Native.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            var bundled = archive.resolveSibling("native");
+            if (Files.isRegularFile(bundled.resolve("libjnidispatch.so")))
+                System.setProperty("jna.boot.library.path", bundled.toString());
+        } catch (URISyntaxException invalid) {
+            throw new IOException("jna_location", invalid);
+        }
         if (Native.getNativeSize(Integer.TYPE) != Integer.BYTES || Native.POINTER_SIZE != ValueLayout.ADDRESS.byteSize())
             throw new IOException("native_layout");
         var library = NativeLibrary.getInstance(path.toAbsolutePath().normalize().toString(),

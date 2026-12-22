@@ -189,10 +189,28 @@ def check(compose, directory):
     assert report["status"] == "complete" and report["counts"]["accepted"] == 1, report
 
 
+def application_service(image, application_dir):
+    settings = {"image": image}
+    if application_dir is not None:
+        jar = application_dir / "app.jar"
+        frontend = application_dir / "dist"
+        if not jar.is_file() or not (frontend / "index.html").is_file():
+            raise RuntimeError("The application directory must contain app.jar and dist/index.html")
+        settings["volumes"] = [
+            {"type": "bind", "source": str(source), "target": f"/opt/kohmar-web/{source.name}", "read_only": True}
+            for source in (jar, frontend)
+        ]
+    return settings
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", help="Use a locally loaded production image for the container checks")
+    parser.add_argument("--application-dir", type=lambda value: Path(value).resolve(),
+                        help="Mount a built application in the selected runtime image")
     args = parser.parse_args()
+    if args.application_dir and not args.image:
+        parser.error("--application-dir requires --image")
     with tempfile.TemporaryDirectory(prefix="kohmar-web-docker-") as temporary:
         directory = Path(temporary)
         generate(directory, 9443)
@@ -212,7 +230,7 @@ def main():
         if args.image:
             subprocess.run(["docker", "image", "inspect", args.image], check=True, stdout=subprocess.DEVNULL)
             image = directory / "image.yaml"
-            image.write_text(json.dumps({"services": {"web": {"image": args.image}}}))
+            image.write_text(json.dumps({"services": {"web": application_service(args.image, args.application_dir)}}))
             command.extend(("-f", str(image)))
 
         def compose(*arguments, check=True, **options):

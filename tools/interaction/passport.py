@@ -128,7 +128,8 @@ def snapshot(run, side):
 
     native = read("build", lambda: build(run.cpp)) or {}
     libraries_by_name = read("libraries", lambda: libraries(run.cpp)) or {}
-    for jar in sorted((run.jar.parent / "agent-libs").glob("*.jar")):
+    java_libraries = run.jar.parent / "agent-libs"
+    for jar in sorted(java_libraries.glob("*.jar")):
         libraries_by_name[jar.name] = digest(jar)
     installed = read("release", release)
     dirty = installed["dirty"] if installed else read("dirty", lambda: bool(command("git", "status", "--porcelain")))
@@ -158,6 +159,11 @@ def snapshot(run, side):
     jvm_flags = list(JAVA_FLAGS)
     if run.plan.get("adapter") in ("T07", "T08", "T09", "T11", "T13", "T19"):
         jvm_flags.append("--enable-native-access=ALL-UNNAMED")
+        bundled = java_libraries / "native"
+        if bundled.is_dir():
+            jvm_flags.append(f"-Djava.library.path={bundled}")
+            for library in sorted(bundled.glob("*.so")):
+                libraries_by_name[library.name] = read(library.name, lambda path=library: digest(path))
     if getattr(run, "check_jni", False):
         jvm_flags.append("-Xcheck:jni")
     return {

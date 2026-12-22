@@ -159,6 +159,10 @@ int evaluate(const evaluation::Input &input, const QString &path, bool bench, bo
                      {"packets_exported", includePackets},
                      {"tcp_feedback_files", false},
                      {"automatic_reactions", false}};
+  if (!bench) {
+    if (const auto executable = fingerprint(QCoreApplication::applicationFilePath()))
+      report["evaluator_sha256"] = executable->value("sha256");
+  }
   evaluation::Run result;
   evaluation::Output callbacks;
   callbacks.interrupted = [] { return interrupted != 0; };

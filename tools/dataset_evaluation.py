@@ -10,6 +10,7 @@ import heapq
 import ipaddress
 import json
 import math
+import re
 import statistics
 import tempfile
 from collections import Counter, defaultdict
@@ -21,6 +22,41 @@ NS = 10**9
 DETECTORS = ("pst", "som")
 DATASET_FORMATS = {"ciciot2023": "scenario", "iot23": "zeek"}
 LABELS = {"benign": False, "malicious": True}
+UNIT_RULES = {
+    "scenario": {"pst": ("scenario", "scenario-tcp-v1"), "som": ("scenario", "scenario-ipv4-v1")},
+    "zeek": {"pst": ("flow", "zeek-unique-tcp-flow-v1"), "som": ("window", "zeek-clean-window-v1")},
+}
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
+def digest(value):
+    return hashlib.sha256(canonical(value)).hexdigest()
+
+
+class EligibleUnits:
+    def __init__(self):
+        self.parts = {detector: [] for detector in DETECTORS}
+
+    def scope(self, key):
+        # Keep one stream per detector and group or capture so manifest order is immaterial.
+        streams = {detector: hashlib.sha256() for detector in DETECTORS}
+        for detector, stream in streams.items():
+            self.parts[detector].append((key, stream))
+
+        def append(detector, *identity):
+            streams[detector].update(canonical(identity) + b"\n")
+
+        return append
+
+    def report(self, label_format, metrics):
+        return {
+            detector: {"type": unit, "eligibility": rule, "count": metrics[detector].eligible,
+                       "sha256": digest(sorted((key, stream.hexdigest()) for key, stream in self.parts[detector]))}
+            for detector, (unit, rule) in UNIT_RULES[label_format].items()
+        }
 
 
 def ratio(numerator, denominator, reason):
@@ -377,7 +413,7 @@ def remember_first(alarms, key, time_ns):
     alarms[key] = min(time_ns, alarms.get(key, time_ns))
 
 
-def evaluate_zeek(run, root, metrics, matching, details=None):
+def evaluate_zeek(run, root, metrics, matching, units, details=None):
     log = root / run.entry["zeek"]
     flows, timelines, counts = read_zeek(log)
     matching["flows"].update(counts)
@@ -386,6 +422,7 @@ def evaluate_zeek(run, root, metrics, matching, details=None):
     som_eof = set()
     pst_observations = defaultdict(list) if details is not None else None
     capture = run.entry["id"]
+    record_unit = units.scope(("capture", run.entry["group"], run.entry["pcap_sha256"]))
     for score in run.scores():
         count_eof(score, metrics)
         if score["detector"] == "pst":
@@ -434,6 +471,7 @@ def evaluate_zeek(run, root, metrics, matching, details=None):
             continue
         matching["windows"]["clean"] += 1
         actual = labels.pop()
+        record_unit("som", indices, score["first_ns"], score["last_ns"], score["closed_ns"], actual)
         metrics["som"].observe(actual, score["alert"], details, unit)
         if actual and score["alert"]:
             for flow in window:
@@ -460,6 +498,7 @@ def evaluate_zeek(run, root, metrics, matching, details=None):
                 maximum = pst_scores.get(uid)
                 threshold = run.info["thresholds"]["pst"]
                 predicted = maximum >= threshold if maximum is not None else None
+                record_unit("pst", uid, flow.start, flow.end, flow.label)
                 metrics["pst"].observe(flow.label, predicted, details, unit)
             elif flow.label is None or flow.end is None:
                 metrics["pst"].unknown += 1
@@ -476,7 +515,7 @@ def evaluate_zeek(run, root, metrics, matching, details=None):
     return fingerprint(log)
 
 
-def evaluate_scenarios(runs, metrics, coverage, details=None):
+def evaluate_scenarios(runs, metrics, coverage, units, details=None):
     grouped = defaultdict(list)
     for run in runs:
         grouped[run.entry["group"]].append(run)
@@ -502,12 +541,14 @@ def evaluate_scenarios(runs, metrics, coverage, details=None):
                     alerted.add(row["detector"])
             benign_exposure(run, metrics)
         coverage[label]["groups"] += 1
+        record_unit = units.scope(("scenario", group, sorted(run.entry["pcap_sha256"] for run in parts)))
         for detector, metric in metrics.items():
             unit = None
             if details is not None:
                 unit = {"detector": detector, "unit_type": "scenario", "unit_id": group, "group": group,
                         "captures": [run.entry["id"] for run in parts]}
             if detector in eligible:
+                record_unit(detector, LABELS[label])
                 metric.observe(LABELS[label], detector in alerted if detector in scored else None, details, unit)
                 if LABELS[label]:
                     metric.episode(None, None)
@@ -518,10 +559,68 @@ def evaluate_scenarios(runs, metrics, coverage, details=None):
                                  reason="no_eligible_packets"))
 
 
+def cohort_fingerprint(entries, root):
+    fingerprints = []
+    for entry in entries:
+        zeek = entry.get("zeek_sha256")
+        if entry["label_format"] == "zeek" and zeek is None:
+            log = entry.get("zeek")
+            if not isinstance(log, str) or not log:
+                return None
+            try:
+                zeek = fingerprint(root / log)
+            except OSError:
+                return None
+        identity = {key: entry.get(key) for key in ("dataset", "version", "split", "group", "device",
+                                                   "label_format", "label_source", "label_version", "pcap_sha256")}
+        label = entry.get("label", "").lower()
+        identity.update(zeek_sha256=zeek, label=label, benign=bool(entry.get("benign_capture") or label == "benign"))
+        fingerprints.append(digest(identity))
+    return digest(sorted(fingerprints))
+
+
+def recorded_identity(runs, field, pattern):
+    value = runs[0].info.get(field)
+    if any(run.info.get(field) != value for run in runs):
+        return None, "mixed"
+    if isinstance(value, str) and re.fullmatch(pattern, value):
+        return value, "known"
+    return None, "unknown"
+
+
+def comparison_metadata(planned, entries, runs, units, metrics, root):
+    configuration = runs[0].info
+    revision, revision_status = recorded_identity(runs, "revision", r"[a-f0-9]{7,64}")
+    evaluator, evaluator_status = recorded_identity(runs, "evaluator_sha256", r"[a-f0-9]{64}")
+    evaluated = cohort_fingerprint(entries, root)
+    complete = len(planned) == len(entries)
+    return {
+        "format_version": 1,
+        "method": "dataset-evaluation-v1",
+        "false_alerts_method": "wholly-benign-captures-including-eof-v1",
+        "configuration": {
+            "revision": revision,
+            "revision_status": revision_status,
+            "evaluator_sha256": evaluator,
+            "evaluator_status": evaluator_status,
+            "feature_version": configuration["feature_version"],
+            "parameters": configuration["parameters"],
+            "thresholds": configuration["thresholds"],
+            "profile_sha256": [file["sha256"] for file in configuration["inputs"]["profile"]],
+        },
+        "cohort": {
+            "planned": len(planned), "evaluated": len(entries),
+            "status": "complete" if complete else "partial",
+            "planned_sha256": evaluated if complete else cohort_fingerprint(planned, root),
+            "evaluated_sha256": evaluated,
+        },
+        "units": units.report(entries[0]["label_format"], metrics),
+    }
+
+
 def report(experiment, dataset, split, details=None, captures=None):
-    entries = [entry for entry in read_experiment(experiment)
-               if entry["dataset"] == dataset and entry["split"] == split
-               and (captures is None or entry["id"] in captures)]
+    planned = [entry for entry in read_experiment(experiment) if entry["dataset"] == dataset and entry["split"] == split]
+    entries = [entry for entry in planned if captures is None or entry["id"] in captures]
     if captures is not None and {entry["id"] for entry in entries} != captures:
         raise ValueError("the explicitly selected captures must belong to the requested dataset and split")
     if not entries or len({(entry["version"], entry["label_format"]) for entry in entries}) != 1:
@@ -537,13 +636,14 @@ def report(experiment, dataset, split, details=None, captures=None):
                 != [file["sha256"] for file in configuration["inputs"]["profile"]]):
             raise ValueError("all captures in a report must use the same model profile and feature version")
     metrics = {name: Metrics() for name in DETECTORS}
+    eligible_units = EligibleUnits()
     matching, coverage = defaultdict(Counter), defaultdict(Counter)
     if label_format == "zeek":
         for run in runs:
-            run.entry["zeek_sha256"] = evaluate_zeek(run, experiment.parent, metrics, matching, details)
+            run.entry["zeek_sha256"] = evaluate_zeek(run, experiment.parent, metrics, matching, eligible_units, details)
         units = {"pst": "uniquely matched IPv4 TCP flow (maximum score)", "som": "clean ADS window"}
     else:
-        evaluate_scenarios(runs, metrics, coverage, details)
+        evaluate_scenarios(runs, metrics, coverage, eligible_units, details)
         units = dict.fromkeys(DETECTORS, "original scenario (any alert across capture chunks)")
     return {
         "dataset": dataset,
@@ -571,6 +671,7 @@ def report(experiment, dataset, split, details=None, captures=None):
         },
         "detectors": {name: dict(metric.report(), unit=units[name], threshold=configuration["thresholds"][name])
                       for name, metric in metrics.items()},
+        "comparison": comparison_metadata(planned, entries, runs, eligible_units, metrics, experiment.parent),
     }
 
 

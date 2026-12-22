@@ -1271,6 +1271,9 @@ class KafkaOrdered(AgentCase):
             self.assertEqual(sent, [0, 1, 2, 3, 4])
             self.assertEqual(received, [0, 1, 1, 2])
             self.assertEqual(lags, [1, 0])
+            java = attempt.peers["java"]
+            java.send("drop")
+            self.assertEqual(java.receive(time.monotonic() + 8), "disconnected")
             attempt._both("stop", "stopped")
             attempt.stop("cancelled")
             handled = rows(attempt.work / "java/handler.jsonl")

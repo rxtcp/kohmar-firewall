@@ -296,6 +296,10 @@ protoc 33.5, libprotobuf 6.33.5, protobuf-java 4.33.5, gRPC 1.78.0, Mosquitto 2.
 В `runtime/bin` положите NATS Server 2.10.27, а в `share/java` —
 `jnats-2.27.0.jar` и `bcprov-lts8on-2.73.13.jar`. Поставьте зависимость
 `libprotobuf-c.so.1` рядом с нативной библиотекой NATS.
+Для полного каталога кодеков установите msgpack-cxx 7.0.0, FlatBuffers
+25.2.10 и Cap’n Proto 1.1.0 с генератором Java 0.1.16. В `include`
+Cap’n Proto должен быть `capnp/java.capnp`. Java-библиотеки MessagePack,
+CBOR и JNA Gradle загружает по версиям из `web/server/build.gradle`.
 [Руководство по сборке](BUILDING.md)
 
 ```sh
@@ -308,12 +312,18 @@ export KOHMAR_QUIC=1
 export KOHMAR_RABBIT_SDK=/opt/kohmar-sdk/rabbitmq
 export KOHMAR_KAFKA_SDK=/opt/kohmar-sdk/kafka
 export KOHMAR_NATS_SDK=/opt/kohmar-sdk/nats
+export KOHMAR_FLATBUFFERS_SDK=/opt/kohmar-sdk/flatbuffers
+export KOHMAR_CAPNP_SDK=/opt/kohmar-sdk/capnp
+export KOHMAR_MSGPACK=1 KOHMAR_CBOR=1 KOHMAR_JNA=1
 cmake -S ADS -B build/research -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CXX_COMPILER=g++-14 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-  -DCMAKE_PREFIX_PATH="$KOHMAR_PROTOBUF_SDK;$KOHMAR_MQTT_SDK" \
+  -DCMAKE_PREFIX_PATH="$KOHMAR_PROTOBUF_SDK;$KOHMAR_MQTT_SDK;$KOHMAR_FLATBUFFERS_SDK;$KOHMAR_CAPNP_SDK" \
+  -DMSGPACK_CXX_INCLUDE_DIR=/opt/kohmar-sdk/msgpack-cxx/include \
   -DKOHMAR_BUILD_BENCHMARK=ON -DKOHMAR_BUILD_CODECS=ON \
   -DKOHMAR_BUILD_PROTOBUF=ON -DKOHMAR_BUILD_GRPC=ON \
   -DKOHMAR_BUILD_MQTT=ON -DKOHMAR_BUILD_ZMQ=ON -DKOHMAR_BUILD_QUIC=ON \
+  -DKOHMAR_BUILD_MSGPACK=ON -DKOHMAR_BUILD_CBOR=ON \
+  -DKOHMAR_BUILD_FLATBUFFERS=ON -DKOHMAR_BUILD_CAPNP=ON \
   -DKOHMAR_BUILD_RABBIT=ON -DKOHMAR_BUILD_KAFKA=ON -DKOHMAR_BUILD_NATS=ON -DKOHMAR_BUILD_NATIVE=ON
 cmake --build build/research --parallel 2
 ln -s "$KOHMAR_RABBIT_SDK/runtime" build/research/rabbit-runtime
@@ -324,14 +334,20 @@ python3 tools/install_research.py --build build/research \
   --java-libraries web/server/build/libs --qt-plugins "$(qmake6 -query QT_INSTALL_PLUGINS)" \
   --broker "$KOHMAR_MQTT_SDK/bin/mosquitto" \
   --rabbit-runtime "$KOHMAR_RABBIT_SDK/runtime" --kafka-runtime "$KOHMAR_KAFKA_SDK/runtime" \
-  --nats-runtime "$KOHMAR_NATS_SDK/runtime" --destination /opt/kohmar-research-v1
-(cd /opt/kohmar-research-v1 && sha256sum --quiet -c SHA256SUMS)
+  --nats-runtime "$KOHMAR_NATS_SDK/runtime" --destination /opt/kohmar-research-v2
+(cd /opt/kohmar-research-v2 && sha256sum --quiet -c SHA256SUMS)
 ```
 
-Для минимального профиля отключите CMake и переменные SDK для Protobuf, gRPC,
-MQTT, ZeroMQ, QUIC, RabbitMQ, Kafka, NATS и native, сохраните `KOHMAR_BUILD_BENCHMARK` и
-`KOHMAR_BUILD_CODECS` и уберите параметры `--broker`, `--rabbit-runtime`,
-`--kafka-runtime`, `--nats-runtime` и ссылки на runtime брокеров. Брокер MQTT запускается отдельным процессом на время T10. Каждому
+Для минимального профиля отключите параметры CMake и переменные SDK для Protobuf,
+gRPC, MQTT, ZeroMQ, QUIC, RabbitMQ, Kafka, NATS, native, MessagePack, CBOR,
+FlatBuffers и Cap’n Proto. Снимите `KOHMAR_JNA`, сохраните `KOHMAR_BUILD_BENCHMARK`
+и `KOHMAR_BUILD_CODECS` и уберите параметры `--broker`, `--rabbit-runtime`,
+`--kafka-runtime`, `--nats-runtime` и ссылки на runtime брокеров. В полном пакете
+`install_research.py` извлекает закреплённые версии библиотек JNA и Netty Epoll
+для x86-64 и AArch64. Они входят в `SHA256SUMS`, загружаются с тома только для
+чтения и позволяют использовать `/tmp` с `noexec`.
+
+Брокер MQTT запускается отдельным процессом на время T10. Каждому
 прогону выделяются временные CA и ключи, порт loopback, каталог и отдельные журналы
 доставки до брокера и прикладного подтверждения. Не включайте broker-профиль в
 обычную производственную конфигурацию устройства.
@@ -366,8 +382,18 @@ T20 проверьте наличие `benchmark_agent_rabbit`, Java-завис�
 T21 запускает Kafka и контроллер KRaft в одной JVM из установленного JDK 25.
 Для каждого прогона создаются сертификаты, порты loopback, две темы и каталог
 журналов. Предпросмотр фиксирует хеши агента, зависимостей и конфигурации Kafka.
-Проверьте `benchmark_agent_kafka`, Java-зависимости и каталог `agents/kafka-runtime`,
-если профиль `kafka-ordered` недоступен. [Параметры профиля](../benchmark/README.md#t21-apache-kafka)
+Если профиль `kafka-ordered` недоступен, проверьте `benchmark_agent_kafka`,
+`web/server/build/libs/benchmark-agent-kafka.jar` с соседним каталогом
+`agent-libs` и `agents/kafka-runtime`. Квитанция обработчика, пришедшая после
+срока прогона, остаётся в первичном журнале с отметкой `late_ack_ns`.
+[Параметры профиля](../benchmark/README.md#t21-apache-kafka)
+
+T22 предлагает Core и JetStream на одном хосте. Core записывает подтверждение
+обмена с брокером по PING/PONG. JetStream записывает квитанции публикации и
+потребителя в файловой очереди. Исполнение команды подтверждает обработчик
+в обратном потоке обоих профилей. Для диагностики доступности проверьте
+`benchmark_agent_nats`, `agents/nats-runtime/bin/nats-server` и Java-зависимости.
+[Параметры профилей](../benchmark/README.md#t22-nats-и-jetstream)
 
 Копируйте готовый каталог как единое дерево. Убедитесь, что каталог и файлы
 доступны для чтения и исполнения пользователю UID 10001, а родитель назначения
@@ -377,7 +403,7 @@ T21 запускает Kafka и контроллер KRaft в одной JVM и�
 экспериментов проверяются по владельцу, оператору и разрешённому стенду.
 
 ```sh
-export KOHMAR_RESEARCH_INSTALL=/opt/kohmar-research-v1
+export KOHMAR_RESEARCH_INSTALL=/opt/kohmar-research-v2
 export KOHMAR_INTERACTION_USERS=research-a,research-b
 docker compose -f web/compose.yaml -f web/compose.research.yaml up --build -d --wait
 ```
@@ -388,18 +414,63 @@ docker compose -f web/compose.yaml -f web/compose.research.yaml up --build -d --
 и задайте `KOHMAR_WEB_GRADLE_PROPERTIES` с путём к локальному файлу его сетевых
 параметров. Оба файла используются как секреты сборки.
 
-Локальный профиль запускает T01–T07 и T10 в отдельных процессах, T08 и T09
-в процессе агента Java через JNI и FFM. Для T01–T05 доступны оба направления
-и разнесение по двум контролируемым узлам с mTLS. Узлы/движок контейнеров
-настраиваются на выделенной операторской машине по инструкции стенда.
-Для T06 и T07 требуется общий Linux-хост и идентичность процесса по UID.
-Для T10 используется отдельный локальный брокер с QoS 0, 1 и 2.
-Измерения K01 и K02 разделены по языку и операции. Профиль разрешает один активный
+Полный локальный профиль запускает транспортные агенты в отдельных процессах.
+T08, T09 и T11 работают в процессе агента Java через JNI, FFM и JNA соответственно.
+T01–T05 допускают оба направления и разнесение по двум контролируемым узлам с
+mTLS. Для T06, T07, T12 и T13 требуется общий Linux-хост. T06, T07 и T12 используют
+один UID, T13 проверяет mTLS через AF_UNIX. T10 использует отдельный локальный
+брокер с QoS 0, 1 и 2. Профили RabbitMQ, Kafka, NATS Core и JetStream также
+запускают свои брокеры. Измерения K01–K07 разделены по языку и операции.
+Профиль разрешает один активный
 стенд, 30 дней хранения, измерение до 80 с и полезную нагрузку до 7600 байт
 в транспортном плане. Квоты владельца и сервиса доступны в
 `GET /api/experiments/interaction/capabilities`.
 [Запуск двух узлов](../tests/README.md#сетевые-проверки-агентов) ·
 [Сценарии](JAVA-CPP-BENCHMARK-PLAN.md)
+
+### Первый запуск и проверка результата
+
+В «Эксперименты → Java и C++» выберите T01, штатный профиль опроса и короткий
+прогон. Проверьте число попыток, длительность и объём диска в предпросмотре.
+Оператор запускает и наблюдает исследование из браузера. Приостановка сохраняет
+завершённые попытки, продолжение подбирает оставшиеся, отмена завершает процессы
+активной попытки. Воспроизведение создаёт отдельное исследование с теми же
+входами.
+
+Для парного сопоставления T01 и T02 выберите `controlled` в обоих вариантах.
+Сохраните одинаковые корпус и seed, размер, скорость, размещение и интервал
+опроса. После выполнения выберите записи в истории и назначьте контроль.
+Запланированные операции задаёт расписание. Отправка начинается при записи
+операции в транспорт, доставка — при первом корректном приёме, подтверждение —
+при получении результата обработчика. По их разности определяются потери по
+стадиям. Дубликат — повторное получение того же ID. Тайм-аут означает отсутствие
+результата в заданный срок. Полезная скорость учитывает подтверждённые операции
+за измеренный интервал.
+
+RTT от отправки до результата включает транспорт и обработку. RTT от планового
+времени включает ещё задержку генератора и очереди. Медиана описывает середину
+распределения, p95 и p99 — медленные ответы. Для малой выборки проверяйте число
+наблюдений в хвосте. Отчёт приводит логические байты, байты кодека и байты
+измеренного фрейма отдельно. CPU, RSS и диск привязаны к указанным процессам,
+включая брокер, если он участвовал. Квитанции брокера, запись позиции и результат
+команды имеют собственные отметки времени. Для кодеков сравнивайте наносекунды
+на объект с контрольным циклом и размеры кадров. Методики и ограничения каждой
+семьи приведены в ведомости. [Ведомость покрытия](JAVA-CPP-BENCHMARK-COVERAGE.md)
+
+Скачайте ZIP и на машине исследователя выполните `python3 tools/check_study_archive.py <архив>`.
+Сверьте хеши входов, расписания и первичных строк, затем импортируйте проверенную
+копию через «Импорт архива исследования». Для переноса установочного комплекта
+скопируйте всё дерево, проверьте `(cd <каталог> && sha256sum --strict -c SHA256SUMS)`
+и задайте новый `KOHMAR_RESEARCH_INSTALL`. Сборочные SDK требуются на этапе
+подготовки комплекта. Для запуска используется среда выполнения из образа
+`research`, JDK и поставленные агенты.
+
+Если прогон прерван, проверьте причину в карточке и журнале попытки. После
+нештатной остановки локального исполнителя координатор восстановления сверяет
+поколение, владельца аренды и завершение его процессов. Подтверждённая попытка
+получает статус «Прервано», временный каталог освобождается, оператор может
+продолжить исследование. Для размещения на двух узлах и сценария S08 проверяйте
+очистку узлов, сетевого пространства и `qdisc` на выделенном стенде.
 
 ### Обновить, сохранить и восстановить
 

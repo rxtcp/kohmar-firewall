@@ -46,9 +46,13 @@ def journal(folder, identity, node, role):
         require(len(lines) == block["rows"], "row count")
         for line in lines:
             row = json.loads(line)
-            expected = identity | dict(node_id=node, role=role, phase="measure")
+            expected = identity | dict(node_id=node, role=role)
             require(all(row.get(k) == v for k, v in expected.items()), "identity")
             require(row["correlation_id"] == row["source_id"] + "-" + row["sequence"], "correlation")
+            if row["phase"] == "warmup":
+                require(role == "receiver" and row["content_verified"] and row["ack_level"] == "handler", "warmup")
+                continue
+            require(row["phase"] == "measure", "phase")
             records.append(row)
     return records
 

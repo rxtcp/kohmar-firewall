@@ -18,9 +18,8 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
-import java.util.HashSet;
+import java.util.BitSet;
 import java.util.HexFormat;
-import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -88,7 +87,8 @@ public final class PollServer implements AutoCloseable {
     private final String study;
     private final ObservationLog observations;
     private final BufferedWriter frames;
-    private final Set<String> seen = new HashSet<>();
+    private final BitSet seen = new BitSet();
+    private final BitSet warmupSeen = new BitSet();
     private final boolean withCommand;
     private final @Nullable CommandSource source;
     private String fault;
@@ -340,11 +340,14 @@ public final class PollServer implements AutoCloseable {
         var message = event.path("benchmark");
         int sourceId = Integer.parseInt(message.path("source_id").asText());
         long index = (Integer.parseInt(message.path("sequence").asText()) - 1L) * sample.devices() + sourceId - 1;
-        if (!event.path("phase").asText().equals("measure") || !event.path("type").equals(message.path("corpus"))
+        String phase = event.path("phase").asText();
+        boolean warmup = phase.equals("warmup") && warmupNs > 0;
+        if ((!phase.equals("measure") && !warmup) || !event.path("type").equals(message.path("corpus"))
                 || !event.path("send_index").isInt() || event.path("send_index").asInt() < 0
                 || sourceId < 1 || sourceId > sample.devices() || index < 0 || index >= sample.count()
                 || !java.util.Arrays.equals(Contract.canonical(sample.at((int) index)), Contract.canonical(message)))
-            throw new IOException(seen.contains("measure:" + message.path("correlation_id").asText()) ? "conflict" : "invalid_content");
+            throw new IOException(index >= 0 && index < sample.count() && (warmup ? warmupSeen : seen).get((int) index)
+                    ? "conflict" : "invalid_content");
     }
 
     private void observe(JsonNode event, long received) {
@@ -353,11 +356,15 @@ public final class PollServer implements AutoCloseable {
         var phase = event.path("phase").asText();
         var sourceId = message.path("source_id").asText();
         var key = message.path("correlation_id").asText();
-        boolean duplicate = !seen.add(phase + ":" + key);
         int source = Integer.parseInt(sourceId) - 1;
         int ordinal = Integer.parseInt(sequence);
-        boolean outOfOrder = !duplicate && ordinal < highestSequence[source];
-        highestSequence[source] = Math.max(highestSequence[source], ordinal);
+        int index = (ordinal - 1) * sample.devices() + source;
+        boolean measured = phase.equals("measure");
+        var recorded = measured ? seen : warmupSeen;
+        boolean duplicate = recorded.get(index);
+        recorded.set(index);
+        boolean outOfOrder = measured && !duplicate && ordinal < highestSequence[source];
+        if (measured) highestSequence[source] = Math.max(highestSequence[source], ordinal);
         var row = JSON.createObjectNode().put("schema_version", 1).put("study_id", study)
                 .put("variant_id", run.path("variant_id").asText()).put("run_id", run.path("run_id").asText())
                 .put("attempt_id", attempt).put("node_id", "java").put("role", "receiver").put("phase", phase)
@@ -538,6 +545,14 @@ public final class PollServer implements AutoCloseable {
                 .put("tls", socket.getSession().getProtocol()).put("cipher", socket.getSession().getCipherSuite());
     }
 
+    private synchronized String measuredFault(JsonNode frame) {
+        if (frame.path("events").valueStream().noneMatch(event -> event.path("phase").asText().equals("measure")))
+            return "none";
+        String action = fault;
+        fault = "none";
+        return action;
+    }
+
     byte[] streamMessage(byte[] raw, ObjectNode meta) throws IOException {
         long received = System.nanoTime() - origin;
         var frame = wire.decode(raw);
@@ -556,11 +571,7 @@ public final class PollServer implements AutoCloseable {
             throw new IOException("quic_lane");
         long decoded = System.nanoTime() - origin;
         if (frame.path("events").size() > 1 || frame.path("results").size() > 1) throw new IOException("batch_limit");
-        String action = "none";
-        if (!frame.path("events").isEmpty()) {
-            action = fault;
-            fault = "none";
-        }
+        String action = measuredFault(frame);
         if (action.equals("deadline")) {
             try {
                 Thread.sleep(1750);
@@ -659,11 +670,7 @@ public final class PollServer implements AutoCloseable {
                 }
                 frame = wire.decode(raw);
                 decoded = System.nanoTime() - origin;
-                String action = "none";
-                if (!frame.path("events").isEmpty()) {
-                    action = fault;
-                    fault = "none";
-                }
+                String action = measuredFault(frame);
                 if (action.equals("before")) return;
                 if (action.equals("slow")) {
                     try {

@@ -57,7 +57,7 @@ let generation = 0
 let coordinates: { x: number, y: number, row: Observation, offset?: number }[] = []
 const resize = new ResizeObserver(draw)
 const values = computed(() => (page.value?.rows ?? []).flatMap(row => {
-  const amount = metric.value.value(row.value)
+  const amount = measuredValue(row)
   return amount === null ? [] : [{ row, amount }]
 }).sort((left, right) => left.amount - right.amount))
 const buckets = computed(() => {
@@ -72,6 +72,10 @@ const buckets = computed(() => {
 const box = computed(() => [0, .25, .5, .75, 1].map(rank => nearest(values.value, rank)))
 const cdf = computed(() => values.value.flatMap((entry, index, input) =>
   input[index + 1]?.amount === entry.amount ? [] : [{ entry, fraction: (index + 1) / input.length }]))
+
+function measuredValue(row: Observation) {
+  return row.value.phase === 'warmup' ? null : metric.value.value(row.value)
+}
 
 function nearest(sorted: Value[], rank: number) {
   return sorted[Math.max(0, Math.ceil(sorted.length * rank) - 1)]?.amount ?? null
@@ -170,7 +174,7 @@ function draw() {
   const data = scope.value === 'full' ? (overview.value?.points ?? []).map(point => ({
     row: { artifact_id: point.artifact_id, row: point.row, value: {} }, t: numeric(point.time), value: numeric(point.value),
     offset: point.offset, gap: point.gap_in_bucket,
-  })) : page.value.rows.map(row => ({ row, t: time(row.value), value: metric.value.value(row.value), offset: undefined, gap: false }))
+  })) : page.value.rows.map(row => ({ row, t: time(row.value), value: measuredValue(row), offset: undefined, gap: false }))
   const xs = data.flatMap(point => point.t === null ? [] : [point.t])
   const ys = data.flatMap(point => point.value === null ? [] : [point.value])
   if (!xs.length || !ys.length) return
@@ -360,7 +364,8 @@ function rowName(row: Observation) {
           <caption>{{ metric.name }} · строки {{ page.offset + 1 }}–{{ page.offset + page.rows.length }}</caption>
           <thead><tr><th>Источник события</th><th>Время, нс</th><th>Значение, {{ metric.unit }}</th><th>Исходная строка</th></tr></thead>
           <tbody><tr v-for="(row, index) in page.rows" :key="row.artifact_id + ':' + row.row">
-            <th scope="row">{{ rowName(row) }}</th><td>{{ time(row.value) ?? '—' }}</td><td>{{ metric.value(row.value) ?? '—' }}</td>
+            <th scope="row">{{ rowName(row) }}<template v-if="row.value.phase === 'warmup'"> · прогрев</template></th>
+            <td>{{ time(row.value) ?? '—' }}</td><td>{{ metric.value(row.value) ?? '—' }}</td>
             <td><button type="button" :aria-label="'Открыть строку ' + (page.offset + index + 1) + ', событие ' + rowName(row)"
               @click="inspect(row)">Открыть</button></td>
           </tr></tbody>

@@ -15,6 +15,7 @@ import org.kohmar.web.experiment.domain.Transport;
 import org.kohmar.web.experiment.domain.Study.Level;
 import org.kohmar.web.experiment.domain.Study.Phase;
 import org.kohmar.web.experiment.domain.Study.Preview;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import org.kohmar.web.experiment.domain.Study.Work;
 import org.kohmar.web.shared.domain.ValuedEnum;
@@ -26,12 +27,15 @@ class LocalStudyStand implements StudyStand {
     private final Path root;
     private final Path build;
     private final boolean enabled;
+    private final boolean endurance;
     private final InstalledCodecs codecs;
 
     LocalStudyStand(@Value("${kohmar.interaction.root:../..}") String root,
-                    @Value("${kohmar.interaction.build:}") String directory) {
+                    @Value("${kohmar.interaction.build:}") String directory,
+                    @Value("${kohmar.interaction.endurance:false}") boolean endurance) {
         this.root = Path.of(root).toAbsolutePath().normalize();
         enabled = !directory.isBlank();
+        this.endurance = endurance;
         build = Path.of(directory).toAbsolutePath().normalize();
         codecs = new InstalledCodecs(build, this.root);
     }
@@ -130,12 +134,22 @@ class LocalStudyStand implements StudyStand {
         }
     }
 
+    private static boolean longDuration(JsonNode request) {
+        var scenario = request.path("scenario");
+        return scenario.path("id").asText().equals("S10")
+                && List.of("24h", "72h").contains(scenario.path("duration_profile").asText());
+    }
+
     @Override public boolean available(Preview preview) {
         if (preview.level() != Level.TRANSPORT) return StudyStand.super.available(preview);
-        var request = new ObjectMapper().readTree(preview.request());
+        var json = new ObjectMapper();
+        var request = json.readTree(preview.request());
+        if (longDuration(request) && !endurance) return false;
         boolean nodes = request.path("placement").asText().equals("two_hosts");
         if (network(request) && !networkAvailable()) return false;
-        return request.path("variants").valueStream().map(choice -> Transport.require(choice.path("adapter").asText(),
+        var choices = preview.matrix().excluded().isEmpty() ? request.path("variants").valueStream()
+                : preview.units().stream().map(unit -> json.readTree(unit.manifest()).path("request").path("variants").path(0));
+        return choices.map(choice -> Transport.require(choice.path("adapter").asText(),
                 choice.path("codec").asText(), choice.path("profile").asText())).distinct()
                 .allMatch(adapter -> available(adapter, false) && (!nodes || available(adapter, true)));
     }
@@ -151,27 +165,41 @@ class LocalStudyStand implements StudyStand {
                                   BiConsumer<Long, Long> counts)
             throws IOException, InterruptedException {
         if (!available() || cancel.getAsBoolean()) return;
-        var request = new ObjectMapper().readTree(work.manifest()).path("request");
+        var manifest = new ObjectMapper().readTree(work.manifest());
+        var request = manifest.path("request");
+        boolean extended = longDuration(request);
+        if (extended && !endurance) return;
+        var quotas = manifest.path("plan").path("settings").path("quotas");
+        int seconds = extended ? quotas.path("deadline_s").asInt() : 120;
+        long startup = TimeUnit.SECONDS.toNanos(quotas.path("startup_s").asInt() + 30L);
         var builder = coordinator(directory, false);
         if (network(request)) isolateNetwork(builder);
         var process = builder.start();
         try (var input = process.getOutputStream(); var output = process.inputReader()) {
             input.write(job(work));
             input.flush();
-            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
+            long idleUntil = System.nanoTime() + startup;
             while (true) {
                 boolean exited = process.waitFor(200, TimeUnit.MILLISECONDS);
                 while (output.ready()) {
                     String line = output.readLine();
                     if (line == null) break;
+                    if (extended) idleUntil = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+                    if (extended && line.equals("heartbeat")) continue;
                     if (line.matches("counts [0-9]{1,7} [0-9]{1,7}")) {
                         var values = line.split(" ");
                         counts.accept(Long.valueOf(values[1]), Long.valueOf(values[2]));
                     } else {
-                        progress.accept(ValuedEnum.fromValue(Phase.class, line).orElseThrow(IOException::new));
+                        var phase = ValuedEnum.fromValue(Phase.class, line).orElseThrow(IOException::new);
+                        if (extended && phase == Phase.WARMING) idleUntil = System.nanoTime() + startup;
+                        if (extended && phase == Phase.VALIDATING)
+                            idleUntil = System.nanoTime() + TimeUnit.SECONDS.toNanos(570);
+                        progress.accept(phase);
                     }
                 }
-                if (exited || cancel.getAsBoolean() || System.nanoTime() >= until) break;
+                long now = System.nanoTime();
+                if (exited || cancel.getAsBoolean() || now >= until || (extended && now >= idleUntil)) break;
             }
         } finally {
             // Closing stdin first lets the coordinator stop and reap both process groups.

@@ -54,12 +54,12 @@ def store(directory, name, data):
 
 
 class LocalAttempt:
-    def __init__(self, base, cpp, jar, *, attempt_id=None, generation=1, idle_s=15, lease_s=60):
+    def __init__(self, base, cpp, jar, *, attempt_id=None, generation=1, idle_s=15, lease_s=60, long_run=False):
         self.attempt_id = attempt_id or identifier()
         parsed = uuid.UUID(self.attempt_id)
         if str(parsed) != self.attempt_id or parsed.version != 7 or not 1 <= generation < 10**9:
             raise ValueError("identity")
-        if not 1 <= lease_s <= 120 or not 0 < idle_s <= 15:
+        if not 1 <= lease_s <= (280000 if long_run else 120) or not 0 < idle_s <= 15:
             raise ValueError("lease")
         self.generation = generation
         self.path = base / self.attempt_id
@@ -78,6 +78,9 @@ class LocalAttempt:
         self.phase = "queued"
         self.reason = "interrupted"
         self.events = []
+        self.long_run = long_run
+        self.status_interval = 300 if long_run else 0
+        self.next_status = 0
         self.tracked_lease = None
         self.drop_peer_caps = False
         self.plan = json.loads((ROOT / "contracts/benchmark/v1/self-check.json").read_bytes())
@@ -118,7 +121,8 @@ class LocalAttempt:
 
     def prepare(self, cancelled=lambda: False):
         identity = [self.attempt_id, str(self.generation), self.plan_hash]
-        until = min(self.deadline, time.monotonic() + 30)
+        startup = self.plan["manifest"]["plan"]["settings"]["quotas"]["startup_s"] if self.long_run else 30
+        until = min(self.deadline, time.monotonic() + startup)
         for role, artifact in (("cpp", self.cpp), ("java", self.jar)):
             directory = self.work / role
             directory.mkdir()
@@ -151,6 +155,11 @@ class LocalAttempt:
                    for role, peer in self.peers.items()}
         if expected and any(value != expected for value in replies.values()):
             raise Failure("data_lost" if "disconnected" in replies.values() else "state_mismatch")
+        if command == "status":
+            now = time.monotonic()
+            if now < self.next_status:
+                return replies
+            self.next_status = now + self.status_interval
         if len(self.events) >= 2048:
             raise Failure("event_limit")
         self.events.append({"command": command, "phase": self.phase, "time_ns": str(time.monotonic_ns()),
@@ -284,7 +293,7 @@ class LocalAttempt:
         record = {"status": status, "reason": self.reason, "attempt_id": self.attempt_id,
                   "generation": self.generation, "plan": self.plan_hash, "last_phase": self.phase, "clean": clean,
                   "processes": {} if self.nodes else {k: peer.pid for k, peer in self.peers.items()}, "agents": self.agents}
-        if self.plan["adapter"] in ("T06", "T07", "T08", "T09", "T10", "T11", "T12", "T13"):
+        if self.long_run or self.plan["adapter"] in ("T06", "T07", "T08", "T09", "T10", "T11", "T12", "T13"):
             record["complete"] = self.reason == "ok"
         if self.plan["adapter"] in ("T08", "T09", "T11"):
             record["agent_exit"] = {role: peer.process.returncode for role, peer in self.peers.items()}

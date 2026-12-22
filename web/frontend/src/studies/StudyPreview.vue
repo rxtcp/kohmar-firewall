@@ -18,6 +18,7 @@ const names: Record<string, string> = {
   one_device_only: 'Поддерживается одно устройство', memory_limit: 'Лимит памяти',
   disk_limit: 'Лимит диска', body_limit: 'Лимит тела запроса',
   scenario_adapter: 'Адаптер недоступен для этого сценария', resource_profile: 'Лимит профиля нагрузки',
+  duration_variant: 'Профиль транспорта недоступен для такой длительности', duration_workload: 'Лимит длительной серии',
   not_enough_events_for_sources: 'Недостаточно событий для всех устройств', scenario_limit: 'Лимит сценария',
   cpu_profile: 'Профиль CPU', cpu_allowed: 'Разрешённые CPU', image: 'Образ', cpu_model: 'Процессор',
   plan_sha256: 'План', inputs_sha256: 'Входы', schedule_sha256: 'Расписание', profile_sha256: 'Профиль',

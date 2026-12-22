@@ -224,8 +224,12 @@ class JdbcStudyStore implements StudyStore {
         db.update("UPDATE interaction_stand SET generation=generation+1 WHERE stand='local-test'");
         db.update("""
                 INSERT INTO interaction_lease(stand,attempt_id,generation,expires_at)
-                SELECT s.stand,a.id,s.generation,clock_timestamp()+interval '120 seconds'
+                SELECT s.stand,a.id,s.generation,clock_timestamp()+make_interval(secs => CASE
+                  WHEN v.manifest::jsonb #>> '{request,scenario,duration_profile}' IN ('24h','72h')
+                  THEN (v.manifest::jsonb #>> '{plan,settings,quotas,deadline_s}')::integer
+                  ELSE 120 END)
                 FROM interaction_stand s CROSS JOIN interaction_run r JOIN interaction_attempt a ON a.run_id=r.id
+                JOIN interaction_variant v ON v.study_id=r.study_id AND v.variant_id=r.variant_id
                 WHERE s.stand='local-test' AND r.study_id=? AND a.phase='queued' ORDER BY r.ordinal,a.attempt_no LIMIT 1
                 """, key.id().value());
         var work = lease().orElseThrow();

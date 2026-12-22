@@ -100,7 +100,8 @@ class ProcessGroup:
         bundled = artifact.parent / "agent-libs/native"
         if role == "java" and native_access and bundled.is_dir():
             access.append(f"-Djava.library.path={bundled}")
-        binary = [str(artifact)] if role == "cpp" else [java, *JAVA_FLAGS, *access, "-jar", str(artifact)]
+        heap = ["-Xmx128m"] if lease > 120 else []
+        binary = [str(artifact)] if role == "cpp" else [java, *JAVA_FLAGS, *heap, *access, "-jar", str(artifact)]
         cpus = ",".join(map(str, sorted(os.sched_getaffinity(0))[:2]))
         limit = address_mib or (1024 if role == "java" or (directory / "device.key").is_file() else 384)
         # ASan reserves shadow address space. Keep the resident memory budget in diagnostic builds.

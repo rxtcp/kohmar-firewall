@@ -21,7 +21,8 @@ import check_transport
 MAX_ARCHIVE = 512 << 20
 MAX_ENTRY = 64 << 20
 MAX_EXPANDED = 1 << 30
-MAX_FILES = 16384
+MAX_FILES = 60000
+MAX_CHECKSUMS = (MAX_FILES - 1) * (256 + 67)
 REQUIRED = {
     'manifest.json', 'plan/request.json', 'plan/resolved.json', 'plan/schedule.jsonl', 'inputs/index.json',
     'environment/cpp.json', 'environment/java.json', 'analysis/method.json', 'analysis/summary.json',
@@ -30,7 +31,7 @@ REQUIRED = {
 ORIGINAL = {
     'result.json', 'events.json', 'before.json', 'after.json', 'plan.json', 'report.json', 'summary.json',
     'schema.json', 'sender.json', 'source.json', 'fault.json', 'network.json', 'broker.json', 'handler.jsonl',
-    'polls.jsonl', 'messages.proto', 'messages.fbs', 'messages.capnp', 'transport.proto', 'service.proto', 'unary.proto',
+    'polls.jsonl', 'polls.jsonl.gz', 'handler.jsonl.gz', 'messages.proto', 'messages.fbs', 'messages.capnp', 'transport.proto', 'service.proto', 'unary.proto',
     'binary-v1.json', 'cpp/frame.bin', 'java/frame.bin',
 }
 UUID = re.compile(r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}')
@@ -91,7 +92,7 @@ def unpack(path, root):
                     'entry', name)
             total += info.file_size
             require(0 <= info.file_size <= MAX_ENTRY and total <= MAX_EXPANDED
-                    and (name != 'checksums.sha256' or info.file_size <= 8 << 20), 'quota', name)
+                    and (name != 'checksums.sha256' or info.file_size <= MAX_CHECKSUMS), 'quota', name)
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             checksum = hashlib.sha256()
@@ -110,7 +111,7 @@ def unpack(path, root):
         for line in stream:
             checksum, separator, name = line.rstrip('\n').partition('  ')
             require(separator and re.fullmatch(r'[0-9a-f]{64}', checksum) and name not in declared
-                    and len(declared) < MAX_FILES, 'checksums', 'invalid index row')
+                    and len(declared) < MAX_FILES - 1, 'checksums', 'invalid index row')
             declared[safe_name(name)] = checksum
     require(actual == declared and REQUIRED <= actual.keys(), 'checksums', 'entry set or digest differs')
     return actual
@@ -187,6 +188,10 @@ def large_transport(directory, expected):
     def receives():
         for row in indexed_rows(directory, receiver):
             require(row['role'] == 'receiver' and row['content_verified'], 'observations', 'receiver')
+            if row['phase'] == 'warmup':
+                require(timing['warmup_s'] > 0 and row['ack_level'] == 'handler', 'observations', 'warmup')
+                identity(row | {'phase': 'measure'})
+                continue
             elapsed = int(row['handled_ns']) - int(row['received_ns'])
             require(elapsed >= 0, 'observations', 'processing time')
             yield (identity(row), row['send_index'], elapsed, int(row['out_of_order']), int(row['duplicate']))
@@ -364,6 +369,23 @@ def verify(path):
                         check_codecs.verify(directory)
                     elif params['placement'] == 'in_process':
                         check_native.verify_attempt(directory)
+                    elif params.get('scenario', {}).get('duration_profile') in ('24h', '72h'):
+                        from interaction.endurance import metrics
+                        from interaction.t01 import duration_trace
+                        profile = params['scenario']['duration_profile']
+                        summary = read(directory / 'summary.json')
+                        duration = summary['endurance']
+                        observed = duration['observed_ns']
+                        require(observed >= params['timing']['measure_s'] * 10**9, 'duration', 'incomplete')
+                        verify_value(metrics(directory, profile) | {'observed_ns': observed}, duration, 'duration')
+                        transport = execution['plan']['settings']['transport']['protocol']
+                        count, peak, request_bytes, response_bytes, unmatched = duration_trace(
+                            directory, transport, params['workload']['direction'])
+                        require(count == summary.get('messages' if transport == 'wss' else 'http_requests')
+                                and peak == summary['max_in_flight'] and unmatched == summary['trace_unmatched']
+                                and str(request_bytes) == summary['request_bytes']
+                                and str(response_bytes) == summary['response_bytes'], 'duration', 'trace')
+                        validator = large_transport(directory, expected)
                     elif int(expected['planned']) > 10000:
                         validator = large_transport(directory, expected)
                     else:

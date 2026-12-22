@@ -81,7 +81,7 @@ T01–T05, T14–T17 допускают сетевое размещение с �
 | Агенты, брокеры | transport | S07 Прерывание и повтор | C `scenario_participant_faults`, `scenario_coordinator_crash`, `scenario_unplanned_coordinator_exit` | `lease-red-measured`, `lease-green`, `stage12-evidence.tar.gz` | Реестр v1, аренда с PID, boot ID и временем запуска | Короткая проверка пройдена |
 | Эмуляция сети | transport | S08 Задержка, потери, отмена | V `sch_netem` с первичными квитанциями | `stage12-evidence.tar.gz`, `t20-evidence.tar.gz`–`t22-evidence.tar.gz` | Реестр v1, Linux Debian 6.12.117 | Короткая проверка пройдена |
 | Планировщик | transport | S09 Масштаб | C `scenario_scale` | `native-reconciled.json`, `stage12-evidence.tar.gz`, журналы этапа 17 | Реестр v1 | Короткий контроль T01 на 1, 10, 100 и 1 000 логических источников, длительная кампания открыта |
-| Журналы ресурсов | transport | S10 Длительность и ротация | C `scenario_endurance_pilot` | `native-reconciled.json`, `stage12-evidence.tar.gz`, журналы этапа 17 | Реестр v1 | Короткий пилот проверен, 24 и 72 часа открыты |
+| Журналы ресурсов | transport | S10 Длительность и ротация | C `scenario_endurance_pilot` | `native-reconciled.json`, `stage12-evidence.tar.gz`, журналы этапа 17 | Реестр v1 | Пилот проверен. T01/poll-v1 и T03/controlled доступны для запуска на 24 и 72 часа на выделенном стенде. Длительные измерения открыты |
 
 ## Границы выводов
 

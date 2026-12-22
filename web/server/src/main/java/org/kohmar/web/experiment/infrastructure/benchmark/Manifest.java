@@ -2,7 +2,9 @@ package org.kohmar.web.experiment.infrastructure.benchmark;
 
 import java.time.Instant;
 import java.util.HashSet;
+import java.util.Set;
 import org.kohmar.web.experiment.domain.ExperimentId;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -99,10 +101,18 @@ final class Manifest {
         long available = 1000L * (timing.path("measure_s").asLong() + timing.path("drain_s").asLong());
         if (load.path("direction").asText().equals("java_to_cpp") && count * interval >= available)
             throw new IllegalArgumentException("capacity " + prefix + "timing");
-        if (seconds > limits.path("deadline_s").asInt()) throw new IllegalArgumentException("capacity " + prefix + "timing");
+        int deadline = limits.path("deadline_s").asInt();
+        if (seconds > deadline || (!endurance(request) && (deadline > 600 || limits.path("disk_mib").asInt() > 1024)))
+            throw new IllegalArgumentException("capacity " + prefix + "timing");
         if (repeats > limits.path("max_runs").asInt() || count * repeats > limits.path("max_messages").asInt()
                 || count * repeats * (size * 2L + 512) > (limits.path("disk_mib").asLong() << 20))
             throw new IllegalArgumentException("capacity " + prefix + "repetitions");
+    }
+
+    static boolean endurance(JsonNode request) {
+        var scenario = request.path("scenario");
+        return scenario.path("id").asText().equals("S10")
+                && Set.of("24h", "72h").contains(scenario.path("duration_profile").asText());
     }
 
     private static String variantId(ObjectNode plan) {

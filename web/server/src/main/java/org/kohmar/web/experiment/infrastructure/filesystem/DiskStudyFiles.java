@@ -160,7 +160,10 @@ class DiskStudyFiles implements StudyFiles {
             for (JsonNode pid : outcome.path("processes").values())
                 if (ProcessHandle.of(pid.asLong()).isPresent()) throw new IOException("live_agent");
             boolean network = manifest.path("request").path("scenario").path("id").asText().equals("S08");
-            boolean endurance = manifest.path("request").path("scenario").path("id").asText().equals("S10");
+            var scenario = manifest.path("request").path("scenario");
+            boolean endurance = scenario.path("id").asText().equals("S10");
+            String duration = scenario.path("duration_profile").asText();
+            boolean longRun = endurance && !duration.equals("pilot");
             if (endurance && Files.isRegularFile(folder.resolve("resource-index.json"), LinkOption.NOFOLLOW_LINKS))
                 resources(attempt, folder, files);
             if (network && Files.isRegularFile(folder.resolve("network.json"), LinkOption.NOFOLLOW_LINKS)) {
@@ -212,8 +215,10 @@ class DiskStudyFiles implements StudyFiles {
                     files.add(describe(attempt, folder, "broker.json"));
             }
             boolean nativeCall = manifest.path("request").path("placement").asText().equals("in_process");
-            for (String name : nativeCall ? List.of("report.json", "summary.json") : codec ? CODEC_FILES : METRICS)
-                files.add(describe(attempt, folder, name));
+            for (String name : nativeCall ? List.of("report.json", "summary.json") : codec ? CODEC_FILES : METRICS) {
+                String filename = longRun && name.endsWith(".jsonl") ? name + ".gz" : name;
+                files.add(describe(attempt, folder, filename));
+            }
             for (String role : nativeCall ? List.of("java") : List.of("cpp", "java")) blocks(attempt, folder, role, files, true);
             var summary = json.readTree(bytes(folder, "summary.json"));
             if (!summary.path("plan_sha256").equals(manifest.path("plan_sha256"))
@@ -223,8 +228,12 @@ class DiskStudyFiles implements StudyFiles {
                 throw new IOException("metrics");
             if (network && (!summary.path("network").path("profile").equals(manifest.path("request").path("fault_profile"))
                     || files.stream().noneMatch(file -> file.name().equals("network.json")))) throw new IOException("network_metrics");
-            if (endurance && (!summary.path("endurance").path("profile").asText().equals("pilot")
+            var durationReport = summary.path("endurance");
+            if (endurance && (!durationReport.path("profile").asText().equals(duration)
                     || files.stream().noneMatch(file -> file.name().equals("resource-index.json")))) throw new IOException("resource_metrics");
+            if (longRun && (!summary.path("trace_format").asText().equals("gzip-jsonl")
+                    || durationReport.path("observed_ns").asLong() < manifest.path("request").path("timing").path("measure_s").asLong() * 1_000_000_000L))
+                throw new IOException("duration_incomplete");
             if (codec) verifyCodec(folder, files, summary, manifest);
             var passport = json.readTree(bytes(folder, "before.json"));
             if (summary instanceof ObjectNode metrics) {

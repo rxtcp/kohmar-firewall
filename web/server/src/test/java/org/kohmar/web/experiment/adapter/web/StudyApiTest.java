@@ -842,6 +842,31 @@ class StudyApiTest extends PostgresTest {
         send(delete(url), 200);
     }
 
+    @Test
+    void enduranceUsesTheRequestedRealDurationAndRequiresAnEnabledStand() throws Exception {
+        var input = mapper.readTree(request).asObject().put("repetitions", 1).put("resource_profile", "research");
+        input.withObjectProperty("workload").putArray("rate_per_second").add(1);
+        var scenario = input.putObject("scenario").put("id", "S10").put("version", 1);
+        var timing = input.withObjectProperty("timing");
+        int otherPhases = timing.path("warmup_s").asInt() + timing.path("drain_s").asInt() + timing.path("cooldown_s").asInt();
+        for (var entry : java.util.Map.of("24h", 86_400, "72h", 259_200).entrySet()) {
+            scenario.put("duration_profile", entry.getKey());
+            timing.put("measure_s", entry.getValue());
+            var plan = send(post(API + "/preview").content(input.toString()), 200);
+            assertThat(plan.path("available").asBoolean()).isFalse();
+            assertThat(plan.path("runs").asInt()).isEqualTo(1);
+            assertThat(plan.path("seconds").asInt()).isEqualTo(entry.getValue() + otherPhases);
+            assertThat(plan.path("messages").asLong()).isEqualTo(entry.getValue().longValue());
+            assertThat(plan.path("plan").path("settings").path("quotas").path("deadline_s").asInt())
+                    .isGreaterThan(plan.path("seconds").asInt());
+        }
+        input.withObjectProperty("workload").putArray("rate_per_second").add(2);
+        send(post(API + "/preview").content(input.toString()), 400);
+        input.remove("scenario");
+        timing.put("measure_s", 81);
+        assertThat(send(post(API + "/preview").content(input.toString()), 429).path("field").asText()).isEqualTo("timing");
+    }
+
     private String matrixRequest() {
         return request.replace("[256]", "[256,512]").replace("[10]", "[5,10]")
                 .replace("\"repetitions\": 2", "\"repetitions\": 3");

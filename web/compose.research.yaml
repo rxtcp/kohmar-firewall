@@ -5,6 +5,7 @@ services:
     environment:
       KOHMAR_INTERACTION_ROOT: /opt/kohmar-research
       KOHMAR_INTERACTION_BUILD: /opt/kohmar-research/agents
+      KOHMAR_INTERACTION_ENDURANCE: "${KOHMAR_INTERACTION_ENDURANCE:-false}"
       KOHMAR_INTERACTION_USERS: "${KOHMAR_INTERACTION_USERS:?Specify registered research operators}"
     volumes:
       - type: bind

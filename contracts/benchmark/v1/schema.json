@@ -30,9 +30,9 @@
   },
   "toolchain": {"java": [25,25], "cxx": [23,23], "qt": [6,6], "mode": "Release", "sanitizer": "off"},
   "quotas": {
-    "cpu_cores": [1,4], "memory_mib": [64,1024], "disk_mib": [64,1024], "processes": [2,64],
+    "cpu_cores": [1,4], "memory_mib": [64,1024], "disk_mib": [64,4096], "processes": [2,64],
     "open_files": [16,1024], "startup_s": [1,120], "idle_s": [1,120], "stop_s": [1,60],
-    "deadline_s": [1,600], "max_runs": [1,2000], "max_messages": [1,1000000]
+    "deadline_s": [1,280000], "max_runs": [1,2000], "max_messages": [1,1000000]
   },
   "plan": {"schema_version": [1,1], "parameters": "request", "settings": "profile"},
   "manifest": {

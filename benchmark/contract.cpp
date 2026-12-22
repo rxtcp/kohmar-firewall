@@ -290,7 +290,10 @@ QString validatePlan(const QJsonObject &plan, const QString &path) {
   const auto available = 1000LL * (timing["measure_s"].toInteger() + timing["drain_s"].toInteger());
   if (load["direction"] == "java_to_cpp" && rate * timing["measure_s"].toInteger() * interval >= available)
     return "capacity " + prefix + "timing";
-  if (duration > limits["deadline_s"].toInt())
+  const auto durationProfile = params["scenario"].toObject()["duration_profile"];
+  const bool endurance = scenario == "S10" && (durationProfile == "24h" || durationProfile == "72h");
+  const auto deadline = limits["deadline_s"].toInt();
+  if (duration > deadline || (!endurance && (deadline > 600 || limits["disk_mib"].toInt() > 1024)))
     return "capacity " + prefix + "timing";
   if (repeats > limits["max_runs"].toInt() || total > limits["max_messages"].toInt() ||
       total * (size * 2 + 512) > (limits["disk_mib"].toInteger() << 20))

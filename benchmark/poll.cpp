@@ -142,6 +142,7 @@ struct Settings {
   seconds warmup{}, duration{}, drain{}, cooldown{};
   QString inputsHash;
   QString scheduleHash;
+  QString adapter;
   QJsonObject transport;
   QString scenario;
   QString scenarioFault;
@@ -207,6 +208,7 @@ Settings settings(const QString &attempt) {
           seconds(times["cooldown_s"].toInt()),
           run["inputs_sha256"].toString(),
           run["schedule_sha256"].toString(),
+          config["adapter"].toString(),
           transport,
           request["scenario"].toObject()["id"].toString(),
           request["fault_profile"].toString("none"),
@@ -221,11 +223,10 @@ public:
     QCryptographicHash hash(QCryptographicHash::Sha256);
     QJsonArray schedule;
     for (int i = 0; i < plan.count; ++i) {
-      const bool alert = (plan.scenario == "S02" && i % 20 == 0) || (plan.scenario == "S06" && i % 4 != 0);
-      const auto corpus = alert ? QStringLiteral("alert") : plan.corpus;
-      auto input = message(plan.seed, plan.repeat, i, corpus, plan.size, plan.scenario, plan.devices);
+      auto input = generated(i);
       hash.addData(canonical(input) + '\n');
-      inputs.emplace_back(std::move(input));
+      if (plan.scenario != "S10")
+        inputs.emplace_back(std::move(input));
       submissions[i].due = scheduledNs(i, plan.count, plan.rate, plan.scenario, plan.seed, plan.repeat);
       schedule.append(QString::number(submissions[i].due));
     }
@@ -242,9 +243,10 @@ public:
       auto &record = submissions[i];
       if (!wait(token, origin + nanoseconds(record.due)))
         return;
+      const auto input = inputAt(i);
       std::scoped_lock lock(mutex);
       const auto dropped = queue.droppedCount();
-      queue.append(inputs[i]["corpus"].toString(), {{"benchmark", inputs[i]}, {"phase", "measure"}});
+      queue.append(input["corpus"].toString(), {{"benchmark", input}, {"phase", "measure"}});
       if (queue.droppedCount() == dropped) {
         record.submitted = ns(Clock::now() - origin);
         peak = std::max(peak, ++depth);
@@ -273,6 +275,20 @@ public:
       events[i] = event;
     }
     return events;
+  }
+
+  QJsonArray warmupBatch(int &index) const {
+    device::Events warmup;
+    const int count =
+        plan.interval == 0ms
+            ? 1
+            : int(std::clamp<qint64>((plan.rate * plan.interval.count()) / 1000, 1, device::maxBatch));
+    for (int i = 0; i < count; ++i) {
+      const auto input = inputAt(index++ % plan.count);
+      warmup.append(input["corpus"].toString(),
+                    {{"benchmark", input}, {"phase", "warmup"}, {"send_index", 0}});
+    }
+    return warmup.batch();
   }
 
   QString dropped() {
@@ -305,7 +321,7 @@ public:
     const int index = message["sequence"].toString().toInt() - 1;
     const auto key = command["command_id"];
     const int send = command["send_index"].toInt(-1);
-    if (index < 0 || index >= plan.count || send < 0 || message != inputs[index] ||
+    if (index < 0 || index >= plan.count || send < 0 || message != inputAt(index) ||
         key != message["correlation_id"] || key != message["body"].toObject()["command_id"])
       throw std::runtime_error("command_type");
     auto row = plan.identity;
@@ -347,14 +363,15 @@ public:
     Blocks blocks;
     for (int i = 0; i < plan.count; ++i) {
       const auto &record = submissions[i];
+      const auto input = inputAt(i);
       auto base = plan.identity;
-      base.insert("sequence", inputs[i]["sequence"]);
-      base.insert("source_id", inputs[i]["source_id"]);
-      base.insert("correlation_id", inputs[i]["correlation_id"]);
-      base.insert("operation", inputs[i]["corpus"]);
+      base.insert("sequence", input["sequence"]);
+      base.insert("source_id", input["source_id"]);
+      base.insert("correlation_id", input["correlation_id"]);
+      base.insert("operation", input["corpus"]);
       base.insert("payload_bytes", plan.size);
       if (base.contains("generation"))
-        base.insert("payload_sha256", inputs[i]["content_sha256"]);
+        base.insert("payload_sha256", input["content_sha256"]);
       base.insert("scheduled_ns", QString::number(record.due));
       base.insert("deadline_ns", QString::number(ns(plan.duration + plan.drain)));
       base.insert("send_index", 0);
@@ -372,7 +389,7 @@ public:
       for (const auto &send : record.sends) {
         auto row = base;
         row.insert("send_index", index++);
-        row.insert("encoded_bytes", QString::number(wire::encodedSize(inputs[i])));
+        row.insert("encoded_bytes", QString::number(wire::encodedSize(input)));
         row.insert("framed_bytes", QString::number(send.bytes));
         row.insert("batch_id", QString::number(send.frame));
         row.insert("batch_count", send.batch);
@@ -404,6 +421,15 @@ public:
 
 private:
   std::atomic<int> &queueSample;
+
+  QJsonObject generated(int index) const {
+    const bool alert =
+        (plan.scenario == "S02" && index % 20 == 0) || (plan.scenario == "S06" && index % 4 != 0);
+    return message(plan.seed, plan.repeat, index, alert ? QStringLiteral("alert") : plan.corpus, plan.size,
+                   plan.scenario, plan.devices);
+  }
+
+  QJsonObject inputAt(int index) const { return inputs.empty() ? generated(index) : inputs.at(index); }
 
   Submission &record(const QJsonObject &event) {
     const auto input = event["benchmark"].toObject();
@@ -496,7 +522,14 @@ void execute(std::stop_token token, const QString &attempt,
   std::jthread producer;
   if (!reverse)
     producer = std::jthread([&](std::stop_token stop) { load.produce(stop, origin); });
-  QByteArray traces;
+  QFile traces("polls.jsonl");
+  if (!traces.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+    throw std::runtime_error("poll_trace");
+  const auto appendTrace = [&](const QJsonObject &trace) {
+    const auto bytes = canonical(trace) + '\n';
+    if (traces.write(bytes) != bytes.size())
+      throw std::runtime_error("poll_trace");
+  };
   QJsonArray results;
   int frameId = 0;
   int skipped = 0;
@@ -508,6 +541,11 @@ void execute(std::stop_token token, const QString &attempt,
   const bool longPoll = plan.transport.contains("hold_ms");
   const bool stream = immediate && !longPoll && !sseRest;
   auto due = start;
+  std::optional<Clock::time_point> regularPoll;
+  int warmupIndex = 0;
+  const bool warmTelemetry =
+      !reverse && plan.count > 0 && plan.warmup > 0s &&
+      (plan.adapter == "T01" || plan.adapter == "T02" || plan.adapter == "T03" || plan.adapter == "T04");
   while (due < end && wait(token, due)) {
     auto now = Clock::now();
     // Drain outstanding work only. An idle tick near the deadline cannot be completed reliably.
@@ -523,7 +561,7 @@ void execute(std::stop_token token, const QString &attempt,
       if (!notification.trace.isEmpty()) {
         notification.trace.insert("channel", "sse");
         notification.trace.insert("finished_ns", QString::number(ns(Clock::now() - start)));
-        traces.append(canonical(notification.trace) + '\n');
+        appendTrace(notification.trace);
       }
       if (notificationOnly && !notification.reply) {
         due = Clock::now() + (notification.trace.isEmpty() ? 0ms : 30ms);
@@ -538,8 +576,11 @@ void execute(std::stop_token token, const QString &attempt,
 #else
     const bool noTelemetry = frameId == 0;
 #endif
-    const bool waiting = stream && !noTelemetry && !reverse && results.isEmpty();
-    const auto events = noTelemetry ? QJsonArray{} : load.batch(token, end, waiting);
+    const bool warmupFrame = warmTelemetry && !noTelemetry && now < origin;
+    const bool waiting = !warmupFrame && stream && !noTelemetry && !reverse && results.isEmpty();
+    const auto events = noTelemetry   ? QJsonArray{}
+                        : warmupFrame ? load.warmupBatch(warmupIndex)
+                                      : load.batch(token, end, waiting);
     if (waiting) {
       now = Clock::now();
       if (events.isEmpty() || token.stop_requested() || now >= end)
@@ -609,7 +650,7 @@ void execute(std::stop_token token, const QString &attempt,
     auto &trace = response.trace;
     bool waitingForResult = false;
     const bool submitted = !plan.identity.contains("generation") || trace["published"].toBool();
-    if (submitted)
+    if (submitted && !warmupFrame)
       load.sent(events, frameId, body.size(), ns(sent - origin));
     if (plan.identity.contains("generation")) {
       trace.insert("generation", plan.identity["generation"]);
@@ -652,12 +693,15 @@ void execute(std::stop_token token, const QString &attempt,
     const bool acknowledged = verified && !late;
     if (verified && late) {
       trace.insert("late_ack_ns", QString::number(ns(verifiedAt - start)));
-      load.lateReply(events);
+      if (!warmupFrame)
+        load.lateReply(events);
     }
     trace.insert("acknowledged", acknowledged);
     if (acknowledged) {
-      load.confirm(events, expected, ns(verifiedAt - origin));
-      confirmed += events.size();
+      if (!warmupFrame) {
+        load.confirm(events, expected, ns(verifiedAt - origin));
+        confirmed += events.size();
+      }
       if (plan.scenario == "S08" && !events.isEmpty())
         trace.insert("handler_ack_ns", QString::number(ns(verifiedAt - start)));
       trace.insert("ack_ns", QString::number(ns(Clock::now() - sent)));
@@ -723,16 +767,29 @@ void execute(std::stop_token token, const QString &attempt,
     // One snapshot per exchange. Both values are bounded by the manifest's message limit.
     counts.store((confirmed << 32) | load.dropped().toUInt(), std::memory_order_relaxed);
     if (!notificationOnly)
-      traces.append(canonical(trace) + '\n');
+      appendTrace(trace);
     if (immediate) {
       if (plan.transport["protocol"] == "mmap" && !acknowledged)
         break;
       if (plan.count > 0 && confirmed == quint64(plan.count) && results.isEmpty())
         break;
       due = Clock::now() + (acknowledged && !waitingForResult ? milliseconds(0) : milliseconds(100));
+      if (warmupFrame)
+        due = std::max(due, std::min(origin, now + nanoseconds(1'000'000'000LL / plan.rate)));
       continue;
     }
-    due += plan.interval;
+    if (regularPoll) {
+      due = *regularPoll;
+      regularPoll.reset();
+    } else {
+      due += plan.interval;
+      // Keep the transport's measured polling cadence when a short warmup has only its cold poll.
+      if (warmTelemetry && frameId == 1 && due >= origin && Clock::now() < origin) {
+        regularPoll = due;
+        due = std::max(Clock::now(), start + duration_cast<milliseconds>(plan.warmup) / 2);
+        continue;
+      }
+    }
     while (due < Clock::now() && due < end) {
       ++skipped;
       due += plan.interval;
@@ -767,7 +824,9 @@ void execute(std::stop_token token, const QString &attempt,
     producer.join();
     load.publish();
   }
-  write("polls.jsonl", traces);
+  if (!traces.flush())
+    throw std::runtime_error("poll_trace");
+  traces.close();
   write("sender.json", canonical(QJsonObject{{"inputs_sha256", plan.inputsHash},
                                              {"skipped_ticks", skipped},
                                              {"queue_peak", load.peakDepth()},

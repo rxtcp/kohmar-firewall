@@ -26,6 +26,7 @@ void option(const Config &config, const char *name, const QByteArray &value) {
 Config options(quint16 port) {
   Config config(rd_kafka_conf_new(), rd_kafka_conf_destroy);
   option(config, "bootstrap.servers", "localhost:" + QByteArray::number(port));
+  option(config, "broker.address.family", "v4");
   option(config, "security.protocol", "ssl");
   option(config, "ssl.ca.location", "ca.pem");
   option(config, "ssl.certificate.location", "cpp.pem");
@@ -186,10 +187,11 @@ Kafka::~Kafka() = default;
 
 void Kafka::setStopToken(std::stop_token stop) { state->stop = stop; }
 
-HttpResult Kafka::post(const QByteArray &body, Clock::time_point end, int snapshot) {
+HttpResult Kafka::post(const QByteArray &body, Clock::time_point end, int snapshot, bool bootstrap) {
   auto &s = *state;
   const auto start = Clock::now();
-  const auto until = std::min(start + seconds(5), end);
+  const auto deadline = std::min(start + seconds(5), end);
+  const auto replyDeadline = bootstrap ? std::min(start + seconds(10), end) : deadline;
   const auto id = QByteArray::number(snapshot);
   QJsonObject trace{{"protocol", "kafka"},
                     {"security", "mtls13"},
@@ -198,10 +200,12 @@ HttpResult Kafka::post(const QByteArray &body, Clock::time_point end, int snapsh
                     {"request_topic", QString::fromLatin1(s.request)},
                     {"response_topic", QString::fromLatin1(s.response)},
                     {"request_bytes", QString::number(body.size())}};
+  if (bootstrap)
+    trace.insert("bootstrap", true);
   std::optional<QJsonObject> reply;
-  while (s.pending && s.active(until))
-    rd_kafka_poll(s.producer.get(), s.wait(until));
-  if (s.active(until) && !s.pending) {
+  while (s.pending && s.active(deadline))
+    rd_kafka_poll(s.producer.get(), s.wait(deadline));
+  if (s.active(deadline) && !s.pending) {
     s.delivery.reset();
     const auto publishing = Clock::now();
     if (rd_kafka_producev(s.producer.get(), RD_KAFKA_V_TOPIC(s.request.constData()), RD_KAFKA_V_PARTITION(0),
@@ -214,12 +218,12 @@ HttpResult Kafka::post(const QByteArray &body, Clock::time_point end, int snapsh
       trace.insert("published", true);
       trace.insert("request_publish_ns", duration(publishing));
       trace.insert("request_sha256", digest(body));
-      while (s.pending && s.active(until))
-        rd_kafka_poll(s.producer.get(), s.wait(until));
+      while (s.pending && s.active(deadline))
+        rd_kafka_poll(s.producer.get(), s.wait(deadline));
       if (s.delivery) {
         trace.insert("request_offset", QString::number(*s.delivery));
         trace.insert("request_broker_ack_ns", duration(publishing));
-        reply = s.receive(id, until, trace);
+        reply = s.receive(id, replyDeadline, trace);
       }
     }
   }

@@ -567,7 +567,10 @@ void execute(std::stop_token token, const QString &attempt,
     else if (!events.isEmpty())
       response.trace.insert("pending_id",
                             events.first().toObject()["benchmark"].toObject()["correlation_id"]);
-#elif defined(KOHMAR_MQTT) || defined(KOHMAR_ZMQ) || defined(KOHMAR_RABBIT) || defined(KOHMAR_KAFKA)
+#elif defined(KOHMAR_KAFKA)
+    const bool bootstrap = frameId == 1 && !reverse && now < origin;
+    auto response = connection.post(body, end, frameId, bootstrap);
+#elif defined(KOHMAR_MQTT) || defined(KOHMAR_ZMQ) || defined(KOHMAR_RABBIT)
     auto response = connection.post(body, end, frameId);
 #elif defined(KOHMAR_QUIC)
     auto response = connection.post(body, end, commandLane);

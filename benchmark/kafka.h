@@ -12,7 +12,7 @@ public:
   ~Kafka();
 
   void setStopToken(std::stop_token stop);
-  HttpResult post(const QByteArray &body, Clock::time_point end, int snapshot);
+  HttpResult post(const QByteArray &body, Clock::time_point end, int snapshot, bool bootstrap);
   bool closeStream();
 
 private:

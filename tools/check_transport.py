@@ -556,7 +556,7 @@ def kafka_metrics(polls, handlers, broker):
                 rss_bytes=max((x["rss"] for x in broker["resources"]), default=0), persisted_bytes=broker["persisted_bytes"])
 
 
-def verify_kafka(folder, polls, handlers, summary, result, manifest, reverse, events):
+def verify_kafka(folder, polls, handlers, sends, summary, result, manifest, reverse, events):
     broker = read(folder / "broker.json")
     settings = manifest["plan"]["settings"]["transport"]
     namespace = f"kohmar.{manifest['study_id']}.{result['attempt_id']}.{result['generation']}"
@@ -574,10 +574,20 @@ def verify_kafka(folder, polls, handlers, summary, result, manifest, reverse, ev
     require(len(polls) == len(handlers) == summary["messages"] > 0 and summary["stream_closed"]
             and not summary["stream_errors"], "Kafka completion")
     order = []
+    late_batches = []
+    timing = manifest["request"]["timing"]
+    deadline = sum(timing[key] for key in ("warmup_s", "measure_s", "drain_s")) * 10**9
     end = -1
     for offset, (poll, handler) in enumerate(zip(polls, handlers, strict=True)):
         snapshot = str(offset + 1)
-        require(poll["acknowledged"] and poll["published"] and poll["snapshot"] == handler["snapshot"]
+        late = poll.get("late_ack_ns")
+        if late is None:
+            require(poll["acknowledged"], "Kafka handler receipt")
+        else:
+            require(not poll["acknowledged"] and offset + 1 == len(polls)
+                    and int(poll["sent_ns"]) < deadline < int(late)
+                    and int(poll["finished_ns"]) <= int(late), "Kafka late ACK timing")
+        require(poll["published"] and poll["snapshot"] == handler["snapshot"]
                 == handler["kafka_snapshot"] == snapshot, "Kafka handler receipt")
         require(all(poll[k] == handler[k] == value for k, value in dict(
             protocol="kafka", security="mtls13", key="lab", partition=0, request_topic=namespace + ".request",
@@ -594,7 +604,8 @@ def verify_kafka(folder, polls, handlers, summary, result, manifest, reverse, ev
                     and poll[role + "_sha256"] == handler[role + "_sha256"]
                     and re.fullmatch(r"[a-f0-9]{64}", poll[role + "_sha256"]), "Kafka body")
         if reverse:
-            require(poll.get("result_id") == handler.get("result_id") and poll.get("command_id") == handler.get("command_id"),
+            expected_command = handler.get("command_id") if late is None else None
+            require(poll.get("result_id") == handler.get("result_id") and poll.get("command_id") == expected_command,
                     "Kafka command trace")
             if "command_id" in poll:
                 order.append((poll["command_id"], handler["send_index"]))
@@ -602,6 +613,11 @@ def verify_kafka(folder, polls, handlers, summary, result, manifest, reverse, ev
             require(poll["events"] == 1 and all(poll[k] == handler[k] for k in ("event_id", "event_sha256", "event_send_index")),
                     "Kafka event")
             order.append((poll["event_id"], poll["event_send_index"]))
+            if late is not None:
+                late_batches.append((snapshot, poll["event_id"]))
+    require(late_batches == [(row["batch_id"], row["correlation_id"]) for row in sends
+                             if row["outcome"] == "timeout" and row.get("reason_code") == "ack_after_deadline"],
+            "Kafka late ACK journal")
     for role in ("request", "response"):
         field = role + "_bytes"
         require(sum(int(row[field]) for row in polls) == int(summary[field]), "Kafka totals")
@@ -801,7 +817,7 @@ def verify_attempt(folder):
         elif nats:
             order = verify_nats(folder, polls, handlers, summary, result, manifest, reverse, events)
         elif kafka:
-            order = verify_kafka(folder, polls, handlers, summary, result, manifest, reverse, events)
+            order = verify_kafka(folder, polls, handlers, sends, summary, result, manifest, reverse, events)
         elif mqtt:
             order = verify_mqtt(folder, polls, handlers, summary, result, manifest, reverse, events)
         else:

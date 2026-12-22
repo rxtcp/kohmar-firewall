@@ -574,6 +574,8 @@ void execute(std::stop_token token, const QString &attempt,
       response.trace.insert("pending_id",
                             events.first().toObject()["benchmark"].toObject()["correlation_id"]);
 #elif defined(KOHMAR_KAFKA)
+    if (sent >= end)
+      break;
     const bool bootstrap = frameId == 1 && !reverse && now < origin;
     auto response = connection.post(body, end, frameId, bootstrap);
 #elif defined(KOHMAR_MQTT) || defined(KOHMAR_ZMQ) || defined(KOHMAR_RABBIT) || defined(KOHMAR_NATS)
@@ -642,7 +644,11 @@ void execute(std::stop_token token, const QString &attempt,
         (!sseRest || notificationOnly ||
          ((*reply)["commands"].toArray().isEmpty() && (*reply)["result_ack"].toArray() == results));
     const auto verifiedAt = Clock::now();
+#ifdef KOHMAR_KAFKA
+    const bool late = verifiedAt > end;
+#else
     const bool late = plan.transport["protocol"] == "grpc" && verifiedAt > end;
+#endif
     const bool acknowledged = verified && !late;
     if (verified && late) {
       trace.insert("late_ack_ns", QString::number(ns(verifiedAt - start)));

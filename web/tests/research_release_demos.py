@@ -53,8 +53,8 @@ def launch(client, root, headers, config, directory, source=None):
         archived = json.loads((directory / 'verified.json').read_bytes())
         assert archived['valid'] and archived['accepted_runs'] == 1, archived
         url = f"{root}/studies/{archived['study_id']}"
-        assert request(client, url)['status'] == 'complete'
-        runs = request(client, url + '/runs')
+        assert request(client, url, headers=headers)['status'] == 'complete'
+        runs = request(client, url + '/runs', headers=headers)
         assert runs == json.loads((directory / 'runs.json').read_bytes())
         selected, = (attempt['metrics'] for run in runs for attempt in run['attempts'] if attempt['selected'])
         return archived['study_id'], selected
@@ -72,17 +72,17 @@ def launch(client, root, headers, config, directory, source=None):
     if source is None:
         rejected = start | {'Idempotency-Key': str(uuid4()), 'If-Match': str(draft['version'] + 1)}
         expect_http_error(409, client, url + '/start', data=b'', headers=rejected)
-        assert request(client, url)['status'] == 'draft'
+        assert request(client, url, headers=headers)['status'] == 'draft'
         write(directory / 'refusal.json', {'status': 409, 'field': 'version', 'remaining_state': 'draft'})
     request(client, url + '/start', b'', start)
     deadline = time.monotonic() + 150
     while True:
-        card = request(client, url)
+        card = request(client, url, headers=headers)
         if card['status'] in {'complete', 'failed', 'cancelled', 'interrupted'} or time.monotonic() >= deadline:
             break
         time.sleep(1)
     write(directory / 'card.json', card)
-    runs = request(client, url + '/runs')
+    runs = request(client, url + '/runs', headers=headers)
     write(directory / 'runs.json', runs)
     for run in runs:
         for attempt in run['attempts']:
@@ -90,11 +90,11 @@ def launch(client, root, headers, config, directory, source=None):
                 assert re.fullmatch(r'[A-Za-z0-9._/-]+', entry['name']) and '..' not in entry['name'].split('/')
                 target = directory / attempt['id'] / entry['name']
                 target.parent.mkdir(exist_ok=True, parents=True)
-                target.write_bytes(open_url(client, url + '/artifacts/' + entry['id']))
+                target.write_bytes(open_url(client, url + '/artifacts/' + entry['id'], headers=headers))
     assert card['status'] == 'complete', card
     selected, = (attempt['metrics'] for run in runs for attempt in run['attempts'] if attempt['selected'])
     package = directory / 'study.zip'
-    package.write_bytes(open_url(client, url + '/archive', timeout=120))
+    package.write_bytes(open_url(client, url + '/archive', headers=headers, timeout=120))
     with (directory / 'verified.json').open('w') as stream:
         subprocess.run(['python3', 'tools/check_study_archive.py', package], cwd=ROOT, check=True, stdout=stream)
     return draft['id'], selected

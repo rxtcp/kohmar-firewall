@@ -38,7 +38,8 @@ export type Preview = { plan_sha256: string, runs: number, seconds: number, rese
   retry_s: number, max_attempts: number }
 export type Study = {
   id: string, status: string, revision: number, version: number, plan_sha256: string, request: Request,
-  phase?: string, ordinal?: number, total: number, accepted: number, acknowledged?: string, dropped?: string,
+  phase?: string | null, ordinal?: number | null, attempt_id?: string | null, total: number, accepted: number,
+  acknowledged?: string | null, dropped?: string | null,
   created_at: string, updated_at: string, started_at?: string, reason?: string,
   proof?: Record<string, string>, relation: string, parent_id?: string,
   summary?: { runs: number, accepted: number, acknowledged: string }
@@ -89,6 +90,11 @@ type Metrics = { revision: string, dirty: boolean, builds: { java: string, cpp: 
   } })
 export type Run = { id: string, variant_id: string, ordinal: number, repeat_index: number, parameters: Request, attempts: { id: string, reason?: string, phase: string, validity: string,
   last_phase?: string, selected: boolean, files: Artifact[], metrics?: Metrics }[] }
+export type VariantResult = {
+  id: string, variant: Request['variants'][number], bytes: number, devices: number, rate: number, rate_basis: 'total' | 'per_device',
+  total: number, accepted: number, p99_ns: number | null, useful_rate: number | null,
+}
+export type Exchange = { direction: string, message: string, formats: string[] }
 export type MatrixSample = {
   run: string, attempt: string, adapter: string, codec: string, profile: string, devices: number,
   rate_basis: 'total' | 'per_device', bytes: number, rate: number | null, p95: number | null,

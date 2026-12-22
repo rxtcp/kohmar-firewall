@@ -135,6 +135,9 @@ async function preview() {
       и сборку benchmark-agent.jar.
     </p>
     <p>В каждом измерителе один первый вызов, прогрев от 1 с и девять блоков на операцию. Каждый повтор запускает новые процессы.</p>
-    <button class="primary" :disabled="busy || !available || !operator">{{ busy ? 'Проверка…' : 'Проверить план' }}</button>
+    <div class="actions">
+      <button class="primary" :disabled="busy || !available || !operator">{{ busy ? 'Проверка…' : 'Проверить план' }}</button>
+      <slot name="actions" />
+    </div>
   </form>
 </template>

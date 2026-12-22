@@ -179,11 +179,27 @@ async function complete(page: Page, timeout = 95000) {
   await expect(page.locator('#study-card').locator('..').getByText('Завершено')).toBeVisible({ timeout })
 }
 
+async function openRun(page: Page, ordinal: number) {
+  const summary = page.locator('details > summary').filter({ hasText: new RegExp('^Прогон ' + ordinal + ' ·') })
+  await expect(summary).toBeVisible()
+  if (!await summary.locator('..').evaluate((entry: HTMLDetailsElement) => entry.open))
+    await summary.press('Enter')
+  return page.getByRole('region', { name: 'Прогон ' + ordinal, exact: true })
+}
+
 async function shortPlan(page: Page) {
   await expect(page.getByLabel('Повторы', { exact: true })).toBeVisible({ timeout: 40000 })
+  await openTransportDetails(page)
   for (const [label, value] of [['Повторы', '1'], ['Прогрев, с', '0'], ['Измерение, с', '2'],
     ['Ожидание подтверждений, с', '4'], ['Пауза после прогона, с', '0']])
     await page.getByLabel(label, { exact: true }).fill(value)
+}
+
+async function openTransportDetails(page: Page) {
+  const summary = page.getByText('Дополнительные параметры', { exact: true })
+  await expect(summary).toBeVisible()
+  if (!await summary.locator('..').evaluate((entry: HTMLDetailsElement) => entry.open))
+    await summary.press('Enter')
 }
 
 if (build) test('compares two selected studies with an explicit keyboard-selected control', async ({ browser }) => {
@@ -471,7 +487,10 @@ if (build) test('T01 example, live updates, reconnect, downloads and selection r
     })
     await open(page)
     await expect(page.getByText('Нет сохранённых исследований.')).toBeVisible({ timeout: 25000 })
+    await expect(page.getByRole('heading', { name: 'Схема обмена' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Запустить исследование' })).toBeDisabled()
     await shot(page, 'form-1280')
+    await openTransportDetails(page)
     const seed = page.getByLabel('Seed данных')
     await seed.fill('18446744073709551616')
     await page.getByRole('button', { name: 'Проверить план' }).press('Enter')
@@ -487,7 +506,22 @@ if (build) test('T01 example, live updates, reconnect, downloads and selection r
     await expect(page.getByText('События SSE')).toBeVisible()
     await expect.poll(async () => Number(await page.getByText('Подтверждено в прогоне').locator('..').locator('dd').innerText()),
       { timeout: 28000 }).toBeGreaterThan(0)
+    const chart = page.getByRole('img', { name: 'Подтверждения по времени' })
+    await expect(chart).toBeVisible()
+    const points = await chart.locator('polyline').getAttribute('points')
+    await expect(chart.locator('polyline')).not.toHaveAttribute('points', points!)
+    const sample = page.getByRole('slider', { name: 'Снимок для просмотра' })
+    await sample.press('Home')
+    await expect(sample).toHaveValue('0')
+    await expect(sample).toHaveAttribute('aria-valuetext', /подтверждено \d/)
     await shot(page, 'progress-360')
+    await page.setViewportSize({ width: 1280, height: 900 })
+    const phaseNodes = page.locator('.steps li > span')
+    await expect(phaseNodes).toHaveCount(4)
+    const stepPositions = await phaseNodes.evaluateAll(steps => steps.map(step => step.getBoundingClientRect().top))
+    expect(new Set(stepPositions).size).toBe(1)
+    await shot(page, 'progress-1280')
+    await page.setViewportSize({ width: 360, height: 800 })
     await host.context.setOffline(true)
     await expect(page.getByText('Резервный опрос')).toBeVisible({ timeout: 8000 })
     await host.context.setOffline(false)
@@ -495,7 +529,7 @@ if (build) test('T01 example, live updates, reconnect, downloads and selection r
     await complete(page)
     expect(log.filter(entry => entry.endsWith('/stream')).length).toBeGreaterThanOrEqual(2)
     for (const index of [1, 2]) {
-      const run = page.getByRole('region', { name: 'Прогон ' + index, exact: true })
+      const run = await openRun(page, index)
       await expect(run.getByText('Доставлено уникальных').locator('..').locator('dd')).toHaveText('100')
       await expect(run.getByText('Подтверждено', { exact: true }).locator('..').locator('dd')).toHaveText('100')
       await run.getByText(/Первичные данные и отчёты/).press('Enter')
@@ -503,9 +537,10 @@ if (build) test('T01 example, live updates, reconnect, downloads and selection r
         const [file] = await Promise.all([page.waitForEvent('download'),
           run.getByRole('button', { name: 'Скачать ' + role + '/block-0.jsonl' }).press('Enter')])
         const rows = readFileSync(await file.path(), 'utf8').trim().split('\n').map(line => JSON.parse(line))
-        expect(rows).toHaveLength(100)
-        expect(new Set(rows.map(row => row.correlation_id)).size).toBe(100)
-        if (role === 'cpp') expect(rows.filter(row => row.ack_received_ns)).toHaveLength(100)
+        const measured = rows.filter(row => row.phase === 'measure')
+        expect(measured).toHaveLength(100)
+        expect(new Set(measured.map(row => row.correlation_id)).size).toBe(100)
+        if (role === 'cpp') expect(measured.filter(row => row.ack_received_ns)).toHaveLength(100)
         save('run-' + index + '-' + role, rows)
       }
     }
@@ -547,11 +582,69 @@ if (build) test('T01 example, live updates, reconnect, downloads and selection r
     await reopened.goto('/?study=' + id)
     await expect(reopened).toHaveURL(new RegExp('study=' + id + '$'))
     await complete(reopened)
-    await expect(reopened.getByRole('region', { name: /^Прогон \d/ })).toHaveCount(2)
+    await expect(reopened.locator('details > summary').filter({ hasText: /^Прогон \d ·/ })).toHaveCount(2)
   } finally {
     save('requests', log)
     await host.close()
   }
+})
+
+if (build) test('result charts use verified repeats and drill into a variant at the same workload', async ({ browser }) => {
+  test.setTimeout(120000)
+  const host = await fixture(browser, true)
+  try {
+    const page = await host.context.newPage()
+    await open(page)
+    await shortPlan(page)
+    await page.getByLabel('Профиль обмена').selectOption('both')
+    await page.getByLabel('Размер события, байт').fill('256, 512')
+    const id = await launch(page)
+    await complete(page)
+
+    const endpoint = root + '/studies/' + id
+    const api = host.context.request
+    const response = await api.get(endpoint + '/variants')
+    expect(response.ok()).toBe(true)
+    const variants = await response.json()
+    expect(variants).toHaveLength(4)
+    const first = variants.find((item: { bytes: number }) => item.bytes === 256)
+    const filtered = await (await api.get(endpoint + '/runs?variant=' + first.id)).json()
+    expect(filtered).toHaveLength(1)
+    const selected = filtered[0].attempts.find((attempt: { selected: boolean }) => attempt.selected)
+    expect(first).toMatchObject({ accepted: 1, total: 1, p99_ns: Number(selected.metrics.report.rtt.p99),
+      useful_rate: selected.metrics.report.usefulRate })
+
+    const load = page.getByRole('combobox', { name: 'Нагрузка' })
+    const size = await load.getByRole('option', { name: /^256 байт ·/ }).getAttribute('value')
+    await load.selectOption(size!)
+    const table = page.getByRole('heading', { name: 'Сводка по вариантам' }).locator('..').getByRole('table')
+    await expect(table.locator('tbody tr')).toHaveCount(2)
+    const control = page.getByRole('combobox', { name: 'Контроль', exact: true })
+    const candidate = page.getByRole('combobox', { name: 'Кандидат', exact: true })
+    await expect(control.locator('option')).toHaveCount(2)
+    const baseline = await control.inputValue()
+    const alternative = await candidate.inputValue()
+    await control.selectOption(alternative)
+    await expect(candidate).toHaveValue(baseline)
+    const tracks = page.getByRole('heading', { name: 'Задержка p99', exact: true }).locator('..').locator('.bar-track')
+    const widths = await tracks.evaluateAll(items => items.map(item => item.getBoundingClientRect().width))
+    expect(widths).toHaveLength(2)
+    expect(widths[0]).toBeCloseTo(widths[1])
+    const number = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 })
+    const row = table.getByRole('row').filter({ hasText: first.variant.profile })
+    await expect(row).toContainText(number.format(first.p99_ns / 1e6))
+    await expect(row).toContainText(number.format(first.useful_rate))
+    await table.getByRole('button', { name: /Задержка p99/ }).press('Enter')
+    await expect(table.getByRole('columnheader', { name: /Задержка p99/ })).toHaveAttribute('aria-sort', 'ascending')
+    await row.getByRole('button').press('Enter')
+    await expect(page.locator('details > summary').filter({ hasText: /^Прогон \d ·/ })).toHaveCount(1)
+    const run = await openRun(page, filtered[0].ordinal + 1)
+    await expect(run.getByText('p99 RTT, нс')).toBeVisible()
+    await expect(run.getByText(/Первичные данные и отчёты/)).toBeVisible()
+    await page.getByRole('button', { name: 'Все прогоны' }).press('Enter')
+    await expect(page.locator('details > summary').filter({ hasText: /^Прогон \d ·/ })).toHaveCount(4)
+    await shot(page, 'variants')
+  } finally { await host.close() }
 })
 
 if (build) test('same short input completes with open and closed tabs', async ({ browser }) => {
@@ -1046,12 +1139,15 @@ if (process.env.KOHMAR_TEST_PROTOBUF) test('paired formats use the same source w
     await page.getByLabel('Формат данных').selectOption('paired', { timeout: 10000 })
     await page.getByLabel('Повторы', { exact: true }).fill('2')
     const id = await launch(page)
-    const first = page.getByRole('region', { name: 'Прогон 1', exact: true })
-    const last = page.getByRole('region', { name: 'Прогон 4', exact: true })
+    await page.getByRole('button', { name: 'Результаты', exact: true }).press('Enter')
+    const first = await openRun(page, 1)
+    const last = await openRun(page, 4)
     await expect(first.getByText('Полный разбор', { exact: true })).toHaveCount(2, { timeout: 50000 })
     await expect(last.getByText(/В очереди/)).toBeVisible()
     await shot(page, 'codec-pair-partial')
     await complete(page)
+    await openRun(page, 2)
+    await openRun(page, 3)
     const url = root + '/studies/' + id
     const api = host.context.request
     const runs = await (await api.get(url + '/runs')).json()

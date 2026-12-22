@@ -1,16 +1,20 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { api, json } from '../api'
-import { create, explain, pageSize, path, root, start, type Capabilities, type Origin, type Preview, type Request, type Run, type Study } from './studies'
+import { active, create, explain, pageSize, path, root, start, type Capabilities, type Exchange,
+  type Origin, type Preview, type Request, type Run, type Study, type VariantResult } from './studies'
 import { useStudy } from './useStudy'
 import CodecForm from './CodecForm.vue'
 import StudyArchivePanel from './StudyArchivePanel.vue'
 import StudyComparison from './StudyComparison.vue'
 import StudyForm from './StudyForm.vue'
 import StudyHistory from './StudyHistory.vue'
+import StudyLive from './StudyLive.vue'
 import StudyPreview from './StudyPreview.vue'
 import StudyResult from './StudyResult.vue'
+import StudySetupAside from './StudySetupAside.vue'
 import StudyStatus from './StudyStatus.vue'
+import StudyVariantResults from './StudyVariantResults.vue'
 
 const stand = ref<Capabilities>()
 const origin = ref<Origin>()
@@ -22,11 +26,46 @@ function changeLevel(value: 'transport' | 'codec') {
   warning.value = ''
 }
 const checked = ref<{ request: Request, plan: Preview, createKey: string, startKey: string }>()
-const { selected, card, rows, runs, runPage, runOffset, offset, loading, connected, error, select, historyPage, refresh } = useStudy()
+const { selected, card, rows, runs, runPage, runOffset, runVariant, offset, loading, connected, error, select, historyPage, refresh } = useStudy()
 const busy = ref(false)
 const warning = ref('')
 const title = ref<HTMLElement>()
+const historySection = ref<HTMLElement>()
+const runsHeading = ref<HTMLElement>()
 const comparison = ref<Study[]>([])
+const exchange = ref<Exchange>()
+const formVersion = ref(0)
+const variant = ref<VariantResult>()
+const view = ref<'setup' | 'progress' | 'results'>('setup')
+const allowed = computed(() => stand.value && stand.value.reason !== 'stand_forbidden')
+const terminal = (status: string) => ['complete', 'failed', 'cancelled'].includes(status)
+const canLaunch = computed(() => Boolean(stand.value?.operator && checked.value?.plan.available && !busy.value))
+const transportResults = computed(() => card.value?.request.level === 'transport' && card.value.request.placement !== 'in_process')
+const diagram = computed(() => {
+  const request = checked.value?.plan.plan.parameters
+  if (request?.level !== 'transport') return exchange.value
+  const direction = request.workload.direction
+  const message = { command: 'Команда', alert: 'Тревога', snapshot: 'Телеметрия', empty: 'Фоновый обмен', bytes: 'Вызов' }
+  return { direction, message: message[request.workload.corpus as keyof typeof message] ?? 'Сообщение',
+    formats: [...new Set(request.variants.map(item => item.codec))] }
+})
+
+watch(card, (study, previous) => {
+  if (study && terminal(study.status) && !terminal(previous?.status ?? '') && view.value === 'progress') view.value = 'results'
+})
+
+async function openStudy(id: string) {
+  variant.value = undefined
+  view.value = 'progress'
+  await select(id)
+}
+
+async function filterRuns(item?: VariantResult) {
+  variant.value = item
+  await runPage(0, item?.id ?? '')
+  await nextTick()
+  runsHeading.value?.focus()
+}
 
 function toggleComparison(study: Study) {
   if (comparison.value.some(item => item.id === study.id)) {
@@ -40,10 +79,16 @@ async function openComparisonAttempt(study: string, runId: string, attempt: stri
   warning.value = ''
   try {
     const run = await api<Run>(path(study) + '/runs/' + encodeURIComponent(runId))
-    await select(study)
+    await openStudy(study)
+    if (selected.value !== study) return
+    view.value = 'results'
     await runPage(Math.floor(run.ordinal / pageSize) * pageSize)
     await nextTick()
-    if (selected.value === study) document.getElementById('attempt-' + attempt)?.focus()
+    if (selected.value === study) {
+      const entry = document.getElementById('run-' + runId) as HTMLDetailsElement | null
+      if (entry) entry.open = true
+      document.getElementById('attempt-' + attempt)?.focus()
+    }
   } catch (reason) { warning.value = explain(reason) }
   finally { busy.value = false }
 }
@@ -51,7 +96,7 @@ async function openComparisonAttempt(study: string, runId: string, attempt: stri
 async function load() {
   warning.value = ''
   const query = new URLSearchParams(location.search).get('study')
-  if (query && query !== 'new') void select(query)
+  if (query && query !== 'new' && !selected.value) void openStudy(query)
   try {
     stand.value = await api<Capabilities>(root + '/capabilities')
     if (stand.value.reason === 'stand_forbidden') return
@@ -66,14 +111,14 @@ function preview(request: Request, plan: Preview) {
 }
 async function launch() {
   const command = checked.value
-  if (!command || busy.value) return
+  if (!command || !canLaunch.value) return
   busy.value = true
   warning.value = ''
   try {
     const draft = await create(command.request, command.createKey, command.plan, origin.value)
     const result = await start(draft, command.plan, command.startKey)
     checked.value = undefined
-    await select(result.id)
+    await openStudy(result.id)
     await historyPage(0)
   } catch (reason) { warning.value = explain(reason) }
   finally { busy.value = false }
@@ -110,7 +155,11 @@ async function reset() {
   origin.value = undefined
   imported.value = undefined
   checked.value = undefined
+  exchange.value = undefined
+  formVersion.value++
+  variant.value = undefined
   warning.value = ''
+  view.value = 'setup'
   await select('')
   await nextTick()
   title.value?.focus()
@@ -129,58 +178,119 @@ async function prepareArchive(request: Request) {
 </script>
 
 <template>
-  <div class="experiment-layout">
-    <section class="panel">
-      <div class="panel-title">
+  <div class="study-workspace">
+    <header class="study-header">
+      <div>
+        <p class="study-path">Эксперименты / Java и C++</p>
         <h2 tabindex="-1" ref="title">Связь Java и C++</h2>
+      </div>
+      <div v-if="allowed && stand" class="actions">
+        <span class="stand-status" :class="{ ready: stand.available }">{{ stand.available ? 'Агенты готовы' : 'Агенты недоступны' }}</span>
+        <span v-if="!stand.operator" class="muted">Только просмотр</span>
+        <button v-if="!stand.available" @click="load">Проверить стенд</button>
+        <button @click="historySection?.focus()">История</button>
         <button v-if="selected || origin" :disabled="busy" @click="reset">Новое исследование</button>
       </div>
-      <p v-if="warning" class="error" role="alert">{{ warning }}</p>
-      <p v-if="stand?.reason === 'stand_forbidden'" role="status">Нет разрешённых стендов. Обратитесь к администратору.</p>
-      <template v-else>
-        <p v-if="error" class="error" role="alert">{{ error }}</p>
-        <button v-if="error || (!stand && warning)" @click="load">Повторить запрос</button>
-        <template v-if="stand">
-          <div class="actions">
-            <span class="tag" :class="stand.available ? 'complete' : 'failed'">
-              {{ stand.available ? 'Агенты готовы' : 'Агенты недоступны' }}
-            </span>
-            <span v-if="!stand.operator" class="muted">Только просмотр</span>
-            <button v-if="!stand.available" @click="load">Проверить стенд</button>
-          </div>
-          <StudyArchivePanel v-if="stand.operator" @prepare="prepareArchive" />
-          <StudyComparison v-if="comparison.length" :studies="comparison" @remove="toggleComparison"
-            @open-study="select" @open-attempt="openComparisonAttempt" />
-        </template>
-        <template v-if="selected">
-          <StudyStatus v-if="card" :key="card.id" :card="card" :connected="connected" :busy="busy" :operator="stand?.operator ?? false"
-            @control="control" @copy="copy" />
-          <a v-if="card?.total" :href="path(card.id) + '/archive'" download>Скачать архив исследования</a>
-          <p v-else-if="!error" role="status">Загрузка исследования…</p>
-          <StudyResult v-if="card && runs.length" :key="selected" :id="selected" :runs="runs"
-            :offset="runOffset" :total="card.total" @page="runPage" />
-        </template>
-        <template v-else-if="stand?.example">
+    </header>
+    <p v-if="warning" class="error" role="alert">{{ warning }}</p>
+    <p v-if="stand?.reason === 'stand_forbidden'" role="status">Нет разрешённых стендов. Обратитесь к администратору.</p>
+    <template v-else>
+      <p v-if="error" class="error" role="alert">{{ error }}</p>
+      <button v-if="error || (!stand && warning)" class="retry" @click="selected ? openStudy(selected) : load()">Повторить запрос</button>
+      <p v-if="!stand && !warning" role="status">Проверка стенда…</p>
+      <div v-if="allowed" class="study-tabs" role="group" aria-label="Этап исследования">
+        <button :aria-pressed="view === 'setup'" @click="view = 'setup'">Настройка</button>
+        <button :aria-pressed="view === 'progress'" :disabled="!selected" @click="view = 'progress'">Ход прогона</button>
+        <button :aria-pressed="view === 'results'" :disabled="!selected" @click="view = 'results'">Результаты</button>
+      </div>
+      <div v-if="allowed && stand?.example" v-show="view === 'setup'" class="setup-view">
+        <section class="panel setup-form">
+          <h3>Параметры исследования</h3>
           <p v-if="origin?.relation === 'derive'">Измените параметры исследования {{ origin.study.id }} и проверьте отличия.</p>
-          <div class="actions" v-if="stand.codecs && !origin" role="group" aria-label="Уровень исследования">
+          <div class="level-switch" v-if="stand.codecs && !origin" role="group" aria-label="Уровень исследования">
             <button :disabled="busy" :aria-pressed="level === 'transport'" @click="changeLevel('transport')">Передача</button>
             <button :disabled="busy" :aria-pressed="level === 'codec'" @click="changeLevel('codec')">Сериализация</button>
           </div>
-          <template v-if="origin?.relation !== 'reproduce'">
-            <CodecForm v-if="level === 'codec' && stand.codecs" :key="origin?.study.id ?? imported?.order_seed" :catalog="stand.codecs"
-              :example="imported?.level === 'codec' ? imported : origin?.study.request.level === 'codec' ? origin.study.request : stand.codecs.example"
-              :operator="stand.operator" @checked="preview" @change="checked = undefined" />
-            <StudyForm v-else :key="'transport-' + (origin?.study.id ?? imported?.order_seed)"
-              :example="imported?.level === 'transport' ? imported : origin?.study.request.level === 'transport' ? origin.study.request : stand.example"
-              :capabilities="stand" @checked="preview" @change="checked = undefined" />
-          </template>
-          <StudyPreview v-if="checked" :key="checked.createKey" :plan="checked.plan" :origin="origin" :busy="busy" @launch="launch" />
-        </template>
-        <p v-else-if="!stand && !warning" role="status">Проверка стенда…</p>
+          <CodecForm v-if="origin?.relation !== 'reproduce' && level === 'codec' && stand.codecs"
+            :key="'codec-' + formVersion + ':' + (origin?.study.id ?? imported?.order_seed ?? '')" :catalog="stand.codecs"
+            :example="imported?.level === 'codec' ? imported : origin?.study.request.level === 'codec' ? origin.study.request : stand.codecs.example"
+            :operator="stand.operator" @checked="preview" @change="checked = undefined">
+            <template #actions>
+              <button v-if="!checked" type="button" disabled>Запустить исследование</button>
+            </template>
+          </CodecForm>
+          <StudyForm v-else-if="origin?.relation !== 'reproduce'"
+            :key="'transport-' + formVersion + ':' + (origin?.study.id ?? imported?.order_seed ?? '')"
+            :example="imported?.level === 'transport' ? imported : origin?.study.request.level === 'transport' ? origin.study.request : stand.example"
+            :capabilities="stand" @checked="preview" @change="checked = undefined" @exchange="exchange = $event">
+            <template #actions>
+              <button v-if="!checked" type="button" disabled>Запустить исследование</button>
+            </template>
+          </StudyForm>
+          <StudyPreview v-if="checked" :key="checked.createKey" :plan="checked.plan" :origin="origin">
+            <button class="primary" :disabled="!canLaunch" @click="launch">{{ busy ? 'Запуск…' : 'Запустить исследование' }}</button>
+          </StudyPreview>
+        </section>
+        <StudySetupAside :level="level" :exchange="diagram" :plan="checked?.plan" />
+      </div>
+      <p v-if="selected && !card && !error" role="status">Загрузка исследования…</p>
+      <template v-if="card">
+        <StudyStatus v-if="view !== 'setup'" :key="card.id" :card="card" :busy="busy" :operator="stand?.operator ?? false"
+          @control="control" @copy="copy" />
+        <StudyLive v-show="view === 'progress'" :key="card.id" :card="card" :connected="connected" />
+        <div v-if="view === 'results'" class="study-results">
+          <StudyVariantResults v-if="transportResults" :key="card.id" :study="card" :filter="runVariant" @filter="filterRuns" />
+          <section class="run-list">
+            <div class="panel-title">
+              <h3 tabindex="-1" ref="runsHeading">{{ variant ? 'Прогоны · ' + variant.variant.adapter + ' · ' + variant.variant.profile : 'Прогоны' }}</h3>
+              <button v-if="runVariant" @click="filterRuns()">Все прогоны</button>
+            </div>
+            <StudyResult v-if="runs.length" :key="card.id + ':' + runVariant" :id="selected" :runs="runs"
+              :offset="runOffset" :total="variant?.total ?? card.total" @page="runPage" />
+            <p v-else role="status">{{ active(card.status) ? 'Принятые прогоны появятся по мере завершения.' : 'Загружаем прогоны…' }}</p>
+          </section>
+        </div>
       </template>
-    </section>
-    <StudyHistory v-if="stand && stand.reason !== 'stand_forbidden'" :rows="rows" :offset="offset" :selected="selected"
-      :busy="busy" :loading="loading" :comparison="comparison.map(study => study.id)"
-      @select="select" @page="historyPage" @compare="toggleComparison" />
+      <div v-if="allowed" class="study-history" tabindex="-1" ref="historySection">
+        <StudyHistory :rows="rows" :offset="offset" :selected="selected" :busy="busy" :loading="loading"
+          :comparison="comparison.map(study => study.id)" @select="openStudy" @page="historyPage" @compare="toggleComparison" />
+        <div v-if="stand?.operator" class="panel">
+          <StudyArchivePanel @prepare="prepareArchive" />
+        </div>
+        <div v-if="comparison.length" class="panel">
+          <StudyComparison :studies="comparison" @remove="toggleComparison" @open-study="openStudy" @open-attempt="openComparisonAttempt" />
+        </div>
+      </div>
+    </template>
   </div>
 </template>
+
+<style scoped>
+.study-workspace {
+  --study-accent: #414bce;
+  --study-teal: #137f77;
+  --blue: var(--study-accent);
+  display: grid;
+  gap: var(--gap);
+  padding-top: .4rem;
+  min-width: 0;
+}
+.study-header { display: flex; justify-content: space-between; align-items: end; flex-wrap: wrap; gap: 1rem }
+.study-header h2 { font-size: clamp(1.6rem, 4vw, 2.45rem); margin-top: .25rem }
+.stand-status { font-size: .88rem; font-weight: 650; white-space: nowrap }
+.stand-status::before { content: ''; display: inline-block; width: .6rem; height: .6rem; border-radius: 50%; background: #a74529; margin-right: .45rem }
+.stand-status.ready::before { background: #218557 }
+.retry { justify-self: start }
+.study-tabs, .level-switch { display: flex; flex-wrap: wrap; gap: .3rem }
+.study-tabs { border-bottom: 1px solid var(--border) }
+.study-tabs button { border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: transparent; padding: .65rem clamp(.45rem, 1.7vw, 1.1rem) }
+.study-tabs button[aria-pressed=true] { color: var(--study-accent); border-bottom-color: currentColor; font-weight: 700 }
+.level-switch button[aria-pressed=true] { border-color: var(--study-accent); color: white; background: var(--study-accent) }
+.setup-view { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); align-items: start; gap: var(--gap) }
+.setup-form :deep(.fields) { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+.setup-form :deep(.scenario) { padding: 1rem; background: #f4f6fb; border-radius: 8px }
+.run-list, .study-results, .study-history { display: grid; gap: var(--gap) }
+.study-history { border-radius: 10px }
+@media (max-width: 920px) { .setup-view { grid-template-columns: minmax(0, 1fr) } }
+@media (max-width: 520px) { .setup-form :deep(.fields) { grid-template-columns: minmax(0, 1fr) } }
+</style>

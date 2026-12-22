@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { count } from '../format'
 import type { Preview, Origin, Request } from './studies'
 
-const props = defineProps<{ plan: Preview, busy: boolean, origin?: Origin }>()
+const props = defineProps<{ plan: Preview, origin?: Origin }>()
 const codec = computed(() => props.plan.plan.parameters.level === 'codec')
 const native = computed(() => props.plan.plan.parameters.placement === 'in_process')
 const unixSocket = (adapter: string) => adapter === 'T06' || adapter === 'T12'
@@ -45,7 +45,6 @@ const comparison = computed(() => {
 const changed = computed(() => comparison.value.filter(item => item.changed))
 const unknown = computed(() => !props.origin?.study.proof ||
   comparison.value.some(item => !item.from || !item.to || item.from === 'unavailable' || item.to === 'unavailable'))
-defineEmits<{ launch: [] }>()
 const title = ref<HTMLElement>()
 onMounted(() => title.value?.focus())
 </script>
@@ -62,6 +61,7 @@ onMounted(() => title.value?.focus())
         · Логических устройств {{ plan.plan.parameters.workload.devices.map(count).join(', ') }}
       </template>
     </p>
+    <slot />
     <p v-if="native">
       {{ plan.plan.parameters.variants.map(item => item.adapter).join(' / ') }} · байтовый вход ·
       результат вызова проверяется по ожидаемой сумме. Пакет до четырёх элементов.
@@ -147,9 +147,6 @@ onMounted(() => title.value?.focus())
       <pre>{{ JSON.stringify(plan.plan, null, 2) }}</pre>
     </details>
     <p>План фиксируется при запуске. Закрытие вкладки оставит серию на сервере. Данные хранятся 30 дней.</p>
-    <button class="primary" :disabled="busy || !plan.available" @click="$emit('launch')">
-      {{ busy ? 'Запуск…' : 'Запустить исследование' }}
-    </button>
   </section>
 </template>
 

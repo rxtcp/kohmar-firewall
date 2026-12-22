@@ -307,10 +307,17 @@ class StudyApi {
 
     @GetMapping("/studies/{id}/runs")
     List<JsonNode> runs(@BrowserUser String user, @PathVariable String id, @RequestParam @Nullable String phase,
+                        @RequestParam @Nullable String variant,
                         @RequestParam(defaultValue = "0") int offset, @RequestParam(defaultValue = "20") int limit) {
         page(offset, limit);
         if (phase != null && ValuedEnum.fromValue(Phase.class, phase).isEmpty()) throw new Rejected("invalid", "phase");
-        return views.runs(key(user, id), phase, offset, limit).stream().map(json::readTree).toList();
+        if (variant != null && (variant.isBlank() || variant.length() > 64)) throw new Rejected("invalid", "variant");
+        return views.runs(key(user, id), phase, variant, offset, limit).stream().map(json::readTree).toList();
+    }
+
+    @GetMapping("/studies/{id}/variants")
+    List<JsonNode> variants(@BrowserUser String user, @PathVariable String id) {
+        return views.variants(key(user, id)).stream().map(json::readTree).toList();
     }
 
     @GetMapping("/studies/{id}/runs/{run}")

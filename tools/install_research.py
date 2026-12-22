@@ -81,6 +81,19 @@ def java_assets(root, libraries):
                     (native / Path(entry).name).write_bytes(archive.read(entry))
 
 
+def rabbit_assets(source, agents, patchelf):
+    broker = agents / 'rabbit-runtime'
+    shutil.copytree(source, broker, symlinks=True)
+    runtime = agents / 'runtime'
+    if not (runtime / 'libcrypto.so.3').is_file():
+        return
+    # Erlang dlopens its crypto NIFs. Their lookup must resolve the packaged OpenSSL too.
+    for library in sorted(broker.glob('erlang/lib/crypto-*/priv/lib/*.so')):
+        needed = subprocess.check_output([patchelf, '--print-needed', library], timeout=20, text=True).splitlines()
+        if 'libcrypto.so.3' in needed:
+            set_rpath(library, patchelf, '$ORIGIN/' + os.path.relpath(runtime, library.parent))
+
+
 def install(args, root):
     names = copy_sources(root)
     (root / 'release.json').write_text(json.dumps({'version': 1, 'source_files': names,
@@ -105,7 +118,7 @@ def install(args, root):
             dependencies(source, runtime)
             executable(source, agents / name, args.patchelf, '$ORIGIN/runtime')
     if args.rabbit_runtime:
-        shutil.copytree(args.rabbit_runtime, agents / 'rabbit-runtime', symlinks=True)
+        rabbit_assets(args.rabbit_runtime, agents, args.patchelf)
     if args.kafka_runtime:
         shutil.copytree(args.kafka_runtime, agents / 'kafka-runtime', symlinks=True)
     if args.nats_runtime:

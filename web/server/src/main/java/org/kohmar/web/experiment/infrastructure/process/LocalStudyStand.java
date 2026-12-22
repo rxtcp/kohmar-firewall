@@ -48,11 +48,13 @@ class LocalStudyStand implements StudyStand {
         boolean mqtt = transport == Transport.MQTT;
         boolean curve = transport == Transport.ZMQ;
         boolean quic = transport == Transport.QUIC;
+        boolean rabbit = transport == Transport.RABBIT;
         if (grpc && !Files.isRegularFile(root.resolve(transport == Transport.GRPC_UNARY
                 ? "contracts/benchmark/v1/codec/service_unary.proto" : "contracts/benchmark/v1/codec/service.proto"))) return false;
-        if (nodes) return !mqtt && !curve && !quic && !transport.local() && nodesAvailable(binary, grpc);
+        if (nodes) return !mqtt && !curve && !quic && !rabbit && !transport.local() && nodesAvailable(binary, grpc);
         if (mqtt && !Files.isExecutable(build.resolve("mqtt-broker"))) return false;
-        var executable = build.resolve(mqtt ? "benchmark_agent_mqtt"
+        if (rabbit && !Files.isExecutable(build.resolve("rabbit-runtime/rabbitmq/sbin/rabbitmq-server"))) return false;
+        var executable = build.resolve(mqtt ? "benchmark_agent_mqtt" : rabbit ? "benchmark_agent_rabbit"
                 : quic ? "benchmark_agent_quic" : curve ? "benchmark_agent_zmq" : grpc ? "benchmark_agent_grpc" : binary ? "benchmark_agent_pb" : "benchmark_agent");
         if (!Files.isExecutable(executable)) return false;
         if (binary && !Files.isRegularFile(root.resolve("contracts/benchmark/v1/codec/transport.proto"))) return false;

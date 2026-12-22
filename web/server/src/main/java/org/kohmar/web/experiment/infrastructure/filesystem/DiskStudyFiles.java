@@ -208,7 +208,7 @@ class DiskStudyFiles implements StudyFiles {
                     files.add(describe(attempt, folder, "service.proto"));
                 if (adapter.equals("T17"))
                     files.add(describe(attempt, folder, "unary.proto"));
-                if (manifest.path("request").path("variants").path(0).path("adapter").asText().equals("T10"))
+                if (adapter.equals("T10") || adapter.equals("T20"))
                     files.add(describe(attempt, folder, "broker.json"));
             }
             boolean nativeCall = manifest.path("request").path("placement").asText().equals("in_process");

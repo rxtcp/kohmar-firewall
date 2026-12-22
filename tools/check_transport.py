@@ -397,6 +397,76 @@ def verify_mqtt(folder, polls, handlers, summary, result, manifest, reverse, eve
     return order
 
 
+def rabbit_metrics(polls, handlers, broker):
+    def timing(records, field):
+        return distribution(int(row[field]) for row in records if field in row)
+
+    return dict(version=broker["version"], persistence=broker["durability"], delivery_mode=broker["delivery_mode"],
+                request_publish=timing(polls, "request_publish_ns"),
+                request_broker_ack=timing(polls, "request_broker_ack_ns"),
+                before_handler=timing(handlers, "consumer_wait_ns"), handler=timing(handlers, "handle_ns"),
+                response_publish=timing(handlers, "response_publish_ns"),
+                response_broker_ack=timing(handlers, "response_broker_ack_ns"),
+                request_consumer_ack=timing(handlers, "request_consumer_ack_ns"),
+                request_redelivered=sum(row.get("request_redelivered", False) for row in handlers),
+                response_redelivered=sum(row.get("response_redelivered", False) for row in polls),
+                cpu_ns=max((x["cpu_ns"] for x in broker["resources"]), default=0),
+                rss_bytes=max((x["rss"] for x in broker["resources"]), default=0),
+                persisted_bytes=broker["persisted_bytes"])
+
+
+def verify_rabbit(folder, polls, handlers, summary, result, manifest, reverse, events):
+    broker = read(folder / "broker.json")
+    settings = manifest["plan"]["settings"]["transport"]
+    topic = f"kohmar.{manifest['study_id']}.{result['attempt_id']}.{result['generation']}"
+    expected = dict(clean=True, placement="same_host", topic=topic, protocol="AMQP 0-9-1", security="mtls13_vhost",
+                    exchange="direct", virtual_host="/kohmar", queue="classic", durability=True, delivery_mode=2,
+                    publisher_confirms=True, manual_consumer_ack=True, prefetch=1, queue_capacity=512, queue_bytes=67108864)
+    require(all(broker[k] == v for k,v in expected.items()) and broker["persisted_bytes"] > 0, "RabbitMQ durability")
+    require(settings["security"] == "mtls13" and settings["protocol"] == summary["protocol"] == "rabbitmq"
+            and settings["ack"] == summary["ack"] == "handler" and settings["poll_ms"] == summary["poll_ms"] == 0
+            and summary["profile"] == "rabbit-durable", "RabbitMQ profile")
+    pids = result["processes"]
+    require(pids.keys() == {"cpp", "java"} and len({*pids.values(), broker["pid"]}) == 3, "RabbitMQ isolation")
+    resources = [event["resources"]["groups"][str(broker["pid"])] for event in events if "resources" in event]
+    require(resources == broker["resources"], "RabbitMQ resources")
+    require(len(polls) == len(handlers) == summary["messages"] > 0 and summary["stream_closed"]
+            and not summary["stream_errors"], "RabbitMQ completion")
+    order = []
+    end = -1
+    for i, (poll, handler) in enumerate(zip(polls, handlers, strict=True), 1):
+        require(poll["snapshot"] == handler["snapshot"] == handler["rabbit_snapshot"] == str(i)
+                and poll["acknowledged"] and poll["published"] and poll["response_consumer_ack"] and handler["request_consumer_ack"]
+                and poll["session"] == 1, "RabbitMQ acknowledgment")
+        require(all(poll[k] == handler[k] == value for k, value in {
+            "protocol": "rabbitmq", "security": "mtls13_vhost", "exchange": topic,
+            "request_route": "request", "response_route": "response"}.items()), "RabbitMQ routing")
+        require(end <= int(poll["sent_ns"]) <= int(poll["finished_ns"]), "RabbitMQ order")
+        end = int(poll["finished_ns"])
+        require(0 <= int(poll["request_publish_ns"]) <= int(poll["request_broker_ack_ns"]) <= int(poll["response_ns"])
+                and 0 <= int(handler["response_publish_ns"]) <= int(handler["response_broker_ack_ns"])
+                and int(handler["request_consumer_ack_ns"]) >= 0, "RabbitMQ separate confirmations")
+        for role in ("request","response"):
+            require(poll[role + "_bytes"] == handler[role + "_bytes"]
+                    and 2 <= int(poll[role + "_bytes"]) <= settings["body_limit"]
+                    and poll[role + "_sha256"] == handler[role + "_sha256"]
+                    and re.fullmatch(r"[a-f0-9]{64}", poll[role + "_sha256"]), "RabbitMQ body")
+        if reverse:
+            require(poll.get("result_id") == handler.get("result_id") and poll.get("command_id") == handler.get("command_id"),
+                    "RabbitMQ command trace")
+            if "command_id" in poll:
+                order.append((poll["command_id"], handler["send_index"]))
+        elif poll["events"]:
+            require(poll["events"] == 1 and all(poll[k] == handler[k] for k in ("event_id","event_sha256","event_send_index")),
+                    "RabbitMQ event")
+            order.append((poll["event_id"], poll["event_send_index"]))
+    for role in ("request","response"):
+        field = role + "_bytes"
+        require(sum(int(row[field]) for row in polls) == int(summary[field]), "RabbitMQ totals")
+    verify(rabbit_metrics(polls, handlers, broker), summary["broker"], "RabbitMQ broker metrics")
+    return order
+
+
 def long_poll_metrics(polls, hold_ms):
     return dict(hold_ms=hold_ms, empty_timeouts=sum(row.get("poll_outcome") == "timeout" for row in polls),
                 command_waits=sum(row.get("poll_outcome") == "command" and int(row["poll_wait_ns"]) > 0 for row in polls),
@@ -471,7 +541,7 @@ def verify_attempt(folder):
                     T12=("json", None, None), T13=adapters["T05"], T14=("json", "application/json", "/benchmark/v1/long-poll"),
                     T15=("json", "application/json", "/benchmark/v1/sse/results"), T16=("protobuf", None, None),
                     T17=("protobuf", "application/grpc+proto", "/kohmar.transport.v1.ExchangeUnary/Transfer"),
-                    T18=("protobuf", None, None), T19=("protobuf", None, None))
+                    T18=("protobuf", None, None), T19=("protobuf", None, None), T20=("protobuf", None, None))
     adapter = config["adapter"]
     local = adapter in ("T06", "T07", "T12")
     unix_rpc = adapter == "T13"
@@ -482,6 +552,7 @@ def verify_attempt(folder):
     curve = adapter == "T18"
     quic = adapter == "T19"
     mqtt = adapter == "T10"
+    rabbit = adapter == "T20"
     require(adapter in adapters and adapter == choice["adapter"] == summary["adapter"], "adapter")
     codec, media, route = adapters[adapter]
     require(choice["codec"] == codec, "codec")
@@ -528,8 +599,8 @@ def verify_attempt(folder):
     identity = {k: run[k] for k in ("attempt_id", "variant_id", "run_id")}
     identity.update(schema_version=1, study_id=manifest["study_id"], stream_id="main",
                     direction=load["direction"], payload_bytes=size)
-    if local or mqtt:
-        require(request["placement"] == "same_host" and (mqtt or choice["profile"] == "local")
+    if local or mqtt or rabbit:
+        require(request["placement"] == "same_host" and (mqtt or rabbit or choice["profile"] == "local")
                 and config["generation"] == result["generation"], "placement or generation")
         identity["generation"] = result["generation"]
     sends = journal(folder, identity, "java" if reverse else "cpp", "sender")
@@ -570,15 +641,26 @@ def verify_attempt(folder):
     if scenario == "S10":
         from interaction.endurance import metrics
         verify(metrics(folder), summary["endurance"], "endurance observations")
-    if local or mqtt:
+    if local or mqtt or rabbit:
         if adapter == "T07":
             for side in ("before", "after"):
                 require(read(folder / (side + ".json"))["artifacts"]["ring"] == config["ring_sha256"], "ring build")
-        order = (verify_mqtt(folder, polls, handlers, summary, result, manifest, reverse, events) if mqtt else
-                 verify_ipc(polls, handlers, summary, result, plan["settings"]["transport"], reverse))
+        if rabbit:
+            order = verify_rabbit(folder, polls, handlers, summary, result, manifest, reverse, events)
+            if config.get("test_fault") == "redeliver":
+                requeued = [row for row in handlers if row["request_redelivered"]]
+                require(len(requeued) == 1 and requeued[0]["consumer_epoch"] == 2 and requeued[0]["consumer_reconnected"]
+                        and sum(row["duplicate"] for row in receipts) == 1, "RabbitMQ consumer redelivery")
+            else:
+                require(not any(row["request_redelivered"] for row in handlers), "unexpected RabbitMQ redelivery")
+        elif mqtt:
+            order = verify_mqtt(folder, polls, handlers, summary, result, manifest, reverse, events)
+        else:
+            order = verify_ipc(polls, handlers, summary, result, plan["settings"]["transport"], reverse)
         if request.get("fault_profile") == "command_timeout":
             order = [entry for entry in order if entry[0] != "1-1"]
-        observed = [(row["correlation_id"], row["send_index"]) for row in receipts]
+        observed = [(row["correlation_id"], row["send_index"]) for row in receipts
+                    if not (rabbit and config.get("test_fault") == "redeliver" and row["duplicate"])]
         sequences = [global_ordinal(*key.split("-"), devices) for key, _ in order]
         require(order == observed and sequences == sorted(sequences if scenario == "S04" else set(sequences)), "delivery order")
         require(all(row.get("payload_sha256") == expected_content[row["correlation_id"]] and row["ack_level"] == "handler"

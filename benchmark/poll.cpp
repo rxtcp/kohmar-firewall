@@ -25,6 +25,9 @@
 #ifdef KOHMAR_ZMQ
 #include "zmq_link.h"
 #endif
+#ifdef KOHMAR_RABBIT
+#include "rabbit.h"
+#endif
 #ifdef KOHMAR_QUIC
 #include "quic_link.h"
 #endif
@@ -174,7 +177,8 @@ Settings settings(const QString &attempt) {
                        {"direction", load["direction"]},
                        {"duplicate", false},
                        {"out_of_order", false}};
-  if (transport["protocol"] == "uds" || transport["protocol"] == "mmap" || transport["protocol"] == "mqtt") {
+  if (transport["protocol"] == "uds" || transport["protocol"] == "mmap" || transport["protocol"] == "mqtt" ||
+      transport["protocol"] == "rabbitmq") {
     const auto generation = config["generation"].toInt();
     if (generation < 1 || generation > 999999999)
       throw std::runtime_error("manifest");
@@ -434,6 +438,8 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
   Mqtt connection(port, token, plan.identity, plan.transport["mqtt_qos"].toInt());
 #elif defined(KOHMAR_ZMQ)
   ZmqLink connection(port, token);
+#elif defined(KOHMAR_RABBIT)
+  Rabbit connection(port, token, plan.identity);
 #elif defined(KOHMAR_QUIC)
   QuicLink connection(port, token);
 #else
@@ -510,7 +516,8 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
     }
 #endif
 #ifdef KOHMAR_QUIC
-    const bool commandLane = reverse || !results.isEmpty() || (plan.withCommand && commands == 0 && frameId % 4 == 2);
+    const bool commandLane =
+        reverse || !results.isEmpty() || (plan.withCommand && commands == 0 && frameId % 4 == 2);
     const bool noTelemetry = frameId < 2 || commandLane;
 #else
     const bool noTelemetry = frameId == 0;
@@ -550,7 +557,7 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
     else if (!events.isEmpty())
       response.trace.insert("pending_id",
                             events.first().toObject()["benchmark"].toObject()["correlation_id"]);
-#elif defined(KOHMAR_MQTT) || defined(KOHMAR_ZMQ)
+#elif defined(KOHMAR_MQTT) || defined(KOHMAR_ZMQ) || defined(KOHMAR_RABBIT)
     auto response = connection.post(body, end, frameId);
 #elif defined(KOHMAR_QUIC)
     auto response = connection.post(body, end, commandLane);
@@ -580,7 +587,8 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
 #endif
     auto &trace = response.trace;
     bool waitingForResult = false;
-    if (!plan.identity.contains("generation") || trace["published"].toBool())
+    const bool submitted = !plan.identity.contains("generation") || trace["published"].toBool();
+    if (submitted)
       load.sent(events, frameId, body.size(), ns(sent - origin));
     if (plan.identity.contains("generation")) {
       trace.insert("generation", plan.identity["generation"]);
@@ -608,7 +616,7 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
       trace.insert("queue_depth_before", load.queueDepth());
     const auto &reply = response.reply;
     const bool verified =
-        reply && (*reply)["version"].toInt() == device::protocolVersion &&
+        submitted && reply && (*reply)["version"].toInt() == device::protocolVersion &&
         (*reply)["boot_id"].toString() == plan.attempt && (*reply)["ack_sequence"].toString() == expected &&
         matchesReceipts(events, (*reply)["receipts"].toArray()) && (*reply)["commands"].isArray() &&
         (*reply)["commands"].toArray().size() <= 1 &&
@@ -718,7 +726,8 @@ void execute(std::stop_token token, const QString &attempt, quint16 port, std::a
     if (mmapProfile)
       return mmap.closeStream();
 #endif
-#if defined(KOHMAR_GRPC) || defined(KOHMAR_MQTT) || defined(KOHMAR_ZMQ) || defined(KOHMAR_QUIC)
+#if defined(KOHMAR_GRPC) || defined(KOHMAR_MQTT) || defined(KOHMAR_ZMQ) || defined(KOHMAR_QUIC) ||           \
+    defined(KOHMAR_RABBIT)
     return connection.closeStream();
 #else
     return connection->closeStream();

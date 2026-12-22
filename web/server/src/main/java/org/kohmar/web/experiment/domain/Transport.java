@@ -22,7 +22,8 @@ public enum Transport implements ValuedEnum<String> {
     TCP_PROTO("T16", "tcp", CodecFormat.PROTOBUF, List.of("controlled")),
     GRPC_UNARY("T17", "grpc_unary", CodecFormat.PROTOBUF, List.of("unary-reuse", "unary-cold")),
     ZMQ("T18", "zmq", CodecFormat.PROTOBUF, List.of("controlled")),
-    QUIC("T19", "quic", CodecFormat.PROTOBUF, List.of("controlled"));
+    QUIC("T19", "quic", CodecFormat.PROTOBUF, List.of("controlled")),
+    RABBIT("T20", "rabbitmq", CodecFormat.PROTOBUF, List.of("rabbit-durable"));
 
     private final String id;
     private final String protocol;

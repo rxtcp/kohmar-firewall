@@ -24,16 +24,19 @@ const single = computed(() => selection.value === 'T01')
 const native = computed(() => selected.value.some(item => item.codec === 'bytes'))
 const ipc = computed(() => selected.value.some(item => ['uds', 'mmap', 'grpc_uds'].includes(item.protocol)))
 const mqtt = computed(() => selection.value === 'T10')
+const rabbit = computed(() => selection.value === 'T20')
+const broker = computed(() => mqtt.value || rabbit.value)
 const longPoll = computed(() => selection.value === 'T14')
 const sseRest = computed(() => selection.value === 'T15')
 const unary = computed(() => selection.value === 'T17')
-const loopback = computed(() => ['T18', 'T19'].includes(selection.value))
+const loopback = computed(() => ['T18', 'T19', 'T20'].includes(selection.value))
 function installed(ids: string[]) {
   return ids.every(id => props.capabilities.variants?.some(item => item.adapter === id && item.available))
 }
 watch(selection, () => {
   if (native.value) scenario.value = ''
-  if (!single.value) profile.value = mqtt.value ? 'mqtt-qos1' : longPoll.value ? 'long-poll'
+  if (!broker.value && draft.value.fault_profile?.startsWith('stop_broker_')) draft.value.fault_profile = 'stop_java_after'
+  if (!single.value) profile.value = rabbit.value ? 'rabbit-durable' : mqtt.value ? 'mqtt-qos1' : longPoll.value ? 'long-poll'
     : sseRest.value ? 'sse-rest' : unary.value ? 'unary-reuse' : native.value || ipc.value ? 'local' : 'controlled'
   if (native.value) {
     draft.value.placement = 'in_process'
@@ -187,8 +190,8 @@ async function preview() {
             <option value="stop_java_after">Java-агент после первого подтверждения</option>
             <option value="stop_cpp_before">C++-агент до первого подтверждения</option>
             <option value="stop_cpp_after">C++-агент после первого подтверждения</option>
-            <option v-if="mqtt" value="stop_broker_before">Брокер MQTT до первого подтверждения</option>
-            <option v-if="mqtt" value="stop_broker_after">Брокер MQTT после первого подтверждения</option>
+            <option v-if="broker" value="stop_broker_before">Брокер до первого подтверждения</option>
+            <option v-if="broker" value="stop_broker_after">Брокер после первого подтверждения</option>
             <option value="stop_coordinator_after">Координатор после первого подтверждения</option>
           </select>
         </label>
@@ -207,6 +210,7 @@ async function preview() {
             <template v-if="mqtt">
               <option v-for="qos in [0, 1, 2]" :key="qos" :value="'mqtt-qos' + qos">MQTT QoS {{ qos }}</option>
             </template>
+            <option v-else-if="rabbit" value="rabbit-durable">rabbit-durable · постоянные очереди</option>
             <option v-else-if="native || ipc" value="local">local · {{ native ? 'C ABI' : 'локальный IPC' }}</option>
             <option v-else-if="longPoll" value="long-poll">long-poll · ожидание команд до 750 мс</option>
             <option v-else-if="sseRest" value="sse-rest">sse-rest · уведомления SSE и результаты через HTTPS</option>

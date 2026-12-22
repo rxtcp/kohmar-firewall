@@ -201,6 +201,15 @@ if (protobufSdk.isPresent()) {
         sourceSets.agent.java.srcDir('src/quicAgent/java')
         sourceSets.agent.resources.srcDir('src/quicAgent/resources')
     }
+    def rabbitSdk = providers.environmentVariable('KOHMAR_RABBIT_SDK')
+    if (rabbitSdk.isPresent()) {
+        sourceSets.agent.java.srcDir('src/rabbitAgent/java')
+        sourceSets.agent.resources.srcDir('src/rabbitAgent/resources')
+        dependencies {
+            agentImplementation files(new File(rabbitSdk.get(), 'share/java/amqp-client-5.39.0.jar'),
+                    new File(rabbitSdk.get(), 'share/java/slf4j-api-2.0.17.jar'))
+        }
+    }
     def zmqSdk = providers.environmentVariable('KOHMAR_ZMQ_SDK')
     if (zmqSdk.isPresent()) {
         sourceSets.agent.java.srcDir('src/zmqAgent/java')

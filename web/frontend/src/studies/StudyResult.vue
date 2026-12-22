@@ -59,6 +59,7 @@ async function save(file: { id: string, name: string }) {
             <p v-else-if="run.parameters.variants[0].adapter === 'T19'">QUIC · TLS 1.3 с взаимной аутентификацией · Protobuf</p>
             <p v-else-if="run.parameters.variants[0].adapter === 'T18'">ZeroMQ ROUTER/DEALER · CURVE · Protobuf</p>
             <p v-else-if="run.parameters.variants[0].adapter === 'T17'">gRPC Unary с mTLS · Protobuf · {{ run.parameters.variants[0].profile === 'unary-cold' ? 'новый канал на вызов' : 'один канал на серию' }}</p>
+            <p v-else-if="run.parameters.variants[0].adapter === 'T20'">RabbitMQ · AMQP 0-9-1 · постоянные очереди · Protobuf</p>
             <p v-else-if="attempt.metrics.broker">MQTT 3.1.1 · Protobuf · Mosquitto {{ attempt.metrics.broker.version }} · QoS {{ attempt.metrics.broker.qos }}</p>
             <p v-else><template v-if="attempt.metrics.poll_ms">Период {{ attempt.metrics.poll_ms }} мс · HTTPS</template>
               <template v-else-if="run.parameters.variants[0].adapter === 'T05'">gRPC · HTTP/2</template>
@@ -177,7 +178,7 @@ async function save(file: { id: string, name: string }) {
               </template>
             </dl>
             <dl v-if="attempt.metrics.broker" class="facts" aria-label="Измерения брокера">
-              <template v-if="attempt.metrics.broker.qos">
+              <template v-if="attempt.metrics.broker.qos || attempt.metrics.broker.persistence">
                 <div><dt>Квитанция брокера для запроса, медиана, нс</dt><dd>{{ count(attempt.metrics.broker.request_broker_ack.p50 ?? undefined) }}</dd></div>
                 <div><dt>Квитанция брокера для ответа, медиана, нс</dt><dd>{{ count(attempt.metrics.broker.response_broker_ack.p50 ?? undefined) }}</dd></div>
               </template>
@@ -185,6 +186,7 @@ async function save(file: { id: string, name: string }) {
                 <div><dt>Публикация запроса без квитанции, медиана, нс</dt><dd>{{ count(attempt.metrics.broker.request_publish.p50 ?? undefined) }}</dd></div>
                 <div><dt>Публикация ответа без квитанции, медиана, нс</dt><dd>{{ count(attempt.metrics.broker.response_publish.p50 ?? undefined) }}</dd></div>
               </template>
+              <div v-if="attempt.metrics.broker.request_consumer_ack"><dt>Отправка подтверждения потребителя, медиана, нс</dt><dd>{{ count(attempt.metrics.broker.request_consumer_ack.p50 ?? undefined) }}</dd></div>
               <div><dt>Обработка у получателя, медиана, нс</dt><dd>{{ count(attempt.metrics.broker.handler.p50 ?? undefined) }}</dd></div>
               <div><dt>Наблюдаемое CPU брокера, нс</dt><dd>{{ count(attempt.metrics.broker.cpu_ns) }}</dd></div>
               <div><dt>Пиковый RSS брокера, байт</dt><dd>{{ count(attempt.metrics.broker.rss_bytes) }}</dd></div>

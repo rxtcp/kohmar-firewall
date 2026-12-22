@@ -1554,3 +1554,28 @@ python3 -B tools/check_transport.py <каталог-принятой-попыт�
 того же соединения, отказ без клиентского удостоверения, ошибочный кадр,
 границу размера и несовпадение назначения потока. S08 выполняется
 с реальным `sch_netem` в отдельном сетевом пространстве.
+
+### T20. RabbitMQ
+
+Соберите агента с `KOHMAR_BUILD_RABBIT=ON`, а Java с `KOHMAR_RABBIT_SDK`
+и SDK Protobuf. Разместите `rabbit-runtime` рядом с `benchmark_agent_rabbit`.
+Для независимых AMQP-проверок используйте Pika 1.3.2.
+
+```sh
+PYTHONPATH="$KOHMAR_RABBIT_SDK/python${PYTHONPATH:+:$PYTHONPATH}" \
+  ctest --test-dir build/research --output-on-failure --no-tests=error -R '^test_benchmark_rabbit$'
+KOHMAR_TEST_INTERACTION_BUILD="$PWD/build/research" KOHMAR_TEST_RABBIT=1 \
+  python3 web/tests/run_playwright.py interaction-study.spec.ts --workers=1 \
+  --grep 'T20 (transport commands|coordinator interruption)'
+python3 -B tools/check_transport.py <каталог-принятой-попытки>
+```
+
+Нативные тесты проверяют 100 прикладных подтверждений в каждом направлении,
+повторную доставку после обрыва канала и после выхода потребителя, сохранность
+постоянных сообщений при перезапуске брокера, обязательную маршрутизацию, mTLS,
+переполнение очереди приложения и отклонение публикации заполненным брокером.
+Для отдельной проверки отключённой зависимости установите
+`KOHMAR_TEST_RABBIT_DISABLED=1`, укажите базовую сборку в
+`KOHMAR_TEST_INTERACTION_BUILD` и выберите тест
+`T20 remains unavailable without the RabbitMQ agent`. Для S08 нужен реальный
+`sch_netem` в отдельном сетевом пространстве.

@@ -19,6 +19,7 @@ from .endurance import PILOT_LIMIT, RESERVE, ResourceJournal, metrics as enduran
 from .executor import LocalAttempt, store
 from .netem import NetworkFault
 from .passport import ROOT, digest, snapshot as passport_snapshot, verify_build
+from .rabbit import RabbitBroker
 from .peer import JAVA_FLAGS, Failure, group, process_identity, resources
 from .scenarios import interrupt_participant
 
@@ -46,7 +47,7 @@ UDS_ADAPTERS = ("T06", "T12")
 LOCAL_IPC = (*UDS_ADAPTERS, "T07")
 RPC_ADAPTERS = ("T05", "T13", "T17")
 STREAM_PROTOCOLS = {"T03": "wss", "T04": "wss", "T05": "grpc", "T06": "uds", "T07": "mmap", "T10": "mqtt",
-                    "T12": "uds", "T13": "grpc", "T16": "tcp", "T17": "grpc", "T18": "zmq", "T19": "quic"}
+                    "T12": "uds", "T13": "grpc", "T16": "tcp", "T17": "grpc", "T18": "zmq", "T19": "quic", "T20": "rabbitmq"}
 
 
 class PollAttempt(LocalAttempt):
@@ -55,7 +56,7 @@ class PollAttempt(LocalAttempt):
                  manifest=None, generation=1, fault="none", adapter="T01", controls=None, proof=None, qos=1, scenario=None,
                  resource_profile="smoke", scenario_fault="none", attempt_number=1, coordinator_process=False,
                  device_count=1, rate_basis="total"):
-        if profile not in ("poll-v1", "controlled", "local", "long-poll", "sse-rest", "unary-reuse", "unary-cold") or period not in (100, 500, 2000) or qos not in (0, 1, 2):
+        if profile not in ("poll-v1", "controlled", "local", "long-poll", "sse-rest", "unary-reuse", "unary-cold", "rabbit-durable") or period not in (100, 500, 2000) or qos not in (0, 1, 2):
             raise ValueError("profile")
         if profile == "poll-v1" and period != 2000:
             raise ValueError("period")
@@ -65,7 +66,9 @@ class PollAttempt(LocalAttempt):
             adapter = manifest["request"]["variants"][0]["adapter"]
         if adapter not in ("T01", "T02", "T14", "T15", *STREAM_PROTOCOLS):
             raise ValueError("adapter")
-        if adapter in ("T18", "T19"):
+        if adapter == "T20":
+            cpp = cpp.with_name("benchmark_agent_rabbit")
+        elif adapter in ("T18", "T19"):
             cpp = cpp.with_name("benchmark_agent_zmq" if adapter == "T18" else "benchmark_agent_quic")
         elif adapter in RPC_ADAPTERS:
             cpp = cpp.with_name("benchmark_agent_grpc")
@@ -85,12 +88,14 @@ class PollAttempt(LocalAttempt):
                     profile = "unary-reuse"
                 if adapter in ("T18", "T19"):
                     profile = "controlled"
+                if adapter == "T20":
+                    profile = "rabbit-durable"
                 if adapter == "T10":
                     profile = f"mqtt-qos{qos}"
                 if adapter in ("T14", "T15"):
                     profile = "long-poll" if adapter == "T14" else "sse-rest"
                 request["variants"][0].update(adapter=adapter, profile=profile,
-                                              codec="protobuf" if adapter in ("T02", "T04", "T06", "T07", "T10", "T16", "T18", "T19", *RPC_ADAPTERS) else "json")
+                                              codec="protobuf" if adapter in ("T02", "T04", "T06", "T07", "T10", "T16", "T18", "T19", "T20", *RPC_ADAPTERS) else "json")
                 request["timing"].update(warmup_s=warmup, measure_s=seconds, drain_s=drain, cooldown_s=cooldown)
                 request["workload"]["rate_per_second"] = [rate]
                 if direction == "java_to_cpp":
@@ -118,7 +123,7 @@ class PollAttempt(LocalAttempt):
                                                  initial_poll="none", missed_tick="none")
                 if adapter == "T17":
                     settings["transport"].update(method="unary", connection="cold" if profile == "unary-cold" else "reuse")
-                if adapter == "T19":
+                if adapter in ("T19", "T20"):
                     settings["transport"]["security"] = "mtls13"
                 if adapter == "T18":
                     settings["transport"].update(security="curve", key_profile="curve-fixture")
@@ -166,18 +171,19 @@ class PollAttempt(LocalAttempt):
         if self.scenario == "S07":
             self.plan["attempt_number"] = attempt_number
         self.broker = None
-        if adapter in (*LOCAL_IPC, "T10"):
+        self.broker_report = None
+        if adapter in (*LOCAL_IPC, "T10", "T20"):
             self.plan["generation"] = generation
-        if adapter in (*LOCAL_IPC, "T10", "T13", "T18", "T19"):
+        if adapter in (*LOCAL_IPC, "T10", "T13", "T18", "T19", "T20"):
             if manifest["request"]["placement"] != "same_host":
                 raise ValueError("placement")
         self.proof = proof
         self.ring_library = self.cpp.with_name("libbenchmark_ipc_ring.so")
         if adapter == "T07":
             self.plan["ring_sha256"] = digest(self.ring_library) if proof is None else proof.get("ring_sha256")
-        if fault not in ("none", "before", "after", "slow", "slow_reader", "deadline", "discard_command_result", "split_reply", "missing_route"):
+        if fault not in ("none", "before", "after", "slow", "slow_reader", "deadline", "discard_command_result", "split_reply", "missing_route", "redeliver"):
             raise ValueError("fault")
-        required_adapter = {"split_reply": "T16", "missing_route": "T18"}.get(fault)
+        required_adapter = {"split_reply": "T16", "missing_route": "T18", "redeliver": "T20"}.get(fault)
         if required_adapter is not None and adapter != required_adapter:
             raise ValueError("fault_adapter")
         if fault == "discard_command_result" and (adapter != "T10" or manifest["request"]["workload"]["direction"] != "java_to_cpp"):
@@ -213,7 +219,7 @@ class PollAttempt(LocalAttempt):
         if not (self.accepts(lease) and fault["target"] == "coordinator" and fault["confirmed"] > 0
                 and fault["attempt_id"] == self.attempt_id and fault["generation"] == self.generation):
             return False
-        roles = {"cpp", "java", "broker"} if self.plan["adapter"] == "T10" else {"cpp", "java"}
+        roles = {"cpp", "java", "broker"} if self.plan["adapter"] in ("T10", "T20") else {"cpp", "java"}
         if set(lease["members"]) != roles or process_identity(lease["owner"]["pid"]) == lease["owner"]:
             return False
         until = time.monotonic() + 8
@@ -252,7 +258,7 @@ class PollAttempt(LocalAttempt):
             if role == "java":
                 shutil.copyfile(self.cpp.with_name("libkohmar_quic.so"), directory / "quic.so")
             return
-        if self.plan["adapter"] == "T10":
+        if self.plan["adapter"] in ("T10", "T20"):
             shutil.copyfile(credentials / "ca.pem", directory / "ca.pem")
             if role == "cpp":
                 for name in ("cpp.pem", "cpp.key"):
@@ -260,7 +266,10 @@ class PollAttempt(LocalAttempt):
             else:
                 shutil.copyfile(credentials / "java.p12", directory / "server.p12")
                 shutil.copyfile(credentials / "server.ssl.key-store-password", directory / "server.ssl.key-store-password")
-                (directory / "mqtt-port").write_text(str(self.broker.port))
+                location = "rabbit-port" if self.plan["adapter"] == "T20" else "mqtt-port"
+                (directory / location).write_text(str(self.broker.port))
+            if self.plan["adapter"] == "T20":
+                shutil.copy(credentials / "rabbit-password", directory)
             return
         names = ["ca.pem", "device.pem"]
         names.extend(["server.p12", "server.ssl.key-store-password"] if role == "java" else ["device.key"])
@@ -270,7 +279,7 @@ class PollAttempt(LocalAttempt):
     def prepare(self, cancelled=lambda: False):
         if self.plan["adapter"] in ("T14", "T15", "T16", "T17", "T18", "T19"):
             verify_build(self.proof, java_sha256=self.jar, **{self.plan["adapter"] + "_sha256": self.cpp})
-        if self.plan["adapter"] in ("T16", "T17", "T18", "T19"):
+        if self.plan["adapter"] in ("T16", "T17", "T18", "T19", "T20"):
             verify_build(self.proof, messages_sha256=CONTRACT / "codec/messages.proto",
                          transport_sha256=CONTRACT / "codec/transport.proto")
         if self.plan["adapter"] == "T17":
@@ -324,21 +333,35 @@ class PollAttempt(LocalAttempt):
         credentials = self.work / "tls"
         credentials.mkdir(mode=0o700)
         (credentials / "server.ssl.key-store-password").write_text(secrets.token_hex(18))
-        if self.plan["adapter"] == "T10":
+        if self.plan["adapter"] in ("T10", "T20"):
+            rabbit = self.plan["adapter"] == "T20"
+            runtime = self.cpp.with_name("rabbit-runtime")
             executable = self.cpp.with_name("mqtt-broker")
-            verify_build(self.proof, java_sha256=self.jar, T10_sha256=self.cpp, broker_sha256=executable,
-                         **{"paho-mqtt.jar": self.jar.parent / "agent-libs/paho-mqtt.jar"})
-            if not executable.is_file():
+            if rabbit:
+                launcher = runtime / "rabbitmq/sbin/rabbitmq-server"
+                verify_build(self.proof, java_sha256=self.jar, T20_sha256=self.cpp, rabbit_sha256=launcher,
+                             rabbit_beam_sha256=runtime / "erlang/erts-15.2.7/bin/beam.smp",
+                             **{name: self.jar.parent / "agent-libs" / name
+                                for name in ("amqp-client-5.39.0.jar", "slf4j-api-2.0.17.jar")})
+            else:
+                launcher = executable
+                verify_build(self.proof, java_sha256=self.jar, T10_sha256=self.cpp, broker_sha256=executable,
+                             **{"paho-mqtt.jar": self.jar.parent / "agent-libs/paho-mqtt.jar"})
+            if not launcher.is_file():
                 raise Failure("broker_unavailable")
-            issue_certificates(credentials, ["cpp", "java"], days=1)
+            issue_certificates(credentials, ["cpp", "java"], days=1, server_localhost=rabbit)
             with open(credentials / "broker-identity.log", "wb") as log:
                 subprocess.run(["openssl", "pkcs12", "-export", "-inkey", "java.key", "-in", "java.pem",
                                 "-certfile", "ca.pem", "-out", "java.p12", "-passout",
                                 "file:server.ssl.key-store-password"], cwd=credentials, check=True,
                                stdout=log, stderr=subprocess.STDOUT, timeout=5)
             study = self.plan["manifest"]["study_id"]
-            self.broker = Broker(executable, credentials, f"kohmar/{study}/{self.attempt_id}/{self.generation}",
-                                 drop_caps=self.drop_peer_caps)
+            if rabbit:
+                topic = f"kohmar.{study}.{self.attempt_id}.{self.generation}"
+                self.broker = RabbitBroker(runtime, credentials, topic, drop_caps=self.drop_peer_caps)
+            else:
+                topic = f"kohmar/{study}/{self.attempt_id}/{self.generation}"
+                self.broker = Broker(executable, credentials, topic, drop_caps=self.drop_peer_caps)
             if self.network is None:
                 self.broker.start()
             else:
@@ -370,9 +393,9 @@ class PollAttempt(LocalAttempt):
                 self.resource_journal.flush()
             except (OSError, Failure):
                 self.reason = "disk_limit"
-        if self.scenario == "S07" and self.reason != "ok" and adapter not in (*LOCAL_IPC, "T10", "T13"):
+        if self.scenario == "S07" and self.reason != "ok" and adapter not in (*LOCAL_IPC, "T10", "T13", "T20"):
             self.preserve_incomplete(("cpp", "java"))
-        if adapter == "T10":
+        if adapter in ("T10", "T20"):
             if self.reason != "ok":
                 self.preserve_incomplete(("cpp", "java"))
             broker_clean = self._stop_broker() if self.broker is not None else Broker.cleaned(self.work / "tls")
@@ -401,7 +424,7 @@ class PollAttempt(LocalAttempt):
     def _stop_broker(self):
         clean = self.broker.stop()
         if not (self.path / "broker.json").exists():
-            store(self.path, "broker.json", self.broker.report() | {"clean": clean})
+            store(self.path, "broker.json", (self.broker_report or self.broker.report()) | {"clean": clean})
         return clean
 
     @staticmethod
@@ -423,7 +446,7 @@ class PollAttempt(LocalAttempt):
         for role, name in (("cpp", "sender.json"), ("cpp", "polls.jsonl"), ("java", "handler.jsonl")):
             shutil.copy(self.work / role / name, self.path)
         shutil.copy(CONTRACT / "schema.json", self.path)
-        if self.plan["adapter"] in ("T02", "T04", "T06", "T07", "T10", "T16", "T18", "T19", *RPC_ADAPTERS):
+        if self.plan["adapter"] in ("T02", "T04", "T06", "T07", "T10", "T16", "T18", "T19", "T20", *RPC_ADAPTERS):
             for name in ("messages.proto", "transport.proto"):
                 shutil.copy(CONTRACT / "codec" / name, self.path)
         if self.plan["adapter"] in RPC_ADAPTERS:
@@ -469,6 +492,9 @@ class PollAttempt(LocalAttempt):
             fields += ("poll_budget_ms", "poll_wait_ns", "poll_outcome")
         if settings["protocol"] == "mmap":
             fields += ("request_publication", "response_publication")
+        if settings["protocol"] == "rabbitmq":
+            fields = ("request_bytes", "response_bytes", "snapshot", "protocol", "security", "exchange",
+                      "request_route", "response_route", "request_sha256", "response_sha256")
         if settings["protocol"] == "mqtt":
             fields = ("request_bytes", "response_bytes", "snapshot", "protocol", "mqtt_qos", "request_topic", "response_topic")
         by_id = {h["snapshot"]: h for h in handlers}
@@ -489,7 +515,7 @@ class PollAttempt(LocalAttempt):
                        request_bytes=str(sum(int(p.get("request_bytes", "0")) for p in polls)),
                        response_bytes=str(sum(int(p.get("response_bytes", "0")) for p in polls)),
                        plan_sha256=manifest["plan_sha256"], synthetic_handler=True)
-        if settings["protocol"] in ("wss", "grpc", "uds", "mmap", "mqtt", "tcp", "zmq", "quic"):
+        if settings["protocol"] in ("wss", "grpc", "uds", "mmap", "mqtt", "tcp", "zmq", "quic", "rabbitmq"):
             summary.update(protocol=settings["protocol"], messages=summary.pop("http_requests"), stream_errors=summary.pop("http_errors"))
         if local or settings["protocol"] in ("tcp", "zmq", "quic"):
             summary.update(kind="agents-" + settings["protocol"], security=settings["security"],
@@ -504,6 +530,10 @@ class PollAttempt(LocalAttempt):
         if settings["protocol"] == "mqtt":
             from check_transport import broker_metrics
             summary["broker"] = broker_metrics(settings["mqtt_qos"], polls, handlers, self.broker.report())
+        if settings["protocol"] == "rabbitmq":
+            from check_transport import rabbit_metrics
+            self.broker_report = self.broker.report()
+            summary["broker"] = rabbit_metrics(polls, handlers, self.broker_report)
         if settings["protocol"] == "quic":
             from check_transport import quic_metrics
             summary["quic"] = quic_metrics(polls)

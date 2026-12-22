@@ -42,12 +42,13 @@ final class Manifest {
         boolean tcp = adapter.equals("T16");
         boolean curve = adapter.equals("T18");
         boolean quic = adapter.equals("T19");
-        boolean stream = mqtt || local || grpc || tcp || curve || quic || adapter.equals("T03") || adapter.equals("T04");
+        boolean rabbit = adapter.equals("T20");
+        boolean stream = mqtt || local || grpc || tcp || curve || quic || rabbit || adapter.equals("T03") || adapter.equals("T04");
         boolean longPoll = adapter.equals("T14");
         boolean sseRest = adapter.equals("T15");
         boolean waitingForCommand = (longPoll || sseRest) && load.path("direction").asText().equals("java_to_cpp");
         String protocol = mqtt ? "mqtt" : nativeCall ? NativeProfiles.protocol(adapter)
-                : mmap ? "mmap" : local ? "uds" : grpc ? "grpc" : tcp ? "tcp" : curve ? "zmq" : quic ? "quic" : stream ? "wss" : "https";
+                : mmap ? "mmap" : local ? "uds" : grpc ? "grpc" : tcp ? "tcp" : curve ? "zmq" : quic ? "quic" : rabbit ? "rabbitmq" : stream ? "wss" : "https";
         if (transport.has("native_abi") != nativeCall || !transport.path("ack").asText().equals(nativeCall ? "local" : "handler")
                 || !transport.path("client").asText().equals(nativeCall ? "java" : "cpp")
                 || transport.has("mqtt_qos") != mqtt
@@ -59,7 +60,7 @@ final class Manifest {
                 || transport.has("certificate_profile") == (local || nativeCall || curve)
                 || transport.has("key_profile") != curve
                 || transport.path("security").asText().equals("curve") != curve
-                || transport.path("security").asText().equals("mtls13") != quic
+                || transport.path("security").asText().equals("mtls13") != (quic || rabbit)
                 || (nativeCall ? !transport.path("security").asText().equals("agent_process") :
                     transport.path("security").asText().equals("same_uid") != local
                     || transport.path("security").asText().equals("agent_process")))
@@ -75,7 +76,7 @@ final class Manifest {
             throw new IllegalArgumentException("combination " + path + "/settings/transport/poll_ms");
         if (!nativeCall && !stream && !longPoll && !sseRest && interval != 2000 && (!profile.equals("controlled") || (interval != 100 && interval != 500)))
             throw new IllegalArgumentException("combination " + path + "/settings/transport/poll_ms");
-        if ((stream || longPoll || sseRest || profile.equals("poll-v1")) && (!transport.path("security").asText().equals(local ? "same_uid" : curve ? "curve" : quic ? "mtls13" : "mtls")
+        if ((stream || longPoll || sseRest || profile.equals("poll-v1")) && (!transport.path("security").asText().equals(local ? "same_uid" : curve ? "curve" : quic || rabbit ? "mtls13" : "mtls")
                 || !transport.path("connection").asText().equals(cold ? "cold" : "reuse")
                 || !transport.path("compression").asText().equals("off")))
             throw new IllegalArgumentException("combination " + path + "/settings/transport");

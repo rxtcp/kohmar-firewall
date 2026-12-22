@@ -70,7 +70,7 @@ type Metrics = { revision: string, dirty: boolean, builds: { java: string, cpp: 
   endurance?: { samples: number, blocks: number, gc_count: number, gc_ns: number, collector_cpu_ns: number,
     acknowledged_per_second: number, peak: { queue: number, disk: number },
     nodes: Record<string, { rss_peak_bytes: number, descriptor_peak: number }> },
-  broker?: { qos: number, version: string, cpu_ns: number, rss_bytes: number, persisted_bytes: number,
+  broker?: { qos?: number, persistence?: boolean, request_consumer_ack?: { p50: string | null }, version: string, cpu_ns: number, rss_bytes: number, persisted_bytes: number,
     request_publish: { p50: string | null }, response_publish: { p50: string | null },
     request_broker_ack: { p50: string | null }, response_broker_ack: { p50: string | null },
     handler: { p50: string | null } },

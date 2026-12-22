@@ -280,6 +280,12 @@ protoc 33.5, libprotobuf 6.33.5, protobuf-java 4.33.5, gRPC 1.78.0, Mosquitto 2.
 `share/java` SDK под именами `jeromq-0.6.0.jar` и `jnacl-1.0.0.jar`.
 Для QUIC T19 нужны Go 1.26 или 1.27 и C-компилятор на этапе сборки.
 Версии quic-go и модулей закреплены в `benchmark/quic/go.mod` и `go.sum`.
+Для RabbitMQ T20 подготовьте rabbitmq-c 0.15.0 с заголовками в
+`opt/usr/include` и библиотекой в `opt/usr/lib/x86_64-linux-gnu` внутри
+`KOHMAR_RABBIT_SDK`. Положите `amqp-client-5.39.0.jar` и `slf4j-api-2.0.17.jar`
+в `share/java` SDK. В `runtime/erlang` разверните Erlang/OTP 27.3.4.1,
+а в `runtime/rabbitmq` — RabbitMQ 4.0.5 с `sbin/rabbitmq-server`.
+Используйте `tools/rabbit-erl.sh` как исполняемый `runtime/bin/erl`.
 [Руководство по сборке](BUILDING.md)
 
 ```sh
@@ -289,24 +295,28 @@ export KOHMAR_MQTT_SDK=/opt/kohmar-sdk/mosquitto
 export KOHMAR_ZMQ_SDK=/opt/kohmar-sdk/zeromq
 export KOHMAR_GO_ROOT=/opt/kohmar-sdk/go
 export KOHMAR_QUIC=1
+export KOHMAR_RABBIT_SDK=/opt/kohmar-sdk/rabbitmq
 cmake -S ADS -B build/research -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CXX_COMPILER=g++-14 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
   -DCMAKE_PREFIX_PATH="$KOHMAR_PROTOBUF_SDK;$KOHMAR_MQTT_SDK" \
   -DKOHMAR_BUILD_BENCHMARK=ON -DKOHMAR_BUILD_CODECS=ON \
   -DKOHMAR_BUILD_PROTOBUF=ON -DKOHMAR_BUILD_GRPC=ON \
   -DKOHMAR_BUILD_MQTT=ON -DKOHMAR_BUILD_ZMQ=ON -DKOHMAR_BUILD_QUIC=ON \
-  -DKOHMAR_BUILD_NATIVE=ON
+  -DKOHMAR_BUILD_RABBIT=ON -DKOHMAR_BUILD_NATIVE=ON
 cmake --build build/research --parallel 2
+ln -s "$KOHMAR_RABBIT_SDK/runtime" build/research/rabbit-runtime
 (cd web/server && ./gradlew --no-daemon agentJar)
 python3 tools/install_research.py --build build/research \
   --java-libraries web/server/build/libs --qt-plugins "$(qmake6 -query QT_INSTALL_PLUGINS)" \
-  --broker "$KOHMAR_MQTT_SDK/bin/mosquitto" --destination /opt/kohmar-research-v1
+  --broker "$KOHMAR_MQTT_SDK/bin/mosquitto" \
+  --rabbit-runtime "$KOHMAR_RABBIT_SDK/runtime" --destination /opt/kohmar-research-v1
 (cd /opt/kohmar-research-v1 && sha256sum --quiet -c SHA256SUMS)
 ```
 
 Для минимального профиля отключите CMake и переменные SDK для Protobuf, gRPC,
-MQTT, ZeroMQ, QUIC и native, сохраните `KOHMAR_BUILD_BENCHMARK` и `KOHMAR_BUILD_CODECS` и уберите
-`--broker`. Брокер запускается отдельным процессом только на время T10. Каждому
+MQTT, ZeroMQ, QUIC, RabbitMQ и native, сохраните `KOHMAR_BUILD_BENCHMARK` и
+`KOHMAR_BUILD_CODECS` и уберите параметры `--broker`, `--rabbit-runtime` и ссылку
+`rabbit-runtime`. Брокер MQTT запускается отдельным процессом на время T10. Каждому
 прогону выделяются временные CA и ключи, порт loopback, каталог и отдельные журналы
 доставки до брокера и прикладного подтверждения. Не включайте broker-профиль в
 обычную производственную конфигурацию устройства.
@@ -329,6 +339,14 @@ and Memory API. Установленный комплект не требует 
 удостоверения обеих сторон по выделенному CA, слушает UDP на loopback и
 разделяет потоки команд и телеметрии. Первое и возобновлённое соединения
 измеряются отдельно. 0-RTT в профиле выключен.
+
+В T20 брокер и порт-маппер Erlang запускаются для отдельной попытки на loopback.
+Измерительный профиль `rabbit-durable` использует TLS 1.3, виртуальный хост
+`/kohmar` и постоянные очереди запросов и ответов. После остановки проверяйте
+очистку процессов и рабочего каталога в результате попытки. При недоступности
+T20 проверьте наличие `benchmark_agent_rabbit`, Java-зависимостей и исполняемого
+`agents/rabbit-runtime/rabbitmq/sbin/rabbitmq-server` в установленном комплекте.
+[Параметры профиля](../benchmark/README.md#t20-rabbitmq)
 
 Копируйте готовый каталог как единое дерево. Убедитесь, что каталог и файлы
 доступны для чтения и исполнения пользователю UID 10001, а родитель назначения

@@ -12,7 +12,7 @@ import tempfile
 WEB_SECRETS = ("server.p12", "device-ca.pem", "access.json", "server.ssl.key-store-password", "postgres-password")
 
 
-def issue_certificates(directory, clients, days, *, server_ip="127.0.0.1"):
+def issue_certificates(directory, clients, days, *, server_ip="127.0.0.1", server_localhost=False):
     server_ip = ipaddress.IPv4Address(server_ip)
 
     def openssl(*arguments):
@@ -25,12 +25,17 @@ def issue_certificates(directory, clients, days, *, server_ip="127.0.0.1"):
             "-addext", "subjectKeyIdentifier=hash")
     for identity in ("server", *clients):
         usage = "serverAuth" if identity == "server" else "clientAuth"
+        names = f"IP:{server_ip}"
+        if server_localhost and identity == "server":
+            if not server_ip.is_loopback:
+                raise ValueError("loopback certificate")
+            names += ",DNS:localhost"
         openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN={identity}",
                 "-keyout", identity + ".key", "-out", identity + ".csr")
         (directory / "extensions").write_text(
             "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
             "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\n"
-            f"extendedKeyUsage={usage}\nsubjectAltName=IP:{server_ip}\n"
+            f"extendedKeyUsage={usage}\nsubjectAltName={names}\n"
         )
         openssl("x509", "-req", "-in", identity + ".csr", "-CA", "ca.pem", "-CAkey", "ca.key",
                 "-CAcreateserial", "-out", identity + ".pem", "-days", str(days), "-extfile", "extensions")

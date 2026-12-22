@@ -133,6 +133,10 @@ def snapshot(run, side):
                  "jvm": java_root / "lib/server/libjvm.so"}
     if run.plan.get("adapter") == "T07":
         artifacts["ring"] = run.ring_library
+    if run.plan.get("adapter") == "T20":
+        rabbit = run.cpp.with_name("rabbit-runtime")
+        artifacts["broker"] = rabbit / "rabbitmq/sbin/rabbitmq-server"
+        artifacts["broker_vm"] = rabbit / "erlang/erts-15.2.7/bin/beam.smp"
     if run.plan.get("adapter") == "T10":
         artifacts["broker"] = run.cpp.with_name("mqtt-broker")
     if run.plan.get("adapter") in ("T08", "T09", "T11"):

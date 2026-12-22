@@ -129,7 +129,7 @@ class StudyApi {
                 boolean nodes = installed && stand.available(transport, true);
                 var entry = variants.addObject().put("adapter", transport.value()).put("codec", transport.codec())
                         .put("protocol", transport.protocol()).put("security", transport.nativeCall() ? "agent_process"
-                                : transport == Transport.ZMQ ? "curve" : transport == Transport.QUIC ? "mtls13" : transport.local() && !transport.grpc() ? "same_uid" : "mtls")
+                                : transport == Transport.ZMQ ? "curve" : transport == Transport.QUIC || transport == Transport.RABBIT ? "mtls13" : transport.local() && !transport.grpc() ? "same_uid" : "mtls")
                         .put("ack", transport.nativeCall() ? "local" : "handler")
                         .put("available", installed && available).put("nodes", installed && nodes)
                         .put("reason", !installed ? "adapter_not_installed" : available ? "ok" : "agents_unavailable");

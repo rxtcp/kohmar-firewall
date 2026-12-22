@@ -189,6 +189,25 @@ if(KOHMAR_BUILD_ZMQ)
         Threads::Threads protobuf::libprotobuf "${ZMQ_LIBRARY}")
 endif()
 
+option(KOHMAR_BUILD_RABBIT "Enable the optional RabbitMQ benchmark agent" OFF)
+if(KOHMAR_BUILD_RABBIT)
+    if(NOT KOHMAR_BUILD_BENCHMARK OR NOT KOHMAR_BUILD_PROTOBUF OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR "RabbitMQ requires the Linux benchmark and Protobuf targets")
+    endif()
+    find_path(RABBIT_INCLUDE_DIR rabbitmq-c/amqp.h HINTS "$ENV{KOHMAR_RABBIT_SDK}/opt/usr/include" REQUIRED)
+    find_library(RABBIT_LIBRARY rabbitmq HINTS "$ENV{KOHMAR_RABBIT_SDK}/opt/usr/lib/x86_64-linux-gnu" REQUIRED)
+    add_executable(benchmark_agent_rabbit agent.cpp rabbit.cpp proto_wire.cpp poll.cpp codec/protobuf.cpp
+        ../ADS/daemon/device_protocol.cpp)
+    protobuf_generate(TARGET benchmark_agent_rabbit LANGUAGE cpp APPEND_PATH
+        PROTOS "${codec_contract}/messages.proto" "${codec_contract}/transport.proto")
+    set_target_properties(benchmark_agent_rabbit PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+    target_compile_definitions(benchmark_agent_rabbit PRIVATE KOHMAR_WIRE_PROTO KOHMAR_RABBIT)
+    target_include_directories(benchmark_agent_rabbit PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_include_directories(benchmark_agent_rabbit SYSTEM PRIVATE "${RABBIT_INCLUDE_DIR}")
+    target_link_libraries(benchmark_agent_rabbit PRIVATE benchmark_contract Qt6::Core Qt6::Network
+        Threads::Threads protobuf::libprotobuf "${RABBIT_LIBRARY}")
+endif()
+
 option(KOHMAR_BUILD_QUIC "Enable the optional QUIC benchmark agent" OFF)
 if(KOHMAR_BUILD_QUIC)
     if(NOT KOHMAR_BUILD_BENCHMARK OR NOT KOHMAR_BUILD_PROTOBUF OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")

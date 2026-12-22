@@ -50,6 +50,10 @@ in separate named volumes. The web image includes Vue and the offline evaluation
 [Build profiles](docs/BUILDING.md) · [Kernel ABI](docs/KERNEL-ABI.md) ·
 [Experiments and CLI](docs/DATASET-EVALUATION.md)
 
+The optional Java/C++ interaction benchmarks include the `T20/rabbit-durable`
+profile for local AMQP traffic. [Transport contract](benchmark/README.md#t20-rabbitmq) ·
+[Build and installation](docs/WEB-OPERATIONS.md#установить-исследовательский-профиль)
+
 ### Current architecture
 
 `Detection/domain/` and `Detection/application/` own detector scores, alerts, corrections, and training. `Policy/domain/` and `Policy/application/` own saved and applied policy, DNS selectors, and automatic rules. `Application/` connects eligible alerts to automatic rules. `Runtime/` assembles the contexts and owns capture, monitoring, and shutdown. `adsd` and the administrative CLI use the same `AdsApplication` operations. `Capture/` handles packet capture and feature extraction. `Policy/adapters/` implements SQLite storage, DNS lookup, and Netlink transport. PST and SOM calculations are shared with their standalone programs. [CMake targets and headless commands](docs/BUILDING.md#ads-component-boundaries)

@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import ssl
+import subprocess
 import stat
 import struct
 import sys
@@ -960,6 +961,207 @@ class TlsTcp(AgentCase):
         self.keep(attempt)
 
 
+class RabbitMq(AgentCase):
+    def client(self, credentials, port, *, authenticate=True):
+        import pika
+
+        context = ssl.create_default_context(cafile=str(credentials / "ca.pem"))
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
+        if authenticate:
+            context.load_cert_chain(credentials / "cpp.pem", credentials / "cpp.key")
+        return pika.BlockingConnection(pika.ConnectionParameters(
+            host="127.0.0.1", port=port, virtual_host="/kohmar",
+            credentials=pika.PlainCredentials("bench", (credentials / "rabbit-password").read_text()),
+            ssl_options=pika.SSLOptions(context, "127.0.0.1"), socket_timeout=4, stack_timeout=5,
+            blocked_connection_timeout=5, connection_attempts=1))
+
+    def test_handler_redelivery_uses_the_same_logical_id(self):
+        attempt = self.attempt(warmup=2, fault="redeliver")
+        outcome = attempt.execute()
+        self.keep(attempt)
+        self.assertEqual(outcome["status"], "complete", outcome)
+        report = verify_attempt(attempt.path)
+        self.assertEqual((report["acknowledged"], report["duplicates"]), ("3", "1"))
+        redelivery, = [row for row in rows(attempt.path / "handler.jsonl") if row["request_redelivered"]]
+        self.assertEqual(redelivery["consumer_epoch"], 2)
+        self.assertEqual(redelivery["event_id"], "1-1")
+        self.assertTrue(redelivery["request_consumer_ack"])
+
+    def test_slow_consumer_bounds_the_producer_queue(self):
+        attempt = self.attempt(warmup=2, rate=1000, drain=10, fault="slow_reader")
+        outcome = attempt.execute()
+        self.keep(attempt)
+        self.assertEqual(outcome["status"], "complete", outcome)
+        report = verify_attempt(attempt.path)
+        self.assertEqual(read(attempt.path, "summary.json")["queue_peak"], 512)
+        self.assertGreater(int(report["unsent"]), 0)
+        self.assertEqual((report["acknowledged"], report["duplicates"]), (report["submitted"], "0"))
+        delayed, = [entry for entry in rows(attempt.path / "handler.jsonl") if entry.get("read_pause_ms")]
+        self.assertEqual(delayed["read_pause_ms"], 750)
+        self.assertTrue(any(int(entry["response_ns"]) >= 650_000_000 for entry in rows(attempt.path / "polls.jsonl")))
+
+    def test_broker_rejects_overflow_and_keeps_confirmed_messages(self):
+        import pika
+
+        attempt = self.attempt(warmup=2)
+        capacity = 512
+        with attempt:
+            attempt.prepare()
+            broker = attempt.broker
+            queue = broker.topic + ".response"
+            with self.client(attempt.work / "tls", broker.port) as client:
+                channel = client.channel()
+                channel.confirm_delivery()
+
+                def publish(number):
+                    channel.basic_publish(broker.topic, "response", b"message", mandatory=True,
+                                          properties=pika.BasicProperties(delivery_mode=2, correlation_id=str(number)))
+
+                for number in range(capacity):
+                    publish(number)
+                with self.assertRaises(pika.exceptions.NackError):
+                    publish(capacity)
+                self.assertEqual(channel.queue_declare(queue, passive=True).method.message_count, capacity)
+                received = []
+                for _ in range(capacity):
+                    delivery, header, body = channel.basic_get(queue, auto_ack=False)
+                    self.assertIsNotNone(delivery)
+                    self.assertEqual(body, b"message")
+                    received.append(int(header.correlation_id))
+                    channel.basic_ack(delivery.delivery_tag)
+                self.assertEqual(received, list(range(capacity)))
+                self.assertEqual(channel.queue_declare(queue, passive=True).method.message_count, 0)
+            store(attempt.path, "rabbit-overflow.json", {"confirmed": capacity, "rejected": 1, "received": received})
+            attempt._both("stop", "stopped")
+            attempt.stop("cancelled")
+        self.keep(attempt)
+
+    def test_version_size_and_broker_confirm_are_checked(self):
+        import pika
+
+        attempt = self.attempt(warmup=2, rate=8)
+        with attempt:
+            attempt.prepare()
+            credentials = attempt.work / "tls"
+            broker = attempt.broker
+            with self.assertRaises((pika.exceptions.AMQPConnectionError, ssl.SSLError)):
+                self.client(credentials, broker.port, authenticate=False)
+            with self.client(credentials, broker.port) as client:
+                channel = client.channel()
+                channel.confirm_delivery()
+
+                def publish(number, body, route="request"):
+                    channel.basic_publish(broker.topic, route, body, mandatory=True,
+                                          properties=pika.BasicProperties(content_type="application/x-protobuf",
+                                                                          delivery_mode=2, correlation_id=str(number)))
+
+                def consume():
+                    end = time.monotonic() + 4
+                    while time.monotonic() < end:
+                        delivery, header, body = channel.basic_get(broker.topic + ".response", auto_ack=False)
+                        if delivery is not None:
+                            self.assertEqual((delivery.routing_key, header.delivery_mode), ("response", 2))
+                            channel.basic_ack(delivery.delivery_tag)
+                            return header.correlation_id, body
+                        time.sleep(.025)
+                    self.fail("no handler reply")
+
+                with self.assertRaises(pika.exceptions.UnroutableError):
+                    publish(1, protobuf_request(attempt.attempt_id), "not-bound")
+                publish(1, protobuf_request(attempt.attempt_id, version=2))
+                publish(2, protobuf_request(attempt.attempt_id, 1048576, snapshot=2))
+                correlation, response = consume()
+                self.assertEqual(correlation, "2")
+                self.assertIn(attempt.attempt_id.encode(), response)
+                for ordinal in range(3, 5):
+                    request, expected = alert_rpc(attempt.attempt_id, ordinal)
+                    publish(ordinal, request)
+                    self.assertEqual(consume(), (str(ordinal), expected))
+            java = attempt.peers["java"]
+            java.send("drop")
+            self.assertEqual(java.receive(time.monotonic() + 5), "disconnected")
+            attempt._both("stop", "stopped")
+            attempt.stop("cancelled")
+            observed = rows(attempt.work / "java/handler.jsonl")
+            self.assertEqual([row["snapshot"] for row in observed], ["2", "3", "4"])
+            self.assertEqual(observed[0]["request_bytes"], "1048576")
+            store(attempt.path, "rabbit-boundaries.json", {"rows": observed, "unroutable_rejected": True, "cert_required": True})
+        self.keep(attempt)
+        self.assertTrue((attempt.path / "rabbit-boundaries.json").is_file(), read(attempt.path, "result.json"))
+
+    def test_durable_queue_survives_node_and_consumer_exit(self):
+        import hashlib
+        import pika
+        from interaction.rabbit import RabbitBroker
+
+        directory = self.directory / "rabbit"
+        directory.mkdir(mode=0o700)
+        (directory / "server.ssl.key-store-password").write_text("only-a-disposable-fixture")
+        issue_certificates(directory, ["cpp"], days=1, server_localhost=True)
+        broker = RabbitBroker(args.cpp.with_name("rabbit-runtime"), directory, "durable")
+        payloads = [b"first persistent result", b"second persistent result"]
+        try:
+            broker.start()
+            with self.client(directory, broker.port) as publisher:
+                channel = publisher.channel()
+                channel.queue_declare("durable", durable=True, arguments={"x-queue-type": "classic"})
+                channel.confirm_delivery()
+                for sequence, body in enumerate(payloads, 1):
+                    channel.basic_publish("", "durable", body, mandatory=True,
+                                          properties=pika.BasicProperties(delivery_mode=2, correlation_id=str(sequence)))
+            first_pid = broker.pid
+            self.assertTrue(broker.stop())
+            broker.start()
+            self.assertNotEqual(first_pid, broker.pid)
+            program = """
+import hashlib, pika, ssl, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+ctx = ssl.create_default_context(cafile=str(root/'ca.pem'))
+ctx.load_cert_chain(root/'cpp.pem',root/'cpp.key')
+credentials = pika.PlainCredentials('bench',(root/'rabbit-password').read_text())
+params = pika.ConnectionParameters('127.0.0.1',int(sys.argv[2]),'/kohmar',credentials,
+                                   ssl_options=pika.SSLOptions(ctx,'127.0.0.1'),connection_attempts=1)
+conn = pika.BlockingConnection(params)
+delivery, props, body = conn.channel().basic_get('durable', auto_ack=False)
+print(props.correlation_id, hashlib.sha256(body).hexdigest(), delivery.redelivered, flush=True)
+sys.stdin.read(1)
+"""
+            child = subprocess.Popen([sys.executable, "-B", "-c", program, str(directory), str(broker.port)],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            with child:
+                import select
+                self.assertTrue(select.select([child.stdout], [], [], 5)[0])
+                first = child.stdout.readline().strip()
+                child.kill()
+                self.assertLess(child.wait(timeout=3), 0)
+            first_digest = hashlib.sha256(payloads[0]).hexdigest()
+            self.assertEqual(first, f"1 {first_digest} False")
+            with self.client(directory, broker.port) as consumer:
+                channel = consumer.channel()
+                for i, body in enumerate(payloads, 1):
+                    delivery, header, actual = channel.basic_get("durable", auto_ack=False)
+                    self.assertEqual((actual, header.correlation_id, delivery.redelivered), (body, str(i), i == 1))
+                    channel.basic_ack(delivery.delivery_tag)
+                self.assertEqual(channel.queue_delete("durable").method.message_count, 0)
+            evidence = dict(survived_node_restart=True, forced_consumer_exit=True, first_sha256=first_digest,
+                            confirmed_publishes=2, acknowledged_in_order=[1, 2], redelivered=[1], queue_purged=True)
+            if args.evidence:
+                store(args.evidence, "rabbit-persistence.json", evidence)
+        finally:
+            self.assertTrue(broker.stop())
+
+    def test_one_hundred_handler_receipts_in_each_direction(self):
+        for direction in ("cpp_to_java", "java_to_cpp"):
+            with self.subTest(direction=direction):
+                attempt = self.attempt(direction=direction, rate=10, seconds=10, warmup=2, drain=5)
+                outcome = attempt.execute()
+                self.keep(attempt)
+                self.assertEqual(outcome["status"], "complete", outcome)
+                report = verify_attempt(attempt.path)
+                self.assertEqual((report["planned"], report["acknowledged"], report["duplicates"]), ("100", "100", "0"))
+
+
 class QuicStreams(AgentCase):
     def test_slow_telemetry_stream_does_not_hold_commands(self):
         from aioquic.asyncio import connect
@@ -1310,10 +1512,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--cpp", type=Path, required=True)
     parser.add_argument("--jar", type=Path, required=True)
-    parser.add_argument("--adapter", choices=("T01", "T02", "T03", "T04", "T14", "T15", "T16", "T17", "T18", "T19", *RPC_ADAPTERS), default="T01")
+    parser.add_argument("--adapter", choices=("T01", "T02", "T03", "T04", "T14", "T15", "T16", "T17", "T18", "T19", "T20", *RPC_ADAPTERS), default="T01")
     parser.add_argument("--placement", choices=("same_host", "two_hosts"), default="same_host")
     parser.add_argument("--evidence", type=Path, default=os.environ.get("KOHMAR_TRANSPORT_EVIDENCE"))
     args, remaining = parser.parse_known_args()
     default = {"T13": "GrpcUnix", "T14": "HttpsLongPoll", "T15": "SseRest", "T16": "TlsTcp", "T17": "UnaryRpc",
-               "T18": "CurveRouter", "T19": "QuicStreams"}.get(args.adapter, "Transport")
+               "T18": "CurveRouter", "T19": "QuicStreams", "T20": "RabbitMq"}.get(args.adapter, "Transport")
     unittest.main(argv=[sys.argv[0], *remaining], defaultTest=default, verbosity=2)

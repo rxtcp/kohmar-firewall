@@ -1,4 +1,5 @@
 #include "benchmark/contract.h"
+#include "benchmark/node_address.h"
 #include <QFile>
 #include <QCryptographicHash>
 #include <QtTest>
@@ -42,6 +43,16 @@ class BenchmarkContractTest : public QObject {
             QCOMPARE(contract.read("message", benchmark::canonical(value)).value(), value);
         }
         QVERIFY_EXCEPTION_THROWN(benchmark::message(42, 0, 0, "bytes", 65537), std::invalid_argument);
+    }
+
+    void twoHostAddressesMustBeCanonicalPrivateIpv4() {
+        for (const QString host :
+             {"10.0.0.0", "10.255.255.255", "172.16.0.0", "172.31.255.255", "192.168.0.0", "192.168.255.255"})
+            QVERIFY2(benchmark::isPrivateNodeAddress(host), qPrintable(host));
+        for (const QString host :
+             {"11.0.0.0", "172.15.255.255", "172.32.0.0", "192.169.0.0", "127.0.0.1", "169.254.1.2",
+              "100.64.1.2", "fd00::1", "::ffff:10.0.0.1", "10.0.0.01", " 10.0.0.1", "invalid"})
+            QVERIFY2(!benchmark::isPrivateNodeAddress(host), qPrintable(host));
     }
 
     void independentInputsMatchReference() {

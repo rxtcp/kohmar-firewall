@@ -1,9 +1,9 @@
 #include "https.h"
+#include "node_address.h"
 #include "websocket.h"
 #include "wire.h"
 #include "../ADS/daemon/device_protocol.h"
 #include <QFile>
-#include <QHostAddress>
 #include <QJsonDocument>
 #include <QNetworkProxy>
 #include <QSslCipher>
@@ -55,9 +55,7 @@ QString configureTlsSocket(QSslSocket &socket, const QJsonObject &transport) {
   QString host{"127.0.0.1"};
   if (QFile::exists("node.ip")) {
     host = QString::fromLatin1(credential("node.ip"));
-    const QHostAddress address(host);
-    if (address.protocol() != QAbstractSocket::IPv4Protocol || !address.isPrivateUse() ||
-        address.toString() != host)
+    if (!isPrivateNodeAddress(host))
       throw std::runtime_error("credential");
   }
   socket.setPeerVerifyName(host);

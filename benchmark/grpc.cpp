@@ -1,9 +1,9 @@
 #include "grpc.h"
+#include "node_address.h"
 #include "wire.h"
 #include "service.grpc.pb.h"
 #include "service_unary.grpc.pb.h"
 #include <QFile>
-#include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <grpcpp/grpcpp.h>
@@ -156,9 +156,7 @@ Grpc::Grpc(quint16 port, std::stop_token token) : state(std::make_unique<State>(
   QString host = "127.0.0.1";
   if (QFile::exists("node.ip")) {
     host = QString::fromStdString(read("node.ip"));
-    const QHostAddress address(host);
-    if (address.protocol() != QAbstractSocket::IPv4Protocol || !address.isPrivateUse() ||
-        address.toString() != host)
+    if (!isPrivateNodeAddress(host))
       throw std::runtime_error("credential");
   }
   grpc::SslCredentialsOptions credentials;

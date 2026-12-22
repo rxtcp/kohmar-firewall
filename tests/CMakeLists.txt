@@ -311,7 +311,7 @@ endif()
 
 add_characterization_test(test_benchmark_contract test_benchmark_contract.cpp)
 target_compile_definitions(test_benchmark_contract PRIVATE BENCHMARK_FIXTURES="${REPOSITORY}/contracts/benchmark/v1")
-target_link_libraries(test_benchmark_contract PRIVATE benchmark_contract)
+target_link_libraries(test_benchmark_contract PRIVATE benchmark_contract Qt6::Network)
 add_test(NAME test_benchmark_recalculation
     COMMAND Python3::Interpreter "${REPOSITORY}/tools/check_interaction.py" "${REPOSITORY}/contracts/benchmark/v1/metrics")
 

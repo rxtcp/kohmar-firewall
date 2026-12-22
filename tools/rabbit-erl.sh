@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-ROOTDIR=$(CDPATH= cd -- "$(dirname -- "$0")/../erlang" && pwd)
+ROOTDIR=$(CDPATH='' cd -- "$(dirname -- "$0")/../erlang" && pwd)
 set -- "$ROOTDIR"/erts-*/bin/erlexec "$@"
 exec_path=$1
 shift

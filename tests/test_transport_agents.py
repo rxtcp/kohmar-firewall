@@ -1239,6 +1239,8 @@ class KafkaOrdered(AgentCase):
                 raw, reply = alert_rpc(attempt.attempt_id, sequence)
                 expected.append(reply)
                 publish(sequence, raw)
+            publish(5, alert_rpc(attempt.attempt_id, 5)[0])
+            publish(6, b"\x08")
 
             def receive(instance, offset, sequence):
                 record = instance.poll(6)
@@ -1255,32 +1257,37 @@ class KafkaOrdered(AgentCase):
                 self.assertIn(attempt.attempt_id.encode(), initial.value())
                 first.commit(message=initial, asynchronous=False)
                 self.assertEqual(receive(first, 1, 4).value(), expected[0])
+                self.assertEqual(receive(first, 2, 5).value(), expected[1])
+                self.assertEqual(receive(first, 3, 5).value(), expected[1])
             finally:
                 first.close()
             second = consumer()
             try:
-                for offset, sequence in ((1, 4), (2, 5)):
+                for offset, sequence in ((1, 4), (2, 5), (3, 5)):
                     current = receive(second, offset, sequence)
-                    self.assertEqual(current.value(), expected[offset - 1])
+                    self.assertEqual(current.value(), expected[sequence - 4])
                     committed, = second.commit(message=current, asynchronous=False)
                     self.assertEqual(committed.offset, offset + 1)
                     _, end = second.get_watermark_offsets(TopicPartition(response, 0), timeout=4)
                     lags.append(end - committed.offset)
             finally:
                 second.close()
-            self.assertEqual(sent, [0, 1, 2, 3, 4])
-            self.assertEqual(received, [0, 1, 1, 2])
-            self.assertEqual(lags, [1, 0])
+            self.assertEqual(sent, list(range(7)))
+            self.assertEqual(received, [0, 1, 2, 3, 1, 2, 3])
+            self.assertEqual(lags, [2, 1, 0])
             java = attempt.peers["java"]
             java.send("drop")
             self.assertEqual(java.receive(time.monotonic() + 8), "disconnected")
             attempt._both("stop", "stopped")
             attempt.stop("cancelled")
             handled = rows(attempt.work / "java/handler.jsonl")
-            self.assertEqual([row["snapshot"] for row in handled], ["3", "4", "5"])
+            observed = [row for block in (attempt.work / "java").glob("block-*.jsonl") for row in rows(block)]
+            self.assertEqual([(row["sequence"], row["duplicate"]) for row in observed],
+                             [("4", False), ("5", False), ("5", True)])
+            self.assertEqual([row["snapshot"] for row in handled], ["3", "4", "5", "5"])
             self.assertEqual(handled[0]["request_bytes"], "1048576")
             store(attempt.path, "kafka-consumer-restart.json", {"request_offsets": sent, "response_offsets": received,
-                  "lag_after_commit": lags, "cert_required": True, "handler_rows": handled})
+                  "lag_after_commit": lags, "cert_required": True, "handler_rows": handled, "observations": observed})
         self.keep(attempt)
 
 

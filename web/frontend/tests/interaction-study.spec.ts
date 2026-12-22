@@ -147,6 +147,8 @@ if (build) test('catalog lists each transport family and workload scenario once'
     }
     const adapters = page.getByLabel('Адаптер')
     const workloads = page.getByLabel('Сценарий нагрузки')
+    await expect(adapters).toBeVisible({ timeout: 60000 })
+    await expect(workloads).toBeVisible()
     const optionValues = (options: Element[]) => options.map(option => (option as HTMLOptionElement).value)
     expect((await adapters.locator('option').evaluateAll(optionValues)).filter(id => /^T\d{2}$/.test(id))).toEqual(transportIds)
     expect((await workloads.locator('option').evaluateAll(optionValues)).filter(Boolean)).toEqual(scenarioIds)

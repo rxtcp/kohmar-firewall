@@ -437,8 +437,7 @@ void execute(std::stop_token token, const QString &attempt,
 #else
              quint16 port,
 #endif
-             std::atomic<quint64> &counts,
-             std::atomic<int> &queueDepth, std::atomic<qint64> &clockOrigin) {
+             std::atomic<quint64> &counts, std::atomic<int> &queueDepth, std::atomic<qint64> &clockOrigin) {
   Workload load(settings(attempt), queueDepth);
   const auto &plan = load.plan;
 #ifdef KOHMAR_GRPC

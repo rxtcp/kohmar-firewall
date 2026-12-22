@@ -23,6 +23,10 @@ SYSTEM = {'libc.so.6', 'libm.so.6', 'libpthread.so.0', 'libdl.so.2', 'librt.so.1
 
 def executable(source, target, tool, rpath):
     shutil.copy2(source, target, follow_symlinks=True)
+    set_rpath(target, tool, rpath)
+
+
+def set_rpath(target, tool, rpath):
     subprocess.run([tool, '--force-rpath', '--set-rpath', rpath, target], check=True, timeout=20)
 
 
@@ -98,6 +102,11 @@ def install(args, root):
     destination.mkdir(parents=True)
     dependencies(plugin, runtime)
     executable(plugin, destination / plugin.name, args.patchelf, '$ORIGIN/../..')
+    # A library's own RUNPATH overrides the executable's inherited RPATH.
+    # Resolve its dependencies from the same directory as the copied library.
+    for library in sorted(runtime.iterdir()):
+        if library.is_file() and subprocess.check_output([args.patchelf, '--print-rpath', library], timeout=20).strip():
+            set_rpath(library, args.patchelf, '$ORIGIN')
     (agents / 'qt.conf').write_text('[Paths]\nPlugins=runtime/plugins\n')
     (agents / 'builds.json').write_text(json.dumps(records, indent=2) + '\n')
     with (root / 'SHA256SUMS').open('w') as stream:

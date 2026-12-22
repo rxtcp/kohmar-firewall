@@ -58,7 +58,7 @@ class PollAttempt(LocalAttempt):
                  warmup=2, drain=6, cooldown=1, command=False, direction="cpp_to_java", placement="same_host",
                  manifest=None, generation=1, fault="none", adapter="T01", controls=None, proof=None, qos=1, scenario=None,
                  resource_profile="smoke", scenario_fault="none", attempt_number=1, coordinator_process=False,
-                 device_count=1, rate_basis="total"):
+                 device_count=1, rate_basis="total", startup_s=None):
         if profile not in ("poll-v1", "controlled", "local", "long-poll", "sse-rest", "unary-reuse", "unary-cold", "rabbit-durable", "kafka-ordered") or period not in (100, 500, 2000) or qos not in (0, 1, 2):
             raise ValueError("profile")
         if profile == "poll-v1" and period != 2000:
@@ -85,6 +85,8 @@ class PollAttempt(LocalAttempt):
                 directory = Path(work)
                 request = read(CONTRACT, "request.json")
                 settings = read(CONTRACT, "profile.json")
+                if startup_s is not None:
+                    settings["quotas"]["startup_s"] = startup_s
                 request["resource_profile"] = settings["resource_profile"] = resource_profile
                 request["placement"] = placement
                 if adapter in (*LOCAL_IPC, "T13"):

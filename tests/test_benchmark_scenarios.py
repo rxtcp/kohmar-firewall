@@ -36,7 +36,8 @@ def network_case_name(adapter, fault, cancel):
 def network_attempt(work, adapter, fault, manifest=None):
     return PollAttempt(work, args.cpp, args.jar, profile="controlled", period=100,
                        adapter=adapter, scenario="S08", scenario_fault=fault, rate=8,
-                       seconds=7, warmup=6, drain=10, cooldown=0, resource_profile="validation", manifest=manifest)
+                       seconds=7, warmup=6, drain=10, cooldown=0, resource_profile="validation", manifest=manifest,
+                       startup_s=60 if adapter == "T21" else None)
 
 
 def save_attempt(attempt):

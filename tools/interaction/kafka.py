@@ -35,18 +35,23 @@ def broker_libraries(runtime):
 
 
 def broker_classpath(runtime):
-    # Keep one classpath entry per dependency without holding each ZIP file open.
+    # Unpack the smaller dependencies to save descriptors without copying the larger archives.
+    # Keep one classpath entry per dependency, in the distribution's filename order.
     # The benchmark ships JDK 25, so resolve multi-release resources for that runtime.
     root = Path("kafka-classpath")
     directories = []
     for path in broker_libraries(runtime):
-        target = root / path.stem
-        directories.append(str(target))
         with ZipFile(path) as jar:
+            entries = jar.infolist()
+            if len(entries) > 512 or path.stat().st_size > 2 * 1024**2:
+                directories.append(str(path))
+                continue
+            target = root / path.stem
+            directories.append(str(target))
             manifest = jar.read("META-INF/MANIFEST.MF").lower().replace(b"\r\n", b"\n")
             multi_release = b"multi-release: true" in manifest.split(b"\n\n", 1)[0].splitlines()
             versioned = []
-            for entry in jar.infolist():
+            for entry in entries:
                 if entry.is_dir():
                     continue
                 name = entry.filename
@@ -173,7 +178,7 @@ def run(parent, runtime, cluster):
             active.terminate()
 
     signal.signal(signal.SIGTERM, terminate)
-    java = ["java", "-Xms64m", "-Xmx160m", "-XX:ActiveProcessorCount=2", "-XX:+UseSerialGC",
+    java = ["java", "-Xms64m", "-Xmx160m", "-XX:ActiveProcessorCount=2", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1",
             "-XX:ReservedCodeCacheSize=32m", "-XX:-UsePerfData", "-Djava.io.tmpdir=.", "-Dkafka.logs.dir=logs",
             "-cp", broker_classpath(runtime)]
     setup = [*java, f"-Dlog4j2.configurationFile={runtime / 'config/tools-log4j2.yaml'}", "kafka.tools.StorageTool",

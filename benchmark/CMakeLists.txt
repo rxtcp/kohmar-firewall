@@ -227,6 +227,25 @@ if(KOHMAR_BUILD_KAFKA)
         Threads::Threads protobuf::libprotobuf "${KAFKA_LIBRARY}")
 endif()
 
+option(KOHMAR_BUILD_NATS "Enable the optional NATS benchmark agent" OFF)
+if(KOHMAR_BUILD_NATS)
+    if(NOT KOHMAR_BUILD_BENCHMARK OR NOT KOHMAR_BUILD_PROTOBUF OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR "NATS requires the Linux benchmark and Protobuf targets")
+    endif()
+    find_path(NATS_INCLUDE_DIR nats/nats.h HINTS "$ENV{KOHMAR_NATS_SDK}/opt/usr/include" REQUIRED)
+    find_library(NATS_LIBRARY nats HINTS "$ENV{KOHMAR_NATS_SDK}/opt/usr/lib/x86_64-linux-gnu" REQUIRED)
+    add_executable(benchmark_agent_nats agent.cpp nats_transport.cpp proto_wire.cpp poll.cpp codec/protobuf.cpp
+        ../ADS/daemon/device_protocol.cpp)
+    protobuf_generate(TARGET benchmark_agent_nats LANGUAGE cpp APPEND_PATH
+        PROTOS "${codec_contract}/messages.proto" "${codec_contract}/transport.proto")
+    set_target_properties(benchmark_agent_nats PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+    target_compile_definitions(benchmark_agent_nats PRIVATE KOHMAR_WIRE_PROTO KOHMAR_NATS)
+    target_include_directories(benchmark_agent_nats PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_include_directories(benchmark_agent_nats SYSTEM PRIVATE "${NATS_INCLUDE_DIR}")
+    target_link_libraries(benchmark_agent_nats PRIVATE benchmark_contract Qt6::Core Qt6::Network
+        Threads::Threads protobuf::libprotobuf "${NATS_LIBRARY}")
+endif()
+
 option(KOHMAR_BUILD_QUIC "Enable the optional QUIC benchmark agent" OFF)
 if(KOHMAR_BUILD_QUIC)
     if(NOT KOHMAR_BUILD_BENCHMARK OR NOT KOHMAR_BUILD_PROTOBUF OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")

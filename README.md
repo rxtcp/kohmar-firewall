@@ -51,9 +51,11 @@ in separate named volumes. The web image includes Vue and the offline evaluation
 [Experiments and CLI](docs/DATASET-EVALUATION.md)
 
 The optional Java/C++ interaction benchmarks include `T20/rabbit-durable` for
-local AMQP traffic and `T21/kafka-ordered` for ordered publication and consumer
-offset tracking. [RabbitMQ contract](benchmark/README.md#t20-rabbitmq) ·
+local AMQP traffic, `T21/kafka-ordered` for ordered publication and consumer
+offset tracking, and `T22` with `nats-core` and `nats-jetstream` delivery
+profiles. [RabbitMQ contract](benchmark/README.md#t20-rabbitmq) ·
 [Kafka contract](benchmark/README.md#t21-apache-kafka) ·
+[NATS contract](benchmark/README.md#t22-nats-и-jetstream) ·
 [Build and installation](docs/WEB-OPERATIONS.md#установить-исследовательский-профиль)
 
 ### Current architecture

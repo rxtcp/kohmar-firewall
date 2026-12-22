@@ -144,7 +144,7 @@ final class T01Planner {
                 if (request.path("variants").size() == 1) normalized.set("settings", settings);
                 else normalized.withObjectProperty("transports").set(variant.transport(), transportSettings);
             }
-            if (java.util.Set.of("T03", "T04", "T05", "T06", "T07", "T10", "T12", "T13", "T16", "T17", "T18", "T19", "T20", "T21").contains(adapter)) {
+            if (java.util.Set.of("T03", "T04", "T05", "T06", "T07", "T10", "T12", "T13", "T16", "T17", "T18", "T19", "T20", "T21", "T22").contains(adapter)) {
                 var transportSettings = (ObjectNode) settings.path("transport");
                 boolean mmap = variant.transport().equals("T07");
                 boolean local = mmap || adapter.equals("T06") || adapter.equals("T12");
@@ -154,15 +154,17 @@ final class T01Planner {
                 boolean quic = adapter.equals("T19");
                 boolean rabbit = adapter.equals("T20");
                 boolean kafka = adapter.equals("T21");
+                boolean nats = adapter.equals("T22");
                 boolean grpc = adapter.equals("T05") || adapter.equals("T13") || unary;
-                String protocol = mqtt ? "mqtt" : mmap ? "mmap" : local ? "uds" : grpc ? "grpc" : adapter.equals("T16") ? "tcp" : curve ? "zmq" : quic ? "quic" : rabbit ? "rabbitmq" : kafka ? "kafka" : "wss";
+                String protocol = mqtt ? "mqtt" : mmap ? "mmap" : local ? "uds" : grpc ? "grpc" : adapter.equals("T16") ? "tcp" : curve ? "zmq" : quic ? "quic" : rabbit ? "rabbitmq" : kafka ? "kafka" : nats ? "nats" : "wss";
                 transportSettings.put("protocol", protocol).put("method", unary ? "unary" : "stream")
                         .put("poll_ms", 0).put("batch_limit", 1).put("initial_poll", "none").put("missed_tick", "none");
                 if (unary && variant.transport().equals("unary-cold")) transportSettings.put("connection", "cold");
                 if (local) transportSettings.put("security", "same_uid").remove("certificate_profile");
-                if (quic || rabbit || kafka) transportSettings.put("security", "mtls13");
+                if (quic || rabbit || kafka || nats) transportSettings.put("security", "mtls13");
                 if (curve) transportSettings.put("security", "curve").put("key_profile", "curve-fixture").remove("certificate_profile");
                 if (mmap) transportSettings.put("ring_abi", 1).put("slot_capacity", 8);
+                if (nats) transportSettings.put("nats_delivery", variant.transport().substring("nats-".length()));
                 if (mqtt) transportSettings.put("mqtt_qos", Integer.parseInt(variant.transport().substring("mqtt-qos".length())));
                 if (request.path("variants").size() == 1) normalized.set("settings", settings);
                 else normalized.withObjectProperty("transports").set(variant.transport(), settings.path("transport"));

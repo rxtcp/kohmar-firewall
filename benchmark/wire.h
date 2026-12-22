@@ -28,6 +28,11 @@ constexpr auto adapter = "T21";
 constexpr auto stream = "T21";
 constexpr auto route = "kafka";
 constexpr auto media = "application/x-protobuf";
+#elif defined(KOHMAR_NATS)
+constexpr auto adapter = "T22";
+constexpr auto stream = "T22";
+constexpr auto route = "nats";
+constexpr auto media = "application/x-protobuf";
 #elif defined(KOHMAR_QUIC)
 constexpr auto adapter = "T19";
 constexpr auto stream = "T19";

@@ -130,7 +130,7 @@ class StudyApi {
                 var entry = variants.addObject().put("adapter", transport.value()).put("codec", transport.codec())
                         .put("protocol", transport.protocol()).put("security", transport.nativeCall() ? "agent_process"
                                 : transport == Transport.ZMQ ? "curve"
-                                : List.of(Transport.QUIC, Transport.RABBIT, Transport.KAFKA).contains(transport) ? "mtls13"
+                                : List.of(Transport.QUIC, Transport.RABBIT, Transport.KAFKA, Transport.NATS).contains(transport) ? "mtls13"
                                 : transport.local() && !transport.grpc() ? "same_uid" : "mtls")
                         .put("ack", transport.nativeCall() ? "local" : "handler")
                         .put("available", installed && available).put("nodes", installed && nodes)

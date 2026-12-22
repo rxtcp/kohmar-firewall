@@ -21,6 +21,7 @@ from .netem import NetworkFault
 from .passport import ROOT, digest, kafka_runtime_artifacts, snapshot as passport_snapshot, verify_build
 from .rabbit import RabbitBroker
 from .kafka import KafkaBroker
+from .nats import NatsBroker
 from .peer import JAVA_FLAGS, Failure, group, process_identity, resources
 from .scenarios import interrupt_participant
 
@@ -47,10 +48,10 @@ def rows(path):
 UDS_ADAPTERS = ("T06", "T12")
 LOCAL_IPC = (*UDS_ADAPTERS, "T07")
 RPC_ADAPTERS = ("T05", "T13", "T17")
-BROKER_ADAPTERS = ("T10", "T20", "T21")
+BROKER_ADAPTERS = ("T10", "T20", "T21", "T22")
 STREAM_PROTOCOLS = {"T03": "wss", "T04": "wss", "T05": "grpc", "T06": "uds", "T07": "mmap", "T10": "mqtt",
                     "T12": "uds", "T13": "grpc", "T16": "tcp", "T17": "grpc", "T18": "zmq", "T19": "quic",
-                    "T20": "rabbitmq", "T21": "kafka"}
+                    "T20": "rabbitmq", "T21": "kafka", "T22": "nats"}
 
 
 class PollAttempt(LocalAttempt):
@@ -59,7 +60,7 @@ class PollAttempt(LocalAttempt):
                  manifest=None, generation=1, fault="none", adapter="T01", controls=None, proof=None, qos=1, scenario=None,
                  resource_profile="smoke", scenario_fault="none", attempt_number=1, coordinator_process=False,
                  device_count=1, rate_basis="total", startup_s=None):
-        if profile not in ("poll-v1", "controlled", "local", "long-poll", "sse-rest", "unary-reuse", "unary-cold", "rabbit-durable", "kafka-ordered") or period not in (100, 500, 2000) or qos not in (0, 1, 2):
+        if profile not in ("poll-v1", "controlled", "local", "long-poll", "sse-rest", "unary-reuse", "unary-cold", "rabbit-durable", "kafka-ordered", "nats-core", "nats-jetstream") or period not in (100, 500, 2000) or qos not in (0, 1, 2):
             raise ValueError("profile")
         if profile == "poll-v1" and period != 2000:
             raise ValueError("period")
@@ -73,6 +74,8 @@ class PollAttempt(LocalAttempt):
             cpp = cpp.with_name("benchmark_agent_rabbit")
         elif adapter == "T21":
             cpp = cpp.with_name("benchmark_agent_kafka")
+        elif adapter == "T22":
+            cpp = cpp.with_name("benchmark_agent_nats")
         elif adapter in ("T18", "T19"):
             cpp = cpp.with_name("benchmark_agent_zmq" if adapter == "T18" else "benchmark_agent_quic")
         elif adapter in RPC_ADAPTERS:
@@ -99,6 +102,8 @@ class PollAttempt(LocalAttempt):
                     profile = "rabbit-durable"
                 if adapter == "T21":
                     profile = "kafka-ordered"
+                if adapter == "T22" and profile not in ("nats-core", "nats-jetstream"):
+                    profile = "nats-core"
                 if adapter == "T10":
                     profile = f"mqtt-qos{qos}"
                 if adapter in ("T14", "T15"):
@@ -132,8 +137,10 @@ class PollAttempt(LocalAttempt):
                                                  initial_poll="none", missed_tick="none")
                 if adapter == "T17":
                     settings["transport"].update(method="unary", connection="cold" if profile == "unary-cold" else "reuse")
-                if adapter in ("T19", "T20", "T21"):
+                if adapter in ("T19", "T20", "T21", "T22"):
                     settings["transport"]["security"] = "mtls13"
+                if adapter == "T22":
+                    settings["transport"]["nats_delivery"] = profile.removeprefix("nats-")
                 if adapter == "T18":
                     settings["transport"].update(security="curve", key_profile="curve-fixture")
                     del settings["transport"]["certificate_profile"]
@@ -273,7 +280,7 @@ class PollAttempt(LocalAttempt):
             if role == "java":
                 (directory / "kafka-port").write_text(str(self.broker.port))
             return
-        if self.plan["adapter"] in ("T10", "T20"):
+        if self.plan["adapter"] in ("T10", "T20", "T22"):
             shutil.copyfile(credentials / "ca.pem", directory / "ca.pem")
             if role == "cpp":
                 for name in ("cpp.pem", "cpp.key"):
@@ -281,7 +288,7 @@ class PollAttempt(LocalAttempt):
             else:
                 shutil.copyfile(credentials / "java.p12", directory / "server.p12")
                 shutil.copyfile(credentials / "server.ssl.key-store-password", directory / "server.ssl.key-store-password")
-                location = "rabbit-port" if self.plan["adapter"] == "T20" else "mqtt-port"
+                location = {"T20": "rabbit-port", "T22": "nats-port", "T10": "mqtt-port"}[self.plan["adapter"]]
                 (directory / location).write_text(str(self.broker.port))
             if self.plan["adapter"] == "T20":
                 shutil.copy(credentials / "rabbit-password", directory)
@@ -294,7 +301,7 @@ class PollAttempt(LocalAttempt):
     def prepare(self, cancelled=lambda: False):
         if self.plan["adapter"] in ("T14", "T15", "T16", "T17", "T18", "T19"):
             verify_build(self.proof, java_sha256=self.jar, **{self.plan["adapter"] + "_sha256": self.cpp})
-        if self.plan["adapter"] in ("T16", "T17", "T18", "T19", "T20", "T21"):
+        if self.plan["adapter"] in ("T16", "T17", "T18", "T19", "T20", "T21", "T22"):
             verify_build(self.proof, messages_sha256=CONTRACT / "codec/messages.proto",
                          transport_sha256=CONTRACT / "codec/transport.proto")
         if self.plan["adapter"] == "T17":
@@ -369,8 +376,9 @@ class PollAttempt(LocalAttempt):
             self.track("broker", self.broker.pid)
             super().prepare(cancelled)
             return
-        if self.plan["adapter"] in ("T10", "T20"):
+        if self.plan["adapter"] in ("T10", "T20", "T22"):
             rabbit = self.plan["adapter"] == "T20"
+            nats = self.plan["adapter"] == "T22"
             runtime = self.cpp.with_name("rabbit-runtime")
             executable = self.cpp.with_name("mqtt-broker")
             if rabbit:
@@ -379,13 +387,18 @@ class PollAttempt(LocalAttempt):
                              rabbit_beam_sha256=runtime / "erlang/erts-15.2.7/bin/beam.smp",
                              **{name: self.jar.parent / "agent-libs" / name
                                 for name in ("amqp-client-5.39.0.jar", "slf4j-api-2.0.17.jar")})
+            elif nats:
+                launcher = self.cpp.with_name("nats-runtime") / "bin/nats-server"
+                verify_build(self.proof, java_sha256=self.jar, T22_sha256=self.cpp, nats_sha256=launcher,
+                             **{name: self.jar.parent / "agent-libs" / name
+                                for name in ("jnats-2.27.0.jar", "bcprov-lts8on-2.73.13.jar")})
             else:
                 launcher = executable
                 verify_build(self.proof, java_sha256=self.jar, T10_sha256=self.cpp, broker_sha256=executable,
                              **{"paho-mqtt.jar": self.jar.parent / "agent-libs/paho-mqtt.jar"})
             if not launcher.is_file():
                 raise Failure("broker_unavailable")
-            issue_certificates(credentials, ["cpp", "java"], days=1, server_localhost=rabbit)
+            issue_certificates(credentials, ["cpp", "java"], days=1, server_localhost=rabbit or nats)
             with open(credentials / "broker-identity.log", "wb") as log:
                 subprocess.run(["openssl", "pkcs12", "-export", "-inkey", "java.key", "-in", "java.pem",
                                 "-certfile", "ca.pem", "-out", "java.p12", "-passout",
@@ -395,6 +408,10 @@ class PollAttempt(LocalAttempt):
             if rabbit:
                 topic = f"kohmar.{study}.{self.attempt_id}.{self.generation}"
                 self.broker = RabbitBroker(runtime, credentials, topic, drop_caps=self.drop_peer_caps)
+            elif nats:
+                delivery = self.plan["manifest"]["plan"]["settings"]["transport"]["nats_delivery"]
+                topic = f"kohmar.{study}.{self.attempt_id}.{self.generation}"
+                self.broker = NatsBroker(launcher, credentials, topic, delivery == "jetstream", drop_caps=self.drop_peer_caps)
             else:
                 topic = f"kohmar/{study}/{self.attempt_id}/{self.generation}"
                 self.broker = Broker(executable, credentials, topic, drop_caps=self.drop_peer_caps)
@@ -534,6 +551,10 @@ class PollAttempt(LocalAttempt):
         if settings["protocol"] == "kafka":
             fields = ("request_bytes", "response_bytes", "snapshot", "protocol", "security", "key", "partition",
                       "request_topic", "response_topic", "request_offset", "response_offset", "request_sha256", "response_sha256")
+        if settings["protocol"] == "nats":
+            fields = ("request_bytes", "response_bytes", "snapshot", "protocol", "security", "request_subject",
+                      "response_subject", "request_sha256", "response_sha256", "jetstream", "request_stream_sequence",
+                      "response_stream_sequence")
         if settings["protocol"] == "mqtt":
             fields = ("request_bytes", "response_bytes", "snapshot", "protocol", "mqtt_qos", "request_topic", "response_topic")
         by_id = {h["snapshot"]: h for h in handlers}
@@ -554,7 +575,7 @@ class PollAttempt(LocalAttempt):
                        request_bytes=str(sum(int(p.get("request_bytes", "0")) for p in polls)),
                        response_bytes=str(sum(int(p.get("response_bytes", "0")) for p in polls)),
                        plan_sha256=manifest["plan_sha256"], synthetic_handler=True)
-        if settings["protocol"] in ("wss", "grpc", "uds", "mmap", "mqtt", "tcp", "zmq", "quic", "rabbitmq", "kafka"):
+        if settings["protocol"] in ("wss", "grpc", "uds", "mmap", "mqtt", "tcp", "zmq", "quic", "rabbitmq", "kafka", "nats"):
             summary.update(protocol=settings["protocol"], messages=summary.pop("http_requests"), stream_errors=summary.pop("http_errors"))
         if local or settings["protocol"] in ("tcp", "zmq", "quic"):
             summary.update(kind="agents-" + settings["protocol"], security=settings["security"],
@@ -573,6 +594,10 @@ class PollAttempt(LocalAttempt):
             from check_transport import rabbit_metrics
             self.broker_report = self.broker.report()
             summary["broker"] = rabbit_metrics(polls, handlers, self.broker_report)
+        if settings["protocol"] == "nats":
+            from check_transport import nats_metrics
+            self.broker_report = self.broker.report()
+            summary["broker"] = nats_metrics(polls, handlers, self.broker_report)
         if settings["protocol"] == "kafka":
             from check_transport import kafka_metrics
             self.broker_report = self.broker.report()

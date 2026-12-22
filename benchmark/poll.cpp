@@ -31,6 +31,9 @@
 #ifdef KOHMAR_KAFKA
 #include "kafka.h"
 #endif
+#ifdef KOHMAR_NATS
+#include "nats_transport.h"
+#endif
 #ifdef KOHMAR_QUIC
 #include "quic_link.h"
 #endif
@@ -181,7 +184,8 @@ Settings settings(const QString &attempt) {
                        {"duplicate", false},
                        {"out_of_order", false}};
   if (transport["protocol"] == "uds" || transport["protocol"] == "mmap" || transport["protocol"] == "mqtt" ||
-      transport["protocol"] == "rabbitmq" || transport["protocol"] == "kafka") {
+      transport["protocol"] == "rabbitmq" || transport["protocol"] == "kafka" ||
+      transport["protocol"] == "nats") {
     const auto generation = config["generation"].toInt();
     if (generation < 1 || generation > 999999999)
       throw std::runtime_error("manifest");
@@ -450,6 +454,8 @@ void execute(std::stop_token token, const QString &attempt,
   Rabbit connection(port, token, plan.identity);
 #elif defined(KOHMAR_KAFKA)
   connection.setStopToken(token);
+#elif defined(KOHMAR_NATS)
+  NatsTransport connection(port, token, plan.identity, plan.transport["nats_delivery"] == "jetstream");
 #elif defined(KOHMAR_QUIC)
   QuicLink connection(port, token);
 #else
@@ -570,7 +576,7 @@ void execute(std::stop_token token, const QString &attempt,
 #elif defined(KOHMAR_KAFKA)
     const bool bootstrap = frameId == 1 && !reverse && now < origin;
     auto response = connection.post(body, end, frameId, bootstrap);
-#elif defined(KOHMAR_MQTT) || defined(KOHMAR_ZMQ) || defined(KOHMAR_RABBIT)
+#elif defined(KOHMAR_MQTT) || defined(KOHMAR_ZMQ) || defined(KOHMAR_RABBIT) || defined(KOHMAR_NATS)
     auto response = connection.post(body, end, frameId);
 #elif defined(KOHMAR_QUIC)
     auto response = connection.post(body, end, commandLane);
@@ -740,7 +746,7 @@ void execute(std::stop_token token, const QString &attempt,
       return mmap.closeStream();
 #endif
 #if defined(KOHMAR_GRPC) || defined(KOHMAR_MQTT) || defined(KOHMAR_ZMQ) || defined(KOHMAR_QUIC) ||           \
-    defined(KOHMAR_RABBIT) || defined(KOHMAR_KAFKA)
+    defined(KOHMAR_RABBIT) || defined(KOHMAR_KAFKA) || defined(KOHMAR_NATS)
     return connection.closeStream();
 #else
     return connection->closeStream();

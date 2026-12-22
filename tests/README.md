@@ -1601,3 +1601,22 @@ python3 -B tools/check_transport.py <каталог-принятой-попыт�
 `KOHMAR_TEST_INTERACTION_BUILD` и выберите тест
 `T21 remains unavailable without the Kafka agent`. Сценарий S08 выполняется
 с реальным `sch_netem` в отдельном сетевом пространстве.
+
+### T22. NATS и JetStream
+
+Соберите `benchmark_agent_nats` с `KOHMAR_BUILD_NATS=ON`, а Java с
+`KOHMAR_NATS_SDK` и SDK Protobuf. Разместите `nats-runtime` рядом с
+агентами. Независимые проверки используют `nats-py==2.17.0`.
+
+```sh
+ctest --test-dir build/research --output-on-failure --no-tests=error -R '^test_benchmark_nats$'
+KOHMAR_TEST_INTERACTION_BUILD="$PWD/build/research" KOHMAR_TEST_NATS=1 \
+  KOHMAR_TEST_NATS_PROFILE=nats-jetstream python3 web/tests/run_playwright.py \
+  interaction-study.spec.ts --workers=1 --grep 'T22 (transport commands|coordinator interruption)'
+```
+
+Повторите браузерный тест с `KOHMAR_TEST_NATS_PROFILE=nats-core`. Для
+проверки недоступности укажите базовую сборку и
+`KOHMAR_TEST_NATS_DISABLED=1`. Для отдельной серии сценариев выберите
+`--adapters T22 --nats-profile nats-jetstream` или `--nats-profile nats-core`.
+Группы S08 требуют изолированное пространство с `sch_netem`.

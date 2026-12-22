@@ -24,7 +24,8 @@ public enum Transport implements ValuedEnum<String> {
     ZMQ("T18", "zmq", CodecFormat.PROTOBUF, List.of("controlled")),
     QUIC("T19", "quic", CodecFormat.PROTOBUF, List.of("controlled")),
     RABBIT("T20", "rabbitmq", CodecFormat.PROTOBUF, List.of("rabbit-durable")),
-    KAFKA("T21", "kafka", CodecFormat.PROTOBUF, List.of("kafka-ordered"));
+    KAFKA("T21", "kafka", CodecFormat.PROTOBUF, List.of("kafka-ordered")),
+    NATS("T22", "nats", CodecFormat.PROTOBUF, List.of("nats-core", "nats-jetstream"));
 
     private final String id;
     private final String protocol;

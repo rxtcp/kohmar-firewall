@@ -107,6 +107,10 @@ public class StudyEnvironment {
             proof.put("rabbit_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "rabbit-runtime/rabbitmq/sbin/rabbitmq-server")));
             proof.put("rabbit_beam_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "rabbit-runtime/erlang/erts-15.2.7/bin/beam.smp")));
         }
+        if (variants.contains("T22")) {
+            proof.put("T22_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "benchmark_agent_nats")));
+            proof.put("nats_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "nats-runtime/bin/nats-server")));
+        }
         if (variants.contains("T21")) {
             proof.put("T21_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "benchmark_agent_kafka")));
             proof.put("kafka_sha256", hash(root.resolve("tools/interaction/kafka.py")));
@@ -144,7 +148,7 @@ public class StudyEnvironment {
         }
         if (variants.contains("T11"))
             proof.put("jna_sha256", hash(root.resolve("web/server/build/libs/agent-libs/jna-5.19.1.jar")));
-        boolean protobuf = variants.stream().anyMatch(id -> List.of("T02", "T04", "T05", "T06", "T07", "T10", "T13", "T16", "T17", "T18", "T19", "T20", "T21").contains(id));
+        boolean protobuf = variants.stream().anyMatch(id -> List.of("T02", "T04", "T05", "T06", "T07", "T10", "T13", "T16", "T17", "T18", "T19", "T20", "T21", "T22").contains(id));
         if (protobuf) {
             String binary = build.isBlank() ? "unavailable" : hash(Path.of(build, "benchmark_agent_pb"));
             if (variants.contains("T06")) proof.put("T06_sha256", binary);

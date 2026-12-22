@@ -202,6 +202,13 @@ if (protobufSdk.isPresent()) {
         sourceSets.agent.resources.srcDir('src/quicAgent/resources')
     }
     def rabbitSdk = providers.environmentVariable('KOHMAR_RABBIT_SDK')
+    def natsSdk = providers.environmentVariable('KOHMAR_NATS_SDK')
+    if (natsSdk.isPresent()) {
+        sourceSets.agent.java.srcDir('src/natsAgent/java')
+        sourceSets.agent.resources.srcDir('src/natsAgent/resources')
+        dependencies { agentImplementation files(new File(natsSdk.get(), 'share/java/jnats-2.27.0.jar'),
+                new File(natsSdk.get(), 'share/java/bcprov-lts8on-2.73.13.jar')) }
+    }
     def kafkaSdk = providers.environmentVariable('KOHMAR_KAFKA_SDK')
     if (rabbitSdk.isPresent()) {
         sourceSets.agent.java.srcDir('src/rabbitAgent/java')

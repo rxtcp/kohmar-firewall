@@ -124,7 +124,7 @@ class LocalAttempt:
                                             self.cpp.parent / "nodes", self.nodes)
             else:
                 self.peers[role] = Peer(role, artifact, self.java, directory, identity, self.lease, self.idle,
-                                        private=self.plan["adapter"] in ("T06", "T07", "T10", "T12", "T13", "T18", "T19", "T20", "T21"),
+                                        private=self.plan["adapter"] in ("T06", "T07", "T10", "T12", "T13", "T18", "T19", "T20", "T21", "T22"),
                                         native_access=self.plan["adapter"] in ("T07", "T13", "T19"), drop_caps=self.drop_peer_caps,
                                         file_limit=96 if self.plan["adapter"] == "T18" and role == "java" else 64,
                                         address_mib=2048 if self.plan["adapter"] == "T19" else None)
@@ -266,7 +266,7 @@ class LocalAttempt:
                     (self.work / role / name).unlink(missing_ok=True)
             if (self.work / "tls").exists():
                 shutil.rmtree(self.work / "tls")
-        if self.plan["adapter"] in ("T10", "T20", "T21"):
+        if self.plan["adapter"] in ("T10", "T20", "T21", "T22"):
             clean = self.cleanup_channel() and clean
         else:
             clean = clean and self.cleanup_channel()

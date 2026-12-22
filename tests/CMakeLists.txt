@@ -474,6 +474,13 @@ if(TARGET benchmark_agent_kafka)
     set_tests_properties(test_benchmark_kafka PROPERTIES LABELS integration TIMEOUT 600)
 endif()
 
+if(TARGET benchmark_agent_nats)
+    add_test(NAME test_benchmark_nats
+        COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_transport_agents.py"
+        --cpp "$<TARGET_FILE:benchmark_agent_nats>" --jar "${REPOSITORY}/web/server/build/libs/benchmark-agent.jar" --adapter T22)
+    set_tests_properties(test_benchmark_nats PROPERTIES LABELS integration TIMEOUT 600)
+endif()
+
 if(TARGET benchmark_agent_quic)
     add_test(NAME test_benchmark_quic
         COMMAND Python3::Interpreter -B "${REPOSITORY}/tests/test_transport_agents.py"
@@ -515,6 +522,9 @@ if(TARGET benchmark_agent)
     endif()
     if(TARGET benchmark_agent_kafka)
         list(APPEND scenario_adapters T21)
+    endif()
+    if(TARGET benchmark_agent_nats)
+        list(APPEND scenario_adapters T22)
     endif()
     set(scenario_checks
         endurance_pilot_rotates_verifies_and_recovers_within_budget

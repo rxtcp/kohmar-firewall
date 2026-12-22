@@ -44,16 +44,19 @@ final class Manifest {
         boolean quic = adapter.equals("T19");
         boolean rabbit = adapter.equals("T20");
         boolean kafka = adapter.equals("T21");
-        boolean tls13 = quic || rabbit || kafka;
+        boolean nats = adapter.equals("T22");
+        boolean tls13 = quic || rabbit || kafka || nats;
         boolean stream = mqtt || local || grpc || tcp || curve || tls13 || adapter.equals("T03") || adapter.equals("T04");
         boolean longPoll = adapter.equals("T14");
         boolean sseRest = adapter.equals("T15");
         boolean waitingForCommand = (longPoll || sseRest) && load.path("direction").asText().equals("java_to_cpp");
         String protocol = mqtt ? "mqtt" : nativeCall ? NativeProfiles.protocol(adapter)
-                : mmap ? "mmap" : local ? "uds" : grpc ? "grpc" : tcp ? "tcp" : curve ? "zmq" : quic ? "quic" : rabbit ? "rabbitmq" : kafka ? "kafka" : stream ? "wss" : "https";
+                : mmap ? "mmap" : local ? "uds" : grpc ? "grpc" : tcp ? "tcp" : curve ? "zmq" : quic ? "quic" : rabbit ? "rabbitmq" : kafka ? "kafka" : nats ? "nats" : stream ? "wss" : "https";
         if (transport.has("native_abi") != nativeCall || !transport.path("ack").asText().equals(nativeCall ? "local" : "handler")
                 || !transport.path("client").asText().equals(nativeCall ? "java" : "cpp")
                 || transport.has("mqtt_qos") != mqtt
+                || transport.has("nats_delivery") != nats
+                || nats && !profile.equals("nats-" + transport.path("nats_delivery").asText())
                 || transport.has("hold_ms") != longPoll
                 || transport.path("connection").asText().equals("cold") != cold
                 || transport.has("notification") != sseRest

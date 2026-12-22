@@ -291,6 +291,11 @@ protoc 33.5, libprotobuf 6.33.5, protobuf-java 4.33.5, gRPC 1.78.0, Mosquitto 2.
 Положите `kafka-clients-4.2.0.jar` и `slf4j-api-2.0.17.jar` в `share/java`,
 а в `runtime` разверните бинарный дистрибутив Apache Kafka 4.2.0 для Scala
 2.13 с каталогами `libs` и `config`.
+Для T22 разверните nats.c 3.10.1 с заголовками в `opt/usr/include` и
+библиотекой в `opt/usr/lib/x86_64-linux-gnu` внутри `KOHMAR_NATS_SDK`.
+В `runtime/bin` положите NATS Server 2.10.27, а в `share/java` —
+`jnats-2.27.0.jar` и `bcprov-lts8on-2.73.13.jar`. Поставьте зависимость
+`libprotobuf-c.so.1` рядом с нативной библиотекой NATS.
 [Руководство по сборке](BUILDING.md)
 
 ```sh
@@ -302,29 +307,31 @@ export KOHMAR_GO_ROOT=/opt/kohmar-sdk/go
 export KOHMAR_QUIC=1
 export KOHMAR_RABBIT_SDK=/opt/kohmar-sdk/rabbitmq
 export KOHMAR_KAFKA_SDK=/opt/kohmar-sdk/kafka
+export KOHMAR_NATS_SDK=/opt/kohmar-sdk/nats
 cmake -S ADS -B build/research -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CXX_COMPILER=g++-14 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
   -DCMAKE_PREFIX_PATH="$KOHMAR_PROTOBUF_SDK;$KOHMAR_MQTT_SDK" \
   -DKOHMAR_BUILD_BENCHMARK=ON -DKOHMAR_BUILD_CODECS=ON \
   -DKOHMAR_BUILD_PROTOBUF=ON -DKOHMAR_BUILD_GRPC=ON \
   -DKOHMAR_BUILD_MQTT=ON -DKOHMAR_BUILD_ZMQ=ON -DKOHMAR_BUILD_QUIC=ON \
-  -DKOHMAR_BUILD_RABBIT=ON -DKOHMAR_BUILD_KAFKA=ON -DKOHMAR_BUILD_NATIVE=ON
+  -DKOHMAR_BUILD_RABBIT=ON -DKOHMAR_BUILD_KAFKA=ON -DKOHMAR_BUILD_NATS=ON -DKOHMAR_BUILD_NATIVE=ON
 cmake --build build/research --parallel 2
 ln -s "$KOHMAR_RABBIT_SDK/runtime" build/research/rabbit-runtime
 ln -s "$KOHMAR_KAFKA_SDK/runtime" build/research/kafka-runtime
+ln -s "$KOHMAR_NATS_SDK/runtime" build/research/nats-runtime
 (cd web/server && ./gradlew --no-daemon agentJar)
 python3 tools/install_research.py --build build/research \
   --java-libraries web/server/build/libs --qt-plugins "$(qmake6 -query QT_INSTALL_PLUGINS)" \
   --broker "$KOHMAR_MQTT_SDK/bin/mosquitto" \
   --rabbit-runtime "$KOHMAR_RABBIT_SDK/runtime" --kafka-runtime "$KOHMAR_KAFKA_SDK/runtime" \
-  --destination /opt/kohmar-research-v1
+  --nats-runtime "$KOHMAR_NATS_SDK/runtime" --destination /opt/kohmar-research-v1
 (cd /opt/kohmar-research-v1 && sha256sum --quiet -c SHA256SUMS)
 ```
 
 Для минимального профиля отключите CMake и переменные SDK для Protobuf, gRPC,
-MQTT, ZeroMQ, QUIC, RabbitMQ, Kafka и native, сохраните `KOHMAR_BUILD_BENCHMARK` и
+MQTT, ZeroMQ, QUIC, RabbitMQ, Kafka, NATS и native, сохраните `KOHMAR_BUILD_BENCHMARK` и
 `KOHMAR_BUILD_CODECS` и уберите параметры `--broker`, `--rabbit-runtime`,
-`--kafka-runtime` и ссылки на runtime брокеров. Брокер MQTT запускается отдельным процессом на время T10. Каждому
+`--kafka-runtime`, `--nats-runtime` и ссылки на runtime брокеров. Брокер MQTT запускается отдельным процессом на время T10. Каждому
 прогону выделяются временные CA и ключи, порт loopback, каталог и отдельные журналы
 доставки до брокера и прикладного подтверждения. Не включайте broker-профиль в
 обычную производственную конфигурацию устройства.

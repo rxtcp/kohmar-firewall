@@ -467,6 +467,80 @@ def verify_rabbit(folder, polls, handlers, summary, result, manifest, reverse, e
     return order
 
 
+def nats_metrics(polls, handlers, broker):
+    def timing(records, field):
+        return distribution(int(row[field]) for row in records if field in row)
+
+    return dict(version=broker['version'], persistence=broker['persistence'],
+                request_publish=timing(polls, 'request_publish_ns'), request_flush=timing(polls, 'request_flush_ns'),
+                request_broker_ack=timing(polls, 'request_broker_ack_ns'), handler=timing(handlers, 'handle_ns'),
+                request_consumer_ack=timing(handlers, 'request_consumer_ack_ns'),
+                response_publish=timing(handlers, 'response_publish_ns'), response_flush=timing(handlers, 'response_flush_ns'),
+                response_broker_ack=timing(handlers, 'response_broker_ack_ns'),
+                response_consumer_ack=timing(polls, 'response_consumer_ack_ns'),
+                cpu_ns=max((x['cpu_ns'] for x in broker['resources']), default=0),
+                rss_bytes=max((x['rss'] for x in broker['resources']), default=0), persisted_bytes=broker['persisted_bytes'])
+
+
+def verify_nats(folder, polls, handlers, summary, result, manifest, reverse, events):
+    broker = read(folder / 'broker.json')
+    settings = manifest['plan']['settings']['transport']
+    delivery = settings['nats_delivery']
+    durable = delivery == 'jetstream'
+    namespace = f"kohmar.{manifest['study_id']}.{result['attempt_id']}.{result['generation']}"
+    expected = dict(clean=True, placement='same_host', topic=namespace, protocol='NATS', security='mtls13',
+                    persistence=durable, publisher_ack=durable, manual_ack=durable, max_in_flight=1,
+                    queue_capacity=512, queue_bytes=67108864)
+    require(all(broker[k] == value for k, value in expected.items()) and (broker['persisted_bytes'] > 0) == durable,
+            'NATS broker policy')
+    require(settings['security'] == 'mtls13' and settings['protocol'] == summary['protocol'] == 'nats'
+            and settings['ack'] == summary['ack'] == 'handler' and settings['poll_ms'] == summary['poll_ms'] == 0
+            and summary['profile'] == 'nats-' + delivery, 'NATS profile')
+    processes = result['processes']
+    require(processes.keys() == {'cpp', 'java'} and len({*processes.values(), broker['pid']}) == 3, 'NATS isolation')
+    resources = [event['resources']['groups'][str(broker['pid'])] for event in events if 'resources' in event]
+    require(resources == broker['resources'], 'NATS resources')
+    require(len(polls) == len(handlers) == summary['messages'] > 0 and summary['stream_closed']
+            and not summary['stream_errors'], 'NATS completion')
+    order = []
+    end = -1
+    for index, (poll, handler) in enumerate(zip(polls, handlers, strict=True), 1):
+        require(poll['acknowledged'] and poll['published'] and poll['snapshot'] == handler['snapshot']
+                == handler['nats_snapshot'] == str(index), 'NATS handler receipt')
+        require(all(poll[k] == handler[k] == value for k, value in dict(protocol='nats', security='mtls13',
+            jetstream=durable, request_subject=namespace + '.request', response_subject=namespace + '.response').items()),
+            'NATS subject')
+        require(end <= int(poll['sent_ns']) <= int(poll['finished_ns']), 'NATS exchange order')
+        end = int(poll['finished_ns'])
+        for side, row in (('request', poll), ('response', handler)):
+            ack = '_broker_ack_ns' if durable else '_flush_ns'
+            require(int(row[side + ack]) >= int(row[side + '_publish_ns']) >= 0, 'NATS publish completion')
+            require(poll[side + '_bytes'] == handler[side + '_bytes']
+                    and 2 <= int(poll[side + '_bytes']) <= settings['body_limit']
+                    and poll[side + '_sha256'] == handler[side + '_sha256']
+                    and re.fullmatch(r'[a-f0-9]{64}', poll[side + '_sha256']), 'NATS body')
+            if durable:
+                require(poll[side + '_stream_sequence'] == handler[side + '_stream_sequence'] == str(index)
+                        and not row[side + '_duplicate_publish'], 'JetStream ordering')
+        if durable:
+            require(int(handler['request_consumer_ack_ns']) >= 0 and int(poll['response_consumer_ack_ns']) >= 0
+                    and handler['request_delivery_count'] == poll['response_delivery_count'] == '1', 'JetStream consumer ACK')
+        if reverse:
+            require(poll.get('result_id') == handler.get('result_id') and poll.get('command_id') == handler.get('command_id'),
+                    'NATS command trace')
+            if 'command_id' in poll:
+                order.append((poll['command_id'], handler['send_index']))
+        elif poll['events']:
+            require(poll['events'] == 1 and all(poll[k] == handler[k] for k in ('event_id', 'event_sha256', 'event_send_index')),
+                    'NATS event')
+            order.append((poll['event_id'], poll['event_send_index']))
+    for side in ('request', 'response'):
+        field = side + '_bytes'
+        require(sum(int(row[field]) for row in polls) == int(summary[field]), 'NATS totals')
+    verify(nats_metrics(polls, handlers, broker), summary['broker'], 'NATS metrics')
+    return order
+
+
 def kafka_metrics(polls, handlers, broker):
     def timing(records, field):
         return distribution(int(row[field]) for row in records if field in row)
@@ -610,7 +684,7 @@ def verify_attempt(folder):
                     T15=("json", "application/json", "/benchmark/v1/sse/results"), T16=("protobuf", None, None),
                     T17=("protobuf", "application/grpc+proto", "/kohmar.transport.v1.ExchangeUnary/Transfer"),
                     T18=("protobuf", None, None), T19=("protobuf", None, None), T20=("protobuf", None, None),
-                    T21=("protobuf", None, None))
+                    T21=("protobuf", None, None), T22=("protobuf", None, None))
     adapter = config["adapter"]
     local = adapter in ("T06", "T07", "T12")
     unix_rpc = adapter == "T13"
@@ -623,6 +697,7 @@ def verify_attempt(folder):
     mqtt = adapter == "T10"
     rabbit = adapter == "T20"
     kafka = adapter == "T21"
+    nats = adapter == "T22"
     require(adapter in adapters and adapter == choice["adapter"] == summary["adapter"], "adapter")
     codec, media, route = adapters[adapter]
     require(choice["codec"] == codec, "codec")
@@ -669,8 +744,8 @@ def verify_attempt(folder):
     identity = {k: run[k] for k in ("attempt_id", "variant_id", "run_id")}
     identity.update(schema_version=1, study_id=manifest["study_id"], stream_id="main",
                     direction=load["direction"], payload_bytes=size)
-    if local or mqtt or rabbit or kafka:
-        require(request["placement"] == "same_host" and (mqtt or rabbit or kafka or choice["profile"] == "local")
+    if local or mqtt or rabbit or kafka or nats:
+        require(request["placement"] == "same_host" and (mqtt or rabbit or kafka or nats or choice["profile"] == "local")
                 and config["generation"] == result["generation"], "placement or generation")
         identity["generation"] = result["generation"]
     sends = journal(folder, identity, "java" if reverse else "cpp", "sender")
@@ -711,7 +786,7 @@ def verify_attempt(folder):
     if scenario == "S10":
         from interaction.endurance import metrics
         verify(metrics(folder), summary["endurance"], "endurance observations")
-    if local or mqtt or rabbit or kafka:
+    if local or mqtt or rabbit or kafka or nats:
         if adapter == "T07":
             for side in ("before", "after"):
                 require(read(folder / (side + ".json"))["artifacts"]["ring"] == config["ring_sha256"], "ring build")
@@ -723,6 +798,8 @@ def verify_attempt(folder):
                         and sum(row["duplicate"] for row in receipts) == 1, "RabbitMQ consumer redelivery")
             else:
                 require(not any(row["request_redelivered"] for row in handlers), "unexpected RabbitMQ redelivery")
+        elif nats:
+            order = verify_nats(folder, polls, handlers, summary, result, manifest, reverse, events)
         elif kafka:
             order = verify_kafka(folder, polls, handlers, summary, result, manifest, reverse, events)
         elif mqtt:

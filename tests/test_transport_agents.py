@@ -1162,6 +1162,176 @@ sys.stdin.read(1)
                 self.assertEqual((report["planned"], report["acknowledged"], report["duplicates"]), ("100", "100", "0"))
 
 
+class NatsModes(AgentCase):
+    def test_handler_bounds_and_wire_response(self):
+        async def exercise(attempt, durable):
+            client = await self.client(attempt)
+            request = attempt.broker.topic + '.request'
+            response = attempt.broker.topic + '.response'
+            try:
+                if durable:
+                    publisher = client.jetstream()
+                    reader = await publisher.pull_subscribe_bind(stream='RESPONSES', durable='CPP')
+                else:
+                    publisher = client
+                    reader = await client.subscribe(response)
+                    await client.flush()
+                raw, expected = alert_rpc(attempt.attempt_id, 5)
+                examples = [(1, protobuf_request(attempt.attempt_id, version=2)), (2, b'\x08\x80'),
+                            (3, protobuf_request(attempt.attempt_id, 1048577, snapshot=3)),
+                            (4, protobuf_request(attempt.attempt_id, 1048576, snapshot=4)), (5, raw)]
+                for sequence, body in examples:
+                    await publisher.publish(request, body, headers={'Snapshot': str(sequence)})
+                for sequence in (4, 5):
+                    if durable:
+                        message, = await reader.fetch(1, timeout=4)
+                        await message.ack_sync()
+                    else:
+                        message = await reader.next_msg(timeout=4)
+                    self.assertEqual(message.headers['Snapshot'], str(sequence))
+                    if sequence == 4:
+                        self.assertIn(attempt.attempt_id.encode(), message.data)
+                    else:
+                        self.assertEqual(message.data, expected)
+            finally:
+                await client.close()
+
+        for profile in ('nats-core', 'nats-jetstream'):
+            with self.subTest(profile=profile):
+                attempt = self.attempt(profile=profile, warmup=2, rate=8)
+                with attempt:
+                    attempt.prepare()
+                    asyncio.run(exercise(attempt, profile == 'nats-jetstream'))
+                    peer = attempt.peers['java']
+                    peer.send('drop')
+                    self.assertEqual(peer.receive(time.monotonic() + 8), 'disconnected')
+                    observed = rows(attempt.work / 'java/handler.jsonl')
+                    self.assertEqual([row['snapshot'] for row in observed], ['4', '5'])
+                    self.assertEqual(observed[0]['request_bytes'], '1048576')
+                    store(attempt.path, 'nats-boundaries.json', {'profile': profile, 'handler_rows': observed})
+                    attempt._both('stop', 'stopped')
+                    attempt.stop('cancelled')
+                self.keep(attempt)
+
+    def test_one_hundred_handler_receipts_for_each_profile_and_direction(self):
+        for profile in ('nats-core', 'nats-jetstream'):
+            for direction in ('cpp_to_java', 'java_to_cpp'):
+                with self.subTest(profile=profile, direction=direction):
+                    attempt = self.attempt(profile=profile, direction=direction, rate=10, seconds=10, warmup=2, drain=5)
+                    outcome = attempt.execute()
+                    self.keep(attempt)
+                    self.assertEqual(outcome['status'], 'complete', outcome)
+                    report = verify_attempt(attempt.path)
+                    self.assertEqual((report['planned'], report['acknowledged'], report['duplicates']), ('100', '100', '0'))
+
+    def test_slow_consumer_has_bounded_backpressure(self):
+        for profile in ('nats-core', 'nats-jetstream'):
+            with self.subTest(profile=profile):
+                attempt = self.attempt(profile=profile, warmup=2, rate=1000, drain=12, fault='slow_reader')
+                outcome = attempt.execute()
+                self.keep(attempt)
+                self.assertEqual(outcome['status'], 'complete', outcome)
+                report = verify_attempt(attempt.path)
+                self.assertEqual(read(attempt.path, 'summary.json')['queue_peak'], 512)
+                self.assertGreater(int(report['unsent']), 0)
+                self.assertEqual((report['acknowledged'], report['duplicates']), (report['submitted'], '0'))
+                delayed, = [entry for entry in rows(attempt.path / 'handler.jsonl') if entry.get('read_pause_ms')]
+                self.assertEqual(delayed['read_pause_ms'], 750)
+
+    async def client(self, attempt, *, authenticate=True):
+        import nats
+
+        tls = attempt.work / 'tls'
+        context = ssl.create_default_context(cafile=str(tls / 'ca.pem'))
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
+        if authenticate:
+            context.load_cert_chain(tls / 'cpp.pem', tls / 'cpp.key')
+        return await nats.connect(f'tls://localhost:{attempt.broker.port}', tls=context, tls_handshake_first=True,
+                                  allow_reconnect=False, max_reconnect_attempts=0, connect_timeout=2)
+
+    def test_independent_client_distinguishes_absence_and_redelivery(self):
+        import nats
+        from nats.js.api import AckPolicy, DiscardPolicy, RetentionPolicy, StorageType, StreamConfig, ConsumerConfig
+
+        async def exercise(attempt, durable):
+            with self.assertRaises((nats.errors.NoServersError, ssl.SSLError)):
+                await self.client(attempt, authenticate=False)
+            subject = attempt.broker.topic + '.audit'
+            sender = await self.client(attempt)
+            first = await self.client(attempt)
+            second = None
+            try:
+                if not durable:
+                    await sender.publish(subject, b'absent')
+                    await sender.flush()
+                    subscribed = await first.subscribe(subject)
+                    await first.flush()
+                    with self.assertRaises(nats.errors.TimeoutError):
+                        await subscribed.next_msg(timeout=.25)
+                    await sender.publish(subject, b'present')
+                    self.assertEqual((await subscribed.next_msg(timeout=2)).data, b'present')
+                    await first.close()
+                    await sender.publish(subject, b'disconnected')
+                    await sender.flush()
+                    second = await self.client(attempt)
+                    subscribed = await second.subscribe(subject)
+                    await second.flush()
+                    with self.assertRaises(nats.errors.TimeoutError):
+                        await subscribed.next_msg(timeout=.25)
+                    await sender.publish(subject, b'reconnected')
+                    self.assertEqual((await subscribed.next_msg(timeout=2)).data, b'reconnected')
+                    return {'sent_while_absent': 2, 'delivered_while_present': 2, 'persisted': False}
+
+                jet = sender.jetstream()
+                # The idle runner has reserved the full storage budget for its two streams.
+                # Release its unused response stream before creating the independent probe.
+                await jet.delete_stream('RESPONSES')
+                await jet.add_stream(StreamConfig(name='AUDIT', subjects=[subject], storage=StorageType.FILE,
+                                                  retention=RetentionPolicy.WORK_QUEUE, discard=DiscardPolicy.NEW,
+                                                  max_msgs=2, max_bytes=1024**2, num_replicas=1))
+                saved = await jet.publish(subject, b'persisted', headers={'Nats-Msg-Id': 'one'})
+                duplicate = await jet.publish(subject, b'persisted', headers={'Nats-Msg-Id': 'one'})
+                later = await jet.publish(subject, b'next', headers={'Nats-Msg-Id': 'two'})
+                self.assertEqual((saved.seq, duplicate.seq, duplicate.duplicate, later.seq), (1, 1, True, 2))
+                with self.assertRaises(nats.js.errors.APIError):
+                    await jet.publish(subject, b'overflow', headers={'Nats-Msg-Id': 'three'})
+                await jet.add_consumer('AUDIT', ConsumerConfig(durable_name='CHECKER', ack_policy=AckPolicy.EXPLICIT,
+                                                            ack_wait=1, max_ack_pending=1, filter_subject=subject))
+                subscribed = await first.jetstream().pull_subscribe_bind(durable='CHECKER', stream='AUDIT')
+                before, = await subscribed.fetch(1, timeout=2)
+                self.assertEqual((before.data, before.metadata.num_delivered), (b'persisted', 1))
+                await first.close()
+                second = await self.client(attempt)
+                subscribed = await second.jetstream().pull_subscribe_bind(durable='CHECKER', stream='AUDIT')
+                redelivery, = await subscribed.fetch(1, timeout=4)
+                self.assertEqual((redelivery.data, redelivery.metadata.sequence.stream, redelivery.metadata.num_delivered),
+                                 (b'persisted', 1, 2))
+                await redelivery.ack_sync()
+                last, = await subscribed.fetch(1, timeout=2)
+                self.assertEqual((last.data, last.metadata.sequence.stream), (b'next', 2))
+                await last.ack_sync()
+                self.assertEqual((await jet.stream_info('AUDIT')).state.messages, 0)
+                return {'confirmed_publications': [1, 2], 'deduplicated': 1, 'rejected': 1, 'redelivered': [1],
+                        'acknowledged': [1, 2], 'persisted': True}
+            finally:
+                if second:
+                    await second.close()
+                if not first.is_closed:
+                    await first.close()
+                await sender.close()
+
+        for profile in ('nats-core', 'nats-jetstream'):
+            with self.subTest(profile=profile):
+                attempt = self.attempt(profile=profile, warmup=2, rate=8)
+                with attempt:
+                    attempt.prepare()
+                    evidence = asyncio.run(exercise(attempt, profile == 'nats-jetstream'))
+                    store(attempt.path, 'nats-independent-client.json', evidence | {'cert_required': True})
+                    attempt._both('stop', 'stopped')
+                    attempt.stop('cancelled')
+                self.keep(attempt)
+
+
 class KafkaOrdered(AgentCase):
     def test_one_hundred_handler_receipts_in_each_direction(self):
         for direction in ("cpp_to_java", "java_to_cpp"):
@@ -1641,10 +1811,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--cpp", type=Path, required=True)
     parser.add_argument("--jar", type=Path, required=True)
-    parser.add_argument("--adapter", choices=("T01", "T02", "T03", "T04", "T14", "T15", "T16", "T17", "T18", "T19", "T20", "T21", *RPC_ADAPTERS), default="T01")
+    parser.add_argument("--adapter", choices=("T01", "T02", "T03", "T04", "T14", "T15", "T16", "T17", "T18", "T19", "T20", "T21", "T22", *RPC_ADAPTERS), default="T01")
     parser.add_argument("--placement", choices=("same_host", "two_hosts"), default="same_host")
     parser.add_argument("--evidence", type=Path, default=os.environ.get("KOHMAR_TRANSPORT_EVIDENCE"))
     args, remaining = parser.parse_known_args()
     default = {"T13": "GrpcUnix", "T14": "HttpsLongPoll", "T15": "SseRest", "T16": "TlsTcp", "T17": "UnaryRpc",
-               "T18": "CurveRouter", "T19": "QuicStreams", "T20": "RabbitMq", "T21": "KafkaOrdered"}.get(args.adapter, "Transport")
+               "T18": "CurveRouter", "T19": "QuicStreams", "T20": "RabbitMq", "T21": "KafkaOrdered", "T22": "NatsModes"}.get(args.adapter, "Transport")
     unittest.main(argv=[sys.argv[0], *remaining], defaultTest=default, verbosity=2)

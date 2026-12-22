@@ -142,6 +142,8 @@ def snapshot(run, side):
         rabbit = run.cpp.with_name("rabbit-runtime")
         artifacts["broker"] = rabbit / "rabbitmq/sbin/rabbitmq-server"
         artifacts["broker_vm"] = rabbit / "erlang/erts-15.2.7/bin/beam.smp"
+    if run.plan.get("adapter") == "T22":
+        artifacts["broker"] = run.cpp.with_name("nats-runtime") / "bin/nats-server"
     if run.plan.get("adapter") == "T21":
         artifacts["broker"] = ROOT / "tools/interaction/kafka.py"
         for name, path in kafka_runtime_artifacts(run.cpp.with_name("kafka-runtime")).items():

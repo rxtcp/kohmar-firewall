@@ -20,11 +20,17 @@ from interaction.peer import Failure, process_identity  # noqa: E402
 from interaction.t01 import PollAttempt, read, rows  # noqa: E402
 
 
+def scenario_attempt(work, cpp, jar, *, profile="controlled", **options):
+    if options.get("adapter") == "T22":
+        profile = args.nats_profile
+    return PollAttempt(work, cpp, jar, profile=profile, **options)
+
+
 def network_cases(adapters):
     cases = [(adapter, "network_delay", False) for adapter in adapters if adapter not in ("T06", "T07", "T12", "T13")]
     cases.extend(("T01", "network_" + profile, False) for profile in ("jitter", "loss", "rate", "outage"))
     cases.append(("T01", "network_outage", True))
-    for adapter in sorted(set(adapters).intersection(("T14", "T15", "T16", "T17", "T18", "T19", "T20", "T21"))):
+    for adapter in sorted(set(adapters).intersection(("T14", "T15", "T16", "T17", "T18", "T19", "T20", "T21", "T22"))):
         cases.extend((adapter, "network_outage", cancel) for cancel in (False, True))
     return cases
 
@@ -34,7 +40,7 @@ def network_case_name(adapter, fault, cancel):
 
 
 def network_attempt(work, adapter, fault, manifest=None):
-    return PollAttempt(work, args.cpp, args.jar, profile="controlled", period=100,
+    return scenario_attempt(work, args.cpp, args.jar, profile="controlled", period=100,
                        adapter=adapter, scenario="S08", scenario_fault=fault, rate=8,
                        seconds=7, warmup=6, drain=10, cooldown=0, resource_profile="validation", manifest=manifest,
                        startup_s=80 if adapter == "T21" else None)
@@ -47,7 +53,7 @@ class Scenarios(unittest.TestCase):
     def test_endurance_pilot_rotates_verifies_and_recovers_within_budget(self):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work)
-            attempt = PollAttempt(path, args.cpp, args.jar, profile="controlled", period=100, adapter=args.adapters[0],
+            attempt = scenario_attempt(path, args.cpp, args.jar, profile="controlled", period=100, adapter=args.adapters[0],
                                   scenario="S10", rate=64, seconds=10, warmup=1, drain=5, cooldown=0)
             outcome = attempt.execute()
             if args.evidence:
@@ -92,7 +98,7 @@ class Scenarios(unittest.TestCase):
             for adapter, devices, basis, rate, seconds in profiles:
                 with self.subTest(adapter=adapter, devices=devices, basis=basis, rate=rate):
                     controls = {"connection": "two"} if adapter == "T01" and devices == 10 else None
-                    attempt = PollAttempt(Path(work), args.cpp, args.jar, profile="controlled", period=100,
+                    attempt = scenario_attempt(Path(work), args.cpp, args.jar, profile="controlled", period=100,
                                           adapter=adapter, scenario="S09", rate=rate, seconds=seconds, warmup=1,
                                           drain=6, cooldown=0, device_count=devices, rate_basis=basis, controls=controls,
                                           resource_profile="validation" if devices > 10 else "smoke")
@@ -144,14 +150,14 @@ class Scenarios(unittest.TestCase):
     def test_participant_faults_prove_confirmation_boundary_cleanup_and_restart(self):
         profiles = [(adapter, "stop_java_after") for adapter in args.adapters]
         profiles.extend(("T01", fault) for fault in ("stop_java_before", "stop_cpp_before", "stop_cpp_after"))
-        brokers = ("T10", "T20", "T21")
+        brokers = ("T10", "T20", "T21", "T22")
         for broker in brokers:
             if broker in args.adapters:
                 profiles.extend((broker, fault) for fault in ("stop_broker_before", "stop_broker_after"))
         with tempfile.TemporaryDirectory() as work:
             for adapter, fault in profiles:
                 with self.subTest(adapter=adapter, fault=fault):
-                    attempt = PollAttempt(Path(work), args.cpp, args.jar, profile="controlled", period=100,
+                    attempt = scenario_attempt(Path(work), args.cpp, args.jar, profile="controlled", period=100,
                                           adapter=adapter, scenario="S07", scenario_fault=fault, rate=8,
                                           seconds=2, warmup=2, drain=5, cooldown=0)
                     outcome = attempt.execute()
@@ -164,14 +170,14 @@ class Scenarios(unittest.TestCase):
                     for pid in outcome["processes"].values():
                         self.assertIsNone(process_identity(pid))
                     self.assertFalse(attempt.work.exists() or attempt.quarantined())
-                    if (fault == "stop_java_after" and (adapter in ("T01", "T12", "T13", "T14", "T15", "T16", "T17", "T18", "T19", "T20", "T21"))
+                    if (fault == "stop_java_after" and (adapter in ("T01", "T12", "T13", "T14", "T15", "T16", "T17", "T18", "T19", "T20", "T21", "T22"))
                             or fault == "stop_broker_after" and adapter in brokers):
                         self._check_restart(attempt, proof)
 
     def _check_restart(self, original, proof):
         manifest = original.plan["manifest"]
         replacement = manifest | {"runs": [manifest["runs"][0] | {"attempt_id": identifier()}, *manifest["runs"][1:]]}
-        attempt = PollAttempt(original.path.parent, args.cpp, args.jar, manifest=replacement,
+        attempt = scenario_attempt(original.path.parent, args.cpp, args.jar, manifest=replacement,
                               generation=original.generation + 1, attempt_number=2)
         outcome = attempt.execute()
         if args.evidence:
@@ -190,7 +196,7 @@ class Scenarios(unittest.TestCase):
 
     def test_coordinator_crash_requires_lease_proof_before_retry(self):
         with tempfile.TemporaryDirectory() as work:
-            attempt = PollAttempt(Path(work), args.cpp, args.jar, profile="controlled", period=100, adapter=args.adapters[0],
+            attempt = scenario_attempt(Path(work), args.cpp, args.jar, profile="controlled", period=100, adapter=args.adapters[0],
                                   scenario="S07", scenario_fault="stop_coordinator_after", rate=8,
                                   seconds=2, warmup=2, drain=5, cooldown=0)
             job = {"attempt": attempt.attempt_id, "generation": attempt.generation, "ordinal": 0,
@@ -227,7 +233,7 @@ class Scenarios(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             for adapter in args.adapters:
                 with self.subTest(adapter=adapter):
-                    attempt = PollAttempt(Path(work), args.cpp, args.jar, profile="controlled", period=500,
+                    attempt = scenario_attempt(Path(work), args.cpp, args.jar, profile="controlled", period=500,
                                           adapter=adapter, scenario="S06", rate=10, seconds=2, warmup=1, drain=5, cooldown=0)
                     outcome = attempt.execute()
                     if args.evidence:
@@ -248,7 +254,7 @@ class Scenarios(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             for adapter in args.adapters:
                 with self.subTest(adapter=adapter):
-                    attempt = PollAttempt(Path(work), args.cpp, args.jar, profile="controlled", period=100,
+                    attempt = scenario_attempt(Path(work), args.cpp, args.jar, profile="controlled", period=100,
                                           adapter=adapter, scenario="S05", rate=8, seconds=1, warmup=1, drain=5, cooldown=0)
                     outcome = attempt.execute()
                     if args.evidence:
@@ -272,7 +278,7 @@ class Scenarios(unittest.TestCase):
             for adapter, fault in profiles:
                 with self.subTest(adapter=adapter, fault=fault):
                     rate = 2 if fault == "none" else 1
-                    attempt = PollAttempt(Path(work), args.cpp, args.jar, profile="controlled", period=100,
+                    attempt = scenario_attempt(Path(work), args.cpp, args.jar, profile="controlled", period=100,
                                           adapter=adapter, scenario="S04", scenario_fault=fault, rate=rate,
                                           seconds=1, warmup=1, drain=3, cooldown=0)
                     outcome = attempt.execute()
@@ -296,7 +302,7 @@ class Scenarios(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             for adapter, rate in profiles:
                 with self.subTest(adapter=adapter, rate=rate):
-                    attempt = PollAttempt(Path(work), args.cpp, args.jar, profile="controlled", period=500,
+                    attempt = scenario_attempt(Path(work), args.cpp, args.jar, profile="controlled", period=500,
                                           adapter=adapter, scenario="S03", rate=rate, seconds=1, warmup=1, drain=12, cooldown=0,
                                           resource_profile="validation" if rate > 100 else "smoke")
                     outcome = attempt.execute()
@@ -317,7 +323,7 @@ class Scenarios(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             for adapter in args.adapters:
                 with self.subTest(adapter=adapter):
-                    attempt = PollAttempt(Path(work), args.cpp, args.jar, profile="controlled", period=500,
+                    attempt = scenario_attempt(Path(work), args.cpp, args.jar, profile="controlled", period=500,
                                           adapter=adapter, scenario="S02", rate=10, seconds=2, warmup=1, drain=6, cooldown=0)
                     outcome = attempt.execute()
                     if args.evidence:
@@ -335,7 +341,7 @@ class Scenarios(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             for adapter in args.adapters:
                 with self.subTest(adapter=adapter):
-                    attempt = PollAttempt(Path(work), args.cpp, args.jar, profile="controlled", period=500,
+                    attempt = scenario_attempt(Path(work), args.cpp, args.jar, profile="controlled", period=500,
                                           adapter=adapter, scenario="S01", seconds=3, warmup=1, drain=0, cooldown=0)
                     outcome = attempt.execute()
                     if args.evidence:
@@ -365,6 +371,7 @@ if __name__ == "__main__":
     parser.add_argument("--jar", required=True, type=Path)
     parser.add_argument("--adapters", default=["T01"], nargs="+")
     parser.add_argument("--evidence", type=Path, default=os.environ.get("KOHMAR_SCENARIO_EVIDENCE"))
+    parser.add_argument("--nats-profile", choices=("nats-core", "nats-jetstream"), default="nats-core")
     parser.add_argument("--network-manifests", type=Path)
     parser.add_argument("--network-case", action="append")
     parser.add_argument("--prepare-network", type=Path)

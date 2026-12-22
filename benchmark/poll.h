@@ -5,6 +5,10 @@
 #include <atomic>
 #include <thread>
 
+#ifdef KOHMAR_KAFKA
+#include "kafka.h"
+#endif
+
 namespace benchmark {
 class Poll {
 public:
@@ -22,6 +26,9 @@ private:
   std::atomic<quint64> counts{};
   std::atomic<int> queueDepth{};
   std::atomic<qint64> clockOrigin{};
+#ifdef KOHMAR_KAFKA
+  std::unique_ptr<Kafka> kafka;
+#endif
   std::jthread worker;
 };
 } // namespace benchmark

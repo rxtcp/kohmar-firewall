@@ -74,9 +74,9 @@ public final class KafkaListener implements KafkaServer {
         String request = namespace + ".request";
         String response = namespace + ".response";
         var options = options(port);
-        options.put("default.api.timeout.ms", "6000");
+        options.put("default.api.timeout.ms", "12000");
         try (var admin = Admin.create(options)) {
-            admin.createTopics(List.of(topic(request), topic(response))).all().get(6, TimeUnit.SECONDS);
+            admin.createTopics(List.of(topic(request), topic(response))).all().get(12, TimeUnit.SECONDS);
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
             throw new IOException("kafka_topics", stopped);

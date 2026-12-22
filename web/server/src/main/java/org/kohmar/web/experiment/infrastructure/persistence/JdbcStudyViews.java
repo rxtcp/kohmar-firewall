@@ -45,6 +45,25 @@ class JdbcStudyViews implements StudyViews {
             JOIN interaction_variant v ON v.study_id=r.study_id AND v.variant_id=r.variant_id
             WHERE NOT s.deleting AND s.owner=? AND s.id=?
             """;
+    private static final String VARIANTS = """
+            SELECT json_build_object('id',v.variant_id,'variant',v.settings#>'{parameters,variants,0}',
+              'bytes',v.settings#>'{parameters,workload,payload_bytes,0}',
+              'rate',v.settings#>'{parameters,workload,rate_per_second,0}',
+              'devices',v.settings#>'{parameters,workload,devices,0}',
+              'rate_basis',coalesce(v.settings#>>'{parameters,workload,rate_basis}','total'),
+              'total',count(*),'accepted',count(a.id),
+              'p99_ns',percentile_cont(0.5) WITHIN GROUP (ORDER BY (a.metrics#>>'{report,rtt,p99}')::double precision),
+              'useful_rate',percentile_cont(0.5) WITHIN GROUP (ORDER BY (a.metrics#>>'{report,usefulRate}')::double precision)
+            )::text
+            FROM interaction_study s JOIN interaction_variant v ON v.study_id=s.id
+            JOIN interaction_run r ON r.study_id=v.study_id AND r.variant_id=v.variant_id
+            LEFT JOIN interaction_attempt a ON a.run_id=r.id AND a.selected AND a.validity='valid' AND a.phase='complete'
+                AND NOT EXISTS (SELECT 1 FROM interaction_file f WHERE f.attempt_id=a.id AND f.state IN ('missing','corrupt'))
+            WHERE NOT s.deleting AND s.owner=? AND s.id=?
+                AND v.settings#>>'{parameters,level}'='transport'
+                AND v.settings#>>'{parameters,placement}'<>'in_process'
+            GROUP BY v.study_id,v.variant_id ORDER BY min(r.ordinal)
+            """;
     private final JdbcTemplate db;
 
     JdbcStudyViews(JdbcTemplate db) { this.db = db; }
@@ -68,12 +87,18 @@ class JdbcStudyViews implements StudyViews {
                 owner, limit, offset);
     }
 
-    @Override public List<String> runs(JobKey key, @Nullable String phase, int offset, int limit) {
-        card(key);
+    @Override public List<String> runs(JobKey key, @Nullable String phase, @Nullable String variant, int offset, int limit) {
+        revision(key);
         return db.query(RUNS + """
                  AND (CAST(? AS text) IS NULL OR EXISTS (SELECT 1 FROM interaction_attempt t WHERE t.run_id=r.id AND t.phase=?))
+                 AND (CAST(? AS text) IS NULL OR r.variant_id=?)
                  ORDER BY r.ordinal LIMIT ? OFFSET ?
-                """, JdbcStudyViews::document, key.owner(), key.id().value(), phase, phase, limit, offset);
+                """, JdbcStudyViews::document, key.owner(), key.id().value(), phase, phase, variant, variant, limit, offset);
+    }
+
+    @Override public List<String> variants(JobKey key) {
+        revision(key);
+        return db.query(VARIANTS, JdbcStudyViews::document, key.owner(), key.id().value());
     }
 
     @Override public String run(JobKey key, RunId run) {

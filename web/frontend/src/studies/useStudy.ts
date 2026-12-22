@@ -8,6 +8,7 @@ export function useStudy() {
   const rows = ref<Study[]>([])
   const runs = ref<Run[]>([])
   const runOffset = ref(0)
+  const runVariant = ref('')
   let pageRequest = 0
   const error = ref('')
   const offset = ref(0)
@@ -62,12 +63,19 @@ export function useStudy() {
     }
   }
 
-  async function runPage(start = runOffset.value) {
+  async function runPage(start = runOffset.value, variant = runVariant.value) {
     const id = selected.value
     if (disposed || !id) return
     const sequence = ++pageRequest
+    if (variant !== runVariant.value) {
+      runs.value = []
+      runOffset.value = start
+      runVariant.value = variant
+    }
     try {
-      const entries = await api<Run[]>(path(id) + '/runs?limit=' + pageSize + '&offset=' + start)
+      const query = new URLSearchParams({ limit: String(pageSize), offset: String(start) })
+      if (variant) query.set('variant', variant)
+      const entries = await api<Run[]>(path(id) + '/runs?' + query)
       if (sequence !== pageRequest) return
       runs.value = entries
       runOffset.value = start
@@ -109,6 +117,7 @@ export function useStudy() {
     card.value = undefined
     ++pageRequest
     runOffset.value = 0
+    runVariant.value = ''
     runs.value = []
     error.value = ''
     urlSelection(id || 'new')
@@ -137,5 +146,5 @@ export function useStudy() {
     window.removeEventListener('online', visibility)
     document.removeEventListener('visibilitychange', visibility)
   })
-  return { selected, card, rows, runs, runPage, runOffset, offset, loading, connected, error, select, historyPage, refresh }
+  return { selected, card, rows, runs, runPage, runOffset, runVariant, offset, loading, connected, error, select, historyPage, refresh }
 }

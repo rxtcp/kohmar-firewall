@@ -9,6 +9,10 @@ public interface StudyViews {
     String card(JobKey key);
     long revision(JobKey key);
     List<String> history(String owner, int offset, int limit);
-    List<String> runs(JobKey key, @Nullable String phase, int offset, int limit);
+    default List<String> runs(JobKey key, @Nullable String phase, int offset, int limit) {
+        return runs(key, phase, null, offset, limit);
+    }
+    List<String> runs(JobKey key, @Nullable String phase, @Nullable String variant, int offset, int limit);
+    List<String> variants(JobKey key);
     String run(JobKey key, RunId run);
 }

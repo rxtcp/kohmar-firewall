@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { api, HttpError, json } from '../api'
-import { explain, root, type Capabilities, type Preview, type DurationProfile, type TransportRequest } from './studies'
+import { explain, root, type Capabilities, type Exchange, type Preview, type DurationProfile, type TransportRequest } from './studies'
 
 const props = defineProps<{ capabilities: Capabilities, example: TransportRequest }>()
-const emit = defineEmits<{ checked: [request: TransportRequest, preview: Preview], change: [] }>()
+const emit = defineEmits<{ checked: [request: TransportRequest, preview: Preview], change: [], exchange: [value: Exchange] }>()
 const draft = ref<TransportRequest>(JSON.parse(JSON.stringify(props.example)))
 const sizes = ref(draft.value.workload.payload_bytes.join(', '))
 const rates = ref(draft.value.workload.rate_per_second.join(', '))
@@ -34,6 +34,11 @@ const longPoll = computed(() => selection.value === 'T14')
 const sseRest = computed(() => selection.value === 'T15')
 const unary = computed(() => selection.value === 'T17')
 const loopback = computed(() => ['T18', 'T19', 'T20', 'T21', 'T22'].includes(selection.value))
+watch([selected, () => draft.value.workload.direction, telemetry, idle], () => {
+  emit('exchange', { direction: draft.value.workload.direction,
+    message: native.value ? 'Вызов' : idle.value ? 'Фоновый обмен' : commands.value ? 'Команда' : telemetry.value ? 'Телеметрия' : 'Тревога',
+    formats: [...new Set(selected.value.map(item => item.codec))] })
+}, { immediate: true })
 function installed(ids: string[]) {
   return ids.every(id => props.capabilities.variants?.some(item => item.adapter === id && item.available))
 }
@@ -88,6 +93,10 @@ function numbers(input: string, name: string) {
     throw new HttpError(400, '', 'invalid', name)
   return values.map(Number)
 }
+function revealField(field: HTMLElement | null | undefined) {
+  const section = field?.closest('details')
+  if (section) section.open = true
+}
 async function preview() {
   if (busy.value) return
   busy.value = true
@@ -125,22 +134,15 @@ async function preview() {
   } finally {
     busy.value = false
     await nextTick()
-    form.value?.querySelector<HTMLElement>('[aria-invalid=true]')?.focus()
+    const invalid = form.value?.querySelector<HTMLElement>('[aria-invalid=true]')
+    revealField(invalid)
+    invalid?.focus()
   }
 }
 </script>
 
 <template>
-  <form ref="form" @submit.prevent="preview">
-    <div class="scenario">
-      <strong>Транспорт · local-test</strong>
-      <p v-if="native">Вызов внутри процесса агента. Отдельная JVM загружает библиотеку C++ с ABI 1.</p>
-      <p v-else-if="ipc">Два процесса на одном хосте. Локальный IPC использует закрытый каталог попытки и проверяет локальные полномочия.</p>
-    <p v-else-if="mqtt">Изолированный брокер и два агента на одном хосте. Выполнение подтверждает получатель команды.</p>
-      <p v-else-if="!nodes">Два узла недоступны. Проверьте запуск обоих исполнителей и версии агентов.</p>
-    </div>
-    <p id="study-lists">Для матрицы введите размеры, скорости и число устройств через запятую в каждом поле.
-      Стенд поддерживает одно имитируемое устройство. Другие значения будут исключены.</p>
+  <form ref="form" @submit.prevent="preview" @invalid.capture="revealField($event.target as HTMLElement)">
     <fieldset :disabled="busy || !capabilities.operator">
       <legend>Параметры передачи</legend>
       <div class="fields">
@@ -185,13 +187,6 @@ async function preview() {
             <option value="T03+T04" :disabled="!installed(['T03', 'T04'])">T03 и T04 · сравнить JSON и Protobuf по WSS</option>
             <option value="T02+T04+T05" :disabled="!installed(['T02', 'T04', 'T05'])">T02, T04, T05 · три транспорта Protobuf</option>
             <option value="T01+T02+T03+T04+T05" :disabled="!installed(['T01', 'T02', 'T03', 'T04', 'T05'])">Сравнить все пять вариантов</option>
-          </select>
-        </label>
-        <label>Размещение
-          <select v-model="draft.placement">
-            <option v-if="native" value="in_process">Вызов внутри процесса агента</option>
-            <option v-else value="same_host">{{ ipc ? 'Два процесса на одном хосте' : 'Один хост' }}</option>
-            <option v-if="!ipc && !native && !mqtt && !loopback && !idle" value="two_hosts" :disabled="!nodes">Два изолированных узла</option>
           </select>
         </label>
         <label>Направление
@@ -255,7 +250,7 @@ async function preview() {
         </label>
         <label v-if="!idle">Размер события, байт
           <input v-model="sizes" required
-            :aria-invalid="field === 'payload_bytes'" :aria-describedby="error ? 'study-error' : undefined">
+            :aria-invalid="field === 'payload_bytes'" :aria-describedby="error ? 'study-error' : 'study-lists'">
         </label>
         <label v-if="!idle">Скорость, событий/с
           <input v-model="rates" required
@@ -267,39 +262,56 @@ async function preview() {
             <option value="per_device">Скорость каждого устройства</option>
           </select>
         </label>
-        <label v-if="!idle">Имитируемые устройства
-          <input v-model="devices" required :aria-invalid="field === 'devices'" aria-describedby="study-lists">
-        </label>
         <label>Повторы
           <input v-model.number="draft.repetitions" type="number" min="1" required :aria-invalid="field === 'repetitions'" :aria-describedby="error ? 'study-error' : undefined">
         </label>
-        <label>Seed данных
-          <input v-model="draft.workload.seed" inputmode="numeric" required :aria-invalid="field === 'seed'" :aria-describedby="error ? 'study-error' : undefined">
-        </label>
-        <label>Seed порядка
-          <input v-model="draft.order_seed" inputmode="numeric" required :aria-invalid="field === 'order_seed'" :aria-describedby="error ? 'study-error' : undefined">
-        </label>
-        <label v-for="[key, title] in timing" :key="key">{{ title }}
-          <input v-if="key === 'measure_s' && extended" type="number" readonly
-            :value="scenarioProfile?.duration_profiles?.[duration]?.seconds">
-          <input v-else v-model.number="draft.timing[key]" type="number" :min="key === 'measure_s' ? 1 : 0" required
-            :aria-invalid="field === key" :aria-describedby="error ? 'study-error' : undefined">
-        </label>
       </div>
+      <p id="study-lists" v-if="!idle">Для матрицы укажите размеры, скорости и число устройств через запятую.</p>
+      <details class="transport-details">
+        <summary>Дополнительные параметры</summary>
+        <div class="fields">
+          <label>Размещение
+            <select v-model="draft.placement">
+              <option v-if="native" value="in_process">Вызов внутри процесса агента</option>
+              <option v-else value="same_host">{{ ipc ? 'Два процесса на одном хосте' : 'Один хост' }}</option>
+              <option v-if="!ipc && !native && !mqtt && !loopback && !idle" value="two_hosts" :disabled="!nodes">Два изолированных узла</option>
+            </select>
+          </label>
+          <label v-if="!idle">Имитируемые устройства
+            <input v-model="devices" required :aria-invalid="field === 'devices'" aria-describedby="study-lists">
+          </label>
+          <label>Seed данных
+            <input v-model="draft.workload.seed" inputmode="numeric" required :aria-invalid="field === 'seed'" :aria-describedby="error ? 'study-error' : undefined">
+          </label>
+          <label>Seed порядка
+            <input v-model="draft.order_seed" inputmode="numeric" required :aria-invalid="field === 'order_seed'" :aria-describedby="error ? 'study-error' : undefined">
+          </label>
+          <label v-for="[key, title] in timing" :key="key">{{ title }}
+            <input v-if="key === 'measure_s' && extended" type="number" readonly
+              :value="scenarioProfile?.duration_profiles?.[duration]?.seconds">
+            <input v-else v-model.number="draft.timing[key]" type="number" :min="key === 'measure_s' ? 1 : 0" required
+              :aria-invalid="field === key" :aria-describedby="error ? 'study-error' : undefined">
+          </label>
+        </div>
+      </details>
       <p v-if="error" id="study-error" class="error" role="alert">{{ error }}</p>
     </fieldset>
-    <p v-if="idle">Нулевая полезная нагрузка. В отчёте будут фоновые обмены и ресурсы процессов.</p>
-    <p v-else-if="native">Пустой переход, массив, подготовленный буфер и пакет до четырёх элементов. Результат проверяется по эталонной сумме.</p>
-    <p v-else-if="ipc">Один запрос в обработке. Предел тела Protobuf 1 МиБ. UDS использует четырёхбайтовый префикс, mmap — две очереди по 8 слотов.
-      Результат подтверждает обработчик. Суммарная длительность фаз до 80 с на прогон.</p>
-    <p v-else-if="commands">Одна команда за опрос. Результат возвращается при следующем опросе.
-      Период poll-v1 составляет 2 с, controlled для команд — 100 мс. Учитывайте время возврата последнего результата.</p>
-    <p v-else>Период опроса 2 с, до 64 событий в пачке. При скорости выше 32 событий/с очередь может расти.
-      Стенд принимает тревоги от 128 до 7 600 байт. Суммарная длительность фаз до 80 с на прогон.</p>
+    <details>
+      <summary>Ограничения транспорта</summary>
+      <p v-if="idle">В отчёте будут фоновые обмены и ресурсы процессов.</p>
+      <p v-else-if="native">Отдельная JVM загружает библиотеку C++ с ABI 1. Результат вызова проверяется по эталонной сумме.</p>
+      <p v-else-if="ipc">Один запрос в обработке. Предел тела Protobuf 1 МиБ. UDS использует четырёхбайтовый префикс, mmap — две очереди по 8 слотов.</p>
+      <p v-else-if="mqtt">Изолированный брокер и два агента на одном хосте. Выполнение подтверждает получатель команды.</p>
+      <p v-else-if="single && commands">Одна команда за опрос. Результат возвращается при следующем опросе. Период poll-v1 составляет 2 с, controlled — 100 мс.</p>
+      <p v-else-if="single">Для poll-v1 период опроса 2 с, до 64 событий в пачке. При скорости выше 32 событий/с очередь может расти.</p>
+      <p v-if="!nodes && !native">Два узла недоступны для выбранного набора адаптеров.</p>
+      <p>Поддерживаемые сочетания нагрузки и длительности проверяются при расчёте плана.</p>
+    </details>
     <div class="actions">
       <button class="primary" :disabled="busy || !capabilities.operator || !capabilities.available || (draft.placement === 'two_hosts' && !nodes || !selected.every(item => item.available))">
         {{ busy ? 'Проверка…' : 'Проверить план' }}
       </button>
+      <slot name="actions" />
     </div>
   </form>
 </template>
@@ -307,6 +319,7 @@ async function preview() {
 <style scoped>
 fieldset { padding: 0; border: 0; min-width: 0; margin-inline: 0 }
 legend { font-weight: 650; padding: 0 0 12px }
+#study-lists, .transport-details { margin-top: .7rem }
 [aria-invalid=true] { border-color: #b62032 }
 .error { margin-top: 12px }
 </style>

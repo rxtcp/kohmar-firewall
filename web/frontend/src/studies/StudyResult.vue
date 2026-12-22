@@ -10,6 +10,12 @@ import { explain, label, pageSize, path, type Run } from './studies'
 const props = defineProps<{ id: string, runs: Run[], total: number, offset: number }>()
 defineEmits<{ page: [offset: number] }>()
 const error = ref('')
+function describeRun(run: Run) {
+  const variant = run.parameters?.variants[0]
+  const workload = run.parameters?.workload
+  return [`Прогон ${run.ordinal + 1}`, variant?.adapter, variant?.profile,
+    workload && `${workload.payload_bytes[0]} байт`, `повтор ${run.repeat_index + 1}`].filter(Boolean).join(' · ')
+}
 // A codec study fits on one page. Count only selected runs of this format and size.
 function accepted(run: Run) {
   return props.runs.filter(other => other.variant_id === run.variant_id &&
@@ -31,8 +37,9 @@ async function save(file: { id: string, name: string }) {
       <span>{{ offset + 1 }}–{{ offset + runs.length }} из {{ total }}</span>
       <button :disabled="offset + pageSize >= total" @click="$emit('page', offset + pageSize)">Следующие прогоны</button>
     </div>
-    <section v-for="run in runs" :key="run.id" class="timeline" :aria-label="'Прогон ' + (run.ordinal + 1)">
-      <h3>Прогон {{ run.ordinal + 1 }}</h3>
+    <details v-for="run in runs" :key="run.id" :id="'run-' + run.id" class="panel" :open="total === 1">
+      <summary>{{ describeRun(run) }}</summary>
+      <section class="series" :aria-label="'Прогон ' + (run.ordinal + 1)">
       <p v-if="run.parameters?.level === 'codec'">{{ run.parameters.variants[0].adapter }} · {{ run.parameters.workload.corpus }} ·
         {{ run.parameters.workload.payload_bytes[0] }} байт · повтор {{ run.repeat_index + 1 }}.
         Независимых повторов принято {{ accepted(run) }} из {{ run.parameters.repetitions }}.</p>
@@ -79,6 +86,7 @@ async function save(file: { id: string, name: string }) {
               <div v-if="attempt.metrics.queue_peak != null"><dt>Максимум очереди</dt><dd>{{ attempt.metrics.queue_peak }} / 512</dd></div>
               <div><dt>Медиана RTT, нс</dt><dd>{{ count(attempt.metrics.report.rtt.p50 ?? undefined) }}</dd></div>
               <div><dt>p95 RTT, нс</dt><dd>{{ count(attempt.metrics.report.rtt.p95 ?? undefined) }}</dd></div>
+              <div><dt>p99 RTT, нс</dt><dd>{{ count(attempt.metrics.report.rtt.p99 ?? undefined) }}</dd></div>
             </dl>
             <dl v-if="attempt.metrics.long_poll && run.parameters.level === 'transport' && run.parameters.workload.direction === 'java_to_cpp'"
                 class="facts" aria-label="Ожидание команд">
@@ -227,6 +235,7 @@ async function save(file: { id: string, name: string }) {
           </div>
         </details>
       </div>
-    </section>
+      </section>
+    </details>
   </div>
 </template>

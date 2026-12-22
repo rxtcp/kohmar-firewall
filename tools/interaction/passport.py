@@ -33,7 +33,7 @@ def verify_build(proof, **artifacts):
 
 
 def kafka_runtime_artifacts(runtime):
-    files = [runtime / "config/tools-log4j2.yaml", *sorted((runtime / "libs").glob("*.jar"))]
+    files = [runtime / "config/log4j2.yaml", runtime / "config/tools-log4j2.yaml", *sorted((runtime / "libs").glob("*.jar"))]
     return {f"kafka_runtime/{path.name}": path for path in files}
 
 

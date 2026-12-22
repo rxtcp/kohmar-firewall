@@ -77,6 +77,24 @@ struct Kafka::State {
         RD_KAFKA_OFFSET_STORED;
     if (rd_kafka_assign(consumer.get(), partitions.get()) != RD_KAFKA_RESP_ERR_NO_ERROR)
       throw std::runtime_error("kafka assignment");
+    const auto deadline = Clock::now() + seconds(12);
+    connect(producer, deadline);
+    connect(consumer, deadline);
+  }
+
+  void connect(const Client &client, Clock::time_point deadline) const {
+    while (active(deadline)) {
+      const auto remaining = ceil<milliseconds>(deadline - Clock::now());
+      const rd_kafka_metadata_t *data = nullptr;
+      const auto timeout = int(std::clamp(remaining, milliseconds(0), milliseconds(500)).count());
+      if (rd_kafka_metadata(client.get(), 0, nullptr, &data, timeout) == RD_KAFKA_RESP_ERR_NO_ERROR) {
+        const auto connected = data->broker_cnt > 0;
+        rd_kafka_metadata_destroy(data);
+        if (connected)
+          return;
+      }
+    }
+    throw std::runtime_error("kafka bootstrap");
   }
 
   Client publisher(quint16 port) {
@@ -165,6 +183,8 @@ Kafka::Kafka(quint16 port, std::stop_token stop, const QJsonObject &identity)
                                         QByteArray::number(identity["generation"].toInt()))) {}
 
 Kafka::~Kafka() = default;
+
+void Kafka::setStopToken(std::stop_token stop) { state->stop = stop; }
 
 HttpResult Kafka::post(const QByteArray &body, Clock::time_point end, int snapshot, bool bootstrap) {
   auto &s = *state;

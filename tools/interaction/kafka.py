@@ -27,6 +27,14 @@ BROKER_LIBRARIES = ("HdrHistogram-", "argparse4j-", "caffeine-", "commons-beanut
                     "metrics-core-", "opentelemetry-proto-", "pcollections-", "plexus-utils-", "protobuf-java-",
                     "re2j-", "scala-library-", "scala-logging_", "scala-reflect-", "slf4j-api-", "snakeyaml-",
                     "snappy-java-", "zstd-jni-")
+BROKER_LOGGING = """status = warn
+appender.console.type = Console
+appender.console.name = console
+appender.console.layout.type = PatternLayout
+appender.console.layout.pattern = [%d] %p %m (%c)%n
+rootLogger.level = info
+rootLogger.appenderRef.console.ref = console
+"""
 
 
 def broker_libraries(runtime):
@@ -43,7 +51,7 @@ def broker_classpath(runtime):
     for path in broker_libraries(runtime):
         with ZipFile(path) as jar:
             entries = jar.infolist()
-            if len(entries) > 512 or path.stat().st_size > 2 * 1024**2:
+            if len(entries) > 1024 or path.stat().st_size > 2 * 1024**2:
                 directories.append(str(path))
                 continue
             target = root / path.stem
@@ -178,6 +186,9 @@ def run(parent, runtime, cluster):
             active.terminate()
 
     signal.signal(signal.SIGTERM, terminate)
+    # The coordinator already retains stdout in kafka.log. Skip duplicate file appenders.
+    logging = Path("broker-log4j2.properties")
+    logging.write_text(BROKER_LOGGING)
     java = ["java", "-Xms64m", "-Xmx160m", "-XX:ActiveProcessorCount=2", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1",
             "-XX:ReservedCodeCacheSize=32m", "-XX:-UsePerfData", "-Djava.io.tmpdir=.", "-Dkafka.logs.dir=logs",
             "-cp", broker_classpath(runtime)]
@@ -188,7 +199,7 @@ def run(parent, runtime, cluster):
     if result != 0 or os.getppid() != parent:
         return result or 1
     command = ["/usr/bin/prlimit", "--core=0", "--nofile=128", "--fsize=67108864", "--cpu=120", "--",
-               *java, f"-Dlog4j2.configurationFile={runtime / 'config/log4j2.yaml'}", "kafka.Kafka", "kafka.properties"]
+               *java, f"-Dlog4j2.configurationFile={logging.resolve()}", "kafka.Kafka", "kafka.properties"]
     active = subprocess.Popen(command)
     return active.wait()
 

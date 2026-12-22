@@ -34,7 +34,10 @@ final class T01Planner {
 
     private static String key(JsonNode choice) {
         String adapter = choice.path("adapter").asText();
-        return adapter.equals("T01") || adapter.equals("T10") || adapter.equals("T17") ? choice.path("profile").asText() : adapter;
+        return switch (adapter) {
+            case "T01", "T10", "T17", "T22" -> choice.path("profile").asText();
+            default -> adapter;
+        };
     }
 
     private StudyMatrix matrix(ObjectNode request, ObjectNode profile, JsonNode catalog) {

@@ -1064,6 +1064,16 @@ for (const adapter of build ? transports : []) for (const placement of oneHostTr
         })
         expect(response.status()).toBe(400)
         expect(await response.json()).toMatchObject({ reason: 'invalid', field: 'placement' })
+        if (adapter === 'T22') {
+          const paired = await api.post(root + '/preview', {
+            headers: { [session.csrf_header]: session.csrf },
+            data: { ...example, variants: ['nats-core', 'nats-jetstream'].map(profile => ({ adapter, codec: 'protobuf', profile })) },
+          })
+          expect(paired.ok(), await paired.text()).toBe(true)
+          expect(await paired.json()).toMatchObject({ available: true, combinations: 2, plan: { transports: {
+            'nats-core': { nats_delivery: 'core' }, 'nats-jetstream': { nats_delivery: 'jetstream' },
+          } } })
+        }
       }
       await page.getByLabel('Скорость, событий/с').fill('4')
       await page.getByLabel('Прогрев, с', { exact: true }).fill('2')

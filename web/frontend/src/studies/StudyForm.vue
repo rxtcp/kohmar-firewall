@@ -10,7 +10,7 @@ const sizes = ref(draft.value.workload.payload_bytes.join(', '))
 const rates = ref(draft.value.workload.rate_per_second.join(', '))
 const devices = ref(draft.value.workload.devices.join(', '))
 const selection = ref([...new Set(draft.value.variants.map(item => item.adapter))].join('+'))
-const pairedProfiles = draft.value.variants.length === 2 && ['T01', 'T17'].includes(selection.value)
+const pairedProfiles = draft.value.variants.length === 2 && ['T01', 'T17', 'T22'].includes(selection.value)
 const profile = ref(pairedProfiles ? 'both' : draft.value.variants[0].profile)
 const scenario = ref(draft.value.scenario?.id ?? '')
 const scenarioProfile = computed(() => props.capabilities.scenario_catalog?.scenarios.find(item => item.id === scenario.value))
@@ -226,7 +226,7 @@ async function preview() {
               <option value="unary-cold">unary-cold · новый канал на вызов</option>
             </template>
             <option v-else value="controlled">controlled · управляемый</option>
-            <option v-if="single || unary" value="both">Оба профиля · парное сравнение</option>
+            <option v-if="single || unary || nats" value="both">Оба профиля · парное сравнение</option>
           </select>
         </label>
         <label v-if="!idle">Размер события, байт

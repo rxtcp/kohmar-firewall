@@ -35,11 +35,22 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      - run: |
+      - name: Install smoke build dependencies
+        run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends g++-14 ninja-build openssl rapidjson-dev qt6-base-dev libqt6sql6-sqlite
+          sudo apt-get install -y --no-install-recommends g++-14 ninja-build openssl qt6-base-dev libqt6sql6-sqlite
+          # Noble ships RapidJSON -7.2, whose immutable string reference fails to compile with GCC 14.
+          rapidjson="$RUNNER_TEMP/rapidjson-dev.deb"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://deb.debian.org/debian/pool/main/r/rapidjson/rapidjson-dev_1.1.0+dfsg2-7.4_all.deb \
+            --output "$rapidjson"
+          printf '%s  %s\n' 'bae757b6f8c3bac0cad89877d34f125e5533ec27e61d38dc66559a7b8a0e46bf' "$rapidjson" | sha256sum --check
+          dpkg-deb --extract "$rapidjson" "$RUNNER_TEMP/rapidjson"
+      - name: Build the benchmark smoke targets
+        run: |
           cmake -S ADS -B build/research-smoke -G Ninja -DCMAKE_CXX_COMPILER=g++-14 \
-            -DBUILD_TESTING=ON -DKOHMAR_BUILD_BENCHMARK=ON -DKOHMAR_BUILD_CODECS=ON
+            -DBUILD_TESTING=ON -DKOHMAR_BUILD_BENCHMARK=ON -DKOHMAR_BUILD_CODECS=ON \
+            -DRAPIDJSON_INCLUDE_DIR="$RUNNER_TEMP/rapidjson/usr/include"
           cmake --build build/research-smoke --parallel 2 --target benchmark_agent benchmark_codec test_benchmark_contract
       - run: ./gradlew --no-daemon agentJar
         working-directory: web/server

@@ -51,7 +51,7 @@ def broker_classpath(runtime):
     for path in broker_libraries(runtime):
         with ZipFile(path) as jar:
             entries = jar.infolist()
-            if len(entries) > 8192 or path.stat().st_size > 16 * 1024**2:
+            if len(entries) > 512 or path.stat().st_size > 2 * 1024**2:
                 directories.append(str(path))
                 continue
             target = root / path.stem
@@ -118,7 +118,7 @@ class KafkaBroker:
             "auto.create.topics.enable=false\nnum.partitions=1\ndefault.replication.factor=1\n"
             "offsets.topic.replication.factor=1\noffsets.topic.num.partitions=1\n"
             "transaction.state.log.replication.factor=1\ntransaction.state.log.min.isr=1\n"
-            "num.network.threads=1\nnum.io.threads=2\nnum.recovery.threads.per.data.dir=1\n"
+            "num.network.threads=2\nnum.io.threads=2\nnum.recovery.threads.per.data.dir=1\n"
             "group.initial.rebalance.delay.ms=0\nlog.dirs=kafka-data\nlog.flush.interval.messages=1\n"
             "log.cleaner.dedupe.buffer.size=8388608\nlog.cleaner.io.buffer.size=1048576\n"
             f"message.max.bytes={RECORD_LIMIT}\nreplica.fetch.max.bytes={RECORD_LIMIT}\n"

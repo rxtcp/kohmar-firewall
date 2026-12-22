@@ -114,6 +114,8 @@ public class StudyEnvironment {
         if (variants.contains("T21")) {
             proof.put("T21_sha256", build.isBlank() ? "unavailable" : hash(Path.of(build, "benchmark_agent_kafka")));
             proof.put("kafka_sha256", hash(root.resolve("tools/interaction/kafka.py")));
+            var kafkaAgent = root.resolve("web/server/build/libs/benchmark-agent-kafka.jar");
+            if (Files.isRegularFile(kafkaAgent)) proof.put("kafka_agent_sha256", hash(kafkaAgent));
             if (!build.isBlank()) {
                 Path runtime = Path.of(build, "kafka-runtime");
                 for (String config : List.of("log4j2.yaml", "tools-log4j2.yaml")) {

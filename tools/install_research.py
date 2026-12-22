@@ -63,6 +63,9 @@ def java_assets(root, libraries):
     jar = root / 'web/server/build/libs'
     jar.mkdir(parents=True, exist_ok=True)
     shutil.copy2(libraries / 'benchmark-agent.jar', jar)
+    kafka = libraries / 'benchmark-agent-kafka.jar'
+    if kafka.is_file() and (libraries / 'agent-libs/kafka-clients-4.2.0.jar').is_file():
+        shutil.copy2(kafka, jar)
     dependencies = jar / 'agent-libs'
     shutil.copytree(libraries / 'agent-libs', dependencies)
     architecture = JAVA_NATIVE_ARCH.get(platform.machine())

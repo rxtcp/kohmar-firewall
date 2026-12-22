@@ -72,6 +72,9 @@ class PollAttempt(LocalAttempt):
             cpp = cpp.with_name("benchmark_agent_rabbit")
         elif adapter == "T21":
             cpp = cpp.with_name("benchmark_agent_kafka")
+            kafka_jar = jar.with_name("benchmark-agent-kafka.jar")
+            if (proof is None and kafka_jar.is_file()) or (proof and "kafka_agent_sha256" in proof):
+                jar = kafka_jar
         elif adapter == "T22":
             cpp = cpp.with_name("benchmark_agent_nats")
         elif adapter in ("T18", "T19"):
@@ -331,8 +334,10 @@ class PollAttempt(LocalAttempt):
             artifacts = kafka_runtime_artifacts(runtime)
             if self.proof is not None and {key for key in self.proof if key.startswith("kafka_runtime/")} != artifacts.keys():
                 raise Failure("build_changed")
-            verify_build(self.proof, java_sha256=self.jar, T21_sha256=self.cpp,
+            java_proof = "kafka_agent_sha256" if self.jar.name == "benchmark-agent-kafka.jar" else "java_sha256"
+            verify_build(self.proof, T21_sha256=self.cpp,
                          kafka_sha256=ROOT / "tools/interaction/kafka.py", **artifacts,
+                         **{java_proof: self.jar},
                          **{name: self.jar.parent / "agent-libs" / name
                             for name in ("kafka-clients-4.2.0.jar", "slf4j-api-2.0.17.jar")})
             issue_certificates(credentials, ["cpp", "java"], days=1, server_localhost=True, server_client_usage=True)
@@ -707,6 +712,10 @@ class PollAttempt(LocalAttempt):
         self.phase = "writing"
         self._both("report", "written")
         self._both("stop", "stopped")
+        if self.plan["adapter"] == "T21":
+            # The peers have acknowledged stop and are closing their Kafka clients.
+            for peer in self.peers.values():
+                peer.grace = 6
         if self.nodes and not all([peer.close() for peer in self.peers.values()]):
             raise Failure("node_cleanup")
         self._collect()

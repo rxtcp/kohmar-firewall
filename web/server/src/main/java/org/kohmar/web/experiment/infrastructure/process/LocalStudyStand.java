@@ -82,8 +82,11 @@ class LocalStudyStand implements StudyStand {
                         "-XX:-UsePerfData", "-Djava.library.path=" + root.resolve("web/server/build/libs/agent-libs/native"),
                         "-jar", root.resolve("web/server/build/libs/benchmark-agent.jar").toString(),
                         "probe", transport.value());
+            var agent = root.resolve("web/server/build/libs/benchmark-agent.jar");
+            var kafkaAgent = agent.resolveSibling("benchmark-agent-kafka.jar");
+            if (kafka && Files.isRegularFile(kafkaAgent)) agent = kafkaAgent;
             return InstalledCodecs.probe("java", "-Xmx40m", "-XX:ActiveProcessorCount=2", "-XX:-UsePerfData",
-                    "-jar", root.resolve("web/server/build/libs/benchmark-agent.jar").toString(), "probe", transport.value());
+                    "-jar", agent.toString(), "probe", transport.value());
         } catch (IOException unavailable) {
             return false;
         } catch (InterruptedException stopped) {

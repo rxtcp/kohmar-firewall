@@ -290,27 +290,41 @@ tasks.register('agentLibs', Sync) {
     into layout.buildDirectory.dir('libs/agent-libs')
 }
 
-tasks.register('agentJar', Jar) {
-    dependsOn tasks.named('agentLibs')
-    from(sourceSets.main.output) {
-        include 'org/kohmar/web/experiment/infrastructure/benchmark/Contract*.class'
-        include 'org/kohmar/web/experiment/infrastructure/benchmark/Manifest*.class'
-        include 'org/kohmar/web/experiment/infrastructure/benchmark/NativeProfiles.class'
-        include 'org/kohmar/web/experiment/infrastructure/benchmark/Inputs*.class'
-        include 'org/kohmar/web/experiment/infrastructure/benchmark/Analysis*.class'
-        include 'org/kohmar/web/experiment/infrastructure/filesystem/ObservationLog*.class'
-        include 'org/kohmar/web/experiment/domain/measurement/**'
-        include 'org/kohmar/web/experiment/domain/ExperimentId.class'
-        include 'org/kohmar/web/shared/domain/UuidIdentifier.class'
+def registerAgentJar = { String taskName, String filename, Closure classpath ->
+    tasks.register(taskName, Jar) {
+        dependsOn tasks.named('agentLibs')
+        from(sourceSets.main.output) {
+            include 'org/kohmar/web/experiment/infrastructure/benchmark/Contract*.class'
+            include 'org/kohmar/web/experiment/infrastructure/benchmark/Manifest*.class'
+            include 'org/kohmar/web/experiment/infrastructure/benchmark/NativeProfiles.class'
+            include 'org/kohmar/web/experiment/infrastructure/benchmark/Inputs*.class'
+            include 'org/kohmar/web/experiment/infrastructure/benchmark/Analysis*.class'
+            include 'org/kohmar/web/experiment/infrastructure/filesystem/ObservationLog*.class'
+            include 'org/kohmar/web/experiment/domain/measurement/**'
+            include 'org/kohmar/web/experiment/domain/ExperimentId.class'
+            include 'org/kohmar/web/shared/domain/UuidIdentifier.class'
+        }
+        archiveFileName = filename
+        from sourceSets.agent.output
+        manifest {
+            attributes('Main-Class': 'org.kohmar.agent.Agent', 'Class-Path': classpath())
+        }
+        preserveFileTimestamps = false
+        reproducibleFileOrder = true
     }
-    archiveFileName = 'benchmark-agent.jar'
-    from sourceSets.agent.output
-    manifest {
-        attributes('Main-Class': 'org.kohmar.agent.Agent',
-                'Class-Path': configurations.agentRuntimeClasspath.files.collect { "agent-libs/${it.name}" }.sort().join(' '))
+}
+
+def agentJar = registerAgentJar('agentJar', 'benchmark-agent.jar') {
+    configurations.agentRuntimeClasspath.files.collect { "agent-libs/${it.name}" }.sort().join(' ')
+}
+if (protobufSdk.isPresent() && providers.environmentVariable('KOHMAR_KAFKA_SDK').isPresent()) {
+    def kafkaAgentJar = registerAgentJar('kafkaAgentJar', 'benchmark-agent-kafka.jar') {
+        configurations.agentRuntimeClasspath.files.findAll { library ->
+            library.name ==~ /(?:jackson-.*|protobuf-java|kafka-clients-.*|slf4j-api-.*|jspecify-.*)\.jar/
+        }.collect { "agent-libs/${it.name}" }.sort().join(' ')
     }
-    preserveFileTimestamps = false
-    reproducibleFileOrder = true
+    agentJar.configure { finalizedBy kafkaAgentJar }
+    tasks.named('test') { dependsOn kafkaAgentJar }
 }
 
 tasks.named('test') {

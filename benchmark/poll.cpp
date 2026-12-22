@@ -431,13 +431,8 @@ bool matchesReceipts(const QJsonArray &events, const QJsonArray &receipts) {
   return true;
 }
 
-void execute(std::stop_token token, const QString &attempt,
-#ifdef KOHMAR_KAFKA
-             Kafka &connection,
-#else
-             quint16 port,
-#endif
-             std::atomic<quint64> &counts, std::atomic<int> &queueDepth, std::atomic<qint64> &clockOrigin) {
+void execute(std::stop_token token, const QString &attempt, quint16 port, std::atomic<quint64> &counts,
+             std::atomic<int> &queueDepth, std::atomic<qint64> &clockOrigin) {
   Workload load(settings(attempt), queueDepth);
   const auto &plan = load.plan;
 #ifdef KOHMAR_GRPC
@@ -449,7 +444,7 @@ void execute(std::stop_token token, const QString &attempt,
 #elif defined(KOHMAR_RABBIT)
   Rabbit connection(port, token, plan.identity);
 #elif defined(KOHMAR_KAFKA)
-  connection.setStopToken(token);
+  Kafka connection(port, token, plan.identity);
 #elif defined(KOHMAR_QUIC)
   QuicLink connection(port, token);
 #else
@@ -777,26 +772,13 @@ QByteArray Poll::apply(const QByteArray &command, const QByteArray &parameter) {
     bool valid = false;
     port = parts.first().toUShort(&valid);
     linked = valid && (local ? port == 0 : port > 0);
-#ifdef KOHMAR_KAFKA
-    if (linked) {
-      try {
-        kafka = std::make_unique<Kafka>(port, std::stop_token{}, settings(attempt).identity);
-      } catch (const std::exception &) {
-        linked = false;
-      }
-    }
-#endif
     return linked ? "ready" : "reject";
   }
   if (command == "start" && linked && progress == Progress::Idle) {
     progress = Progress::Running;
     worker = std::jthread([this](std::stop_token token) {
       try {
-#ifdef KOHMAR_KAFKA
-        execute(token, attempt, *kafka, counts, queueDepth, clockOrigin);
-#else
         execute(token, attempt, port, counts, queueDepth, clockOrigin);
-#endif
         progress = token.stop_requested() ? Progress::Failed : Progress::Complete;
       } catch (const std::bad_alloc &) {
         fault = "allocation";

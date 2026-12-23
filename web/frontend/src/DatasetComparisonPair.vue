@@ -5,7 +5,7 @@ import DatasetReportPicker from './DatasetReportPicker.vue'
 import Icon from './Icon.vue'
 import { compareDatasets, comparisonReasons, configurationChecks, metricLabels,
   type ComparisonMode, type DatasetJob, type DatasetSource, type Detector, type MetricName } from './datasetComparison'
-import { datasetName, seconds, unitName } from './datasetComparisonLabels'
+import { alertRateScale, chartPoint, datasetName, deltaText, f1Ticks, metricText, unitName } from './datasetComparisonLabels'
 import { count } from './format'
 
 const props = defineProps<{ title: string, mode: ComparisonMode, detector: Detector, jobs: DatasetJob[], inspecting?: boolean }>()
@@ -76,54 +76,15 @@ const changes = computed(() => {
   return differences
 })
 
-const numeric = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 })
-const scientific = new Intl.NumberFormat('ru-RU', { notation: 'scientific', maximumFractionDigits: 2 })
-const percent = new Intl.NumberFormat('ru-RU', { style: 'percent', maximumFractionDigits: 2 })
 const plural = new Intl.PluralRules('ru-RU')
-const f1Ticks = [0, .25, .5, .75, 1].map(value => percent.format(value))
-
-function number(value: number) {
-  return value !== 0 && (value < .001 || value >= 1e6) ? scientific.format(value) : numeric.format(value)
-}
-
-function metricText(name: MetricName, source?: DatasetSource) {
-  const metric = source?.report.detectors[props.detector].metrics[name]
-  if (metric?.value === undefined) return source ? 'Поле отсутствует' : '—'
-  if (metric.value === null) return name === 'false_alerts_per_hour' ? 'Нет значения: нет длительности обычных захватов'
-    : 'Нет значения: нулевой знаменатель'
-  return name === 'false_alerts_per_hour' ? number(metric.value) + ' тревоги/ч' : percent.format(metric.value)
-}
-
-function deltaText(name: MetricName) {
-  const diff = result.value?.[name]
-  if (!diff) return '—'
-  if (diff.delta === null) return diff.reason ? comparisonReasons[diff.reason] : '—'
-  const delta = Number(diff.delta.toFixed(3))
-  const signed = (delta > 0 ? '+' : delta < 0 ? '−' : '') + number(Math.abs(delta))
-  return signed + (name === 'false_alerts_per_hour' ? ' тревоги/ч' : ' п. п.')
-}
 
 function chartPoints(name: 'f1' | 'false_alerts_per_hour') {
-  return sources.value.map(({ source, label }) => {
-    const report = source?.report
-    const evaluation = report?.detectors[props.detector]
-    const details = !evaluation ? [] : name === 'f1'
-      ? [unitName(evaluation.unit), 'TP · ' + count(evaluation.confusion.TP) + '   FP · ' + count(evaluation.confusion.FP) +
-        '   FN · ' + count(evaluation.confusion.FN)]
-      : ['Тревоги · ' + count(evaluation.benignAlerts), 'Длительность · ' + seconds(evaluation.exposure)]
-    return { label: isDatasets.value && report ? datasetName(report.dataset) : label,
-      value: evaluation?.metrics[name].value, text: metricText(name, source), details }
-  })
+  return sources.value.map(({ source, label }) => chartPoint(name,
+    isDatasets.value && source ? datasetName(source.report.dataset) : label, props.detector, source))
 }
 const ratePoints = computed(() => chartPoints('false_alerts_per_hour'))
 const f1Points = computed(() => chartPoints('f1'))
-const rateScale = computed(() => {
-  const max = Math.max(...ratePoints.value.map(point => point.value ?? 0)) || 1
-  const order = 10 ** Math.floor(Math.log10(max / 4))
-  const step = [1, 2, 2.5, 5, 10].map(factor => factor * order).find(value => value >= max / 4)
-  const maximum = step && Number.isFinite(step * 4) ? step * 4 : max
-  return { maximum, ticks: [0, .25, .5, .75, 1].map(part => number(part * maximum)) }
-})
+const rateScale = computed(() => alertRateScale(ratePoints.value))
 
 function captureCount(value?: number) {
   if (value === undefined) return 'Нет данных'
@@ -173,7 +134,7 @@ async function chooseCandidate() {
         </div>
         <div class="rate-delta">
           <span>Разница B − A</span>
-          <strong>{{ deltaText('false_alerts_per_hour') }}</strong>
+          <strong>{{ deltaText('false_alerts_per_hour', result?.false_alerts_per_hour) }}</strong>
           <span>На выбранных захватах</span>
         </div>
       </div>
@@ -181,17 +142,17 @@ async function chooseCandidate() {
         <div class="chart-heading">
           <h4 :id="id + '-f1'">F1</h4>
           <span class="chart-delta" :class="{ higher: (result?.f1.delta ?? 0) > 0, lower: (result?.f1.delta ?? 0) < 0 }">
-            {{ deltaText('f1') }}
+            {{ deltaText('f1', result?.f1) }}
           </span>
         </div>
         <DatasetComparisonChart :points="f1Points" :maximum="1" :ticks="f1Ticks" />
         <div class="rate-pair">
           <span>Ложные тревоги в час</span>
           <template v-if="result?.false_alerts_per_hour.delta != null">
-            <strong>{{ metricText('false_alerts_per_hour', left) }} → {{ metricText('false_alerts_per_hour', right) }}</strong>
-            <span class="chart-delta">{{ deltaText('false_alerts_per_hour') }}</span>
+            <strong>{{ metricText('false_alerts_per_hour', detector, left) }} → {{ metricText('false_alerts_per_hour', detector, right) }}</strong>
+            <span class="chart-delta">{{ deltaText('false_alerts_per_hour', result?.false_alerts_per_hour) }}</span>
           </template>
-          <p v-else>{{ deltaText('false_alerts_per_hour') }}</p>
+          <p v-else>{{ deltaText('false_alerts_per_hour', result?.false_alerts_per_hour) }}</p>
         </div>
       </div>
       <component :is="canPlotF1 ? 'details' : 'div'" v-if="left || right" class="metric-panel" :class="{ panel: isDatasets }">
@@ -211,10 +172,10 @@ async function chooseCandidate() {
             <tbody>
               <tr v-for="name in qualityRows" :key="name">
                 <th scope="row">{{ metricLabels[name] }}</th>
-                <td v-for="side in sources" :key="side.label">{{ metricText(name, side.source) }}</td>
+                <td v-for="side in sources" :key="side.label">{{ metricText(name, detector, side.source) }}</td>
                 <td v-if="sharedQualityReason && name === 'f1'" rowspan="3" class="metric-note">{{ sharedQualityReason }}</td>
                 <td v-else-if="!sharedRefusal && (!sharedQualityReason || name === 'false_alerts_per_hour')"
-                  :class="{ 'metric-note': result?.[name].reason }">{{ deltaText(name) }}</td>
+                  :class="{ 'metric-note': result?.[name].reason }">{{ deltaText(name, result?.[name]) }}</td>
               </tr>
             </tbody>
           </table>

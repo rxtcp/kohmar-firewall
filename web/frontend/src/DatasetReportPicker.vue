@@ -6,7 +6,10 @@ import { datasetName, unitName } from './datasetComparisonLabels'
 import DatasetReportDetails from './DatasetReportDetails.vue'
 import { count, localTime } from './format'
 
-const props = defineProps<{ label: string, side: 'control' | 'candidate', mode: 'datasets' | 'configuration', detector: Detector, jobs: DatasetJob[] }>()
+const props = defineProps<{
+  label: string, side: 'control' | 'candidate', mode: 'datasets' | 'configuration', detector: Detector, jobs: DatasetJob[],
+  hideDetails?: boolean,
+}>()
 const emit = defineEmits<{ change: [source?: DatasetSource], open: [source: DatasetSource] }>()
 const selected = ref('')
 const jobSelect = ref<HTMLSelectElement>()
@@ -103,7 +106,7 @@ watch([selected, path], async ([id, name], _, onCleanup) => {
       <p>{{ unitName(source.report.detectors[detector].unit) }}</p>
       <p>Оценено · {{ count(source.report.detectors[detector].scored) }}</p>
     </div>
-    <DatasetReportDetails v-if="source" :key="source.job + '/' + source.path" :source="source" :detector="detector"
+    <DatasetReportDetails v-if="source && !hideDetails" :key="source.job + '/' + source.path" :source="source" :detector="detector"
       @open="emit('open', $event)" />
   </fieldset>
 </template>

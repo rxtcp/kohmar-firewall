@@ -14,6 +14,7 @@ import re
 import statistics
 import tempfile
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -22,10 +23,6 @@ NS = 10**9
 DETECTORS = ("pst", "som")
 DATASET_FORMATS = {"ciciot2023": "scenario", "iot23": "zeek"}
 LABELS = {"benign": False, "malicious": True}
-UNIT_RULES = {
-    "scenario": {"pst": ("scenario", "scenario-tcp-v1"), "som": ("scenario", "scenario-ipv4-v1")},
-    "zeek": {"pst": ("flow", "zeek-unique-tcp-flow-v1"), "som": ("window", "zeek-clean-window-v1")},
-}
 
 
 def canonical(value):
@@ -51,11 +48,11 @@ class EligibleUnits:
 
         return append
 
-    def report(self, label_format, metrics):
+    def report(self, unit_rules, metrics):
         return {
             detector: {"type": unit, "eligibility": rule, "count": metrics[detector].eligible,
                        "sha256": digest(sorted((key, stream.hexdigest()) for key, stream in self.parts[detector]))}
-            for detector, (unit, rule) in UNIT_RULES[label_format].items()
+            for detector, (unit, rule) in unit_rules.items()
         }
 
 
@@ -162,8 +159,8 @@ def read_experiment(path):
         label_format = entry.get("label_format", DATASET_FORMATS.get(dataset))
         if capture_id in ids or split not in ("train", "validation", "test"):
             raise ValueError(f"{capture_id}: duplicate id or invalid split")
-        if label_format not in ("scenario", "zeek"):
-            raise ValueError(f"{capture_id}: expected label_format scenario or zeek")
+        if not isinstance(label_format, str) or label_format not in ANNOTATION_ADAPTERS:
+            raise ValueError(f"{capture_id}: expected label_format {' or '.join(ANNOTATION_ADAPTERS)}")
         entry["label_format"] = label_format
         ids.add(capture_id)
         keys = [("group", dataset, entry["group"]), ("pcap path", (path.parent / entry["pcap"]).resolve())]
@@ -559,12 +556,61 @@ def evaluate_scenarios(runs, metrics, coverage, units, details=None):
                                  reason="no_eligible_packets"))
 
 
+def evaluate_scenario_captures(runs, _root, metrics, _matching, coverage, units, details):
+    evaluate_scenarios(runs, metrics, coverage, units, details)
+
+
+def evaluate_zeek_captures(runs, root, metrics, matching, _coverage, units, details):
+    for run in runs:
+        run.entry["zeek_sha256"] = evaluate_zeek(run, root, metrics, matching, units, details)
+
+
+def validate_scenario_capture(entry, labels):
+    label = entry.get("label", "").lower()
+    key = (entry["dataset"], entry["version"], entry["group"])
+    if label not in LABELS or labels.setdefault(key, label) != label:
+        raise ValueError(f"{entry['id']}: expected a consistent benign or malicious scenario label")
+
+
+def validate_zeek_capture(entry, _labels):
+    log = entry.get("zeek")
+    if not isinstance(log, str) or not log:
+        raise ValueError(f"{entry['id']}: expected a Zeek log path")
+
+
+@dataclass(frozen=True)
+class AnnotationAdapter:
+    evaluate: Callable
+    validate_capture: Callable
+    unit_names: dict[str, str]
+    unit_rules: dict[str, tuple[str, str]]
+    annotation_file: str | None = None
+
+
+ANNOTATION_ADAPTERS = {
+    "scenario": AnnotationAdapter(
+        evaluate_scenario_captures,
+        validate_scenario_capture,
+        dict.fromkeys(DETECTORS, "original scenario (any alert across capture chunks)"),
+        {"pst": ("scenario", "scenario-tcp-v1"), "som": ("scenario", "scenario-ipv4-v1")},
+    ),
+    "zeek": AnnotationAdapter(
+        evaluate_zeek_captures,
+        validate_zeek_capture,
+        {"pst": "uniquely matched IPv4 TCP flow (maximum score)", "som": "clean ADS window"},
+        {"pst": ("flow", "zeek-unique-tcp-flow-v1"), "som": ("window", "zeek-clean-window-v1")},
+        annotation_file="zeek",
+    ),
+}
+
+
 def cohort_fingerprint(entries, root):
     fingerprints = []
     for entry in entries:
         zeek = entry.get("zeek_sha256")
-        if entry["label_format"] == "zeek" and zeek is None:
-            log = entry.get("zeek")
+        annotation_file = ANNOTATION_ADAPTERS[entry["label_format"]].annotation_file
+        if annotation_file and zeek is None:
+            log = entry.get(annotation_file)
             if not isinstance(log, str) or not log:
                 return None
             try:
@@ -588,7 +634,7 @@ def recorded_identity(runs, field, pattern):
     return None, "unknown"
 
 
-def comparison_metadata(planned, entries, runs, units, metrics, root):
+def comparison_metadata(planned, entries, runs, units, metrics, root, adapter):
     configuration = runs[0].info
     revision, revision_status = recorded_identity(runs, "revision", r"[a-f0-9]{7,64}")
     evaluator, evaluator_status = recorded_identity(runs, "evaluator_sha256", r"[a-f0-9]{64}")
@@ -614,7 +660,7 @@ def comparison_metadata(planned, entries, runs, units, metrics, root):
             "planned_sha256": evaluated if complete else cohort_fingerprint(planned, root),
             "evaluated_sha256": evaluated,
         },
-        "units": units.report(entries[0]["label_format"], metrics),
+        "units": units.report(adapter.unit_rules, metrics),
     }
 
 
@@ -626,6 +672,7 @@ def report(experiment, dataset, split, details=None, captures=None):
     if not entries or len({(entry["version"], entry["label_format"]) for entry in entries}) != 1:
         raise ValueError("select captures with one dataset version and annotation format")
     label_format = entries[0]["label_format"]
+    adapter = ANNOTATION_ADAPTERS[label_format]
     runs = [Run.load(experiment.parent, entry) for entry in entries]
     configuration = runs[0].info
     for run in runs:
@@ -638,13 +685,7 @@ def report(experiment, dataset, split, details=None, captures=None):
     metrics = {name: Metrics() for name in DETECTORS}
     eligible_units = EligibleUnits()
     matching, coverage = defaultdict(Counter), defaultdict(Counter)
-    if label_format == "zeek":
-        for run in runs:
-            run.entry["zeek_sha256"] = evaluate_zeek(run, experiment.parent, metrics, matching, eligible_units, details)
-        units = {"pst": "uniquely matched IPv4 TCP flow (maximum score)", "som": "clean ADS window"}
-    else:
-        evaluate_scenarios(runs, metrics, coverage, eligible_units, details)
-        units = dict.fromkeys(DETECTORS, "original scenario (any alert across capture chunks)")
+    adapter.evaluate(runs, experiment.parent, metrics, matching, coverage, eligible_units, details)
     return {
         "dataset": dataset,
         "version": entries[0]["version"],
@@ -669,9 +710,9 @@ def report(experiment, dataset, split, details=None, captures=None):
             "false_alerts": "all detector alerts on wholly benign captures, including EOF",
             "latency": "Matched malicious Zeek flow start to the first non-EOF alert. CIC starts are unavailable.",
         },
-        "detectors": {name: dict(metric.report(), unit=units[name], threshold=configuration["thresholds"][name])
+        "detectors": {name: dict(metric.report(), unit=adapter.unit_names[name], threshold=configuration["thresholds"][name])
                       for name, metric in metrics.items()},
-        "comparison": comparison_metadata(planned, entries, runs, eligible_units, metrics, experiment.parent),
+        "comparison": comparison_metadata(planned, entries, runs, eligible_units, metrics, experiment.parent, adapter),
     }
 
 
@@ -722,15 +763,7 @@ def main():
 def validate_captures(experiment):
     labels = {}
     for entry in read_experiment(experiment):
-        if entry["label_format"] == "zeek":
-            log = entry.get("zeek")
-            if not isinstance(log, str) or not log:
-                raise ValueError(f"{entry['id']}: expected a Zeek log path")
-            continue
-        label = entry.get("label", "").lower()
-        key = (entry["dataset"], entry["version"], entry["group"])
-        if label not in LABELS or labels.setdefault(key, label) != label:
-            raise ValueError(f"{entry['id']}: expected a consistent benign or malicious scenario label")
+        ANNOTATION_ADAPTERS[entry["label_format"]].validate_capture(entry, labels)
 
 
 if __name__ == "__main__":

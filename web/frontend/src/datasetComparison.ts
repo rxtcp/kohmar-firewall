@@ -51,10 +51,10 @@ export const comparisonReasons = {
   different_exposure: 'Длительность обычных захватов внутри пары различается.',
   no_exposure: 'Для расчёта нужна положительная длительность обычного трафика с обеих сторон.',
   unavailable_metric: 'Для расчёта нужны определённые значения с обеих сторон.',
-  quality_within_dataset: 'Дельты качества доступны в режиме «Контроль и кандидат».',
+  quality_within_dataset: 'Дельты качества доступны внутри одного датасета.',
 }
 export type Reason = keyof typeof comparisonReasons
-type Difference = { delta: number | null, reason: Reason | null }
+export type Difference = { delta: number | null, reason: Reason | null }
 
 const method = 'dataset-evaluation-v1'
 const alertsMethod = 'wholly-benign-captures-including-eof-v1'

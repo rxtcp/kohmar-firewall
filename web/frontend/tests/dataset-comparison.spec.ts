@@ -10,7 +10,7 @@ function report(dataset = 'ciciot2023', candidate = false) {
   const fp = candidate ? 1 : 2
   const fn = candidate ? 1 : 2
   const tn = candidate ? 5 : 4
-  const isCic = dataset === 'ciciot2023'
+  const isCic = dataset !== 'iot23'
   const metrics = {
     unit: isCic ? 'original scenario (any alert across capture chunks)' : 'uniquely matched IPv4 TCP flow (maximum score)',
     confusion: { TP: tp, FP: fp, FN: fn, TN: tn },
@@ -26,7 +26,7 @@ function report(dataset = 'ciciot2023', candidate = false) {
   }
   const cohort = (isCic ? 'a' : 'b').repeat(64)
   return {
-    dataset, version: isCic ? '2023' : '2', split: 'test', label_format: isCic ? 'scenario' : 'zeek',
+    dataset, version: dataset === 'local-example' ? '1' : isCic ? '2023' : '2', split: 'test', label_format: isCic ? 'scenario' : 'zeek',
     captures: [{}, {}], input: { accepted: 900, records: 1000 },
     ...(isCic ? { coverage_by_class: { benign: { groups: 5 }, malicious: { groups: 5 } } } : { matching: { packets: { matched: 800 } } }),
     detectors: { pst: metrics, som: { ...metrics, unit: isCic ? metrics.unit : 'clean ADS window' } },
@@ -123,6 +123,24 @@ test('missing, zero and undefined metrics and incompatible metadata keep distinc
   expect(() => readDatasetReport(source)).toThrow()
 })
 
+test('quality and alert deltas independently require the applicable method and exposure', () => {
+  const control = report()
+  const candidate = report('ciciot2023', true)
+  candidate.comparison.method = 'another-quality-method'
+  expect(compare(control, candidate, 'configuration')).toMatchObject({
+    f1: { reason: 'different_method' }, false_alerts_per_hour: { delta: -3 },
+  })
+  candidate.comparison.method = control.comparison.method
+  candidate.detectors.pst.benign_exposure_ns = '7200000000000'
+  candidate.detectors.pst.false_alerts_per_hour = { value: 1.5, reason: null }
+  expect(compare(control, candidate, 'configuration')).toMatchObject({
+    f1: { delta: 25 }, false_alerts_per_hour: { reason: 'different_exposure' },
+  })
+  const other = report('iot23')
+  other.split = 'validation'
+  expect(compare(control, other).false_alerts_per_hour.reason).toBe('different_split')
+})
+
 async function csrf(request: APIRequestContext) {
   const session = await (await request.get('/api/session')).json()
   return { [session.csrf_header]: session.csrf }
@@ -159,6 +177,180 @@ function slot(pair: Locator, name: string) { return pair.getByRole('group', { na
 async function select(pair: Locator, name: string, id: string) {
   await slot(pair, name).getByLabel('Задание').selectOption(id)
 }
+
+function matrixReport(dataset: string, candidate: boolean, [tp, fp, fn]: number[], alerts: number, hours = 2) {
+  const source = report(dataset, candidate)
+  Object.assign(source.detectors.pst, {
+    confusion: { TP: tp, FP: fp, FN: fn, TN: 16 - tp - fp - fn },
+    eligible: 16, scored: 15,
+    precision: { value: tp / (tp + fp), reason: null }, recall: { value: tp / (tp + fn), reason: null },
+    f1: { value: 2 * tp / (2 * tp + fp + fn), reason: null },
+    benign_exposure_ns: String(BigInt(hours) * 3_600_000_000_000n), benign_alerts: alerts,
+    false_alerts_per_hour: { value: alerts / hours, reason: null },
+  })
+  source.comparison.units.pst.count = 16
+  return source
+}
+
+function matrixCell(row: Locator, name: string) {
+  return row.getByRole('cell', { name, exact: true })
+}
+
+async function chooseMatrixReport(row: Locator, column: string, job: string, artifact: string) {
+  const cell = matrixCell(row, column)
+  await cell.locator('summary').first().press('Enter')
+  await cell.getByLabel('Задание').selectOption(job)
+  await cell.getByLabel('Артефакт').selectOption(artifact)
+  await expect(cell.getByText(artifact, { exact: true }).and(cell.locator('code')).filter({ visible: true })).toBeVisible()
+  await cell.locator('summary').first().press('Enter')
+}
+
+test('matrix compares three datasets and two candidates and opens the exact source', async ({ page }) => {
+  test.setTimeout(60_000)
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  await open(page)
+  await page.getByRole('radio', { name: 'Матрица', exact: true }).check({ timeout: 5000 })
+  const changed = matrixReport('iot23', true, [2, 2, 4], 0)
+  changed.comparison.cohort.planned_sha256 = changed.comparison.cohort.evaluated_sha256 = 'f'.repeat(64)
+  const { comparison, ...legacy } = matrixReport('local-example', true, [6, 1, 2], 0, 1)
+  expect(comparison.format_version).toBe(1)
+  const job = await importReports(page.request, {
+    'cic-control.json': matrixReport('ciciot2023', false, [4, 4, 4], 6),
+    'cic-a.json': matrixReport('ciciot2023', true, [6, 2, 2], 3),
+    'cic-b.json': matrixReport('ciciot2023', true, [6, 1, 2], 0),
+    'iot-control.json': matrixReport('iot23', false, [3, 1, 3], 8),
+    'iot-a.json': matrixReport('iot23', true, [2, 2, 4], 10),
+    'iot-b.json': changed,
+    'local-control.json': matrixReport('local-example', false, [4, 4, 4], 0, 1),
+    'local-old.json': legacy,
+  })
+  const matrix = page.getByRole('region', { name: 'Матрица отчётов' })
+  await matrix.getByRole('button', { name: 'Добавить датасет' }).click()
+  await matrix.getByRole('button', { name: 'Добавить датасет' }).click()
+  await matrix.getByRole('button', { name: 'Добавить кандидата' }).click()
+  const cic = matrix.getByRole('row', { name: /^Строка 1/ })
+  const iot = matrix.getByRole('row', { name: /^Строка 2/ })
+  const local = matrix.getByRole('row', { name: /^Строка 3/ })
+  await chooseMatrixReport(cic, 'Контроль', job, 'cic-control.json')
+  await chooseMatrixReport(cic, 'Кандидат 1', job, 'cic-a.json')
+  await chooseMatrixReport(cic, 'Кандидат 2', job, 'cic-b.json')
+  await chooseMatrixReport(iot, 'Контроль', job, 'iot-control.json')
+  await chooseMatrixReport(iot, 'Кандидат 1', job, 'iot-a.json')
+  await chooseMatrixReport(iot, 'Кандидат 2', job, 'iot-b.json')
+  await chooseMatrixReport(local, 'Контроль', job, 'local-control.json')
+  await chooseMatrixReport(local, 'Кандидат 2', job, 'local-old.json')
+  const tableRegion = matrix.getByRole('region', { name: 'Таблица матрицы' })
+  expect(await tableRegion.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(2)
+  await expect(matrixCell(cic, 'Кандидат 1')).toContainText('+25 п. п.')
+  await expect(matrixCell(cic, 'Кандидат 1')).toContainText('−1,5 тревоги/ч')
+  await expect(matrixCell(cic, 'Кандидат 2')).toContainText('+30 п. п.')
+  await expect(matrixCell(cic, 'Кандидат 2')).toContainText('−3 тревоги/ч')
+  await expect(matrixCell(iot, 'Кандидат 1')).toContainText('−20 п. п.')
+  await expect(matrixCell(iot, 'Кандидат 2')).toContainText('0 тревоги/ч')
+  await expect(matrixCell(iot, 'Кандидат 2').getByText(/Состав захватов, группы или разметка различаются/)).toBeVisible()
+  await expect(matrixCell(local, 'Кандидат 2').getByText(/В старом отчёте отсутствуют сведения/).filter({ visible: true })).toBeVisible()
+  await chooseMatrixReport(cic, 'Контроль', job, 'cic-a.json')
+  await expect(matrixCell(cic, 'Кандидат 1')).toContainText('0 п. п.')
+  await expect(matrixCell(cic, 'Кандидат 2')).toContainText('+5 п. п.')
+  await expect(matrixCell(iot, 'Кандидат 1')).toContainText('−20 п. п.')
+  await chooseMatrixReport(cic, 'Контроль', job, 'cic-control.json')
+  const quality = matrix.getByRole('region', { name: 'F1 внутри датасета' })
+  const qualityBar = quality.getByRole('button', { name: /Кандидат 2.*80\s?%/ })
+  await qualityBar.focus()
+  await expect(quality.getByRole('tooltip')).toContainText('TP · 6')
+  await qualityBar.press('Escape')
+  const rates = matrix.getByRole('group', { name: 'Ложные тревоги между датасетами', exact: true })
+  await rates.getByLabel('Отчёт A').selectOption({ label: 'Строка 1 · CICIoT2023 · Контроль' })
+  await rates.getByLabel('Отчёт B').selectOption({ label: 'Строка 2 · IoT-23 · Контроль' })
+  await expect(rates.getByText('+1 тревоги/ч', { exact: true })).toBeVisible()
+  const bar = rates.getByRole('button', { name: /CICIoT2023.*3 тревоги/ })
+  await bar.focus()
+  await expect(rates.getByRole('tooltip')).toContainText('Тревоги · 6')
+  await bar.press('Escape')
+  const evidence = process.env.KOHMAR_DATASET_EVIDENCE
+  if (evidence) {
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.screenshot({ path: join(evidence, 'matrix.png'), fullPage: true })
+    await matrixCell(iot, 'Кандидат 2').screenshot({ path: join(evidence, 'matrix-refusal.png') })
+  }
+  await page.getByRole('radio', { name: 'PST', exact: true }).focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(page.getByRole('radio', { name: 'SOM', exact: true })).toBeChecked()
+  await expect(matrixCell(cic, 'Кандидат 2')).toContainText('+25 п. п.')
+  await iot.getByRole('button', { name: 'Удалить строку 2', exact: true }).click()
+  await expect(matrixCell(local, 'Контроль')).toContainText('local-control.json')
+  await expect(matrixCell(cic, 'Кандидат 2')).toContainText('cic-b.json')
+  await page.setViewportSize({ width: 360, height: 800 })
+  await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 360)
+  if (evidence) {
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.screenshot({ path: join(evidence, 'matrix-mobile.png'), fullPage: true })
+  }
+  await matrixCell(local, 'Кандидат 2').getByText('Исходный отчёт', { exact: true }).press('Enter')
+  await matrixCell(local, 'Кандидат 2').getByRole('button', { name: 'Открыть источник' }).press('Enter')
+  await expect(page.getByLabel('Просмотр отчёта')).toHaveValue('local-old.json')
+})
+
+test('matrix keeps other results when source requests fail or finish late without a device', async ({ page }) => {
+  test.setTimeout(60_000)
+  const current = await importReports(page.request, { 'control.json': report() })
+  const candidate = await importReports(page.request, { 'candidate.json': report('ciciot2023', true) })
+  const partial = report('ciciot2023', true)
+  partial.comparison.cohort = { ...partial.comparison.cohort, planned: 3, status: 'partial', planned_sha256: 'e'.repeat(64) }
+  const alternate = await importReports(page.request, { 'partial.json': partial })
+  const wrongSplit = { ...report('ciciot2023', true), split: 'validation' }
+  const mismatched = await importReports(page.request, { 'other-split.json': wrongSplit })
+  await page.route('**/api/session', async route => {
+    const response = await route.fetch()
+    await route.fulfill({ json: { ...await response.json(), devices: [] } })
+  })
+  const writes: string[] = []
+  page.on('request', request => {
+    if (request.method() === 'POST' && /\/api\/(experiments$|devices\/[^/]+\/commands$)/.test(request.url())) writes.push(request.url())
+  })
+  await open(page)
+  await page.getByRole('radio', { name: 'Матрица', exact: true }).check()
+  const matrix = page.getByRole('region', { name: 'Матрица отчётов' })
+  await matrix.getByRole('button', { name: 'Добавить кандидата' }).click()
+  const row = matrix.getByRole('row', { name: /^Строка 1/ })
+  await chooseMatrixReport(row, 'Контроль', current, 'control.json')
+  await chooseMatrixReport(row, 'Кандидат 1', alternate, 'partial.json')
+  await expect(matrixCell(row, 'Кандидат 1')).toContainText('часть запланированных захватов')
+  await chooseMatrixReport(row, 'Кандидат 1', mismatched, 'other-split.json')
+  await expect(matrixCell(row, 'Кандидат 1')).toContainText('Датасет, его версия, выборка или формат разметки различаются.')
+  await chooseMatrixReport(row, 'Кандидат 2', candidate, 'candidate.json')
+  await expect(matrixCell(row, 'Кандидат 2')).toContainText('+25 п. п.')
+  const first = matrixCell(row, 'Кандидат 1')
+  await first.locator('summary').first().press('Enter')
+  const denied = '**/api/experiments/' + alternate + '/report?*'
+  for (const status of [403, 404]) {
+    await page.route(denied, route => route.fulfill({ status }), { times: 1 })
+    await first.getByLabel('Задание').selectOption(alternate)
+    await expect(first.getByRole('alert')).toHaveText('Задание или отчёт недоступны.')
+    await first.getByLabel('Задание').selectOption(mismatched)
+    await expect(first).toContainText('other-split.json')
+  }
+  let release = () => {}
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route(denied, async route => {
+    await held
+    await route.continue().catch(() => undefined)
+  }, { times: 1 })
+  try {
+    const pending = page.waitForRequest(denied)
+    await first.getByLabel('Задание').selectOption(alternate)
+    await pending
+    await expect(first.getByRole('status')).toContainText('Загружаем отчёт')
+    await first.getByLabel('Задание').selectOption(candidate)
+    await expect(first).toContainText('+25 п. п.')
+  } finally { release() }
+  await matrix.getByRole('button', { name: 'Удалить кандидата 1' }).click()
+  await expect(matrixCell(row, 'Кандидат 2')).toContainText('+25 п. п.')
+  expect((await page.request.delete('/api/experiments/' + current, { headers: await csrf(page.request) })).ok()).toBe(true)
+  await expect(matrixCell(row, 'Кандидат 2')).toContainText('Выберите контроль в этой строке')
+  await expect(matrixCell(row, 'Контроль').getByText('Исходный отчёт', { exact: true })).toHaveCount(0)
+  expect(writes).toEqual([])
+})
 
 test('imported comparison uses both modes, labels units and opens the exact source at narrow widths', async ({ page }) => {
   const cic = await importReports(page.request, { 'metrics.json': report(), 'selected-cic.json': report() })
@@ -294,16 +486,16 @@ test('reads calculated and legacy reports and checks artifact ownership', async 
       'pcap(Path(sys.argv[1]), [(START, ethernet(udp())), (START + SECOND, ethernet(udp()))])',
     ].join('\n'), pcap], { env: { ...process.env, PYTHONPATH: resolve('../../tests') } })
     const manifest = { format_version: 1, captures: [{
-      id: 'ordinary', dataset: 'ciciot2023', version: '2023', group: 'ordinary', split: 'test',
-      pcap: 'ordinary.pcap', run: 'score', label_source: 'fixture', label_version: '1', label: 'benign',
+      id: 'ordinary', dataset: 'local-example', version: '1', group: 'ordinary', split: 'test',
+      pcap: 'ordinary.pcap', run: 'score', label_source: 'fixture', label_version: '1', label: 'benign', label_format: 'scenario',
     }] }
-    const native = await submit(page.request, { mode: 'dataset', input: 'manifest.json', dataset: 'ciciot2023', split: 'test' },
+    const native = await submit(page.request, { mode: 'dataset', input: 'manifest.json', dataset: 'local-example', split: 'test' },
       { 'manifest.json': new Blob([JSON.stringify(manifest)]), 'ordinary.pcap': new Blob([readFileSync(pcap)]) })
     const artifact = '/api/experiments/' + native + '/report?path=metrics.json'
     const response = await page.request.get(artifact)
     expect(response.ok()).toBe(true)
     const parsed = readDatasetReport(await response.json())
-    expect(parsed.metadata).toMatchObject({ status: 'verified', cohort: { partial: false, evaluated: 1, planned: 1 } })
+    expect(parsed).toMatchObject({ dataset: 'local-example', metadata: { status: 'verified', cohort: { partial: false, evaluated: 1, planned: 1 } } })
     const headers = { Authorization: 'Basic ' + Buffer.from('observer:fixture-password').toString('base64') }
     expect((await (await page.request.get('/api/session', { headers })).json()).user).toBe('observer')
     expect([403, 404]).toContain((await page.request.get(artifact, { headers })).status())
@@ -315,12 +507,52 @@ test('reads calculated and legacy reports and checks artifact ownership', async 
     const datasets = page.getByRole('region', { name: 'Два датасета' })
     await select(datasets, 'A', native)
     await select(datasets, 'B', imported)
-    await expect(datasets.getByRole('heading', { name: 'A · CICIoT2023' })).toBeVisible()
+    await expect(datasets.getByRole('heading', { name: 'A · local-example' })).toBeVisible()
     await expect(datasets.getByRole('row', { name: /Ложные тревоги/ })).toContainText('В старом отчёте отсутствуют сведения')
     await slot(datasets, 'A').getByText('Исходный отчёт', { exact: true }).press('Enter')
     await slot(datasets, 'A').getByRole('button', { name: 'Открыть источник' }).press('Enter')
     await expect(page.getByLabel('Просмотр отчёта')).toHaveValue('metrics.json')
+    await page.getByRole('button', { name: 'Сравнение отчётов', exact: true }).press('Enter')
+    await page.getByRole('radio', { name: 'Матрица', exact: true }).check()
+    const row = page.getByRole('region', { name: 'Матрица отчётов' }).getByRole('row', { name: /^Строка 1/ })
+    await chooseMatrixReport(row, 'Контроль', native, 'metrics.json')
+    await expect(matrixCell(row, 'Контроль')).toContainText('local-example')
   } finally { rmSync(directory, { recursive: true, force: true }) }
+})
+
+const pilot = process.env.KOHMAR_MATRIX_PILOT
+if (pilot) test('matrix displays the local CICIoT2023 and IoT-23 pilot reports', async ({ page }) => {
+  test.setTimeout(60_000)
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  const files: Record<string, unknown> = {}
+  for (const dataset of ['ciciot2023', 'iot23']) {
+    for (const profile of ['control', 'candidate']) {
+      files[dataset + '-' + profile + '.json'] = JSON.parse(readFileSync(join(pilot, profile, dataset + '.json'), 'utf8'))
+    }
+  }
+  const job = await importReports(page.request, files)
+  await open(page)
+  await page.getByRole('radio', { name: 'Матрица', exact: true }).check()
+  await page.getByRole('radio', { name: 'SOM', exact: true }).check()
+  const matrix = page.getByRole('region', { name: 'Матрица отчётов' })
+  await matrix.getByRole('button', { name: 'Добавить датасет' }).click()
+  const cic = matrix.getByRole('row', { name: /^Строка 1/ })
+  const iot = matrix.getByRole('row', { name: /^Строка 2/ })
+  await chooseMatrixReport(cic, 'Контроль', job, 'ciciot2023-control.json')
+  await chooseMatrixReport(cic, 'Кандидат 1', job, 'ciciot2023-candidate.json')
+  await chooseMatrixReport(iot, 'Контроль', job, 'iot23-control.json')
+  await chooseMatrixReport(iot, 'Кандидат 1', job, 'iot23-candidate.json')
+  const rates = matrix.getByRole('group', { name: 'Ложные тревоги между датасетами', exact: true })
+  await rates.getByLabel('Отчёт A').selectOption({ label: 'Строка 1 · CICIoT2023 · Контроль' })
+  await rates.getByLabel('Отчёт B').selectOption({ label: 'Строка 2 · IoT-23 · Контроль' })
+  await expect(rates.getByText('−16 641,087 тревоги/ч', { exact: true })).toBeVisible()
+  await expect(matrixCell(iot, 'Кандидат 1')).toContainText('+0,074 п. п.')
+  await expect(matrixCell(cic, 'Кандидат 1')).toContainText('0 п. п.')
+  const evidence = process.env.KOHMAR_DATASET_EVIDENCE
+  if (evidence) {
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.screenshot({ path: join(evidence, 'matrix-pilot.png'), fullPage: true })
+  }
 })
 
 test('invalid, partial and late reports and deleted jobs keep errors and results attached to the right source', async ({ page }) => {

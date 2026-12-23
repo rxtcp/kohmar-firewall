@@ -3,7 +3,7 @@ import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { api, download, errorMessage } from './api'
 import ScoreTimeline from './ScoreTimeline.vue'
 
-const props = defineProps<{ jobId: string; active: boolean; files: { path: string; size: number }[] }>()
+const props = defineProps<{ jobId: string; active: boolean; files: { path: string; size: number }[]; initialReport?: string }>()
 const error = ref('')
 let selection = new AbortController()
 onUnmounted(() => selection.abort())
@@ -70,8 +70,10 @@ async function defaultReport() {
   if (first) await view(first)
 }
 
-watch(() => props.active, active => {
-  if (!active && !chosen.value) void defaultReport()
+watch([() => props.active, () => props.initialReport], ([active, initial]) => {
+  if (active) return
+  if (initial && chosen.value !== initial && dataPaths.value.some(file => file.path === initial)) void view(initial)
+  else if (!chosen.value) void defaultReport()
 }, { immediate: true })
 
 async function read<T>(url: string): Promise<T> {

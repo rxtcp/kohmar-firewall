@@ -5,9 +5,11 @@ import Icon from './Icon.vue'
 import { localTime } from './format'
 import StudyPanel from './studies/StudyPanel.vue'
 import ExperimentReports from './ExperimentReports.vue'
+import DatasetComparison from './DatasetComparison.vue'
+import type { DatasetJob, DatasetSource } from './datasetComparison'
 import { modeNames, type FirewallMode } from './device'
 
-type Job = { id: string; status: string; detail?: string; created_at: string; started_at?: string; updated_at?: string
+type Job = DatasetJob & { detail?: string; started_at?: string; updated_at?: string
   batch?: { capture: string; status: string; detail?: string }[]
   options: { mode: string; capture?: string }; artifacts?: { path: string; size: number }[] }
 const scenarios: Record<string, { name: string; hint: string }> = {
@@ -53,6 +55,9 @@ function switchMode(mode: View) {
 const resultHeading = ref<HTMLHeadingElement>()
 const lists = ref<Job[]>([])
 const current = ref<Job>()
+const fileView = ref<'experiments' | 'comparison'>('experiments')
+const initialReport = ref('')
+const reportSelection = ref(0)
 const mode = ref('score')
 const files = ref<File[]>([])
 const directory = ref<File[]>([])
@@ -128,16 +133,23 @@ async function submit() {
 
 let selection = 0
 
-async function open(id: string) {
+async function open(id: string, report = '') {
   const requested = ++selection
   error.value = ''
   try {
     const job = await api<Job>(endpoint(id))
     if (requested !== selection) return
+    initialReport.value = report
+    if (report) ++reportSelection.value
     current.value = job
     await nextTick()
     resultHeading.value?.focus()
-  } catch (reason) { error.value = errorMessage(reason) }
+  } catch (reason) { if (requested === selection) error.value = errorMessage(reason) }
+}
+
+function openSource(source: DatasetSource) {
+  fileView.value = 'experiments'
+  void open(source.job, source.path)
 }
 
 async function action(method: string, suffix: string) {
@@ -181,7 +193,14 @@ async function action(method: string, suffix: string) {
     <p v-if="standError" role="alert" class="error">{{ standError }}</p>
     <button class="primary" :disabled="!stand.ready || !!standError" @click="emit('openFirewall', stand.device_id)">Открыть управление Firewall</button>
   </section>
-  <div v-show="view === 'files'" class="experiment-layout">
+  <div v-if="view === 'files'" class="actions" role="group" aria-label="Работа с файловыми экспериментами">
+    <button :aria-pressed="fileView === 'experiments'" :class="{ primary: fileView === 'experiments' }"
+      @click="fileView = 'experiments'">Запуски и отчёты</button>
+    <button :aria-pressed="fileView === 'comparison'" :class="{ primary: fileView === 'comparison' }"
+      @click="fileView = 'comparison'">Сравнение отчётов</button>
+  </div>
+  <DatasetComparison v-if="view === 'files' && fileView === 'comparison'" :jobs="lists" @open="openSource" />
+  <div v-show="view === 'files' && fileView === 'experiments'" class="experiment-layout">
     <section class="panel">
       <h2>Новый эксперимент</h2>
       <p v-if="error" role="alert" class="error">{{ error }}</p>
@@ -242,7 +261,7 @@ async function action(method: string, suffix: string) {
       </li></ul>
     </section>
   </div>
-  <section v-if="current" v-show="view === 'files'" class="panel report">
+  <section v-if="current" v-show="view === 'files' && fileView === 'experiments'" class="panel report">
     <h2 ref="resultHeading" tabindex="-1">Результат <span class="tag" :class="current.status">{{ statuses[current.status] }}</span></h2>
     <p v-if="current.detail" role="status" :class="{ error: current.status === 'failed' }">{{ current.detail }}</p>
     <p>{{ localTime(current.created_at) }}<span v-if="elapsed !== undefined"> · {{ elapsed }} с</span> · <code>{{ current.id }}</code></p>
@@ -259,7 +278,8 @@ async function action(method: string, suffix: string) {
         <button class="danger" @click="action('DELETE', '')">Удалить задание</button>
       </template>
     </div>
-    <ExperimentReports :key="current.id" :job-id="current.id" :active="active" :files="current.artifacts ?? []" />
+    <ExperimentReports :key="current.id + ':' + reportSelection" :job-id="current.id" :active="active"
+      :files="current.artifacts ?? []" :initial-report="initialReport" />
   </section>
 </template>
 

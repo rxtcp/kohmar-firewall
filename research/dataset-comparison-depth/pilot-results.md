@@ -13,11 +13,13 @@ SHA-256 каждого `metrics.json` совпал со ссылкой из `sli
 
 Полный эксперимент переноса и калибровки остаётся открытым. У CICIoT2023 дополнительные обычные фрагменты происходят из уже использованной группы `Benign_Final`. У IoT-23 v2 годится один дополнительный обычный захват `5-1`, а в журналах остальных проверенных обычных захватов `7-1`–`7-6` отсутствует поле `label`. [Состав и происхождение входов](README.md)
 
-Запуск из корня проекта после сборки `ads_eval`:
+Воспроизведение начинается из корня репозитория после
+[сборки `ads_eval`](../../docs/DATASET-EVALUATION.md#сборка-и-запуск).
+Команды ниже ожидают вычислитель в `build/evaluation` и новый каталог результатов.
 
 ```sh
 pilot="$PWD/build/acceptance/pilot-replay"
-evaluator="$PWD/build/depth/ads_eval"
+evaluator="$PWD/build/evaluation/ads_eval"
 mkdir -p "$pilot"
 python3 research/dataset-comparison-depth/fetch_samples.py
 python3 tools/dataset_research.py freeze build/dataset-comparison-depth-data/pilot.experiment.json "$pilot/protocol.json"

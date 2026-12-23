@@ -112,9 +112,7 @@ SomTrainingSample makeFlowSample(const FlowFeatures &features, double label) {
 }
 } // namespace
 
-FlowFeatures capture::trainingFeatures(const FlowObservation &flow) {
-  return flowFeatures(flow);
-}
+FlowFeatures capture::trainingFeatures(const FlowObservation &flow) { return flowFeatures(flow); }
 
 QHash<QString, QString> PacketReceiver::Impl::resolveDataFiles(const AdsPaths &paths) {
   QStringList names{"ads.settings", "readerd.conf", "flow.samples"};

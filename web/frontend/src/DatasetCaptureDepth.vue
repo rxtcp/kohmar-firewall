@@ -108,8 +108,8 @@ const display = (number: number) => new Intl.NumberFormat('ru', { maximumFractio
             @click="emit('open', { ...row.source, path: row.source.detailPath, detailFilters: row.detailFilters })">Наблюдения разреза</button>
         </section>
       </div>
-      <section v-if="intervals.length" aria-label="Устойчивость парной дельты">
-        <h4>Устойчивость парной дельты</h4>
+      <section v-if="intervals.length" aria-label="Устойчивость дельты по всей выборке">
+        <h4>Устойчивость дельты по всей выборке</h4>
         <details>
           <summary>Как рассчитан интервал</summary>
           <p>Парный кластерный бутстрэп, 95 % · {{ intervalProtocol.replicates }} реплик · seed {{ intervalProtocol.seed }}. Части общего захвата, сценария и известного источника зависимости выбираются вместе.</p>
@@ -120,7 +120,7 @@ const display = (number: number) => new Intl.NumberFormat('ru', { maximumFractio
             <strong>{{ metricLabels[key] }}</strong> · {{ deltaText(key, delta) }}
             <template v-if="delta.reason"> · {{ comparisonReasons[delta.reason] }}</template>
             <template v-else-if="interval">
-              · {{ interval.pairs }} пригодных пар
+              · Пар в расчёте {{ interval.pairs }}
               <template v-if="interval.bounds"> · 95 % [{{ display(interval.bounds[0]) }}; {{ display(interval.bounds[1]) }}] {{ key === 'false_alerts_per_hour' ? 'тревог/ч' : 'п. п.' }}<template v-if="interval.bounds[0] <= 0 && interval.bounds[1] >= 0"> · направление неопределённо</template></template>
               <template v-else> · {{ interval.reason }}</template>
               <template v-if="interval.valid !== null"> · пригодных реплик {{ display(interval.valid * 100) }} %</template>

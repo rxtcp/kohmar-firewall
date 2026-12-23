@@ -30,8 +30,7 @@ class Agents(unittest.TestCase):
 
     def verify(self, run, state, reason):
         result = json.loads((run.path / "result.json").read_bytes())
-        self.assertEqual(result["status"], state)
-        self.assertEqual(result["reason"], reason)
+        self.assertEqual((result["status"], result["reason"]), (state, reason))
         self.assertTrue(result["last_phase"])
         self.assertTrue(result["clean"])
         self.assertFalse((run.path / "work").exists())
@@ -175,8 +174,14 @@ class Agents(unittest.TestCase):
             write(peer, request)
 
         run = self.attempt(idle_s=1)
-        with patch.object(Peer, "_write", loss):
-            run.execute()
+        with run:
+            run.prepare()
+            # Control retransmission is independent of the echo sampling deadline.
+            with patch.object(Peer, "_write", loss):
+                run.start()
+            self.assertEqual(run.status(), {"cpp": "running", "java": "running"})
+            run._both("stop", "stopped")
+            run.stop("ok")
         self.verify(run, "complete", "ok")
         self.assertEqual(len(removed), 2)
         self.assertEqual(removed[0], removed[1])

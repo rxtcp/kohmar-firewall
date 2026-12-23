@@ -1,9 +1,13 @@
 package org.kohmar.web.experiment.infrastructure.filesystem;
 
 import java.io.IOException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -134,10 +138,23 @@ class DiskExperimentFiles implements ExperimentFiles {
         if (Files.isRegularFile(batch) && Files.size(batch) < 128 * 1024 && !job.options().importing())
             progress = mapper.readValue(batch.toFile(), new TypeReference<>() {});
         var paths = new ArrayList<ExperimentOperations.Artifact>();
-        try (var tree = Files.walk(inputs)) {
-            for (Path item : tree.filter(path -> !Files.isSymbolicLink(path) && Files.isRegularFile(path)).sorted().toList())
-                paths.add(new ExperimentOperations.Artifact(inputs.relativize(item).toString(), Files.size(item)));
-        }
+        Files.walkFileTree(inputs, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
+                if (attributes.isRegularFile()) {
+                    paths.add(new ExperimentOperations.Artifact(inputs.relativize(file).toString(), attributes.size()));
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path file, IOException error) throws IOException {
+                // A running process can atomically replace a staging file during this listing.
+                if (error instanceof NoSuchFileException && !file.equals(inputs)) return FileVisitResult.CONTINUE;
+                throw error;
+            }
+        });
+        paths.sort(Comparator.comparing(artifact -> Path.of(artifact.path())));
         return new ExperimentOperations.Details(job, paths, progress);
     }
 

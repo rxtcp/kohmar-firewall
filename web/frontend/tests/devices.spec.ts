@@ -195,3 +195,49 @@ test('after a lost response an already recorded operation is found without anoth
   await expect(page.getByRole('status')).toContainText(commands[0])
   expect(commands).toHaveLength(1)
 })
+
+test('command journal distinguishes device replies from the latest observed firewall state', async ({ page }) => {
+  const now = new Date('2026-10-01T10:00:00Z')
+  await page.clock.install({ time: now })
+  await page.clock.pauseAt(new Date(now.getTime() + 1000))
+  const device = {
+    device_id: 'lab', online: true, boot_id: 'lab-boot', last_contact: '2026-10-01T09:59:55Z',
+    capabilities: ['commands', 'firewall_mode'],
+    snapshot: { mode: 'monitoring', command_journal_available: true },
+    commands: {
+      applied: {
+        command_id: 'applied', type: 'firewall_mode', status: 'applied', parameters: { mode: 'protection' },
+        created_at: '2026-10-01T09:59:20Z', observed_at: '2026-10-01T09:59:22Z',
+      },
+      delivered: {
+        command_id: 'delivered', type: 'policy_sync', status: 'delivered', created_at: '2026-10-01T09:59:55Z',
+      },
+    },
+  }
+  await page.route('**/api/devices/lab', route => route.fulfill({ json: device }))
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Журнал команд', exact: true }).press('Enter')
+  const snapshot = page.getByRole('region', { name: 'Последний снимок устройства' })
+  await expect(snapshot).toContainText('Только мониторинг')
+  await expect(snapshot).toContainText('На связи')
+  await expect(snapshot.locator('time')).toHaveAttribute('datetime', device.last_contact)
+  await expect(snapshot.locator('time')).toHaveText('6 секунд назад')
+  await page.clock.runFor(2000)
+  await expect(snapshot.locator('time')).toHaveText('8 секунд назад')
+
+  const accepted = page.getByRole('row').filter({ hasText: 'Режим Firewall' })
+  await expect(accepted).toContainText('Запрошен режим «Защита»')
+  await expect(accepted).toContainText('Подтверждено')
+  await expect(accepted.locator('time').last()).toHaveAttribute('datetime', device.commands.applied.observed_at)
+  const awaiting = page.getByRole('row').filter({ hasText: 'Сверка политики и DNS' })
+  await expect(awaiting).toContainText('Отправлено')
+  await expect(awaiting).toContainText('Нет ответа')
+  await expect(awaiting.locator('time')).toHaveCount(1)
+
+  device.online = false
+  await page.getByRole('button', { name: 'Обновить данные' }).click()
+  await expect(snapshot).toContainText('Нет связи')
+  await expect(snapshot).toContainText('Только мониторинг')
+  await page.setViewportSize({ width: 360, height: 740 })
+  await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 360)
+})

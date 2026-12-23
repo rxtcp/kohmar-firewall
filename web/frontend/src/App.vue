@@ -211,7 +211,8 @@ async function navigate(id: string, anchor?: string) {
           <p v-for="[source, message] in diagnostics" :key="source" class="error">{{ source }}. {{ message }}</p>
           <DeviceControls :key="deviceId" ref="controls" :user="session.user" :id="deviceId" :online="online"
                           :capabilities="device?.capabilities" :operator="session.operator" :supported="device?.capabilities?.includes('commands') === true"
-                          :boot="device?.boot_id" :snapshot="snapshot" :commands="device?.commands" :screen="screen"
+                          :boot="device?.boot_id" :snapshot="snapshot" :commands="device?.commands"
+                          :last-contact="device?.last_contact" :screen="screen"
                           @navigate="navigate" @journal="navigate('commands')" />
           <Overview v-if="screen === 'overview'" :id="deviceId" :online="online" :contact="device?.last_contact" :key="deviceId" :snapshot="snapshot"
                     @navigate="navigate" />

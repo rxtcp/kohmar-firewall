@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { api, errorMessage, HttpError, json } from './api'
 
 import FirewallPanel from './FirewallPanel.vue'
-import { names, states, commandDetail, modeNames, type Command, type Snapshot } from './device'
+import { names, states, commandDetail, firewallMode, modeNames, type Command, type Snapshot } from './device'
 import { localTime } from './format'
 import Icon from './Icon.vue'
 import PolicyPanel from './PolicyPanel.vue'
@@ -12,7 +12,7 @@ import SomMap from './SomMap.vue'
 
 const props = defineProps<{
   user: string; id: string; online: boolean; operator: boolean; supported: boolean; boot?: string
-  capabilities?: string[]; snapshot?: Snapshot; commands?: Record<string, Command>; screen: string
+  capabilities?: string[]; snapshot?: Snapshot; commands?: Record<string, Command>; lastContact?: string; screen: string
 }>()
 const error = ref('')
 const errorPanel = ref<HTMLElement>()
@@ -82,7 +82,25 @@ const rows = computed(() => {
   return order.value.filter(row => (!status.value || row.status === status.value) &&
     [row.type, names[row.type], row.command_id].some(value => value?.toLowerCase().includes(query.value.toLowerCase())))
 })
-watch(() => props.screen, () => { submitted.value = error.value = '' })
+const observedMode = computed(() => firewallMode(props.snapshot))
+const now = ref(Date.now())
+const relativeTime = new Intl.RelativeTimeFormat('ru-RU', { numeric: 'auto' })
+const contactAge = computed(() => {
+  const contact = Date.parse(props.lastContact ?? '')
+  if (!Number.isFinite(contact)) return undefined
+  const seconds = Math.max(0, Math.floor((now.value - contact) / 1000))
+  if (seconds >= 86400) return relativeTime.format(-Math.floor(seconds / 86400), 'day')
+  if (seconds >= 3600) return relativeTime.format(-Math.floor(seconds / 3600), 'hour')
+  if (seconds >= 60) return relativeTime.format(-Math.floor(seconds / 60), 'minute')
+  return relativeTime.format(-seconds, 'second')
+})
+watch(() => props.screen, (screen, _, onCleanup) => {
+  submitted.value = error.value = ''
+  if (screen !== 'commands') return
+  now.value = Date.now()
+  const timer = window.setInterval(() => { now.value = Date.now() }, 1000)
+  onCleanup(() => window.clearInterval(timer))
+}, { immediate: true })
 defineExpose({ send, ready })
 </script>
 
@@ -119,7 +137,17 @@ defineExpose({ send, ready })
   <section v-if="screen === 'commands' || rows.length" class="panel">
     <h2>{{ screen === 'commands' ? 'Команды устройства' : 'Последняя команда' }}</h2>
     <template v-if="screen === 'commands'">
-      <p>«Отправлено» означает доставку команды. Результат известен после подтверждения или отказа устройства.</p>
+      <section aria-label="Последний снимок устройства">
+        <dl class="facts">
+          <div><dt>Режим по снимку</dt><dd>{{ observedMode ? modeNames[observedMode] : 'Не подтверждён' }}</dd></div>
+          <div><dt>Связь с устройством</dt><dd>{{ online ? 'На связи' : 'Нет связи' }}</dd></div>
+          <div><dt>Последний контакт</dt><dd>
+            <time v-if="contactAge" :datetime="lastContact" :title="localTime(lastContact)">{{ contactAge }}</time>
+            <span v-else>Нет данных</span>
+          </dd></div>
+        </dl>
+      </section>
+      <p>«Отправлено» означает, что сервер включил команду в ответ обмена. Результат появляется после ответа устройства.</p>
       <div v-if="order.length" class="fields">
         <label>Статус команды<select v-model="status"><option value="">Все</option>
           <option v-for="(label, name) in states" :key="name" :value="name">{{ label }}</option>
@@ -130,14 +158,21 @@ defineExpose({ send, ready })
     <p v-if="!rows.length">{{ order.length ? 'Команд по этим условиям нет.' : 'Команд пока нет.' }}</p>
     <div v-else class="scroll">
       <table class="responsive">
-        <thead><tr><th>Команда</th><th>Создана</th><th>Результат</th><th>Диагностика</th></tr></thead>
+        <thead><tr><th>Команда</th><th>Создана</th><th>Результат</th>
+          <th v-if="screen === 'commands'">Ответ устройства</th><th>Диагностика</th></tr></thead>
         <tbody><tr v-for="command in rows" :key="command.command_id">
           <td data-label="Команда">{{ names[command.type] }}
-            <span v-if="command.parameters?.mode"> · {{ modeNames[command.parameters.mode] }}</span>
+            <small v-if="screen === 'commands' && command.parameters?.mode">Запрошен режим «{{ modeNames[command.parameters.mode] }}»</small>
+            <span v-else-if="command.parameters?.mode"> · {{ modeNames[command.parameters.mode] }}</span>
             <small>{{ command.operator }} {{ command.parameters?.reason }}</small>
             <code>{{ command.type }} · {{ command.command_id }}</code></td>
-          <td data-label="Создана">{{ localTime(command.created_at) }}</td>
+          <td data-label="Создана"><time v-if="command.created_at" :datetime="command.created_at">{{ localTime(command.created_at) }}</time>
+            <span v-else>Нет данных</span></td>
           <td data-label="Результат"><span class="tag" :class="command.status">{{ states[command.status] ?? command.status }}</span></td>
+          <td v-if="screen === 'commands'" data-label="Ответ устройства">
+            <time v-if="command.observed_at" :datetime="command.observed_at">{{ localTime(command.observed_at) }}</time>
+            <span v-else>Нет ответа</span>
+          </td>
           <td data-label="Диагностика">{{ commandDetail(command) || '—' }}</td>
         </tr></tbody>
       </table>

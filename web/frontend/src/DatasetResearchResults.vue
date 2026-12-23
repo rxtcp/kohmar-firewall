@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { api, errorMessage } from './api'
+import { api, download, errorMessage } from './api'
 import DatasetCaptureDepth from './DatasetCaptureDepth.vue'
 import DatasetComparisonChart from './DatasetComparisonChart.vue'
 import { type DatasetJob, type DatasetSource, type Detector, readDatasetReport } from './datasetComparison'
@@ -10,7 +10,10 @@ type Point = { f1: number | null, precision: number | null, recall: number | nul
   threshold: number, eligible: number, scored: number, latency: { median_ns: string | null }, confusion: Record<string, number> }
 type ObservedPair = { control: Point, candidate: Point, f1_delta_pp: number | null }
 type OriginalReports = { control_report: string, candidate_report: string }
-type Transfer = OriginalReports & { source: string, target: string, groups: number, detectors: Record<Detector, ObservedPair> }
+type Transfer = OriginalReports & {
+  source: string, target: string, groups: number, detectors: Record<Detector, ObservedPair>
+  control_profile?: string, candidate_profile?: string, control_training_groups?: number, candidate_training_groups?: number
+}
 type Study = { format_version: 1, kind: 'transfer', comparisons: Transfer[] } | {
   format_version: 1, kind: 'threshold', detector: Detector, source: string, target: string, validation: string,
   selected: number | null, max_rate: number, min_recall: number | null, baseline: number,
@@ -27,6 +30,7 @@ const error = ref('')
 const busy = ref(false)
 const inspected = ref<DatasetSource[]>([])
 const inspecting = ref(false)
+const shownMetric = ref<'f1' | 'recall' | 'false_alerts_per_hour'>('f1')
 let request: AbortController | undefined
 onUnmounted(() => request?.abort())
 const endpoint = () => '/api/experiments/' + encodeURIComponent(job.value)
@@ -99,12 +103,28 @@ async function openPair(pair: OriginalReports) {
   } catch (reason) { if (!controller.signal.aborted) error.value = errorMessage(reason) }
   finally { if (!controller.signal.aborted) inspecting.value = false }
 }
+async function downloadPassport(relative: string) {
+  const path = report.value.slice(0, report.value.lastIndexOf('/') + 1) + relative
+  if (!paths.value.includes(path)) { error.value = 'Паспорт отсутствует в импортированном каталоге.'; return }
+  try { await download(endpoint() + '/download?' + new URLSearchParams({ path }), relative.split('/').at(-1)!) }
+  catch (reason) { error.value = errorMessage(reason) }
+}
 const display = (number: number | null, scale = 1) => number === null ? '—' : new Intl.NumberFormat('ru', { maximumFractionDigits: 2 }).format(number * scale)
-const thresholdPoints = computed(() => study.value?.kind === 'threshold' ? study.value.grid.map(point => ({
-  label: 'Порог ' + point.threshold + (study.value?.kind === 'threshold' && point.threshold === study.value.selected ? ' · выбран' : ''),
-  value: point.f1, text: point.f1 === null ? '—' : display(point.f1, 100) + ' %',
-  details: ['Ложные тревоги/ч ' + display(point.false_alerts_per_hour), 'Recall ' + display(point.recall, 100) + ' %', 'Оценено ' + point.scored + ' / ' + point.eligible],
-})) : [])
+const thresholdPoints = computed(() => study.value?.kind === 'threshold' ? study.value.grid.map(point => {
+  const value = point[shownMetric.value]
+  const isRate = shownMetric.value === 'false_alerts_per_hour'
+  return {
+    label: 'Порог ' + point.threshold + (study.value?.kind === 'threshold' && point.threshold === study.value.selected ? ' · выбран' : ''),
+    value, text: value === null ? '—' : display(value, isRate ? 1 : 100) + (isRate ? ' тревог/ч' : ' %'),
+    details: ['F1 ' + display(point.f1, 100) + ' %', 'Ложные тревоги/ч ' + display(point.false_alerts_per_hour),
+      'Recall ' + display(point.recall, 100) + ' %', 'Оценено ' + point.scored + ' / ' + point.eligible],
+  }
+}) : [])
+const maximum = computed(() => shownMetric.value === 'false_alerts_per_hour'
+  ? Math.max(1, ...thresholdPoints.value.map(point => point.value ?? 0)) : 1)
+const ticks = computed(() => shownMetric.value === 'false_alerts_per_hour'
+  ? [0, .25, .5, .75, 1].map(fraction => display(maximum.value * fraction)) : f1Ticks)
+
 </script>
 
 <template>
@@ -126,16 +146,29 @@ const thresholdPoints = computed(() => study.value?.kind === 'threshold' ? study
       <section v-for="item in study.comparisons" :key="item.source + item.target" class="research-result">
         <h5>{{ datasetName(item.source) }} → {{ datasetName(item.target) }}</h5>
         <p>Целевой тест · {{ item.groups }} групп</p>
+        <p v-if="item.control_training_groups !== undefined && item.candidate_training_groups !== undefined">
+          Обучающие группы · локальный {{ item.control_training_groups }} · перенос {{ item.candidate_training_groups }}
+        </p>
         <p>F1 · локальный {{ display(item.detectors[detector].control.f1, 100) }} % · перенос {{ display(item.detectors[detector].candidate.f1, 100) }} % · Δ {{ display(item.detectors[detector].f1_delta_pp) }} п. п.</p>
         <p>Оценено · локальный {{ item.detectors[detector].control.scored }} / {{ item.detectors[detector].control.eligible }} · перенос {{ item.detectors[detector].candidate.scored }} / {{ item.detectors[detector].candidate.eligible }}</p>
-        <button type="button" @click="openPair(item)">Открыть пару на {{ datasetName(item.target) }}</button>
+        <div class="research-actions">
+          <button type="button" @click="openPair(item)">Открыть пару на {{ datasetName(item.target) }}</button>
+          <button v-if="item.control_profile" type="button" class="link" @click="downloadPassport(item.control_profile)">Паспорт локального профиля</button>
+          <button v-if="item.candidate_profile" type="button" class="link" @click="downloadPassport(item.candidate_profile)">Паспорт перенесённого профиля</button>
+        </div>
       </section>
     </template>
     <template v-else-if="study?.kind === 'threshold'">
       <h4>Подбор порога · {{ study.detector.toUpperCase() }}</h4>
       <p>Валидация · {{ datasetName(study.validation) }} · лимит {{ display(study.max_rate) }} тревог/ч</p>
       <p>Исходный порог {{ study.baseline }} · {{ study.selected === null ? 'ни один порог не удовлетворяет условиям' : 'выбран порог ' + study.selected }}</p>
-      <DatasetComparisonChart :points="thresholdPoints" :maximum="1" :ticks="f1Ticks" />
+      <label>Метрика валидации
+        <select v-model="shownMetric">
+          <option value="f1">F1</option><option value="recall">Recall</option>
+          <option value="false_alerts_per_hour">Ложные тревоги в час</option>
+        </select>
+      </label>
+      <DatasetComparisonChart :points="thresholdPoints" :maximum="maximum" :ticks="ticks" />
       <section v-if="study.test" class="research-result">
         <h5>Итоговый тест · {{ datasetName(study.target) }}</h5>
         <p>F1 {{ display(study.test.control.f1, 100) }} % → {{ display(study.test.candidate.f1, 100) }} % · Δ {{ display(study.test.f1_delta_pp) }} п. п.</p>
@@ -154,5 +187,6 @@ const thresholdPoints = computed(() => study.value?.kind === 'threshold' ? study
 .research-results, .research-result { display: grid; gap: .55rem }
 .research-results { margin-top: .65rem; overflow-wrap: anywhere }
 .research-result { border: 1px solid var(--border); border-radius: 8px; padding: .65rem }
+.research-actions { display: flex; flex-wrap: wrap; gap: .45rem }
 .research-result button { justify-self: start }
 </style>

@@ -241,6 +241,9 @@ def transfer(protocol, datasets, profiles, evaluator, output):
                 raise ValueError(f'{dataset}: transfer differs in {field}')
         comparisons.append({
             'target': dataset, 'source': datasets[1 - target], 'groups': len({item['group'] for item in inputs}),
+            'control_profile': f'profile-{target}.json', 'candidate_profile': f'profile-{1 - target}.json',
+            'control_training_groups': len({item['group'] for item in passports[target]['training']}),
+            'candidate_training_groups': len({item['group'] for item in passports[1 - target]['training']}),
             'control_report': paths[0] + '/metrics.json', 'candidate_report': paths[1] + '/metrics.json',
             'detectors': {name: {
                 'control': point(first, name), 'candidate': point(second, name),

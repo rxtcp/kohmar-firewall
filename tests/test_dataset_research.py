@@ -14,7 +14,7 @@ EVAL = Path(sys.argv.pop(1)).resolve()
 TOOLS = Path(__file__).resolve().parents[1] / 'tools'
 sys.path.insert(0, str(TOOLS))
 from dataset_evaluation import EvaluationSlices, Metrics, fingerprint  # noqa: E402
-from dataset_research import choose  # noqa: E402
+from dataset_research import choose, difference  # noqa: E402
 
 
 class ResearchTest(unittest.TestCase):
@@ -48,7 +48,8 @@ class ResearchTest(unittest.TestCase):
 
     def test_transfer_and_frozen_threshold(self):
         original = self.root / 'manifest.json'
-        original.write_text(json.dumps(self.manifest()))
+        manifest = self.manifest()
+        original.write_text(json.dumps(manifest))
         protocol = self.root / 'protocol.json'
         self.cli('freeze', original, protocol)
         a, b = self.root / 'a', self.root / 'b'
@@ -74,9 +75,17 @@ class ResearchTest(unittest.TestCase):
                 self.assertEqual(json.loads(path.with_name('slices.json').read_text())['report_sha256'], fingerprint(path))
         for detector in ('pst', 'som'):
             directory = self.root / f'calibration-{detector}'
-            self.cli('calibrate', protocol, '--profile', a, '--source', 'dataset-a', '--validation', 'dataset-b',
-                     '--target', 'dataset-b', '--detector', detector, '--grid', '20', '30', '40', '--baseline', '40' if detector == 'pst' else '21',
-                     '--max-rate', '20000', '--evaluator', EVAL, '--output', directory)
+            hidden = [self.root / item['pcap'] for item in manifest['captures'] if item['split'] == 'test']
+            for path in hidden:
+                path.rename(path.with_suffix('.hidden'))
+            try:
+                self.cli('calibrate', protocol, '--profile', a, '--source', 'dataset-a', '--validation', 'dataset-b',
+                         '--target', 'dataset-b', '--detector', detector, '--grid', '20', '30', '40',
+                         '--baseline', '40' if detector == 'pst' else '21', '--max-rate', '20000',
+                         '--evaluator', EVAL, '--output', directory)
+            finally:
+                for path in hidden:
+                    path.with_suffix('.hidden').rename(path)
             frozen = directory / 'depth-study.json'
             before = frozen.read_bytes()
             output = self.root / f'test-{detector}'
@@ -97,6 +106,7 @@ class ResearchTest(unittest.TestCase):
         points = [{'threshold': threshold, 'f1': f1, 'false_alerts_per_hour': rate, 'recall': 0.9}
                   for threshold, f1, rate in ((20, 0.80, 12), (30, 0.76, 5), (40, 0.58, 3))]
         self.assertEqual(choose(points, 6, 0.8)['threshold'], 30)
+        self.assertAlmostEqual(difference({'f1': 0.80}, {'f1': 0.70}), -10)
         points[-1]['f1'] = points[-2]['f1']
         self.assertEqual(choose(points, 6, None)['threshold'], 40)
         points[-1]['false_alerts_per_hour'] = points[-2]['false_alerts_per_hour']

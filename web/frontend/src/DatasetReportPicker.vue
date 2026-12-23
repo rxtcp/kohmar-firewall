@@ -15,6 +15,7 @@ const selected = ref('')
 const jobSelect = ref<HTMLSelectElement>()
 const path = ref('')
 const paths = ref<string[]>([])
+const artifacts = ref<string[]>([])
 const source = ref<DatasetSource>()
 const jobError = ref('')
 const reportError = ref('')
@@ -35,6 +36,7 @@ watch([selected, available], async ([id, exists], _, onCleanup) => {
   const request = new AbortController()
   onCleanup(() => request.abort())
   paths.value = []
+  artifacts.value = []
   path.value = ''
   jobError.value = ''
   jobLoading.value = false
@@ -44,7 +46,8 @@ watch([selected, available], async ([id, exists], _, onCleanup) => {
   try {
     const data = await api<{ artifacts: { path: string, size: number }[] }>(endpoint(id), { signal: request.signal })
     request.signal.throwIfAborted()
-    paths.value = data.artifacts.filter(file => file.path.endsWith('.json')).map(file => file.path)
+    artifacts.value = data.artifacts.map(file => file.path)
+    paths.value = artifacts.value.filter(name => name.endsWith('.json')).filter(name => !/(?:^|\/)(?:slices|depth-study)\.json$/.test(name))
     const metrics = paths.value.filter(file => /(?:^|\/)metrics\.json$/.test(file))
     if (metrics.length === 1) path.value = metrics[0]
     else if (paths.value.length === 1) path.value = paths.value[0]
@@ -68,7 +71,9 @@ watch([selected, path], async ([id, name], _, onCleanup) => {
     const data = await api<unknown>(endpoint(id) + '/report?' + query, { signal: request.signal })
     request.signal.throwIfAborted()
     const report = readDatasetReport(data)
-    source.value = { job: id, path: name, imported, report }
+    const sibling = (file: string) => name.slice(0, name.lastIndexOf('/') + 1) + file
+    const present = (file: string) => artifacts.value.includes(sibling(file)) ? sibling(file) : undefined
+    source.value = { job: id, path: name, imported, report, slicePath: present('slices.json'), detailPath: present('details.jsonl') }
     emit('change', source.value)
   } catch (reason) {
     if (!request.signal.aborted) reportError.value = unavailable(reason)

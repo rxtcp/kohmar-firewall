@@ -302,6 +302,9 @@ if(TARGET ads_eval)
         COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_ads_eval.py" $<TARGET_FILE:ads_eval>)
     add_test(NAME test_dataset_evaluation
         COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_dataset_evaluation.py" $<TARGET_FILE:ads_eval>)
+    add_test(NAME test_dataset_research
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_dataset_research.py" $<TARGET_FILE:ads_eval>)
+    set_tests_properties(test_dataset_research PROPERTIES LABELS integration TIMEOUT 120)
     add_executable(eval_parity_test test_eval_parity.cpp)
     target_include_directories(eval_parity_test PRIVATE "${REPOSITORY}")
     target_link_libraries(eval_parity_test PRIVATE ads_evaluation test_logging)

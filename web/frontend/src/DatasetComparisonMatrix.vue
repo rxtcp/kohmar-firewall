@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, useId } from 'vue'
+import DatasetCaptureDepth from './DatasetCaptureDepth.vue'
 import DatasetComparisonChart from './DatasetComparisonChart.vue'
 import DatasetMatrixCell from './DatasetMatrixCell.vue'
+import DatasetResearchResults from './DatasetResearchResults.vue'
 import { compareDatasets, type DatasetJob, type DatasetSource, type Detector } from './datasetComparison'
 import { alertRateScale, chartPoint, datasetName, deltaText, f1Ticks, metricText } from './datasetComparisonLabels'
 
@@ -12,6 +14,11 @@ const rows = ref<MatrixRow[]>([{ id: 1, sources: {} }])
 const candidates = ref([1])
 const columns = computed(() => [0, ...candidates.value])
 const chartRow = ref(1)
+const depthOpen = ref(false)
+const researchOpen = ref(false)
+const depthRow = ref(1)
+const depthCandidate = ref(1)
+const depthSources = computed(() => rows.value.find(row => row.id === depthRow.value)?.sources)
 const reportA = ref('')
 const reportB = ref('')
 const id = useId()
@@ -26,18 +33,20 @@ function rowName(row: MatrixRow) {
 }
 function addRow() {
   const newRow = { id: nextRow++, sources: {} }
-  if (!rows.value.length) chartRow.value = newRow.id
+  if (!rows.value.length) chartRow.value = depthRow.value = newRow.id
   rows.value.push(newRow)
 }
 function removeRow(rowId: number) {
   rows.value = rows.value.filter(row => row.id !== rowId)
   if (chartRow.value === rowId) chartRow.value = rows.value[0]?.id ?? 0
+  if (depthRow.value === rowId) depthRow.value = rows.value[0]?.id ?? 0
   if (reportA.value.startsWith(rowId + '/')) reportA.value = ''
   if (reportB.value.startsWith(rowId + '/')) reportB.value = ''
 }
 function removeCandidate(column: number) {
   candidates.value = candidates.value.filter(candidate => candidate !== column)
   for (const row of rows.value) delete row.sources[column]
+  if (depthCandidate.value === column) depthCandidate.value = candidates.value[0] ?? 0
   if (reportA.value.endsWith('/' + column)) reportA.value = ''
   if (reportB.value.endsWith('/' + column)) reportB.value = ''
 }
@@ -117,6 +126,27 @@ const rateScale = computed(() => alertRateScale(crossPoints.value))
         </table>
       </div>
     </div>
+    <details v-if="rows.length" class="panel" @toggle="depthOpen = ($event.currentTarget as HTMLDetailsElement).open">
+      <summary>Разрезы по захватам и доверительные интервалы</summary>
+      <div v-if="depthOpen" class="depth-selectors">
+        <label>Строка для разрезов
+          <select v-model.number="depthRow"><option v-for="row in rows" :key="row.id" :value="row.id">{{ rowName(row) }}</option></select>
+        </label>
+        <label>Кандидат для сравнения
+          <select v-model.number="depthCandidate">
+            <option :value="0">Только контроль</option>
+            <option v-for="column in candidates" :key="column" :value="column">{{ columnName(column) }}</option>
+          </select>
+        </label>
+      </div>
+      <DatasetCaptureDepth v-if="depthOpen && depthSources?.[0]" :control="depthSources[0]"
+        :candidate="depthCandidate ? depthSources[depthCandidate] : undefined" :detector="detector" @open="emit('open', $event)" />
+      <p v-else-if="depthOpen">Выберите контрольный отчёт в этой строке.</p>
+    </details>
+    <details class="panel" @toggle="researchOpen = ($event.currentTarget as HTMLDetailsElement).open">
+      <summary>Перенос профилей и подбор порогов</summary>
+      <DatasetResearchResults v-if="researchOpen" :jobs="jobs" :detector="detector" @open="emit('open', $event)" />
+    </details>
     <div v-if="rows.length" class="matrix-plots">
       <section class="panel" :aria-labelledby="id + '-quality'">
         <h3 :id="id + '-quality'">F1 внутри датасета</h3>
@@ -161,6 +191,7 @@ const rateScale = computed(() => alertRateScale(crossPoints.value))
 </template>
 
 <style scoped>
+.depth-selectors { display: flex; flex-wrap: wrap; gap: .65rem; margin-top: .65rem }
 .dataset-report-matrix { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: var(--gap) }
 .matrix-table { display: grid; gap: .75rem }
 .matrix-table > * { margin: 0 }

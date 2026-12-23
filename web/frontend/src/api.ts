@@ -35,6 +35,10 @@ export async function api<T>(url: string, init?: RequestInit): Promise<T> {
   return (await request(url, init)).json()
 }
 
+export async function apiBytes(url: string, init?: RequestInit): Promise<ArrayBuffer> {
+  return (await request(url, init)).arrayBuffer()
+}
+
 export function subscribe(device:string) {
   return new EventSource('/api/devices/' + encodeURIComponent(device) + '/stream')
 }

@@ -1,9 +1,11 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test'
+import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { compareDatasets, readDatasetReport } from '../src/datasetComparison'
+import { pairedInterval, type Slices } from '../src/datasetDepth'
 
 function report(dataset = 'ciciot2023', candidate = false) {
   const tp = candidate ? 3 : 2
@@ -591,4 +593,128 @@ test('invalid, partial and late reports and deleted jobs keep errors and results
   await expect(page.getByRole('heading', { name: 'Связь Java и C++' })).toBeVisible()
   await page.getByRole('button', { name: 'Обзор', exact: true }).press('Enter')
   await expect(page.getByRole('heading', { name: 'Обзор устройства' })).toBeVisible()
+})
+
+function sliceFixture(summary: ReturnType<typeof report>, length: number, identical = true): Slices {
+  const latency = { confirmed: 0, measured: 0, missed: 0, unconfirmed: 0, eof_only: 0, median_ns: null }
+  const metrics = { ...summary.detectors.pst, latency, eof_alerts: 0 }
+  const ids = Array.from({ length }, (_, index) => `capture-${index + 1}`)
+  const captures = ids.map((id, index) => ({ id, group: `group-${index + 1}`, records: 30, accepted: 28,
+    duration_ns: '1000000000', alerts: { pst: 2, som: 1 }, detectors: { pst: metrics, som: metrics } }))
+  const clusters = captures.map((capture, index) => {
+    const member = identical || index === 0 ? metrics : { ...metrics, benign_alerts: 0, benign_exposure_ns: '0',
+      confusion: { TP: 0, FP: 0, TN: 0, FN: 0 } }
+    return { key: createHash('sha256').update(capture.id).digest('hex'), detectors: { pst: member, som: member } }
+  })
+  return { format_version: 1, report_sha256: createHash('sha256').update(JSON.stringify(summary)).digest('hex'),
+    cohort: summary.comparison.cohort, label_format: summary.label_format, captures,
+    groups: captures.map(capture => ({ id: capture.group, detectors: capture.detectors })), clusters }
+}
+
+test('paired cluster intervals repeat, preserve sign and refuse too few groups', () => {
+  const first = sliceFixture(report(), 12)
+  const second = sliceFixture(report('ciciot2023', true), 12)
+  expect(pairedInterval(first, second, 'pst', 'f1')).toMatchObject({ bounds: [25, 25], valid: 1, pairs: 12 })
+  expect(pairedInterval(second, first, 'pst', 'f1')).toMatchObject({ bounds: [-25, -25] })
+  for (const cluster of second.clusters.slice(0, 6))
+    cluster.detectors = first.clusters[0].detectors
+  const bounds = pairedInterval(first, second, 'pst', 'f1').bounds!
+  expect(bounds[1]).toBeGreaterThan(bounds[0])
+  expect(pairedInterval(first, second, 'pst', 'f1').bounds).toEqual(bounds)
+  expect(pairedInterval(sliceFixture(report(), 2), sliceFixture(report(), 2), 'pst', 'f1')).toMatchObject({ pairs: 2, bounds: null })
+  expect(pairedInterval(first, sliceFixture(report('iot23'), 12), 'pst', 'f1').reason).toContain('выборок различаются')
+  expect(pairedInterval(first, sliceFixture(report(), 11), 'pst', 'f1').reason).toContain('группы')
+})
+
+test('matrix opens checked capture slices and explains a small paired sample at 360 px', async ({ page }, testInfo) => {
+  const control = report(), candidate = report('ciciot2023', true)
+  const source = await importReports(page.request, { 'metrics.json': control, 'slices.json': sliceFixture(control, 2, false) })
+  const compared = await importReports(page.request, { 'metrics.json': candidate, 'slices.json': sliceFixture(candidate, 2, false) })
+  await open(page)
+  await page.getByRole('radio', { name: 'Матрица', exact: true }).check()
+  const row = page.getByRole('row', { name: /Строка 1/ })
+  await chooseMatrixReport(row, 'Контроль', source, 'metrics.json')
+  await chooseMatrixReport(row, 'Кандидат 1', compared, 'metrics.json')
+  const depth = page.locator('details').filter({ has: page.getByText('Разрезы по захватам и доверительные интервалы', { exact: true }) }).last()
+  await depth.locator('summary').first().press('Enter')
+  await expect(depth.getByText(/Меньше 10 пригодных/).first()).toBeVisible()
+  await expect(depth.getByText(/F1 · \+25 п. п./)).toBeVisible()
+  await depth.getByLabel('Захват или группа').selectOption('capture/capture-2')
+  await expect(depth.getByText(/Пакеты 28 \/ 30/).first()).toBeVisible()
+  await page.getByRole('radio', { name: 'SOM', exact: true }).check()
+  await expect(depth.getByRole('heading', { name: 'Контроль · SOM' })).toBeVisible()
+  await page.setViewportSize({ width: 360, height: 800 })
+  await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 360)
+  await depth.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: testInfo.outputPath('depth-small.png') })
+  await depth.getByRole('button', { name: 'Открыть источник' }).first().press('Enter')
+  await expect(page.getByLabel('Просмотр отчёта')).toHaveValue('metrics.json')
+})
+
+test('matrix distinguishes legacy, unavailable and substituted slices', async ({ page }) => {
+  const control = report(), candidate = report('ciciot2023', true)
+  const good = await importReports(page.request, { 'metrics.json': control, 'slices.json': sliceFixture(control, 2, false) })
+  const altered = await importReports(page.request, { 'metrics.json': candidate, 'slices.json': sliceFixture(control, 2, false) })
+  const legacy = await importReports(page.request, { 'metrics.json': candidate })
+  await open(page)
+  await page.getByRole('radio', { name: 'Матрица', exact: true }).check()
+  const row = page.getByRole('row', { name: /Строка 1/ })
+  await chooseMatrixReport(row, 'Контроль', good, 'metrics.json')
+  await chooseMatrixReport(row, 'Кандидат 1', altered, 'metrics.json')
+  await page.getByText('Разрезы по захватам и доверительные интервалы', { exact: true }).press('Enter')
+  await expect(page.getByText('Разрезы относятся к другому отчёту.')).toBeVisible()
+  await page.route(/\/report\?path=.*slices/, route => route.fulfill({ status: 403, json: {} }))
+  await chooseMatrixReport(row, 'Кандидат 1', legacy, 'metrics.json')
+  await expect(page.getByText('Разрезы недоступны для этого отчёта.')).toBeVisible()
+  await expect(page.getByText('Источник разрезов недоступен.')).toBeVisible()
+})
+
+test('threshold study displays the frozen validation graph and test independently', async ({ page }, testInfo) => {
+  const a = report(), b = report('ciciot2023', true)
+  const point = (source: ReturnType<typeof report>, threshold: number) => ({
+    ...source.detectors.pst, f1: source.detectors.pst.f1.value, precision: 0.75, recall: 0.75,
+    false_alerts_per_hour: source.detectors.pst.false_alerts_per_hour.value, threshold,
+  })
+  const control = point(a, 20), candidate = point(b, 30)
+  const job = await importReports(page.request, { 'depth-study.json': {
+    format_version: 1, kind: 'threshold', detector: 'pst', source: 'ciciot2023', target: 'iot23',
+    validation: 'iot23', baseline: 20, selected: 30, max_rate: 6, grid: [control, candidate],
+    test: { control, candidate, f1_delta_pp: 25, control_report: 'control/metrics.json', candidate_report: 'candidate/metrics.json' },
+  }, 'control/metrics.json': a, 'candidate/metrics.json': b })
+  await open(page)
+  await page.getByRole('radio', { name: 'Матрица', exact: true }).check()
+  await page.getByText('Перенос профилей и подбор порогов', { exact: true }).press('Enter')
+  await page.getByLabel('Импортированное задание').selectOption(job)
+  await expect(page.getByRole('button', { name: /Порог 30 · выбран/ })).toBeVisible()
+  await expect(page.getByRole('heading', { name: /Итоговый тест/ })).toBeVisible()
+  await page.getByRole('button', { name: 'Открыть тестовую пару' }).click()
+  await expect(page.getByRole('heading', { name: 'Кандидат · PST' })).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('threshold.png') })
+})
+
+test('transfer study loads the pair for the selected target and opens its exact sources', async ({ page }, testInfo) => {
+  const a = report(), b = report('ciciot2023', true)
+  const readPoint = (source: ReturnType<typeof report>) => ({
+    ...source.detectors.pst, f1: source.detectors.pst.f1.value, precision: 0.75, recall: 0.75,
+    false_alerts_per_hour: source.detectors.pst.false_alerts_per_hour.value,
+  })
+  const pair = { control: readPoint(a), candidate: readPoint(b), f1_delta_pp: 25 }
+  const first = { source: 'iot23', target: 'ciciot2023', groups: 2, detectors: { pst: pair, som: pair },
+    control_report: 'a/control/metrics.json', candidate_report: 'a/candidate/metrics.json' }
+  const second = { ...first, source: 'ciciot2023', target: 'iot23',
+    control_report: 'b/control/metrics.json', candidate_report: 'b/candidate/metrics.json' }
+  const job = await importReports(page.request, { 'depth-study.json': {
+    format_version: 1, kind: 'transfer', comparisons: [first, second],
+  }, 'a/control/metrics.json': a, 'a/candidate/metrics.json': b,
+  'b/control/metrics.json': report('iot23'), 'b/candidate/metrics.json': report('iot23', true) })
+  await open(page)
+  await page.getByRole('radio', { name: 'Матрица', exact: true }).check()
+  await page.getByText('Перенос профилей и подбор порогов', { exact: true }).press('Enter')
+  await page.getByLabel('Импортированное задание').selectOption(job)
+  await expect(page.getByRole('heading', { name: 'Перенос профилей · PST' })).toBeVisible()
+  await page.getByRole('button', { name: /Открыть пару на IoT-23/ }).click()
+  await expect(page.getByRole('heading', { name: 'Кандидат · PST' })).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('transfer.png') })
+  await page.getByRole('button', { name: 'Открыть источник' }).last().press('Enter')
+  await expect(page.getByLabel('Просмотр отчёта')).toHaveValue('b/candidate/metrics.json')
 })

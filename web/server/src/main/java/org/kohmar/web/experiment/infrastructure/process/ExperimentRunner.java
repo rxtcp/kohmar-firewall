@@ -147,7 +147,8 @@ class ExperimentRunner implements Evaluator {
         }
         var arguments = new ArrayList<>(List.of("python3", script, completed.toString(), "--dataset", dataset,
                 "--split", split, "--details", directory.resolve("details.jsonl").toString(),
-                "--report", directory.resolve("metrics.json").toString()));
+                "--report", directory.resolve("metrics.json").toString(),
+                "--slices", directory.resolve("slices.json").toString()));
         for (var id : included) {
             arguments.add("--capture");
             arguments.add(id);

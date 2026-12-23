@@ -160,7 +160,7 @@ build="$PWD/build/dataset-comparison-depth"
 cmake -S ADS -B "$build" -DBUILD_TESTING=ON -DKOHMAR_BUILD_EVAL=ON -DCMAKE_BUILD_TYPE=Release
 cmake --build "$build"
 ctest --test-dir "$build" --no-tests=error --output-on-failure \
-  -R '^test_(ads_eval|eval_parity|dataset_evaluation|device_link|device_commands|sqlite_policy)$'
+  -R '^test_(ads_eval|eval_parity|dataset_evaluation|dataset_research|device_link|device_commands|sqlite_policy)$'
 
 (cd web/server && ./gradlew --no-daemon check bootJar)
 npm --prefix web/frontend ci

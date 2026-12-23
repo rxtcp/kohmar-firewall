@@ -60,6 +60,8 @@ struct Failure {
   QString detail;
 };
 
+OutputResult writeProfile(const QString &features, const QString &templateDirectory,
+                          const QString &outputDirectory);
 std::expected<void, Failure> run(const Input &input, const Output &output, Run &result);
 } // namespace evaluation
 #endif

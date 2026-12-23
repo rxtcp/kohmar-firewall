@@ -95,6 +95,13 @@ class Metrics:
         else:
             self.eof_only += eof_alarm
 
+    def merge(self, other):
+        self.confusion.update(other.confusion)
+        self.delays.extend(other.delays)
+        for name in ("eligible", "scored", "unknown", "inapplicable", "benign_exposure",
+                     "benign_alerts", "eof_alerts", "episodes", "unconfirmed", "eof_only"):
+            setattr(self, name, getattr(self, name) + getattr(other, name))
+
     def report(self):
         tp, fp, tn, fn = (self.confusion[name] for name in ("TP", "FP", "TN", "FN"))
         return {
@@ -164,8 +171,11 @@ def read_experiment(path):
         entry["label_format"] = label_format
         ids.add(capture_id)
         keys = [("group", dataset, entry["group"]), ("pcap path", (path.parent / entry["pcap"]).resolve())]
-        if entry.get("device"):
-            keys.append(("device", dataset, entry["device"]))
+        for name in ("device", "source_capture", "dependency_group"):
+            if name in entry:
+                if not isinstance(entry[name], str) or not entry[name]:
+                    raise ValueError(f"{capture_id}: expected nonempty {name}")
+                keys.append((name, entry[name]))
         for key in keys:
             if partitions.setdefault(key, split) != split:
                 raise ValueError(f"{capture_id}: {key[0]} crosses an experiment split")
@@ -512,17 +522,19 @@ def evaluate_zeek(run, root, metrics, matching, units, details=None):
     return fingerprint(log)
 
 
-def evaluate_scenarios(runs, metrics, coverage, units, details=None):
+def evaluate_scenarios(runs, metrics, coverage, units, details=None, slices=None):
     grouped = defaultdict(list)
     for run in runs:
         grouped[run.entry["group"]].append(run)
     for group, parts in grouped.items():
+        group_metrics = {name: Metrics() for name in DETECTORS}
         labels = {run.entry["label"].lower() for run in parts}
         if len(labels) != 1 or not labels <= LABELS.keys():
             raise ValueError(f"{group}: expected a consistent benign or malicious scenario label")
         label = labels.pop()
         eligible, alerted, scored = set(), set(), set()
         for run in parts:
+            capture_metrics = {name: Metrics() for name in DETECTORS}
             counts = run.info["counts"]
             coverage[label].update({"captures": 1, "records": counts["records"], "accepted": counts["accepted"],
                                     "captures_without_ipv4": int(not counts["accepted"]),
@@ -532,14 +544,18 @@ def evaluate_scenarios(runs, metrics, coverage, units, details=None):
             if counts["accepted"]:
                 eligible.add("som")
             for row in run.scores():
-                count_eof(row, metrics)
+                count_eof(row, capture_metrics)
                 scored.add(row["detector"])
                 if row["alert"]:
                     alerted.add(row["detector"])
-            benign_exposure(run, metrics)
+            benign_exposure(run, capture_metrics)
+            if slices is not None:
+                slices.add_capture(run, capture_metrics)
+            for name in DETECTORS:
+                group_metrics[name].merge(capture_metrics[name])
         coverage[label]["groups"] += 1
         record_unit = units.scope(("scenario", group, sorted(run.entry["pcap_sha256"] for run in parts)))
-        for detector, metric in metrics.items():
+        for detector, metric in group_metrics.items():
             unit = None
             if details is not None:
                 unit = {"detector": detector, "unit_type": "scenario", "unit_id": group, "group": group,
@@ -555,14 +571,93 @@ def evaluate_scenarios(runs, metrics, coverage, units, details=None):
                     details(dict(unit, actual=LABELS[label], eligible=False, scored=False,
                                  reason="no_eligible_packets"))
 
+        if slices is not None:
+            slices.add_group(parts, group_metrics)
+        for name in DETECTORS:
+            metrics[name].merge(group_metrics[name])
 
-def evaluate_scenario_captures(runs, _root, metrics, _matching, coverage, units, details):
-    evaluate_scenarios(runs, metrics, coverage, units, details)
+
+def evaluate_scenario_captures(runs, _root, metrics, _matching, coverage, units, details, slices):
+    evaluate_scenarios(runs, metrics, coverage, units, details, slices)
 
 
-def evaluate_zeek_captures(runs, root, metrics, matching, _coverage, units, details):
+def evaluate_zeek_captures(runs, root, metrics, matching, _coverage, units, details, slices):
     for run in runs:
-        run.entry["zeek_sha256"] = evaluate_zeek(run, root, metrics, matching, units, details)
+        capture_metrics = {name: Metrics() for name in DETECTORS}
+        local_matching = defaultdict(Counter)
+        run.entry["zeek_sha256"] = evaluate_zeek(run, root, capture_metrics, local_matching, units, details)
+        for name, counts in local_matching.items():
+            matching[name].update(counts)
+        if slices is not None:
+            slices.add_capture(run, capture_metrics, local_matching)
+            slices.add_group([run], capture_metrics)
+        for name in DETECTORS:
+            metrics[name].merge(capture_metrics[name])
+
+
+class EvaluationSlices:
+    def __init__(self):
+        self.captures = []
+        self.groups = {}
+
+    def add_capture(self, run, metrics, matching=None):
+        self.captures.append({
+            "id": run.entry["id"], "group": run.entry["group"],
+            "pcap_sha256": run.entry["pcap_sha256"], "duration_ns": str(run.duration),
+            "accepted": run.info["counts"]["accepted"], "records": run.info["counts"]["records"],
+            "alerts": run.info["counts"]["alerts"], "matching": matching,
+            "detectors": {name: metric.report() for name, metric in metrics.items()},
+        })
+
+    def add_group(self, runs, metrics):
+        group = runs[0].entry["group"]
+        entries, totals = self.groups.setdefault(group, ([], {name: Metrics() for name in DETECTORS}))
+        entries.extend(run.entry for run in runs)
+        for name in DETECTORS:
+            totals[name].merge(metrics[name])
+
+    def clusters(self):
+        # Shared provenance joins groups transitively before any resampling.
+        components = {}
+        for group, (entries, totals) in sorted(self.groups.items()):
+            keys = {(name, entry[name]) for entry in entries
+                    for name in ("device", "source_capture", "dependency_group", "pcap_sha256")
+                    if name in entry}
+            joined = [key for key, (related, _) in components.items() if not keys.isdisjoint(related)]
+            members = [(group, entries, totals)]
+            for key in joined:
+                related, previous = components.pop(key)
+                keys.update(related)
+                members.extend(previous)
+            components[group] = keys, members
+        result = []
+        for _, members in components.values():
+            groups, captures = [], []
+            totals = {name: Metrics() for name in DETECTORS}
+            for group, entries, metrics in sorted(members, key=lambda member: member[0]):
+                groups.append(group)
+                captures.extend(entry["id"] for entry in entries)
+                for name in DETECTORS:
+                    totals[name].merge(metrics[name])
+            key = digest([(group, sorted(entry["pcap_sha256"] for entry in entries))
+                          for group, entries, _ in sorted(members, key=lambda member: member[0])])
+            result.append({"key": key, "groups": groups, "captures": sorted(captures),
+                           "detectors": {name: metric.report() for name, metric in totals.items()}})
+        return sorted(result, key=lambda cluster: cluster["key"])
+
+    def report(self, aggregate, report_hash):
+        return {
+            "format_version": 1,
+            "report_sha256": report_hash,
+            "cohort": aggregate["comparison"]["cohort"],
+            "label_format": aggregate["label_format"],
+            "captures": self.captures,
+            "group_key_method": "manifest-group-v1; connected provenance by device, source, dependency or PCAP hash",
+            "groups": [{"id": group, "captures": [entry["id"] for entry in entries],
+                        "detectors": {name: metric.report() for name, metric in totals.items()}}
+                       for group, (entries, totals) in sorted(self.groups.items())],
+            "clusters": self.clusters(),
+        }
 
 
 def validate_scenario_capture(entry, labels):
@@ -619,6 +714,7 @@ def cohort_fingerprint(entries, root):
                 return None
         identity = {key: entry.get(key) for key in ("dataset", "version", "split", "group", "device",
                                                    "label_format", "label_source", "label_version", "pcap_sha256")}
+        identity.update({key: entry[key] for key in ("source_capture", "dependency_group") if key in entry})
         label = entry.get("label", "").lower()
         identity.update(zeek_sha256=zeek, label=label, benign=bool(entry.get("benign_capture") or label == "benign"))
         fingerprints.append(digest(identity))
@@ -664,7 +760,7 @@ def comparison_metadata(planned, entries, runs, units, metrics, root, adapter):
     }
 
 
-def report(experiment, dataset, split, details=None, captures=None):
+def report(experiment, dataset, split, details=None, captures=None, slices=None):
     planned = [entry for entry in read_experiment(experiment) if entry["dataset"] == dataset and entry["split"] == split]
     entries = [entry for entry in planned if captures is None or entry["id"] in captures]
     if captures is not None and {entry["id"] for entry in entries} != captures:
@@ -685,7 +781,7 @@ def report(experiment, dataset, split, details=None, captures=None):
     metrics = {name: Metrics() for name in DETECTORS}
     eligible_units = EligibleUnits()
     matching, coverage = defaultdict(Counter), defaultdict(Counter)
-    adapter.evaluate(runs, experiment.parent, metrics, matching, coverage, eligible_units, details)
+    adapter.evaluate(runs, experiment.parent, metrics, matching, coverage, eligible_units, details, slices)
     return {
         "dataset": dataset,
         "version": entries[0]["version"],
@@ -725,9 +821,13 @@ def main():
     parser.add_argument("--validate-only", action="store_true", help="Check the experiment before running scores.")
     parser.add_argument("--details", type=Path, help="Write version 1 JSONL for observation drill-down.")
     parser.add_argument("--report", type=Path, help="Write the aggregate JSON to a file instead of stdout.")
+    parser.add_argument("--slices", type=Path, help="Write capture and group metrics bound to the report bytes.")
     args = parser.parse_args()
     if not args.validate_only and args.dataset is None:
         parser.error("--dataset is required")
+    outputs = [path.resolve() for path in (args.report, args.details, args.slices) if path]
+    if len(set(outputs)) != len(outputs) or (args.slices and not args.report):
+        parser.error("--slices requires --report and each output must have a distinct path")
     temporary = None
     try:
         if args.validate_only:
@@ -744,13 +844,25 @@ def main():
                     stream.write(json.dumps(row, allow_nan=False, separators=(",", ":")) + "\n")
 
                 details({"format_version": 1, "type": "header"})
+            slices = EvaluationSlices() if args.slices else None
             result = report(args.experiment, args.dataset, args.split, details,
-                            set(args.capture) if args.capture else None)
+                            set(args.capture) if args.capture else None, slices)
         if temporary is not None:
             temporary.replace(args.details)
         document = json.dumps(result, sort_keys=True, indent=2, allow_nan=False)
         if args.report:
             args.report.write_text(document + "\n", encoding="utf-8")
+            if slices is not None:
+                encoded = json.dumps(slices.report(result, fingerprint(args.report)), allow_nan=False, sort_keys=True)
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.slices.parent,
+                                                 delete=False) as stream:
+                    slice_file = Path(stream.name)
+                    try:
+                        stream.write(encoded + "\n")
+                        stream.flush()
+                        slice_file.replace(args.slices)
+                    finally:
+                        slice_file.unlink(missing_ok=True)
         else:
             print(document)
     except (OSError, KeyError, TypeError, ValueError, ArithmeticError) as error:

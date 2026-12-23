@@ -36,7 +36,7 @@ class DiskExperimentFiles implements ExperimentFiles {
     private static final String DELETING = ".deleting-";
     private static final String OUTCOME = ".outcome.json";
     private static final Set<String> RESERVED = Set.of("score", "series", "process.log", "metrics.json",
-            "details.jsonl", "profile-snapshot");
+            "details.jsonl", "slices.json", "profile-snapshot");
     private final ObjectMapper mapper;
     private final Path directory;
 

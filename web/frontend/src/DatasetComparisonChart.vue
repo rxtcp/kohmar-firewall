@@ -37,7 +37,7 @@ watch(() => props.points, dismiss)
 
 <template>
   <div class="chart">
-    <div v-for="(point, index) in points" :key="index" class="chart-row" :class="{ candidate: index === 1 }"
+    <div v-for="(point, index) in points" :key="index" class="chart-row" :class="{ candidate: index > 0 }"
       @pointerleave="leave($event, index)">
       <button v-if="point.value != null" class="chart-bar" type="button" :aria-label="point.label + ' · ' + point.text"
         :aria-describedby="active === index ? id + '-' + index : undefined"

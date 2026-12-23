@@ -25,6 +25,8 @@ test('operator follows the traffic path, pauses filtering, stops the daemon and 
     await page.getByRole('button', { name: 'Эксперименты', exact: true }).press('Enter')
     await page.getByRole('button', { name: 'Сравнение отчётов', exact: true }).press('Enter')
     await expect(page.getByRole('heading', { name: 'Сравнение отчётов', exact: true })).toBeVisible()
+    await page.getByRole('radio', { name: 'Матрица', exact: true }).check()
+    await expect(page.getByRole('region', { name: 'Матрица отчётов' })).toBeVisible()
     await page.getByRole('radio', { name: 'SOM', exact: true }).check()
     await page.getByRole('button', { name: 'Обзор', exact: true }).press('Enter')
     await expect(active).toContainText('Защита')

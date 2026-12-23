@@ -1,20 +1,22 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, useId } from 'vue'
+import DatasetComparisonMatrix from './DatasetComparisonMatrix.vue'
 import DatasetComparisonPair from './DatasetComparisonPair.vue'
 import type { ComparisonMode, DatasetJob, DatasetSource, Detector } from './datasetComparison'
 
 const props = defineProps<{ jobs: DatasetJob[] }>()
 const emit = defineEmits<{ open: [source: DatasetSource] }>()
-const mode = ref<ComparisonMode>('datasets')
+const mode = ref<ComparisonMode | 'matrix'>('datasets')
 const detector = ref<Detector>('pst')
 const heading = ref<HTMLHeadingElement>()
 const jobs = computed(() => props.jobs.filter(job => job.status === 'complete' && ['dataset', 'import'].includes(job.options.mode)))
 const scope = useId()
 const inspectedPair = ref<string>()
-const modes = { datasets: 'Два датасета', configuration: 'Контроль и кандидат' } as const
+const modes = { datasets: 'Два датасета', configuration: 'Контроль и кандидат', matrix: 'Матрица' } as const
 const descriptions = {
   datasets: 'Одна конфигурация на разных типах трафика',
   configuration: 'Две конфигурации на каждом датасете',
+  matrix: 'Контроль и несколько кандидатов на выбранных датасетах',
 }
 const detectors = { pst: 'PST', som: 'SOM' } as const
 onMounted(() => heading.value?.focus())
@@ -53,6 +55,7 @@ onMounted(() => heading.value?.focus())
         :detector="detector" :jobs="jobs" :inspecting="inspectedPair === title"
         @inspect="inspectedPair = $event ? title : undefined" @open="emit('open', $event)" />
     </div>
+    <DatasetComparisonMatrix v-show="mode === 'matrix'" :detector="detector" :jobs="jobs" @open="emit('open', $event)" />
   </div>
 </template>
 

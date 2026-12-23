@@ -1,0 +1,292 @@
+{
+  "version": 1,
+  "files": [
+    {
+      "path": "ciciot2023/cic-benign-3.pcap",
+      "source": "https://huggingface.co/datasets/bencorn/CIC-IoT-2023/resolve/dac6afc7c1f6242202abf6059932e4c4d166e662/PCAP/Benign_Final/BenignTraffic3.pcap",
+      "bytes": 16777074,
+      "sha256": "c59a08968c33aa26c928a013025e4add13288e88fcbbc7b4f4330feb0a27eeca",
+      "prefix": true,
+      "label": "benign",
+      "records": 24834,
+      "capture_id": "cic-benign-3",
+      "dataset": "ciciot2023",
+      "version": "2023",
+      "split": "test",
+      "group": "Benign_Final",
+      "first_timestamp_ns": "1665251241040961000",
+      "last_timestamp_ns": "1665251458182180000",
+      "byte_range": [
+        0,
+        16777073
+      ],
+      "source_capture": "BenignTraffic3.pcap"
+    },
+    {
+      "path": "ciciot2023/cic-recon-portscan.pcap",
+      "source": "https://huggingface.co/datasets/bencorn/CIC-IoT-2023/resolve/dac6afc7c1f6242202abf6059932e4c4d166e662/PCAP/Recon-PortScan/Recon-PortScan.pcap",
+      "bytes": 16777032,
+      "sha256": "5865d5f4a25f91654fd6a0cc6be689118af0b72062575aaadb58a9805ff9264e",
+      "prefix": true,
+      "label": "malicious",
+      "records": 71507,
+      "capture_id": "cic-recon-portscan",
+      "dataset": "ciciot2023",
+      "version": "2023",
+      "split": "test",
+      "group": "Recon-PortScan",
+      "first_timestamp_ns": "1664209860218342000",
+      "last_timestamp_ns": "1664211831270625000",
+      "byte_range": [
+        0,
+        16777031
+      ],
+      "source_capture": "Recon-PortScan.pcap"
+    },
+    {
+      "path": "iot23-v2/CTU-Honeypot-Capture-4-1/traffic.pcap",
+      "source": "https://mcfp.felk.cvut.cz/publicDatasets/IoT-23-Dataset-v2/CTU-Honeypot-Capture-4-1/pcap/2018-10-25-14-06-32-192.168.1.132.pcap",
+      "bytes": 4594492,
+      "sha256": "f770897e6cc3fa45857aee25ef7d3ab39dba39127b5bb813e0e0d48d3b905347",
+      "capture_id": "iot23-benign-4-1",
+      "dataset": "iot23",
+      "version": "2",
+      "split": "test",
+      "group": "CTU-Honeypot-Capture-4-1",
+      "records": 21664,
+      "first_timestamp_ns": "1540469197400159000",
+      "last_timestamp_ns": "1540548043799522000"
+    },
+    {
+      "path": "iot23-v2/CTU-Honeypot-Capture-4-1/conn.log.labeled",
+      "source": "https://mcfp.felk.cvut.cz/publicDatasets/IoT-23-Dataset-v2/CTU-Honeypot-Capture-4-1/2018-10-25-14-06-32-192.168.1.132-zeek-conn.log.labeled",
+      "bytes": 61653,
+      "sha256": "aebe40ea0e03b120265a5c7bc140dd9b0d3fe2fce65559e84776b7dd5360e71e",
+      "capture_id": "iot23-benign-4-1",
+      "dataset": "iot23",
+      "version": "2",
+      "split": "test",
+      "group": "CTU-Honeypot-Capture-4-1",
+      "zeek_rows": 452,
+      "zeek_counts": {
+        "benign": 452
+      }
+    },
+    {
+      "path": "iot23-v2/CTU-IoT-Malware-Capture-8-1/traffic.pcap",
+      "source": "https://mcfp.felk.cvut.cz/publicDatasets/IoT-23-Dataset-v2/CTU-IoT-Malware-Capture-8-1/pcap/2018-07-31-15-15-09-192.168.100.113.pcap",
+      "bytes": 2098362,
+      "sha256": "80dcc2602519479ddcde889fa902fee19a76696630811452f8df38888af894f2",
+      "capture_id": "iot23-mixed-8-1",
+      "dataset": "iot23",
+      "version": "2",
+      "split": "test",
+      "group": "CTU-IoT-Malware-Capture-8-1",
+      "records": 23623,
+      "first_timestamp_ns": "1533042911474174000",
+      "last_timestamp_ns": "1533129306734905000"
+    },
+    {
+      "path": "iot23-v2/CTU-IoT-Malware-Capture-8-1/conn.log.labeled",
+      "source": "https://mcfp.felk.cvut.cz/publicDatasets/IoT-23-Dataset-v2/CTU-IoT-Malware-Capture-8-1/zeek-labeled/conn.log.labeled",
+      "bytes": 1335598,
+      "sha256": "1b9d813a9567d44b3c315feb86e13ce07498f3d8d18186d065f2647bd312ed91",
+      "capture_id": "iot23-mixed-8-1",
+      "dataset": "iot23",
+      "version": "2",
+      "split": "test",
+      "group": "CTU-IoT-Malware-Capture-8-1",
+      "zeek_rows": 10403,
+      "zeek_counts": {
+        "benign": 2181,
+        "malicious": 8222
+      }
+    },
+    {
+      "path": "candidates/ciciot2023/BenignTraffic1.pcap",
+      "source": "https://huggingface.co/datasets/bencorn/CIC-IoT-2023/resolve/dac6afc7c1f6242202abf6059932e4c4d166e662/PCAP/Benign_Final/BenignTraffic1.pcap",
+      "dataset": "ciciot2023",
+      "version": "2023",
+      "group": "Benign_Final",
+      "label": "benign",
+      "prefix": true,
+      "records": 5150,
+      "bytes": 4191874,
+      "sha256": "8b07ce1fe216b00a06b08a5e4f13cba378e7bbedaa3e4b221da1b460ae6ff620",
+      "split_status": "candidate",
+      "first_timestamp_ns": "1665196228319349000",
+      "last_timestamp_ns": "1665196265286248000",
+      "byte_range": [
+        0,
+        4191873
+      ],
+      "capture_id": "BenignTraffic1",
+      "source_capture": "BenignTraffic1.pcap"
+    },
+    {
+      "path": "candidates/ciciot2023/BenignTraffic2.pcap",
+      "source": "https://huggingface.co/datasets/bencorn/CIC-IoT-2023/resolve/dac6afc7c1f6242202abf6059932e4c4d166e662/PCAP/Benign_Final/BenignTraffic2.pcap",
+      "dataset": "ciciot2023",
+      "version": "2023",
+      "group": "Benign_Final",
+      "label": "benign",
+      "prefix": true,
+      "records": 5764,
+      "bytes": 4193557,
+      "sha256": "b9787a3dd6763d0e55afc2093fcff11a4a8409a1bcc2f3aec3dfb46ce5ffb544",
+      "split_status": "candidate",
+      "first_timestamp_ns": "1665222321039751000",
+      "last_timestamp_ns": "1665222371287622000",
+      "byte_range": [
+        0,
+        4193556
+      ],
+      "capture_id": "BenignTraffic2",
+      "source_capture": "BenignTraffic2.pcap"
+    },
+    {
+      "path": "candidates/ciciot2023/Recon-PingSweep.pcap",
+      "source": "https://huggingface.co/datasets/bencorn/CIC-IoT-2023/resolve/dac6afc7c1f6242202abf6059932e4c4d166e662/PCAP/Recon-PingSweep/Recon-PingSweep.pcap",
+      "dataset": "ciciot2023",
+      "version": "2023",
+      "group": "Recon-PingSweep",
+      "label": "malicious",
+      "prefix": true,
+      "records": 14698,
+      "bytes": 4192897,
+      "sha256": "670cc8fde410f8402978441987c8c7c3a3f5f0019678e26dfc677c0cc266ac03",
+      "split_status": "candidate",
+      "first_timestamp_ns": "1664470680138990000",
+      "last_timestamp_ns": "1664479650848094000",
+      "byte_range": [
+        0,
+        4192896
+      ],
+      "capture_id": "Recon-PingSweep",
+      "source_capture": "Recon-PingSweep.pcap"
+    },
+    {
+      "path": "candidates/ciciot2023/Recon-HostDiscovery.pcap",
+      "source": "https://huggingface.co/datasets/bencorn/CIC-IoT-2023/resolve/dac6afc7c1f6242202abf6059932e4c4d166e662/PCAP/Recon-HostDiscovery/Recon-HostDiscovery.pcap",
+      "dataset": "ciciot2023",
+      "version": "2023",
+      "group": "Recon-HostDiscovery",
+      "label": "malicious",
+      "prefix": true,
+      "records": 38269,
+      "bytes": 4194279,
+      "sha256": "e04a71d0f98986bf9b396fdfde66e24f132650ce00cde7a3a18f919ec8832fb5",
+      "split_status": "candidate",
+      "first_timestamp_ns": "1668465480261715000",
+      "last_timestamp_ns": "1668465698052158000",
+      "byte_range": [
+        0,
+        4194278
+      ],
+      "capture_id": "Recon-HostDiscovery",
+      "source_capture": "Recon-HostDiscovery.pcap"
+    },
+    {
+      "path": "candidates/iot23-v2/CTU-Honeypot-Capture-5-1/traffic.pcap",
+      "source": "https://mcfp.felk.cvut.cz/publicDatasets/IoT-23-Dataset-v2/CTU-Honeypot-Capture-5-1/pcap/2018-09-21-11-40-22-192.168.2.3.pcap",
+      "dataset": "iot23",
+      "version": "2",
+      "group": "CTU-Honeypot-Capture-5-1",
+      "device_type": "Amazon Echo Dot",
+      "prefix": true,
+      "records": 4792,
+      "bytes": 4192825,
+      "sha256": "aa5ef052106ca9cca3f609cfc07f5de8052078663775817a78316e557b8734e4",
+      "split_status": "candidate",
+      "first_timestamp_ns": "1537522822965530000",
+      "last_timestamp_ns": "1537523573252303000",
+      "byte_range": [
+        0,
+        4192824
+      ],
+      "capture_id": "CTU-Honeypot-Capture-5-1"
+    },
+    {
+      "path": "candidates/iot23-v2/CTU-Honeypot-Capture-5-1/conn.log.labeled",
+      "source": "https://mcfp.felk.cvut.cz/publicDatasets/IoT-23-Dataset-v2/CTU-Honeypot-Capture-5-1/2018-09-21-11-40-22-192.168.2.3-zeek-conn-log.labeled",
+      "dataset": "iot23",
+      "version": "2",
+      "group": "CTU-Honeypot-Capture-5-1",
+      "device_type": "Amazon Echo Dot",
+      "zeek_rows": 1374,
+      "bytes": 182147,
+      "sha256": "f36db06e7d6ba7364e932a5b003f75835e004b320d70019e8a2f0ba8685d9262",
+      "split_status": "candidate",
+      "zeek_counts": {
+        "benign": 1203
+      },
+      "capture_id": "CTU-Honeypot-Capture-5-1"
+    },
+    {
+      "path": "candidates/iot23-v2/CTU-IoT-Malware-Capture-20-1/traffic.pcap",
+      "source": "https://mcfp.felk.cvut.cz/publicDatasets/IoT-23-Dataset-v2/CTU-IoT-Malware-Capture-20-1/pcap/2018-10-02-13-12-30-192.168.100.103.pcap",
+      "dataset": "iot23",
+      "version": "2",
+      "group": "CTU-IoT-Malware-Capture-20-1",
+      "device_type": "Raspberry Pi",
+      "prefix": false,
+      "records": 50156,
+      "bytes": 4057401,
+      "sha256": "4d0a00c33a4bf11228158baddd47c38f702731ea8d75ef1201061fc8bbd878b9",
+      "split_status": "candidate",
+      "first_timestamp_ns": "1538478769600293000",
+      "last_timestamp_ns": "1538565147243622000",
+      "capture_id": "CTU-IoT-Malware-Capture-20-1"
+    },
+    {
+      "path": "candidates/iot23-v2/CTU-IoT-Malware-Capture-20-1/conn.log.labeled",
+      "source": "https://mcfp.felk.cvut.cz/publicDatasets/IoT-23-Dataset-v2/CTU-IoT-Malware-Capture-20-1/2018-10-02-13-12-30-192.168.100.103-zeek-conn-log.labeled",
+      "dataset": "iot23",
+      "version": "2",
+      "group": "CTU-IoT-Malware-Capture-20-1",
+      "device_type": "Raspberry Pi",
+      "zeek_rows": 3209,
+      "bytes": 419604,
+      "sha256": "ef48ad72f65efd13d517223e61e4d877ba53a082ddb8159324b18d3f310d0711",
+      "split_status": "candidate",
+      "zeek_counts": {
+        "benign": 3193,
+        "malicious": 16
+      },
+      "capture_id": "CTU-IoT-Malware-Capture-20-1"
+    },
+    {
+      "path": "candidates/iot23-v2/CTU-IoT-Malware-Capture-42-1/traffic.pcap",
+      "source": "https://mcfp.felk.cvut.cz/publicDatasets/IoT-23-Dataset-v2/CTU-IoT-Malware-Capture-42-1/pcap/2019-01-10-14-34-38-192.168.1.197.pcap",
+      "dataset": "iot23",
+      "version": "2",
+      "group": "CTU-IoT-Malware-Capture-42-1",
+      "device_type": "Raspberry Pi",
+      "prefix": false,
+      "records": 24485,
+      "bytes": 2908160,
+      "sha256": "85c6eb89f2f8ee5d58f46bd3ebe70532649ce7454468c5b3025476417140fb00",
+      "split_status": "candidate",
+      "first_timestamp_ns": "1547127281032585000",
+      "last_timestamp_ns": "1547157358547251000",
+      "capture_id": "CTU-IoT-Malware-Capture-42-1"
+    },
+    {
+      "path": "candidates/iot23-v2/CTU-IoT-Malware-Capture-42-1/conn.log.labeled",
+      "source": "https://mcfp.felk.cvut.cz/publicDatasets/IoT-23-Dataset-v2/CTU-IoT-Malware-Capture-42-1/2019-01-10-14-34-38-192.168.1.197-zeek-conn-log.labeled",
+      "dataset": "iot23",
+      "version": "2",
+      "group": "CTU-IoT-Malware-Capture-42-1",
+      "device_type": "Raspberry Pi",
+      "zeek_rows": 4426,
+      "bytes": 585829,
+      "sha256": "269fa1b22d9a37e159cf41b81a213a0032d21306f5d39b4c20cb0d211b04e8aa",
+      "split_status": "candidate",
+      "zeek_counts": {
+        "malicious": 6,
+        "benign": 4420
+      },
+      "capture_id": "CTU-IoT-Malware-Capture-42-1"
+    }
+  ]
+}

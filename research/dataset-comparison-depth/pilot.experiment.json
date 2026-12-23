@@ -1,0 +1,59 @@
+{
+  "format_version": 1,
+  "captures": [
+    {
+      "id": "cic-benign-3",
+      "dataset": "ciciot2023",
+      "version": "2023",
+      "group": "Benign_Final",
+      "split": "test",
+      "pcap": "ciciot2023/cic-benign-3.pcap",
+      "run": "runs/control/cic-benign-3",
+      "label_format": "scenario",
+      "label_source": "CICIoT2023 published capture classification (source class directory)",
+      "label_version": "2023",
+      "label": "benign"
+    },
+    {
+      "id": "cic-recon-portscan",
+      "dataset": "ciciot2023",
+      "version": "2023",
+      "group": "Recon-PortScan",
+      "split": "test",
+      "pcap": "ciciot2023/cic-recon-portscan.pcap",
+      "run": "runs/control/cic-recon-portscan",
+      "label_format": "scenario",
+      "label_source": "CICIoT2023 published capture classification (source class directory)",
+      "label_version": "2023",
+      "label": "malicious"
+    },
+    {
+      "id": "iot23-benign-4-1",
+      "dataset": "iot23",
+      "version": "2",
+      "group": "CTU-Honeypot-Capture-4-1",
+      "split": "test",
+      "pcap": "iot23-v2/CTU-Honeypot-Capture-4-1/traffic.pcap",
+      "run": "runs/control/iot23-benign-4-1",
+      "label_format": "zeek",
+      "label_source": "Stratosphere IoT-23 v2 published Zeek labels",
+      "label_version": "2",
+      "zeek": "iot23-v2/CTU-Honeypot-Capture-4-1/conn.log.labeled",
+      "benign_capture": true
+    },
+    {
+      "id": "iot23-mixed-8-1",
+      "dataset": "iot23",
+      "version": "2",
+      "group": "CTU-IoT-Malware-Capture-8-1",
+      "split": "test",
+      "pcap": "iot23-v2/CTU-IoT-Malware-Capture-8-1/traffic.pcap",
+      "run": "runs/control/iot23-mixed-8-1",
+      "label_format": "zeek",
+      "label_source": "Stratosphere IoT-23 v2 published Zeek labels",
+      "label_version": "2",
+      "zeek": "iot23-v2/CTU-IoT-Malware-Capture-8-1/conn.log.labeled",
+      "benign_capture": false
+    }
+  ]
+}

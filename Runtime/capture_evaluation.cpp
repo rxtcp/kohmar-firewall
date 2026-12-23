@@ -1,4 +1,5 @@
 #include "capture_evaluation.h"
+#include "../Capture/offline_profile.h"
 #include "../Capture/pcap_source.h"
 #include "adapters/capture_scores.h"
 
@@ -120,5 +121,9 @@ std::expected<void, Failure> run(const Input &input, const Output &output, Run &
   result.cpuSeconds = cpuSeconds(after) - cpuSeconds(before);
   result.peakRssKiB = after.ru_maxrss;
   return processed;
+}
+OutputResult writeProfile(const QString &features, const QString &templateDirectory,
+                          const QString &outputDirectory) {
+  return capture::writeOfflineProfile(features, templateDirectory, outputDirectory);
 }
 } // namespace evaluation

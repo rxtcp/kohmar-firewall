@@ -1,7 +1,10 @@
 export type Detector = 'pst' | 'som'
 export type ComparisonMode = 'datasets' | 'configuration'
 export type DatasetJob = { id: string, created_at: string, status: string, options: { mode: string, dataset?: string } }
-export type DatasetSource = { job: string, path: string, imported: boolean, report: DatasetReport }
+export type DatasetSource = {
+  job: string, path: string, imported: boolean, slicePath?: string, detailPath?: string, report: DatasetReport
+  detailFilters?: { detector: Detector, capture_id?: string, unit_id?: string }
+}
 export const metricLabels = {
   precision: 'Precision', recall: 'Recall', f1: 'F1', false_alerts_per_hour: 'Ложные тревоги в час',
 }

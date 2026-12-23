@@ -2,6 +2,7 @@
 
 import argparse
 from datetime import datetime, timedelta, timezone
+import hashlib
 from http.cookiejar import CookieJar
 import json
 import os
@@ -174,9 +175,14 @@ def check(compose, directory):
         "group": "fixture", "split": "test", "label_source": "fixture", "label_version": "1",
         "label_format": "scenario", "label": "benign",
     }]}
-    experiment(browser, base, csrf,
-               {"mode": "dataset", "input": "experiment.json", "dataset": "fixture", "split": "test"},
-               files | {"experiment.json": json.dumps(manifest).encode()})
+    dataset = experiment(browser, base, csrf,
+                         {"mode": "dataset", "input": "experiment.json", "dataset": "fixture", "split": "test"},
+                         files | {"experiment.json": json.dumps(manifest).encode()})
+    report_endpoint = base + f"/api/experiments/{dataset}"
+    metrics = open_url(browser, report_endpoint + "/download?path=metrics.json")
+    slices = json.loads(open_url(browser, report_endpoint + "/report?path=slices.json"))
+    assert slices["report_sha256"] == hashlib.sha256(metrics).hexdigest(), slices
+    assert [capture["id"] for capture in slices["captures"]] == ["fixture"], slices
     experiment(browser, base, csrf,
                {"mode": "benchmark", "input": capture.name, "capture": "fixture", "repeat": 2}, files)
 

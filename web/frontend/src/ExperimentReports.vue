@@ -2,8 +2,9 @@
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { api, download, errorMessage } from './api'
 import ScoreTimeline from './ScoreTimeline.vue'
+import type { DatasetSource } from './datasetComparison'
 
-const props = defineProps<{ jobId: string; active: boolean; files: { path: string; size: number }[]; initialReport?: string }>()
+const props = defineProps<{ jobId: string; active: boolean; files: { path: string; size: number }[]; initialReport?: string; initialDetails?: DatasetSource['detailFilters'] }>()
 const error = ref('')
 let selection = new AbortController()
 onUnmounted(() => selection.abort())
@@ -17,7 +18,7 @@ const run = ref<Report>()
 const page = ref<Page>()
 const offset = ref(0)
 const history = ref<number[]>([])
-const detector = ref('')
+const detector = ref(props.initialDetails?.detector ?? '')
 const alertsOnly = ref(false)
 const eofOnly = ref(false)
 const cell = ref('')
@@ -136,6 +137,10 @@ async function loadPage(next: number, extra: Record<string, string> = {}) {
     if (isScores.value && alertsOnly.value) fields.alert = 'true'
     if (isScores.value && eofOnly.value) fields.reason = 'eof'
     if (isDetails.value && cell.value) fields.cell = cell.value
+    if (isDetails.value && chosen.value === props.initialReport) {
+      if (props.initialDetails?.capture_id) fields.capture_id = props.initialDetails.capture_id
+      if (props.initialDetails?.unit_id) fields.unit_id = props.initialDetails.unit_id
+    }
     page.value = await read<Page>(endpoint(props.jobId, `/rows?${query(chosen.value, fields)}`))
     selected.value = -1
     packets.value = []

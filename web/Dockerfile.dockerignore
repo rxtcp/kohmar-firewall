@@ -27,6 +27,7 @@
 !tools/
 !tools/benchmark_pcap.py
 !tools/dataset_evaluation.py
+!tools/dataset_research.py
 !web/
 !web/frontend/
 !web/frontend/.node-version

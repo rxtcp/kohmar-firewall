@@ -3,6 +3,7 @@
 
 #include "../Detection/domain/training_state.h"
 #include "../Detection/domain/detector_results.h"
+#include "../Detection/domain/detection_input.h"
 
 #include <QStringList>
 
@@ -26,6 +27,8 @@ struct ReplayPacket {
   std::uint8_t protocol;
   unsigned wireLength;
 };
+
+FlowFeatures trainingFeatures(const FlowObservation &flow);
 
 enum class WindowClose { PacketLimit, Timeout, Eof };
 

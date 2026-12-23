@@ -57,6 +57,7 @@ const lists = ref<Job[]>([])
 const current = ref<Job>()
 const fileView = ref<'experiments' | 'comparison'>('experiments')
 const initialReport = ref('')
+const initialDetails = ref<DatasetSource['detailFilters']>()
 const reportSelection = ref(0)
 const mode = ref('score')
 const files = ref<File[]>([])
@@ -133,13 +134,14 @@ async function submit() {
 
 let selection = 0
 
-async function open(id: string, report = '') {
+async function open(id: string, report = '', detailFilters?: DatasetSource['detailFilters']) {
   const requested = ++selection
   error.value = ''
   try {
     const job = await api<Job>(endpoint(id))
     if (requested !== selection) return
     initialReport.value = report
+    initialDetails.value = detailFilters
     if (report) ++reportSelection.value
     current.value = job
     await nextTick()
@@ -149,7 +151,7 @@ async function open(id: string, report = '') {
 
 function openSource(source: DatasetSource) {
   fileView.value = 'experiments'
-  void open(source.job, source.path)
+  void open(source.job, source.path, source.detailFilters)
 }
 
 async function action(method: string, suffix: string) {
@@ -279,7 +281,7 @@ async function action(method: string, suffix: string) {
       </template>
     </div>
     <ExperimentReports :key="current.id + ':' + reportSelection" :job-id="current.id" :active="active"
-      :files="current.artifacts ?? []" :initial-report="initialReport" />
+      :files="current.artifacts ?? []" :initial-report="initialReport" :initial-details="initialDetails" />
   </section>
 </template>
 

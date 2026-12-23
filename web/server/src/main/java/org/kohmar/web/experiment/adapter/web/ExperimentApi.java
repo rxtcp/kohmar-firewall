@@ -43,7 +43,7 @@ import tools.jackson.databind.node.ObjectNode;
 @RequestMapping("/api/experiments")
 class ExperimentApi {
     private static final Set<String> FILTERS = Set.of("detector", "alert", "reason", "cell", "observation_id",
-            "packet_index", "capture_id", "type");
+            "packet_index", "capture_id", "unit_id", "type");
     private final ExperimentOperations jobs;
     private final ObjectMapper mapper;
     private final ReportReader reader;

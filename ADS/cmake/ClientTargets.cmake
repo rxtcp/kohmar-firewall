@@ -70,7 +70,7 @@ if(KOHMAR_BUILD_EVAL)
     set_target_properties(ads_eval PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}"
         AUTOMOC OFF AUTOUIC OFF)
     install(TARGETS ads_eval RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
-    foreach(tool IN ITEMS dataset_evaluation.py benchmark_pcap.py)
+    foreach(tool IN ITEMS dataset_evaluation.py dataset_research.py benchmark_pcap.py)
         configure_file("${KOHMAR_SOURCE_DIR}/tools/${tool}" "${PROJECT_BINARY_DIR}/ads-tools/${tool}" COPYONLY)
         install(FILES "${KOHMAR_SOURCE_DIR}/tools/${tool}" DESTINATION "${ads_install_data}/tools")
     endforeach()

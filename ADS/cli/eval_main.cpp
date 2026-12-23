@@ -89,7 +89,7 @@ QJsonObject packetFields(const QString &captureId, const capture::ReplayPacket &
 
 QJsonObject scoreFields(const QString &captureId, const DetectorScore &score,
                         const evaluation::ScorePosition &position, std::uint64_t id, std::uint64_t origin,
-                        bool alert) {
+                        bool alert, bool training) {
   QJsonObject row{{"capture_id", captureId},
                   {"detector", score.detector == DetectorId::Pst ? "pst" : "som"},
                   {"observation_id", qint64(id)},
@@ -106,6 +106,10 @@ QJsonObject scoreFields(const QString &captureId, const DetectorScore &score,
     row["packet_index"] = qint64(tcp->packet.index);
     row["timestamp_ns"] = timestamp(origin, tcp->packet.elapsed);
     row["session_id"] = qint64(tcp->session);
+    if (training) {
+      row["training_states"] = QString::fromLatin1(observed.context + observed.states);
+      row["training_predictor"] = std::to_underlying(observed.predictor);
+    }
   } else {
     const auto &window = std::get<std::reference_wrapper<const capture::ReplayWindow>>(position).get();
     QJsonArray indices;
@@ -117,6 +121,13 @@ QJsonObject scoreFields(const QString &captureId, const DetectorScore &score,
     row["packet_count"] = indices.size();
     row["packet_indices"] = indices;
     row["reason"] = closure(window.reason);
+    if (training) {
+      QJsonArray coefficients;
+      const auto features = capture::trainingFeatures(std::get<FlowObservation>(score.detail));
+      for (const auto value : features.coefficients())
+        coefficients.append(value);
+      row["training_coefficients"] = coefficients;
+    }
     if (score.output.winner)
       row["winner"] = *score.output.winner;
   }
@@ -143,7 +154,7 @@ int fail(const QString &message) {
   return 1;
 }
 
-int evaluate(const evaluation::Input &input, const QString &path, bool bench, bool includePackets) {
+int evaluate(const evaluation::Input &input, const QString &path, bool bench, bool includePackets, bool training) {
   const QFileInfo target(QDir::cleanPath(path));
   if (!target.absoluteDir().mkdir(target.fileName()))
     return fail(QStringLiteral("Cannot create new results directory %1").arg(path));
@@ -159,6 +170,8 @@ int evaluate(const evaluation::Input &input, const QString &path, bool bench, bo
                      {"packets_exported", includePackets},
                      {"tcp_feedback_files", false},
                      {"automatic_reactions", false}};
+  if (training)
+    report["training_features"] = true;
   if (!bench) {
     if (const auto executable = fingerprint(QCoreApplication::applicationFilePath()))
       report["evaluator_sha256"] = executable->value("sha256");
@@ -205,7 +218,7 @@ int evaluate(const evaluation::Input &input, const QString &path, bool bench, bo
   if (!bench)
     callbacks.score = [&](const DetectorScore &score, const evaluation::ScorePosition &position,
                           std::uint64_t id, std::uint64_t origin, bool alert) {
-      return writeJson(scores, scoreFields(input.captureId, score, position, id, origin, alert));
+      return writeJson(scores, scoreFields(input.captureId, score, position, id, origin, alert, training));
     };
   if (includePackets)
     callbacks.packet = [&](const capture::ReplayPacket &packet, std::uint64_t origin) {
@@ -268,22 +281,31 @@ int main(int argc, char **argv) {
   parser.setApplicationDescription(
       "Evaluate ADS detectors on a local classic PCAP using a read-only profile.");
   parser.addHelpOption();
-  parser.addPositionalArgument("mode", "score exports JSONL results. bench measures processing and hashing.");
+  parser.addPositionalArgument("mode", "score exports JSONL results. bench measures processing. write-profile writes native samples.");
   const QCommandLineOption pcap("pcap", "Read a local PCAP.", "file");
   const QCommandLineOption capture("capture", "Identify this input capture.", "id");
   const QCommandLineOption profile("profile", "Use ads.settings and training samples from this directory.",
                                    "dir");
   const QCommandLineOption output("output", "Create this new directory inside an existing parent.", "dir");
   const QCommandLineOption packets("packets", "Export accepted packet metadata in score mode.");
-  parser.addOptions({pcap, capture, profile, output, packets});
+  const QCommandLineOption training("training-features", "Include PST states and SOM features for offline training.");
+  const QCommandLineOption featureFile("feature-file", "Read a bounded JSON training feature set.", "file");
+  parser.addOptions({pcap, capture, profile, output, packets, training, featureFile});
   parser.process(app);
   const auto arguments = parser.positionalArguments();
-  if (arguments.size() != 1 || (arguments[0] != "score" && arguments[0] != "bench") ||
+  if (arguments == QStringList{"write-profile"}) {
+    if (parser.value(featureFile).isEmpty() || parser.value(profile).isEmpty() || parser.value(output).isEmpty() ||
+        parser.isSet(pcap) || parser.isSet(capture) || parser.isSet(packets) || parser.isSet(training))
+      parser.showHelp(2);
+    const auto written = evaluation::writeProfile(parser.value(featureFile), parser.value(profile), parser.value(output));
+    return written ? 0 : fail(written.error());
+  }
+  if (parser.isSet(featureFile) || arguments.size() != 1 || (arguments[0] != "score" && arguments[0] != "bench") ||
       parser.value(pcap).isEmpty() || parser.value(capture).isEmpty() || parser.value(profile).isEmpty() ||
-      parser.value(output).isEmpty() || (arguments[0] == "bench" && parser.isSet(packets)))
+      parser.value(output).isEmpty() || (arguments[0] == "bench" && (parser.isSet(packets) || parser.isSet(training))))
     parser.showHelp(2);
   std::signal(SIGINT, interrupt);
   std::signal(SIGTERM, interrupt);
   return evaluate({parser.value(pcap), parser.value(profile), parser.value(capture)}, parser.value(output),
-                  arguments[0] == "bench", parser.isSet(packets));
+                  arguments[0] == "bench", parser.isSet(packets), parser.isSet(training));
 }

@@ -1,5 +1,8 @@
 # Внедрение C++23
 
+Результаты относятся к ревизии и версиям инструментов, указанным ниже.
+Текущая поставка устройства использует Qt 6. [Сборка и CI](BUILDING.md)
+
 Исходная ревизия `e2f71c26e9b33c7ae2d56fe8b923d5a8513fb755`. Правки в
 `drvctl/module_settings.cpp`, `Runtime/adapters/capture_detection.cpp`,
 `PST/pst_node.cpp` и `SOM/selforganizedmap.cpp` уже были в рабочем дереве.

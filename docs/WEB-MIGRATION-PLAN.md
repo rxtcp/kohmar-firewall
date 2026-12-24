@@ -1,5 +1,8 @@
 # План миграции kohmar-firewall на веб-интерфейс
 
+Этот план описывает переход с Qt Widgets на веб и сохраняет исходные этапы.
+[Текущий запуск](WEB-OPERATIONS.md) · [Результаты миграции](WEB-MIGRATION-RESULTS.md)
+
 ## Цель и порядок работы
 
 Перенеси управление firewall и экран «Эксперименты» в браузер. На Linux IoT-устройстве должна работать
@@ -102,7 +105,7 @@ ctest --test-dir build/web-migration-headless --output-on-failure
 1. Добавь отдельную CMake-цель `adsd` с `QCoreApplication`. Переиспользуй `AdsPaths`,
    `prepareAdsApplication` и `AdsApplication`. Проверь, какие вызовы запуска и подписки
    сегодня инициирует главное окно, и перенеси обязанности службы в её точку входа. Привяжи
-   обновление и сверку политики к службе. [Точка входа ADS](../ADS/widgets/main.cpp) ·
+   обновление и сверку политики к службе. [Точка входа ADS](https://github.com/rxtcp/kohmar-firewall/blob/cd4c4bd9538040fa760cc14274637e31c2291b55/ADS/widgets/main.cpp) ·
    [Публичный API](../Runtime/application.h)
 2. Оставь поддерживаемые административные команды `ADS --check-policy database`,
    `ADS --initialize-policy database` и `ADS --load-policy [database]` с прежним поведением и
@@ -246,7 +249,7 @@ ctest --test-dir build/web-migration-headless --output-on-failure
    и устаревшие конфигурации запуска. Удали графический демонстратор SOM и его qmake-цель.
    Сохрани `som_model`, алгоритмы PST, диагностические CLI, файловую оценку, рабочие настройки,
    выборки и остальные нужные ресурсы. Перенеси установку скриптов экспериментов из графической
-   цели в поставку вычислителя или веб-исполнителя. [Графические цели ADS](../ADS/cmake/WidgetTargets.cmake) ·
+   цели в поставку вычислителя или веб-исполнителя. [Графические цели ADS](https://github.com/rxtcp/kohmar-firewall/blob/cd4c4bd9538040fa760cc14274637e31c2291b55/ADS/cmake/WidgetTargets.cmake) ·
    [Цели SOM](../SOM/CMakeLists.txt)
 3. Удали устаревшие условия сборки Widgets и обнови CMake, установку, CI и пресеты. Проверь
    чистую сборку на машине без Qt Gui и Widgets и состав чистой установки. При обновлении

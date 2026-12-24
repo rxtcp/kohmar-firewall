@@ -4,15 +4,24 @@
 Core, Network, Sql и Test, плагином QSQLITE и Python 3.9 или новее.
 Сокетные тесты используют локальные Unix- и TCP-сокеты. Для обмена по mTLS
 нужны утилита `openssl` и поддержка TLS в Qt Network. Веб-проверки используют
-Java 25, Gradle Wrapper, Node.js и Docker отдельно от CMake.
+Java 25, Gradle Wrapper, Docker и версию Node.js из
+[web/frontend/.node-version](../web/frontend/.node-version), отдельно от CMake.
 
-Из корня репозитория:
+Из корня репозитория соберите пользовательские тесты с файловым вычислителем.
 
 ```sh
-cmake -S . -B build/tests -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Debug
+cmake -S . -B build/tests -DBUILD_TESTING=ON -DKOHMAR_BUILD_EVAL=ON -DCMAKE_BUILD_TYPE=Debug
 cmake --build build/tests
-ctest --test-dir build/tests --output-on-failure
+ctest --test-dir build/tests -LE '^kernel$' --no-tests=error --output-on-failure
 ```
+
+Этот набор не загружает модуль ядра. Для реального модуля используйте
+[одноразовую Linux ВМ](#запуск-на-стенде-netfilter). В GitHub Actions задания
+[Code quality](../.github/workflows/quality.yml),
+[Web migration](../.github/workflows/web.yml) и
+[Research acceptance](../.github/workflows/research.yml) проверяют сборку, веб
+и исследовательский smoke-набор. `firewall-vm` и `duration-pilot` запускаются
+вручную с `main` на отдельных стендах.
 
 Для отдельной проверки протокола устройства достаточно собрать цели
 `test_device_commands` и `test_device_link`. Тест `test_device_exchange` поднимает
@@ -51,7 +60,8 @@ ctest --preset tsan --repeat until-fail:5 --output-on-failure
 | `test_ads_paths` | Приоритет локальной базы, исторического пути и шаблона, путь без рабочего override |
 | `test_installed_products`, `test_adsd_install` | Чистая установка, проверка библиотек Qt 6 без Gui и Widgets, ресурсные пути, сохранение SQLite и запуск из постороннего каталога |
 | `test_adsd_startup`, `test_som_demo` | Запуск службы без дисплея, завершение по SIGTERM, обучение и распознавание в диагностическом CLI |
-| Playwright | Подтверждённое правило в браузере, mTLS и роли, управление политикой, настройки и карта, PCAP, разметка и бенчмарк |
+| Playwright | Правила и режимы Firewall, журнал команд, mTLS и роли, настройки и карта SOM, PCAP, разметка и исследовательские отчёты |
+| `test_dataset_research` | Разрезы захватов, контроль пересечений, подготовка профилей, перенос и подбор порогов |
 | `test_detection_evaluation` | Сравнение PST, SOM и базовой модели на фиксированных синтетических профилях |
 | `test_saved_policy`, `test_alert_history` | Порядок и условия правил, DNS-селекторы, жизненный цикл автоматических правил, порог, хранение тревог и переходы коррекции |
 | `test_detection_context`, `test_policy_context` | Сценарии обнаружения, обучения, публикации и восстановления с подставными портами контекстов |
@@ -1519,6 +1529,9 @@ KOHMAR_TEST_GRPC=1 KOHMAR_TEST_GRPC_UNARY=1 KOHMAR_TEST_INTERACTION_BUILD="$b" \
 Тест дедлайна сохраняет код `DEADLINE_EXCEEDED` и явный повтор по тому
 же ID. Тесты профилей сверяют число реальных TCP-соединений.
 
+Для проверки отчёта задайте `attempt_dir` с путём каталога принятой
+попытки, содержащего `report.json`.
+
 ### T18. ZeroMQ
 
 Соберите C++ с `KOHMAR_BUILD_ZMQ=ON` и Java с `KOHMAR_ZMQ_SDK`. Для
@@ -1528,7 +1541,7 @@ KOHMAR_TEST_GRPC=1 KOHMAR_TEST_GRPC_UNARY=1 KOHMAR_TEST_INTERACTION_BUILD="$b" \
 ctest --test-dir build/research --output-on-failure -R '^test_benchmark_zmq$'
 KOHMAR_TEST_INTERACTION_BUILD="$PWD/build/research" KOHMAR_TEST_ZMQ=1 \
   npm --prefix web/frontend test -- interaction-study.spec.ts -g 'T18'
-python3 -B tools/check_transport.py <каталог-принятой-попытки>
+python3 -B tools/check_transport.py "${attempt_dir:?Укажите путь принятой попытки}"
 ```
 
 Тест использует два маршрута с действительным ключом, проверяет
@@ -1546,7 +1559,7 @@ S08 запускается в изолированном сетевом прос
 ctest --test-dir build/research --output-on-failure -R '^test_benchmark_quic$'
 KOHMAR_TEST_INTERACTION_BUILD="$PWD/build/research" KOHMAR_TEST_QUIC=1 \
   npm --prefix web/frontend test -- interaction-study.spec.ts -g 'T19'
-python3 -B tools/check_transport.py <каталог-принятой-попытки>
+python3 -B tools/check_transport.py "${attempt_dir:?Укажите путь принятой попытки}"
 ```
 
 Две роли подтверждают факт возобновления сессии. Независимый клиент
@@ -1567,7 +1580,7 @@ PYTHONPATH="$KOHMAR_RABBIT_SDK/python${PYTHONPATH:+:$PYTHONPATH}" \
 KOHMAR_TEST_INTERACTION_BUILD="$PWD/build/research" KOHMAR_TEST_RABBIT=1 \
   python3 web/tests/run_playwright.py interaction-study.spec.ts --workers=1 \
   --grep 'T20 (transport commands|coordinator interruption)'
-python3 -B tools/check_transport.py <каталог-принятой-попытки>
+python3 -B tools/check_transport.py "${attempt_dir:?Укажите путь принятой попытки}"
 ```
 
 Нативные тесты проверяют 100 прикладных подтверждений в каждом направлении,
@@ -1591,7 +1604,7 @@ ctest --test-dir build/research --output-on-failure --no-tests=error -R '^test_b
 KOHMAR_TEST_INTERACTION_BUILD="$PWD/build/research" KOHMAR_TEST_KAFKA=1 \
   python3 web/tests/run_playwright.py interaction-study.spec.ts --workers=1 \
   --grep 'T21 (transport commands|coordinator interruption)'
-python3 -B tools/check_transport.py <каталог-принятой-попытки>
+python3 -B tools/check_transport.py "${attempt_dir:?Укажите путь принятой попытки}"
 ```
 
 Независимый клиент проверяет mTLS, предел тела, порядок по ключу, повторное

@@ -2,6 +2,10 @@
 
 All Linux userspace targets use ISO C++23, including the controller, test fixtures and benchmarks. Use a compiler and standard library that support the C++23 code in this repository. The Make and qmake builds use the `-std=c++23` spelling. Probe any new library API with the target compiler and standard library before adopting it. The kernel module builds as C through Kbuild against the target kernel headers.
 
+Current CI builds the userspace code with GCC 14 and Clang 19. For the first
+launch or for deployment, follow the [web and device guide](WEB-OPERATIONS.md).
+[CI build matrix](../.github/workflows/quality.yml)
+
 | Profile | Required build and verification tools |
 | --- | --- |
 | Device and diagnostics | CMake 3.20 or newer, Qt 6 Core, Network and Sql with QSQLITE. CTest uses Qt Test and Python 3.9 or newer. The device exchange and lab tests generate temporary certificates with OpenSSL. |
@@ -118,6 +122,39 @@ the last trained map remains active. A correction reports separately whether fee
 which model was installed or retained and whether Policy confirmed withdrawal. Journal compaction
 would need an ordered replay equivalence test using the initial samples, epoch, coefficients and
 held-out predictions.
+
+## Устройство и детекторы
+
+Наблюдения из кольца ядра обрабатывает `Capture/`. PST оценивает
+неожиданность последовательности состояний TCP по шкале 0–100. При
+начале сессии учитываются только наблюдавшиеся состояния. Профиль из
+репозитория использует глубину 3 и порог 40. Повторы SYN и SYN-ACK одной
+рукопожатной последовательности не меняют её. Сброс, завершение с обеих
+сторон, новое открытие или пять минут неактивности начинают новую сессию.
+Приёмник хранит до 100 000 TCP-сессий, а для записи выделен отдельный
+бюджет 16 МиБ. [Параметры ADS](../ADS/assets/ads.settings) ·
+[Обработка TCP](../Capture/receiver_tcp_sessions.cpp)
+
+SOM оценивает признаки окна IPv4-трафика. Поставляемая выборка из восьми
+синтетических профилей содержит среднюю длину пакета,
+число разных источников, долю ICMP, долю малоактивных соединений,
+число открытий TCP, долю UDP, число пакетов короче 80 и длиннее 2 000 байт
+и частоту пакетов. Окно завершается по лимиту пакетов или через две секунды.
+Параметр `#window N` задаёт опорный размер для масштабирования числа
+открытий TCP, коротких и длинных пакетов. Выборки из восьми признаков без
+частоты пакетов тоже поддерживаются. Для автоматического правила окно
+должно быть полным и однозначно указывать цель. Для TCP требуется
+наблюдение открытия соединения. По умолчанию автоматические правила
+отключены в обоих детекторах.
+[Выборка SOM](../ADS/assets/flow.samples) ·
+[Формирование окна](../Capture/receiver_flow_window.cpp)
+
+Каждая очередь детектора хранит до 1 024 последних наблюдений, история
+каждого детектора — до 512 тревог. При замене карты очередь SOM очищается.
+Счётчики потерь захвата, очередей и вердиктов ядра учитываются отдельно.
+[Очереди](../Capture/packet_receiver.h) ·
+[История](../Detection/domain/alert_history.h) ·
+[Диагностика](OPERATIONS.md#хранение-и-диагностика)
 
 ## ADS component boundaries
 
@@ -316,6 +353,10 @@ manifest, score and benchmark outputs, and end-to-end loopback test.
 
 
 ## Independent web build
+
+Use Java 25 and the Node.js version pinned in
+[web/frontend/.node-version](../web/frontend/.node-version). The repository
+supplies the Gradle wrapper.
 
 ```sh
 (cd web/server && ./gradlew --no-daemon check bootJar)

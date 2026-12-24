@@ -1,6 +1,8 @@
-# Входы для этапа 8
+# Входы пилота CICIoT2023 и IoT-23 v2
 
-Базовый манифест содержит тестовые входы предыдущего пилота. В `sources.json` закреплены источники, размеры, SHA-256 и границы фрагментов. Данные восстанавливаются в `build/dataset-comparison-depth-data/`. Для повторной загрузки фрагмента достаточно диапазона байтов из манифеста. В каждом диапазоне оставлены только полные записи PCAP.
+Базовый манифест содержит тестовые входы для парных сравнений.
+Запускайте команды из корня репозитория. `--verify-only` проверяет уже
+загруженные файлы локально. Полный эксперимент требует отдельного разбиения. В `sources.json` закреплены источники, размеры, SHA-256 и границы фрагментов. Данные восстанавливаются в `build/dataset-comparison-depth-data/`. Для повторной загрузки фрагмента достаточно диапазона байтов из манифеста. В каждом диапазоне оставлены только полные записи PCAP.
 
 ```sh
 python3 research/dataset-comparison-depth/fetch_samples.py
@@ -19,4 +21,7 @@ python3 tools/dataset_evaluation.py build/dataset-comparison-depth-data/pilot.ex
 
 CICIoT2023 опубликован Canadian Institute for Cybersecurity, University of New Brunswick. Зеркало закреплено за ревизией `dac6afc7c1f6242202abf6059932e4c4d166e662`. Явное разрешение на повторную публикацию этих PCAP на проверенной странице издателя не подтверждено. [Издатель](https://www.unb.ca/cic/datasets/iotdataset-2023.html) · [Ревизия зеркала](https://huggingface.co/datasets/bencorn/CIC-IoT-2023/tree/dac6afc7c1f6242202abf6059932e4c4d166e662)
 
-IoT-23 v2 опубликован Stratosphere Laboratory, CTU in Prague. На странице исходного IoT-23 указана CC BY 2.0. Для v2 использованы файлы из официального каталога. PCAP и журналы обоих наборов находятся в локальном каталоге проекта. В Git записаны манифесты и воспроизводимое получение. [Каталог v2](https://mcfp.felk.cvut.cz/publicDatasets/IoT-23-Dataset-v2/) · [Описание и сведения об атрибуции](https://www.stratosphereips.org/datasets-iot23)
+IoT-23 v2 опубликован Stratosphere Laboratory, CTU in Prague. На странице исходного IoT-23 указана CC BY 2.0. Для v2 использованы файлы из официального каталога. Скрипт сохраняет PCAP и журналы в локальном каталоге проекта. Git хранит
+манифесты и способ воспроизводимого получения. [Каталог v2](https://mcfp.felk.cvut.cz/publicDatasets/IoT-23-Dataset-v2/) · [Описание и сведения об атрибуции](https://www.stratosphereips.org/datasets-iot23)
+
+[Результаты пилота](pilot-results.md) · [Файловая оценка](../../docs/DATASET-EVALUATION.md)

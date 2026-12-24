@@ -1,5 +1,9 @@
 # Задание для Codex. Углубить сравнение датасетов Firewall
 
+Этот промпт сохраняет постановку выполненной работы. Для воспроизведения
+текущего результата используйте [команды оценки](DATASET-EVALUATION.md#воспроизводимый-запуск)
+и [материалы пилота](../research/dataset-comparison-depth/README.md).
+
 Репозиторий `rxtcp/kohmar-firewall`. Прочитай `docs/DATASET-COMPARISON-DEPTH-PLAN.md` или переданный вместе с этим заданием `DATASET-COMPARISON-DEPTH-PLAN.md` в рабочей области. В Cloud исходный файл доступен по пути `/workspace/DATASET-COMPARISON-DEPTH-PLAN.md`. Критерии приёмки из плана обязательны. Перед правками прочитай `AGENTS.md` и `web/AGENTS.md`.
 
 ## Ветка и порядок работы

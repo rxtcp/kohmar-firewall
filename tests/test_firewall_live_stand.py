@@ -39,6 +39,8 @@ class FirewallLiveStandTest(unittest.TestCase):
                          {"planned": 12, "sent": 12, "delivered": 6, "blocked": 4, "undetermined": 2})
         self.assertEqual(report["metrics"]["ordinary_block_rate"]["value"], 1 / 5)
         self.assertEqual(report["metrics"]["ordinary_coverage"]["value"], 5 / 6)
+        self.assertAlmostEqual(report["metrics"]["delivery_rate"]["value"], 6 / 0.11)
+        self.assertEqual(report["losses"]["span_ns"], "112000000")
         self.assertTrue(all(item["expected"] == item["outcome"] for item in report["messages"]))
         decision = next(item for item in report["messages"] if item["id"] == "m09")
         self.assertEqual(decision["outcome"], "blocked")
@@ -128,6 +130,8 @@ class FirewallLiveStandTest(unittest.TestCase):
         unsent = self.report([])
         self.assertEqual(unsent["metrics"]["ordinary_block_rate"], {"value": None, "reason": "no_known_ordinary"})
         self.assertEqual(unsent["losses"], {"value": None, "reason": "missing_counters"})
+        incomplete = correlate(self.manifest, self.records, "partial", "receiver_timeout")
+        self.assertIsNone(incomplete["metrics"]["delivery_rate"]["value"])
 
     def test_interrupt_reaps_the_started_receiver(self):
         start_receiver = subprocess.Popen

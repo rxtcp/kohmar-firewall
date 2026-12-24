@@ -229,7 +229,16 @@ def measured_losses(snapshots):
     if any(delay(first, last) is None or any(last["losses"][key] < first["losses"][key] for key in LOSS_FIELDS)
            for first, last in zip(snapshots, snapshots[1:])):
         return {"value": None, "reason": "counter_reset_or_clock"}
-    return {"value": values, "reason": None}
+    return {"value": values, "reason": None, "clock": before["clock"], "span_ns": delay(before, after)}
+
+
+def delivery_rate(sent, received, status):
+    if status != "complete":
+        return {"value": None, "reason": "partial_attempt"}
+    if not sent or len({event["clock"] for event in sent + received}) != 1:
+        return {"value": None, "reason": "no_comparable_clocks"}
+    span = max(int(event["at_ns"]) for event in sent + received) - min(int(event["at_ns"]) for event in sent)
+    return dict(ratio(len(received) * 10**9, span, "zero_duration"), span_ns=str(span), clock=sent[0]["clock"])
 
 
 def correlate(manifest, records, status="complete", failure=None):
@@ -265,6 +274,8 @@ def correlate(manifest, records, status="complete", failure=None):
     same_sender = len({(event["clock"], event["boot_id"]) for event in sent}) == 1
     metrics["offer_rate"] = (dict(ratio((len(sent) - 1) * 10**9, wall, "zero_duration"), span_ns=str(wall))
                              if same_sender else {"value": None, "reason": "no_comparable_clocks", "span_ns": None})
+    received = [grouped[item["id"]]["received"][0][1] for item in messages if item["outcome"] == "delivered"]
+    metrics["delivery_rate"] = delivery_rate(sent, received, status)
     return {
         "kind": "firewall_live", "format_version": 1, "status": status, "failure": failure,
         **{key: manifest[key] for key in ("series_id", "run_id", "mode", "pace_ms", "timeout_ms",

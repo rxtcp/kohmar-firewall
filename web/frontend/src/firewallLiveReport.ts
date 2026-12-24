@@ -1,5 +1,6 @@
 type Outcome = 'delivered' | 'blocked' | 'undetermined'
 type Ratio = { value: number | null; reason: string | null }
+type Rate = Ratio & { span_ns?: string | null }
 type Message = {
   id: string; traffic: 'ordinary' | 'target'; outcome: Outcome; reason: string | null; evidence: number[]
   chain: { alert_id?: string; rule_id?: number | null; command_id?: string; applied?: boolean; reason?: string } | null
@@ -11,8 +12,8 @@ export type FirewallRun = {
   totals: Record<Outcome, number> & { sent: number; planned: number }
   ordinary: { blocked: number; known: number; planned: number }
   metrics: { ordinary_block_rate: Ratio; ordinary_coverage: Ratio; rule_apply_delay: { median_ns: number | null; measured: number }
-    offer_rate: Ratio & { span_ns?: string | null } }
-  losses: { value: Record<string, number> | null; reason: string | null }
+    offer_rate: Rate; delivery_rate?: Rate }
+  losses: { value: Record<string, number> | null; reason: string | null; span_ns?: string }
   artifacts: { observations: { path: string; sha256: string } }
   messages: Message[]
   ignored_old_boot: number; conflicting_observations: number
@@ -30,6 +31,8 @@ const finite = (value: unknown) => typeof value === 'number' && Number.isFinite(
 const numeric = (value: unknown) => value === null || finite(value)
 const name = (value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9_.-]{1,96}$/.test(value)
 const hash = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+const duration = (value: unknown) => value == null || typeof value === 'string' && /^\d{1,20}$/.test(value)
+const rate = (value?: Rate) => numeric(value?.value) && duration(value?.span_ns)
 const outcomes = ['delivered', 'blocked', 'undetermined'] as const
 
 function validRun(run: FirewallRun) {
@@ -43,8 +46,8 @@ function validRun(run: FirewallRun) {
     run.ordinary.blocked <= run.ordinary.known && run.ordinary.known <= run.ordinary.planned &&
     numeric(run.metrics?.ordinary_block_rate?.value) && numeric(run.metrics?.ordinary_coverage?.value) &&
     numeric(run.metrics?.rule_apply_delay?.median_ns) && integer(run.metrics?.rule_apply_delay?.measured) &&
-    numeric(run.metrics?.offer_rate?.value) && (run.metrics.offer_rate.span_ns == null ||
-      typeof run.metrics.offer_rate.span_ns === 'string' && /^\d{1,20}$/.test(run.metrics.offer_rate.span_ns)) && run.losses &&
+    rate(run.metrics?.offer_rate) && (!run.metrics.delivery_rate || rate(run.metrics.delivery_rate)) && run.losses &&
+    duration(run.losses.span_ns) &&
     (run.losses.value === null || Object.values(run.losses.value ?? {}).every(integer)) &&
     run.artifacts?.observations?.path === 'firewall-observations.jsonl' && hash(run.artifacts.observations.sha256) &&
     (!run.dataset_metrics || run.dataset_metrics.path === 'metrics.json' && hash(run.dataset_metrics.sha256)) &&

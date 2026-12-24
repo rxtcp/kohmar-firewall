@@ -45,6 +45,8 @@ test('opens a Firewall fixture report and verifies the selected observation', as
     await expect(report.getByText('Фикстура', { exact: true })).toBeVisible()
     await expect(report).toContainText('1 / 5')
     await expect(report).toContainText('5 / 6')
+    await expect(report.getByText('Подтверждённая доставка, сообщений/с')).toBeVisible()
+    await expect(report).toContainText('54,545')
     await report.getByLabel('Сообщение').selectOption('m09')
     await expect(report.getByText('Команда apply-10')).toBeVisible()
     await report.getByRole('button', { name: 'Открыть наблюдения' }).press('Enter')

@@ -114,9 +114,15 @@ async function openEvidence() {
       <div><dt>Темп подачи, сообщений/с</dt><dd>{{ format(run.metrics.offer_rate.value) }}
         <span v-if="run.metrics.offer_rate.span_ns"> · период {{ run.metrics.offer_rate.span_ns }} нс</span>
       </dd></div>
+      <div v-if="run.metrics.delivery_rate"><dt>Подтверждённая доставка, сообщений/с</dt>
+        <dd>{{ format(run.metrics.delivery_rate.value) }}
+          <span v-if="run.metrics.delivery_rate.span_ns"> · период {{ run.metrics.delivery_rate.span_ns }} нс</span>
+        </dd></div>
     </dl>
     <p v-if="run.losses.value">Потери · {{ Object.entries(lossLabels).map(([key, label]) =>
-      label + ' ' + (run?.losses.value?.[key] ?? '—')).join(' · ') }}</p>
+      label + ' ' + (run?.losses.value?.[key] ?? '—')).join(' · ') }}
+      <span v-if="run.losses.span_ns"> · период {{ run.losses.span_ns }} нс</span>
+    </p>
     <p v-else>Потери · {{ run.losses.reason === 'counter_reset_or_clock' ? 'Сброс счётчиков или разные часы' : 'Нет пары снимков счётчиков' }}</p>
     <p v-if="run.ignored_old_boot || run.conflicting_observations">
       События предыдущего запуска {{ run.ignored_old_boot }} · Противоречащие записи {{ run.conflicting_observations }}.

@@ -62,7 +62,7 @@ test('v1 records an offline alert and confirms one policy sync after losing the 
   })
   const closed = once(client, 'close')
   try {
-    await page.getByRole('button', { name: 'Политика', exact: true }).press('Enter')
+    await page.getByRole('button', { name: 'Управление', exact: true }).press('Enter')
     const send = page.getByRole('button', { name: 'Сверить политику и DNS' })
     await expect(send).toBeEnabled({ timeout: 15000 })
     const guide = page.getByRole('button', { name: 'Справка' })
@@ -89,6 +89,7 @@ test('v1 records an offline alert and confirms one policy sync after losing the 
     await send.press('Enter')
     await expect(page.getByRole('status')).toContainText(ids[0])
     note('recovered ID')
+    await page.getByRole('navigation', { name: 'Подразделы' }).getByRole('button', { name: 'Журнал команд' }).press('Enter')
     await expect(page.getByRole('row').filter({ hasText: ids[0] })).toContainText('Подтверждено', { timeout: 18000 })
     note('UI confirmed')
     expect(ids).toHaveLength(1)

@@ -181,10 +181,10 @@ async function prepareArchive(request: Request) {
   <div class="study-workspace">
     <header class="study-header">
       <div>
-        <p class="study-path">Эксперименты / Java и C++</p>
         <h2 tabindex="-1" ref="title">Связь Java и C++</h2>
       </div>
       <div v-if="allowed && stand" class="actions">
+        <span v-if="stand.stands?.length" class="muted">{{ stand.stands.join(', ') }}</span>
         <span class="stand-status" :class="{ ready: stand.available }">{{ stand.available ? 'Агенты готовы' : 'Агенты недоступны' }}</span>
         <span v-if="!stand.operator" class="muted">Только просмотр</span>
         <button v-if="!stand.available" @click="load">Проверить стенд</button>
@@ -240,7 +240,7 @@ async function prepareArchive(request: Request) {
         <StudyLive v-show="view === 'progress'" :key="card.id" :card="card" :connected="connected" />
         <div v-if="view === 'results'" class="study-results">
           <StudyVariantResults v-if="transportResults" :key="card.id" :study="card" :filter="runVariant" @filter="filterRuns" />
-          <section class="run-list">
+          <section class="run-list panel">
             <div class="panel-title">
               <h3 tabindex="-1" ref="runsHeading">{{ variant ? 'Прогоны · ' + variant.variant.adapter + ' · ' + variant.variant.profile : 'Прогоны' }}</h3>
               <button v-if="runVariant" @click="filterRuns()">Все прогоны</button>
@@ -267,8 +267,8 @@ async function prepareArchive(request: Request) {
 
 <style scoped>
 .study-workspace {
-  --study-accent: #414bce;
-  --study-teal: #137f77;
+  --study-accent: var(--comparison-control);
+  --study-teal: var(--comparison-candidate);
   --blue: var(--study-accent);
   display: grid;
   gap: var(--gap);
@@ -288,7 +288,7 @@ async function prepareArchive(request: Request) {
 .level-switch button[aria-pressed=true] { border-color: var(--study-accent); color: white; background: var(--study-accent) }
 .setup-view { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); align-items: start; gap: var(--gap) }
 .setup-form :deep(.fields) { grid-template-columns: repeat(2, minmax(0, 1fr)) }
-.setup-form :deep(.scenario) { padding: 1rem; background: #f4f6fb; border-radius: 8px }
+.setup-form :deep(.scenario) { padding: 1rem; background: #eef5f1; border-radius: 8px }
 .run-list, .study-results, .study-history { display: grid; gap: var(--gap) }
 .study-history { border-radius: 10px }
 @media (max-width: 920px) { .setup-view { grid-template-columns: minmax(0, 1fr) } }

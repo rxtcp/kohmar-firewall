@@ -1,13 +1,28 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, useId, watch } from 'vue'
 import type { Device, LinkedAlert } from './device'
 import { localTime } from './format'
 import Icon from './Icon.vue'
 
 const props = defineProps<{ preview: boolean; alerts: LinkedAlert[]; device?: Device; canCorrect: boolean }>()
-const emit = defineEmits<{ send: [type:string, params:Record<string,unknown>]; all: []; rule: [id: number]; correct: [event: LinkedAlert] }>()
-const dialog = ref<HTMLDialogElement>()
-const selected = ref<LinkedAlert>()
+const emit = defineEmits<{ send: [type:string, params:Record<string,unknown>]; all: []; rule: [id: number]; correct: [event: LinkedAlert]; som: [cell: number, version: string] }>()
+const detail = ref<HTMLElement>()
+const title = ref<HTMLHeadingElement>()
+const detailId = useId()
+const selectedKey = ref('')
+const trigger = ref<HTMLButtonElement>()
+const selected = computed(() => props.alerts.find(event => key(event) === selectedKey.value))
+function key(event: LinkedAlert) { return event.boot_id + '/' + event.sequence }
+const range = computed(() => Math.max(100, selected.value?.score ?? 0, selected.value?.threshold ?? 0))
+const cell = computed(() => {
+  const winner = selected.value?.features?.winner
+  const version = selected.value?.features?.model_version
+  const model = props.device?.snapshot?.som
+  const index = Number(winner)
+  if (winner == null || version == null || !model || String(version) !== model.version ||
+      !Number.isInteger(index) || index < 0 || index >= model.scores.length) return undefined
+  return { index, version: model.version }
+})
 const permanent = ref(false)
 const labels: Record<string,string> = {
   states:'Последние коды состояний TCP', state_count:'Длина последовательности', source_port:'Порт источника',
@@ -27,13 +42,25 @@ function reviewer(event:LinkedAlert) {
   return Object.values(props.device?.commands ?? {}).find(c=>c.type === 'confirm_alert' && c.status === 'applied' &&
       c.parameters?.boot_id === event.boot_id && c.parameters.alert_id === event.alert_id)?.operator
 }
-function show(event:LinkedAlert) {
-  selected.value = event
+async function show(event: LinkedAlert, source?: EventTarget | null) {
+  if (source instanceof HTMLButtonElement) trigger.value = source
+  selectedKey.value = key(event)
   permanent.value = false
-  if (!dialog.value?.open) dialog.value?.showModal()
+  await nextTick()
+  if (detail.value instanceof HTMLDialogElement && !detail.value.open) detail.value.showModal()
+  title.value?.focus()
+}
+function resetDetail() {
+  selectedKey.value = ''
+  permanent.value = false
+  if (trigger.value?.isConnected) trigger.value.focus()
+}
+function closeDetail() {
+  if (detail.value instanceof HTMLDialogElement && detail.value.open) detail.value.close()
+  else resetDetail()
 }
 function submit(type:string,params:Record<string,unknown>) {
-  dialog.value?.close()
+  closeDetail()
   emit('send',type,params)
 }
 const detector = ref('')
@@ -55,7 +82,8 @@ watch(last, () => { page.value = Math.min(page.value, last.value) })
 </script>
 
 <template>
-  <section class="panel alerts">
+  <section class="panel alerts" :class="{ 'alerts-workspace': !preview }">
+    <div class="alert-list">
     <div class="panel-title">
       <h2>{{ preview ? 'Последние тревоги' : 'Журнал тревог' }}</h2>
       <button v-if="preview" class="link" @click="$emit('all')">Все тревоги <Icon name="arrow" :size="16" /></button>
@@ -84,8 +112,8 @@ watch(last, () => { page.value = Math.min(page.value, last.value) })
     <div v-else class="scroll">
       <table>
         <thead><tr><th>Тревога</th><th>Время</th><th>Детектор</th><th>Оценка / порог</th><th>Правило</th><th>Статус правила</th><th>Коррекция</th></tr></thead>
-        <tbody><tr v-for="event in rows" :key="event.boot_id + '/' + event.sequence">
-          <td><button class="link" @click="show(event)">#{{ event.alert_id }}</button>
+        <tbody><tr v-for="event in rows" :key="key(event)" :class="{ selected: selectedKey === key(event) }">
+          <td><button class="link" :aria-expanded="selectedKey === key(event)" :aria-controls="selectedKey === key(event) ? detailId : undefined" @click="show(event, $event.currentTarget)">#{{ event.alert_id }}</button>
             <small v-if="reviewer(event)">Подтвердил {{ reviewer(event) }}</small></td><td :title="event.observed_at">{{ localTime(event.observed_at) }}</td>
           <td><span class="tag" :class="event.detector">{{ event.detector?.toUpperCase() }}</span></td>
           <td><b class="bad">{{ event.score }}</b> / {{ event.threshold }}</td>
@@ -104,13 +132,19 @@ watch(last, () => { page.value = Math.min(page.value, last.value) })
       {{ page + 1 }} из {{ last + 1 }}
       <button :disabled="page === last" @click="page++">Далее</button>
     </div>
-    <dialog ref="dialog" aria-labelledby="detail-title">
-      <template v-if="selected">
-        <div class="panel-title"><h2 id="detail-title">{{ selected.detector?.toUpperCase() }} · тревога #{{ selected.alert_id }}</h2>
-          <button aria-label="Закрыть" class="icon" @click="dialog?.close()"><Icon name="close"/></button></div>
-        <p>{{ localTime(selected.observed_at) }} · {{ selected.detector === 'pst' ? 'Проверка последовательности состояний TCP' : 'Оценка окна трафика по карте SOM' }}</p>
-        <p v-if="selected.score != null && selected.threshold != null">Оценка <b>{{ selected.score }}</b> достигла порога {{ selected.threshold }}.
-          Превышение {{ (selected.score-selected.threshold).toLocaleString('ru-RU',{maximumFractionDigits:6}) }}.</p>
+    </div>
+    <component v-if="selected" :is="preview ? 'dialog' : 'section'" ref="detail" class="alert-detail"
+      :id="detailId" :aria-labelledby="detailId + '-title'" @close="resetDetail">
+        <div class="panel-title"><h2 ref="title" :id="detailId + '-title'" tabindex="-1">Тревога #{{ selected.alert_id }}</h2>
+          <button aria-label="Закрыть" class="icon" @click="closeDetail"><Icon name="close"/></button></div>
+        <p>{{ selected.detector?.toUpperCase() }} · {{ localTime(selected.observed_at) }} · {{ selected.detector === 'pst' ? 'Проверка последовательности состояний TCP' : 'Оценка окна трафика по карте SOM' }}</p>
+        <div v-if="selected.score != null && selected.threshold != null" class="alert-rating">
+          <div class="panel-title"><b>Оценка {{ selected.score }}</b><span>Порог {{ selected.threshold }}</span></div>
+          <div class="rating-track" aria-hidden="true">
+            <span :style="{ width: (100 * selected.score / range) + '%' }"></span>
+            <i :style="{ left: (100 * selected.threshold / range) + '%' }"></i>
+          </div>
+        </div>
         <dl><template v-for="(value,key) of selected.features" :key="key"><dt>{{ labels[key] ?? key }}</dt>
           <dd>{{ key === 'predictor' ? ['—','HTTP','FTP','HTTPS','SSH','Telnet','Общая'][Number(value)] : value }}</dd>
         </template></dl>
@@ -118,13 +152,15 @@ watch(last, () => { page.value = Math.min(page.value, last.value) })
         <p v-if="selected.target">Цель реакции · {{ selected.target.direction === 1 ? 'Вход' : 'Выход' }} ·
           {{ ['Любой протокол','TCP','UDP','ICMP'][selected.target.protocol] }} ·
           {{ selected.target.source }}:{{ selected.target.source_port ?? '*' }} → {{ selected.target.destination }}:{{ selected.target.destination_port ?? '*' }}</p>
+        <p v-if="selected.ruleStatus">Правило <b>{{ states[selected.ruleStatus] ?? selected.ruleStatus }}</b></p>
         <p v-if="automatic">Активное правило {{ automatic.rule_id }} · совпадений {{ automatic.packets_matched }}
           <span v-if="automatic.estimated_seconds_left != null"> · осталось около {{ automatic.estimated_seconds_left }} с</span></p>
         <p v-if="reviewer(selected)">Тревогу подтвердил {{ reviewer(selected) }}.</p>
         <div class="actions">
-          <button v-if="device?.capabilities?.includes('alert_review') && !reviewer(selected)" :disabled="!current"
+          <button v-if="cell" class="link" @click="emit('som', cell.index, cell.version)">Открыть ячейку SOM</button>
+          <button class="primary" v-if="device?.capabilities?.includes('alert_review') && !reviewer(selected)" :disabled="!current"
             @click="submit('confirm_alert',{boot_id:selected.boot_id,alert_id:selected.alert_id})">Подтвердить тревогу</button>
-          <button v-if="selected.can_correct" :disabled="!current" @click="dialog?.close();$emit('correct',selected)">Ложная тревога</button>
+          <button v-if="selected.can_correct" :disabled="!current" @click="closeDetail();$emit('correct',selected)">Ложная тревога</button>
           <button v-if="automatic" :disabled="!current" @click="submit('revoke',{boot_id:selected.boot_id,rule_id:automatic.rule_id})">Отозвать правило</button>
           <button v-if="selected.target?.source && selected.target.destination" :disabled="!current || !device?.snapshot?.policy?.version"
             @click="permanent=!permanent">Создать постоянное правило</button>
@@ -136,11 +172,27 @@ watch(last, () => { page.value = Math.min(page.value, last.value) })
           <p>Тот же детектор и та же пара адресов, если они известны.</p>
           <button v-for="row of similar.slice(0,10)" :key="row.boot_id+row.sequence" class="link" @click="show(row)">#{{ row.alert_id }} · {{ localTime(row.observed_at) }}</button>
         </details>
-      </template>
-    </dialog>
+    </component>
+    <div v-else-if="!preview && rows.length" class="empty alert-detail">
+      <Icon name="alert" :size="26" />
+      <b>Выберите тревогу</b>
+      <p>Здесь откроются оценка, признаки и состояние правила.</p>
+    </div>
   </section>
 </template>
 <style scoped>
+.alerts-workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr); align-items: start; gap: var(--gap); background: transparent; border: 0; padding: 0; box-shadow: none }
+.alerts-workspace > * { margin: 0 }
+.alerts-workspace .alert-list, section.alert-detail, div.alert-detail { min-width: 0; background: white; border: 1px solid var(--border); border-radius: 11px; padding: var(--pad) }
+.alert-list > * + *, .alert-detail > * + * { margin-top: 12px }
+.alerts-workspace .fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)) }
+.alert-list tr.selected { background: var(--accent-soft) }
+.alert-rating { padding: .9rem; background: #eef5f1; border-radius: 8px }
+.rating-track { position: relative; height: 9px; margin-top: .65rem; border-radius: 6px; background: #dce8e2 }
+.rating-track span { height: 100%; display: block; background: var(--comparison-candidate); border-radius: inherit }
+.rating-track i { position: absolute; top: -3px; height: 15px; border-left: 2px dashed #76440a }
+@media (max-width: 1050px) { .alerts-workspace { grid-template-columns: minmax(0, 1fr) } }
+
 dl {display:grid;grid-template-columns: minmax(0,1.4fr) minmax(0,1fr);gap:6px; font-size:.9rem}
 dd {text-align:right;font-weight:650;overflow-wrap:anywhere;margin:0}
 details {margin-top:16px}

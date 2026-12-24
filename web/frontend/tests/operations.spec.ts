@@ -30,6 +30,7 @@ test('real traffic, period selector and keyboard navigation into component diagn
 test('timed pause submits the selected interval and reason',async ({page})=>{
   await live(page)
   await page.route('**/api/devices/lab/commands', route=>route.fulfill({json:{}}))
+  await page.getByRole('button', { name: 'Сменить режим' }).click()
   await page.getByLabel('Причина переключения').fill('Диагностика')
   await page.getByRole('button',{name:/Только мониторинг/}).click()
   await page.getByLabel('Срок мониторинга').selectOption('300')
@@ -45,7 +46,7 @@ test('packet preview follows active subnet, checks overlap and sends one reorder
     capabilities:['commands','policy_networks'],snapshot:{...snapshot,policy:{version:'v',confirmed:rules,desired:rules}}} }))
   await page.route('**/api/devices/lab/commands',route=>route.fulfill({json:{}}))
   await page.goto('/')
-  await page.getByRole('button',{name:'Политика',exact:true}).click()
+  await page.getByRole('button',{name:'Управление',exact:true}).click()
   const panel = page.locator('.scroll').filter({hasText:'Желаемые правила'})
   expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
   await page.getByLabel('Источник (IPv4 или DNS)',{exact:true}).fill('192.0.2.45')

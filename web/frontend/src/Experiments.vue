@@ -6,7 +6,8 @@ import { localTime } from './format'
 import StudyPanel from './studies/StudyPanel.vue'
 import ExperimentReports from './ExperimentReports.vue'
 import DatasetComparison from './DatasetComparison.vue'
-import type { DatasetJob, DatasetSource } from './datasetComparison'
+import DatasetResearchResults from './DatasetResearchResults.vue'
+import type { DatasetJob, DatasetSource, Detector } from './datasetComparison'
 import { modeNames, type FirewallMode } from './device'
 
 type Job = DatasetJob & { detail?: string; started_at?: string; updated_at?: string
@@ -55,7 +56,10 @@ function switchMode(mode: View) {
 const resultHeading = ref<HTMLHeadingElement>()
 const lists = ref<Job[]>([])
 const current = ref<Job>()
-const fileView = ref<'experiments' | 'comparison'>('experiments')
+const fileView = ref<'experiments' | 'comparison' | 'research'>('experiments')
+const comparisonStarted = ref(false)
+const detector = ref<Detector>('pst')
+watch(fileView, next => { if (next === 'comparison') comparisonStarted.value = true })
 const initialReport = ref('')
 const initialDetails = ref<DatasetSource['detailFilters']>()
 const reportSelection = ref(0)
@@ -175,10 +179,10 @@ async function action(method: string, suffix: string) {
 </script>
 
 <template>
-  <div class="actions" role="group" aria-label="Вид эксперимента">
-    <button :class="{ primary: view === 'files' }" :aria-pressed="view === 'files'" @click="switchMode('files')">Файловые эксперименты</button>
-    <button :class="{ primary: view === 'interaction' }" :aria-pressed="view === 'interaction'" @click="switchMode('interaction')">Java и C++</button>
-    <button v-if="stand" :class="{ primary: view === 'firewall' }" :aria-pressed="view === 'firewall'" @click="switchMode('firewall')">Стенд Firewall</button>
+  <div class="section-tabs" role="group" aria-label="Вид эксперимента">
+    <button :aria-pressed="view === 'files'" @click="switchMode('files')">Файловые эксперименты</button>
+    <button :aria-pressed="view === 'interaction'" @click="switchMode('interaction')">Java и C++</button>
+    <button v-if="stand" :aria-pressed="view === 'firewall'" @click="switchMode('firewall')">Стенд Firewall</button>
   </div>
   <StudyPanel v-if="view === 'interaction'" />
   <section v-if="view === 'firewall' && stand" class="panel firewall-stand">
@@ -195,13 +199,25 @@ async function action(method: string, suffix: string) {
     <p v-if="standError" role="alert" class="error">{{ standError }}</p>
     <button class="primary" :disabled="!stand.ready || !!standError" @click="emit('openFirewall', stand.device_id)">Открыть управление Firewall</button>
   </section>
-  <div v-if="view === 'files'" class="actions" role="group" aria-label="Работа с файловыми экспериментами">
-    <button :aria-pressed="fileView === 'experiments'" :class="{ primary: fileView === 'experiments' }"
+  <div v-if="view === 'files'" class="section-tabs" role="group" aria-label="Работа с файловыми экспериментами">
+    <button :aria-pressed="fileView === 'experiments'"
       @click="fileView = 'experiments'">Запуски и отчёты</button>
-    <button :aria-pressed="fileView === 'comparison'" :class="{ primary: fileView === 'comparison' }"
+    <button :aria-pressed="fileView === 'comparison'"
       @click="fileView = 'comparison'">Сравнение отчётов</button>
+    <button :aria-pressed="fileView === 'research'" @click="fileView = 'research'">Перенос и пороги</button>
   </div>
-  <DatasetComparison v-if="view === 'files' && fileView === 'comparison'" :jobs="lists" @open="openSource" />
+  <div v-if="comparisonStarted" v-show="view === 'files' && fileView === 'comparison'">
+    <DatasetComparison v-model:detector="detector" :jobs="lists"
+      :visible="view === 'files' && fileView === 'comparison'" @open="openSource" />
+  </div>
+  <section v-if="view === 'files' && fileView === 'research'" class="panel">
+    <h2>Перенос профилей и подбор порогов</h2>
+    <p>Откройте готовый отчёт расчёта. Валидация и тест отображаются отдельно.</p>
+    <label class="research-detector">Детектор
+      <select v-model="detector"><option value="pst">PST</option><option value="som">SOM</option></select>
+    </label>
+    <DatasetResearchResults :jobs="lists" :detector="detector" @open="openSource" />
+  </section>
   <div v-show="view === 'files' && fileView === 'experiments'" class="experiment-layout">
     <section class="panel">
       <h2>Новый эксперимент</h2>
@@ -287,4 +303,8 @@ async function action(method: string, suffix: string) {
 
 <style scoped>
 .firewall-stand code { overflow-wrap: anywhere; }
+</style>
+
+<style scoped>
+.research-detector { width: min(100%, 12rem) }
 </style>

@@ -41,8 +41,15 @@ async function applied(context, commandId) {
   return device(context)
 }
 
-async function enterMode(page, context, from, to) {
+async function openModes(page) {
   const panel = page.getByRole('region', { name: 'Режим Firewall' })
+  const open = panel.getByRole('button', { name: 'Сменить режим', exact: true })
+  if (await open.isVisible()) await open.press('Enter')
+  return panel
+}
+
+async function enterMode(page, context, from, to) {
+  const panel = await openModes(page)
   const active = panel.locator('[aria-pressed=true]')
   await expect(active).toContainText(modes[from])
   if (to === 'protection')
@@ -83,7 +90,7 @@ function verifyDelivery(sample, mode, rule) {
 
 async function trialRollback(page, context, from, rule, trace) {
   const control = resolve(guestDir, 'disconnect')
-  const panel = page.getByRole('region', { name: 'Режим Firewall' })
+  const panel = await openModes(page)
   const active = panel.locator('[aria-pressed=true]')
   await expect(active).toContainText(modes[from])
   await panel.getByLabel(/Пробное включение защиты/).check()
@@ -160,7 +167,7 @@ async function versionChecks(context, initial, rule, previous) {
 }
 
 async function timedMonitoring(page, context) {
-  const panel = page.getByRole('region', { name: 'Режим Firewall' })
+  const panel = await openModes(page)
   for (const [seconds, restart] of [[300, false], [1800, true]]) {
     records.push(await enterMode(page, context, 'monitoring', 'protection'))
     const timer = await command(page, 'firewall_mode', async () => {
@@ -213,7 +220,7 @@ async function run() {
       await page.screenshot({ path: resolve(evidence, 'stand.png'), fullPage: true })
       await page.getByRole('button', { name: 'Открыть управление Firewall' }).press('Enter')
     }
-    await page.getByRole('button', { name: 'Политика', exact: true }).press('Enter')
+    await page.getByRole('button', { name: 'Управление', exact: true }).press('Enter')
     const editor = page.locator('form.editor')
     await editor.getByLabel('Протокол').selectOption({ label: 'UDP' })
     await editor.getByLabel('Порт назначения').fill(String(fixture.ports[0]))
@@ -244,6 +251,7 @@ async function run() {
       if (to === 'stopped') {
         expect(step.reported.capture_active).toBe(false)
         await page.reload()
+        await page.getByRole('button', { name: 'Управление', exact: true }).press('Enter')
         await page.getByRole('button', { name: 'Журнал команд', exact: true }).press('Enter')
         await expect(page.getByRole('heading', { name: 'Команды устройства', exact: true })).toBeVisible()
         expect((await device(context)).commands[step.command.command_id].status).toBe('applied')
@@ -261,7 +269,7 @@ async function run() {
       records.push(await enterMode(page, context, 'stopped', 'monitoring'))
       await timedMonitoring(page, context)
     }
-    await page.getByRole('button', { name: 'Политика', exact: true }).press('Enter')
+    await page.getByRole('button', { name: 'Управление', exact: true }).press('Enter')
     const removed = await command(page, 'policy_remove', () => page.getByRole('button', { name: `Удалить ${rule.rule_id}`, exact: true }).press('Enter'))
     const afterRemove = await applied(context, removed.command_id)
     records.push({ action: 'remove', command: afterRemove.commands[removed.command_id], kernel: await guest('snapshot') })

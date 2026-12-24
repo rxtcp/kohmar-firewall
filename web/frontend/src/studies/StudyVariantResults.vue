@@ -115,6 +115,7 @@ function choose(side: 'control' | 'candidate', id: string) {
           </select>
         </label>
       </section>
+      <div class="variant-layout">
       <div class="metric-panels">
         <section v-for="metric in charts" :key="metric.id" class="panel">
           <h3>{{ metric.label }}</h3>
@@ -158,13 +159,16 @@ function choose(side: 'control' | 'candidate', id: string) {
           </table>
         </div>
       </section>
+      </div>
     </template>
   </div>
 </template>
 
 <style scoped>
 .variant-results, .metric-panels { display: grid; gap: var(--gap) }
-.metric-panels { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+.variant-layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); gap: var(--gap); align-items: start }
+.variant-layout > * { min-width: 0 }
+.metric-panels { grid-template-columns: minmax(0, 1fr) }
 .selections { display: flex; align-items: end; gap: 1rem; flex-wrap: wrap }
 .selections > * { margin: 0 }
 .bars { display: grid; grid-template-columns: minmax(1.75rem, 1fr) max-content; gap: .9rem .65rem }
@@ -176,5 +180,5 @@ function choose(side: 'control' | 'candidate', id: string) {
 .bar-track .candidate { background: var(--study-teal) }
 .table-scroll { overflow-x: auto }
 th button { text-align: left }
-@media (max-width: 820px) { .metric-panels { grid-template-columns: minmax(0, 1fr) } }
+@media (max-width: 1050px) { .variant-layout { grid-template-columns: minmax(0, 1fr) } }
 </style>

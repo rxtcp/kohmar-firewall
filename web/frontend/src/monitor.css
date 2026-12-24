@@ -62,7 +62,7 @@
 .legend { color: var(--muted); font-size: .83rem; font-weight: 550 }
 .legend span { display: inline-flex; gap: 6px; align-items: center }
 .pst { color: #2257db }
-.som { color: #007f77 }
+.som { color: #006f66 }
 .tag.pst { background: #eaf0ff }
 .tag.som { background: #dcf7f1 }
 .alarm { color: #cd4228 }

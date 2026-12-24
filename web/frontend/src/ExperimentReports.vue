@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import FirewallLiveReport from './FirewallLiveReport.vue'
+import { readFirewallReport, type FirewallComparison, type FirewallRun } from './firewallLiveReport'
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { api, download, errorMessage } from './api'
 import ScoreTimeline from './ScoreTimeline.vue'
@@ -14,6 +16,7 @@ type Row = { line: number; value: Report }
 type Page = { rows: Row[]; next: number; more: boolean; skipped: number }
 const chosen = ref('')
 const report = ref<Report>()
+const firewallReport = ref<FirewallRun | FirewallComparison>()
 const run = ref<Report>()
 const page = ref<Page>()
 const offset = ref(0)
@@ -44,7 +47,7 @@ const dataPaths = computed(() => artifacts.value.filter(file => /\.(json|jsonl)$
 const isScores = computed(() => chosen.value.endsWith('scores.jsonl'))
 const isDetails = computed(() => chosen.value.endsWith('details.jsonl'))
 const liveReport = computed(() => chosen.value.endsWith('.jsonl') && !isScores.value && !isDetails.value
-  && !chosen.value.endsWith('packets.jsonl'))
+  && !chosen.value.endsWith('packets.jsonl') && !/(^|\/)firewall-(observations|input)\.jsonl$/.test(chosen.value))
 const metrics = computed(() => report.value?.detectors?.[qualityDetector.value])
 // The timeline emits a page index, so keep rows of all detectors in their original positions.
 const scoreRows = computed(() => (page.value?.rows.map(row => row.value) ?? []) as InstanceType<typeof ScoreTimeline>['$props']['points'])
@@ -66,7 +69,8 @@ function sibling(filename: string, name: string) { return filename.replace(/[^/]
 
 async function defaultReport() {
   const names = dataPaths.value.map(file => file.path)
-  const first = names.find(name => /(^|\/)(series|metrics)\.json$/.test(name))
+  const first = names.find(name => /(^|\/)firewall-live\.json$/.test(name))
+    ?? names.find(name => /(^|\/)(series|metrics)\.json$/.test(name))
     ?? names.find(name => name.endsWith('scores.jsonl')) ?? names[0]
   if (first) await view(first)
 }
@@ -96,6 +100,7 @@ async function view(filename: string) {
   comparisonPath.value = ''
   packetMessage.value = ''
   report.value = run.value = comparison.value = control.value = comparisonControl.value = compareTrials.value = undefined
+  firewallReport.value = undefined
   benchmarkRuns.value = []
   page.value = undefined
   selected.value = -1
@@ -112,7 +117,13 @@ async function view(filename: string) {
         if (run.value.format_version !== 1) throw new Error('Версия формата оценок не поддерживается')
       }
     } else {
-      report.value = await loadReport(filename)
+      const result = await loadReport(filename)
+      if (/firewall-live(-comparison)?\.json$/.test(filename) || result?.kind === 'firewall_live' ||
+        result?.kind === 'firewall_live_comparison') {
+        firewallReport.value = readFirewallReport(result)
+        return
+      }
+      report.value = result
       if (filename.endsWith('run.json') && report.value.format_version !== 1)
         throw new Error('Версия формата прогона не поддерживается')
       if (filename.endsWith('series.json')) {
@@ -297,7 +308,9 @@ function metric(name: string) {
       <button @click="exportFile(file.path)">Скачать {{ file.path }}</button> {{ file.size }} байт
     </li></ul>
   </details>
-  <template v-if="page">
+  <FirewallLiveReport v-if="firewallReport" :key="chosen" :report="firewallReport" :job-id="jobId"
+    :path="chosen" :files="files" @view="view" />
+  <template v-else-if="page">
     <p v-if="page.skipped" class="notice">Пропущенные строки на странице: {{ page.skipped }}.</p>
     <div v-if="isScores || isDetails" class="actions">
       <label>Детектор <select v-model="detector"><option value="">Все</option><option value="pst">PST</option><option value="som">SOM</option></select></label>

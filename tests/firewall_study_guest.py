@@ -74,28 +74,46 @@ def packets(sockets, phase):
     ports = [stream.getsockname()[1] for stream in sockets]
     marker = f'firewall-stage14-{phase}-'
     injector = '''
+import json
 import socket
 import sys
+import time
 
 marker, test_port, control_port, address = sys.argv[1:]
 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
     for lane, port in enumerate((int(test_port), int(control_port))):
         for item in range(3):
-            sender.sendto(f'{marker}{lane}-{item}'.encode(), (address, port))
+            message = f'{marker}{lane}-{item}'
+            at_ns = time.monotonic_ns()
+            sender.sendto(message.encode(), (address, port))
+            print(json.dumps([message, str(at_ns)]))
 '''
-    subprocess.run(['ip', 'netns', 'exec', SENDER, sys.executable, '-c', injector,
-                    marker, *map(str, ports), LOCAL], check=True, timeout=5)
+    sent = subprocess.check_output(['ip', 'netns', 'exec', SENDER, sys.executable, '-c', injector,
+                                    marker, *map(str, ports), LOCAL], timeout=5)
+    boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    clock = f'vm-{boot}'
+    observations = [
+        {'source': 'sender', 'kind': 'sent', 'sequence': index, 'boot_id': boot,
+         'clock': clock, 'message_id': message, 'at_ns': when}
+        for index, (message, when) in enumerate(map(json.loads, sent.splitlines()), 1)
+    ]
     received = [[] for _ in sockets]
+    receiver_sequence = 0
     deadline = time.monotonic() + 0.4
     while (remaining := deadline - time.monotonic()) > 0:
         for ready in select.select(sockets, [], [], remaining)[0]:
             data, peer = ready.recvfrom(1024)
             assert peer[0] == REMOTE
-            received[sockets.index(ready)].append(data.decode())
+            message = data.decode()
+            received[sockets.index(ready)].append(message)
+            receiver_sequence += 1
+            observations.append({'source': 'receiver', 'kind': 'received', 'sequence': receiver_sequence,
+                                 'boot_id': boot, 'clock': clock, 'message_id': message,
+                                 'at_ns': str(time.monotonic_ns())})
     for lane, observed in enumerate(received):
         expected = {f'{marker}{lane}-{i}' for i in range(3)}
         assert len(observed) == len(set(observed)) and set(observed) <= expected
-    return received
+    return received, observations
 
 
 def script(args):
@@ -152,7 +170,8 @@ def respond(output, service, database, ports):
             before = snapshot(database)
             result = {'before': before}
             if operation == 'packets':
-                result.update(received=packets(ports, index), after=snapshot(database))
+                received, observations = packets(ports, index)
+                result.update(received=received, observations=observations, after=snapshot(database))
             publish(output / f'response-{index}.json', result)
             handled.add(index)
         time.sleep(0.05)

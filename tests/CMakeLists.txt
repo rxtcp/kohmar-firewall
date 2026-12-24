@@ -297,6 +297,10 @@ if(TARGET ads_drvctl)
         LABELS "integration;packaging" TIMEOUT 45)
 endif()
 
+add_test(NAME test_firewall_live_stand
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_firewall_live_stand.py")
+set_tests_properties(test_firewall_live_stand PROPERTIES LABELS integration TIMEOUT 30)
+
 if(TARGET ads_eval)
     add_test(NAME test_ads_eval
         COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_ads_eval.py" $<TARGET_FILE:ads_eval>)

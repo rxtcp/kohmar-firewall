@@ -9,18 +9,25 @@ import Alerts from './Alerts.vue'
 import Icon from './Icon.vue'
 import { api, errorMessage, loadSession, subscribe, type Session } from './api'
 import { linkedAlerts, type Device } from './device'
-import { localTime } from './format'
+import { contactAge, localTime } from './format'
 
-const pages = [
-  { id: 'overview', name: 'Обзор', title: 'Обзор устройства', group: 'Мониторинг' },
-  { id: 'alert', name: 'Тревоги', title: 'Тревоги', group: 'Мониторинг' },
-  { id: 'components', name: 'Компоненты', title: 'Состояние компонентов', group: 'Мониторинг', icon: 'device' },
-  { id: 'commands', name: 'Журнал команд', title: 'Журнал команд', group: 'Мониторинг' },
-  { id: 'policy', name: 'Политика', title: 'Политика фильтрации', group: 'Управление', icon: 'shield' },
-  { id: 'settings', name: 'Настройки и обучение', title: 'Настройки и обучение', group: 'Управление' },
-  { id: 'som', name: 'SOM', title: 'Карта SOM', group: 'Управление' },
-  { id: 'reports', name: 'Аналитика', title: 'Аналитика и отчёты', group: 'Анализ', icon: 'pulse' },
-  { id: 'experiments', name: 'Эксперименты', title: 'Эксперименты', group: 'Анализ' },
+const sections = [
+  { name: 'Обзор', icon: 'overview', pages: [
+    { id: 'overview', name: 'Сводка', title: 'Обзор устройства' },
+    { id: 'components', name: 'Компоненты', title: 'Состояние компонентов' },
+  ] },
+  { name: 'Тревоги', icon: 'alert', pages: [{ id: 'alert', name: 'Тревоги', title: 'Тревоги' }] },
+  { name: 'Управление', icon: 'settings', pages: [
+    { id: 'policy', name: 'Политика', title: 'Управление Firewall' },
+    { id: 'commands', name: 'Журнал команд', title: 'Управление Firewall' },
+  ] },
+  { name: 'Модели', icon: 'som', pages: [
+    { id: 'som', name: 'Карта SOM', title: 'Модели и обучение' },
+    { id: 'settings', name: 'Настройки', title: 'Модели и обучение' },
+    { id: 'training', name: 'Запись выборок', title: 'Модели и обучение' },
+  ] },
+  { name: 'Аналитика', icon: 'pulse', pages: [{ id: 'reports', name: 'Аналитика', title: 'Аналитика устройства' }] },
+  { name: 'Эксперименты', icon: 'experiments', pages: [{ id: 'experiments', name: 'Эксперименты', title: 'Эксперименты' }] },
 ]
 const session = ref<Session>()
 const deviceId = ref('')
@@ -28,11 +35,13 @@ const device = ref<Device>()
 const error = ref('')
 const refreshing = ref(false)
 const screen = ref(new URLSearchParams(location.search).has('study') ? 'experiments' : 'overview')
-const current = computed(() => pages.find(page => page.id === screen.value)!)
+const section = computed(() => sections.find(group => group.pages.some(page => page.id === screen.value))!)
+const current = computed(() => section.value.pages.find(page => page.id === screen.value)!)
 const menu = ref(false)
 const help = ref<HTMLDialogElement>()
 const heading = ref<HTMLHeadingElement>()
 const controls = ref<InstanceType<typeof DeviceControls>>()
+const somCell = ref<{ index: number; version: string }>()
 
 async function connect() {
   error.value = ''
@@ -45,6 +54,7 @@ async function connect() {
 }
 
 let again = false
+let deviceSelection = 0
 async function refresh() {
   if (!deviceId.value) return
   if (refreshing.value) {
@@ -53,15 +63,16 @@ async function refresh() {
   }
   again = false
   const requested = deviceId.value
+  const selection = deviceSelection
   refreshing.value = true
   try {
     const response = await api<Device>('/api/devices/' + encodeURIComponent(requested))
-    if (deviceId.value === requested) {
+    if (deviceId.value === requested && selection === deviceSelection) {
       device.value = response
       error.value = ''
     }
   } catch (reason) {
-    if (deviceId.value === requested) error.value = errorMessage(reason)
+    if (deviceId.value === requested && selection === deviceSelection) error.value = errorMessage(reason)
   } finally {
     refreshing.value = false
     if (again || deviceId.value !== requested) void refresh()
@@ -79,7 +90,9 @@ function schedule(delay:number) {
   },delay)
 }
 watch(deviceId, id => {
+  deviceSelection++
   stream?.close()
+  somCell.value = undefined
   streaming.value = false
   window.clearTimeout(fallback)
   device.value = undefined
@@ -109,6 +122,14 @@ onUnmounted(() => {
 })
 
 const snapshot = computed(() => device.value?.snapshot)
+const now = ref(Date.now())
+const age = computed(() => contactAge(device.value?.last_contact, now.value))
+watch(() => screen.value !== 'experiments' && !!device.value?.last_contact, (visible, _, onCleanup) => {
+  if (!visible) return
+  now.value = Date.now()
+  const timer = window.setInterval(() => { now.value = Date.now() }, 1000)
+  onCleanup(() => window.clearInterval(timer))
+})
 const online = computed(() => device.value?.online === true && !error.value)
 const alerts = computed(() => linkedAlerts(device.value?.events ?? []))
 const diagnostics = computed(() => [
@@ -117,6 +138,7 @@ const diagnostics = computed(() => [
 
 async function navigate(id: string, anchor?: string) {
   menu.value = false
+  if (id !== 'som') somCell.value = undefined
   if (id !== 'experiments' && screen.value === 'experiments') {
     const url = new URL(location.href)
     url.searchParams.delete('study')
@@ -134,31 +156,28 @@ async function navigate(id: string, anchor?: string) {
     window.scrollTo(0, 0)
   }
 }
+function openSom(index: number, version: string) {
+  somCell.value = { index, version }
+  void navigate('som')
+}
 </script>
 
 <template>
   <a class="skip" href="#main">К содержанию</a>
   <aside class="sidebar" @keydown.esc="menu = false">
     <div class="brand">
-      <svg width="40" height="44" viewBox="0 0 40 44" fill="none" aria-hidden="true">
-        <path d="M20 1 38 7v12Q38 33 20 43 2 33 2 19V7Z" fill="#477aff"/>
-        <path d="M20 1 38 7v12Q38 33 20 43Z" fill="#2852dc"/>
-        <path d="M12 12v16m15-17-12 9 11 9" stroke="white" stroke-width="4" stroke-linejoin="round"/>
-      </svg>
-      <div>Kohmar<small>FIREWALL</small></div>
+      <Icon name="shield" :size="26" />
+      <div>Kohmar</div>
       <button class="menu" :aria-expanded="menu" aria-controls="sections" aria-label="Меню" @click="menu = !menu">
         <Icon :name="menu ? 'close' : 'menu'" />
       </button>
     </div>
     <div v-if="session" id="sections" :class="{ expanded: menu }">
       <nav aria-label="Разделы">
-        <template v-for="(page, i) in pages" :key="page.id">
-          <div v-if="pages[i-1]?.group !== page.group" class="nav-group">{{ page.group }}</div>
-          <button :aria-current="screen === page.id ? 'page' : undefined" @click="navigate(page.id)">
-            <Icon :name="page.icon ?? page.id" /> {{ page.name }}
-            <span v-if="page.id === 'alert' && alerts.length" class="badge" title="Записей в журнале тревог">{{ alerts.length }}</span>
-          </button>
-        </template>
+        <button v-for="group in sections" :key="group.name" :aria-current="section === group ? 'page' : undefined"
+          @click="navigate(group.pages[0].id)">
+          <Icon :name="group.icon" /> {{ group.name }}
+        </button>
       </nav>
       <button class="guide" @click="help?.showModal()"><Icon name="help" /> Справка</button>
       <div class="identity">
@@ -169,14 +188,17 @@ async function navigate(id: string, anchor?: string) {
   </aside>
   <div class="workspace">
     <header v-if="session" class="topbar">
-      <div class="crumb">{{ current.group }} <Icon name="next" :size="15" /> <b>{{ current.name }}</b></div>
+      <div class="crumb">{{ section.name }}</div>
       <template v-if="screen !== 'experiments' && deviceId">
         <label class="device"><Icon name="device" /> Устройство
           <select v-model="deviceId" :disabled="session.devices.length === 1" :class="{ single:session.devices.length === 1 }">
             <option v-for="id in session.devices" :key="id" :value="id">{{ id }}</option>
           </select>
         </label>
-        <span class="connection" :class="{ live: online }">{{ online ? 'На связи' : device || error ? 'Нет связи' : 'Загрузка…' }}</span>
+        <span class="connection" :class="{ live: online }" :title="streaming ? 'События от сервера' : 'Резервное обновление'">{{ online ? 'На связи' : device || error ? 'Нет связи' : 'Загрузка…' }}</span>
+        <time v-if="age" class="contact" :datetime="device?.last_contact" :title="localTime(device?.last_contact)">
+          Контакт {{ age }}
+        </time>
         <button class="icon" aria-label="Обновить данные" title="Обновить данные" :disabled="refreshing" @click="refresh"><Icon name="refresh" /></button>
       </template>
       <span v-else-if="screen === 'experiments'" class="muted">Файлы и исследования</span>
@@ -194,10 +216,11 @@ async function navigate(id: string, anchor?: string) {
       <template v-else>
         <div class="page-title">
           <h1 ref="heading" tabindex="-1">{{ current.title }}</h1>
-          <div v-if="deviceId && screen !== 'experiments'" class="contact" :title="streaming ? 'События от сервера' : 'Резервное обновление'">
-            <Icon name="clock" :size="16" /> Последний контакт · {{ localTime(device?.last_contact) }}
-          </div>
         </div>
+        <nav v-if="deviceId && section.pages.length > 1" class="section-tabs" aria-label="Подразделы">
+          <button v-for="page in section.pages" :key="page.id" :aria-current="screen === page.id ? 'page' : undefined"
+            @click="navigate(page.id)">{{ page.name }}</button>
+        </nav>
         <Experiments v-if="screen === 'experiments'" :device-id="deviceId" @open-firewall="id => id === deviceId && navigate('overview')" />
         <section v-else-if="!deviceId" class="panel empty">
           <Icon name="device" :size="34" />
@@ -212,18 +235,23 @@ async function navigate(id: string, anchor?: string) {
           <DeviceControls :key="deviceId" ref="controls" :user="session.user" :id="deviceId" :online="online"
                           :capabilities="device?.capabilities" :operator="session.operator" :supported="device?.capabilities?.includes('commands') === true"
                           :boot="device?.boot_id" :snapshot="snapshot" :commands="device?.commands"
-                          :last-contact="device?.last_contact" :screen="screen"
+                          :last-contact="device?.last_contact" :contact-age="age" :screen="screen" :som-cell="somCell"
                           @navigate="navigate" @journal="navigate('commands')" />
           <Overview v-if="screen === 'overview'" :id="deviceId" :online="online" :contact="device?.last_contact" :key="deviceId" :snapshot="snapshot"
-                    @navigate="navigate" />
+                    @navigate="navigate">
+            <Alerts :preview="true" :alerts="alerts" :device="device" :can-correct="!!controls?.ready"
+              @send="(type, params) => controls?.send(type, params)" @all="navigate('alert')"
+              @rule="navigate('policy', 'automatic-rule-' + $event)"
+              @som="openSom" @correct="controls?.send('correct', { alert_id: $event.alert_id, boot_id: $event.boot_id })" />
+          </Overview>
           <TrafficHistory v-if="screen === 'reports'" :key="deviceId" :id="deviceId" :online="online" :snapshot="snapshot"
             :contact="device?.last_contact" report :administrator="session.administrator" />
           <ComponentStatus v-if="screen === 'components'" :device="device" :online="online" :error="error"
                            @navigate="navigate" @refresh="refresh" />
-          <Alerts v-if="screen === 'overview' || screen === 'alert'" :key="deviceId + screen"
-                  :preview="screen === 'overview'" :alerts="alerts" :device="device" :can-correct="!!controls?.ready"
-                  @send="(type,params) => controls?.send(type,params)" @all="navigate('alert')" @rule="navigate('policy', 'automatic-rule-' + $event)"
-                  @correct="controls?.send('correct', { alert_id: $event.alert_id, boot_id: $event.boot_id })" />
+          <Alerts v-if="screen === 'alert'" :key="deviceId + screen"
+                  :preview="false" :alerts="alerts" :device="device" :can-correct="!!controls?.ready"
+                  @send="(type,params) => controls?.send(type,params)" @rule="navigate('policy', 'automatic-rule-' + $event)"
+                  @som="openSom" @correct="controls?.send('correct', { alert_id: $event.alert_id, boot_id: $event.boot_id })" />
         </template>
       </template>
     </main>

@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, useId } from 'vue'
+import { computed, onMounted, ref, useId, watch } from 'vue'
 import DatasetComparisonMatrix from './DatasetComparisonMatrix.vue'
 import DatasetComparisonPair from './DatasetComparisonPair.vue'
 import type { ComparisonMode, DatasetJob, DatasetSource, Detector } from './datasetComparison'
 
-const props = defineProps<{ jobs: DatasetJob[] }>()
+const props = defineProps<{ jobs: DatasetJob[]; visible: boolean }>()
 const emit = defineEmits<{ open: [source: DatasetSource] }>()
 const mode = ref<ComparisonMode | 'matrix'>('datasets')
-const detector = ref<Detector>('pst')
+const detector = defineModel<Detector>('detector', { required: true })
 const heading = ref<HTMLHeadingElement>()
 const jobs = computed(() => props.jobs.filter(job => job.status === 'complete' && ['dataset', 'import'].includes(job.options.mode)))
 const scope = useId()
@@ -19,7 +19,8 @@ const descriptions = {
   matrix: 'Контроль и несколько кандидатов на выбранных датасетах',
 }
 const detectors = { pst: 'PST', som: 'SOM' } as const
-onMounted(() => heading.value?.focus())
+onMounted(() => { if (props.visible) heading.value?.focus() })
+watch(() => props.visible, visible => { if (visible) heading.value?.focus() }, { flush: 'post' })
 </script>
 
 <template>
@@ -61,8 +62,6 @@ onMounted(() => heading.value?.focus())
 
 <style scoped>
 .dataset-comparison {
-  --comparison-control: #4943c8;
-  --comparison-candidate: #087c71;
   min-width: 0;
   display: grid;
   gap: var(--gap);
@@ -81,13 +80,13 @@ onMounted(() => heading.value?.focus())
 .comparison-toolbar label { position: relative; cursor: pointer; display: block }
 .comparison-toolbar input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer }
 .comparison-toolbar label span { display: block; padding: .6rem .45rem }
-.comparison-toolbar input:focus-visible + span { outline: 3px solid #608aff; outline-offset: -2px; border-radius: 4px }
+.comparison-toolbar input:focus-visible + span { outline: 3px solid var(--accent); outline-offset: -2px; border-radius: 4px }
 .comparison-modes label span { border-bottom: 3px solid transparent }
-.comparison-modes input:checked + span { border-color: var(--comparison-control); color: #3933a7 }
+.comparison-modes input:checked + span { border-color: var(--comparison-control); color: var(--accent-strong) }
 .detector-control { gap: .6rem; color: var(--muted); font-size: .83rem; margin-block: .2rem .4rem }
-.detector-options { background: #e7ebf4; border: 1px solid #dfe5ef; border-radius: 8px; padding: 2px }
+.detector-options { background: var(--accent-soft); border: 1px solid #dfe5ef; border-radius: 8px; padding: 2px }
 .detector-options label span { border-radius: 5px; padding: .35rem .7rem }
-.detector-options input:checked + span { background: #fff; color: #3933a7; box-shadow: 0 1px 3px #17243b23 }
+.detector-options input:checked + span { background: #fff; color: var(--accent-strong); box-shadow: 0 1px 3px #17243b23 }
 .configuration-pairs { min-width: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap); align-items: start }
 @media (max-width: 1070px) { .configuration-pairs { grid-template-columns: minmax(0, 1fr) } }
 </style>

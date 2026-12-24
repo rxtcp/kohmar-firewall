@@ -12,7 +12,8 @@ import SomMap from './SomMap.vue'
 
 const props = defineProps<{
   user: string; id: string; online: boolean; operator: boolean; supported: boolean; boot?: string
-  capabilities?: string[]; snapshot?: Snapshot; commands?: Record<string, Command>; lastContact?: string; screen: string
+  capabilities?: string[]; snapshot?: Snapshot; commands?: Record<string, Command>; lastContact?: string; contactAge?: string; screen: string
+  somCell?: { index: number; version: string }
 }>()
 const error = ref('')
 const errorPanel = ref<HTMLElement>()
@@ -59,6 +60,7 @@ async function send(type: string, parameters: Record<string, unknown> = {}) {
 }
 
 const emit = defineEmits<{ journal: []; navigate: [screen: string, anchor?: string] }>()
+const mostRecent = computed(() => order.value[0])
 const modes = computed(() => props.capabilities?.includes('firewall_mode') === true)
 const sendingMode = ref('')
 const modeCommand = computed(() => order.value.find(row => row.type === 'firewall_mode'))
@@ -83,24 +85,7 @@ const rows = computed(() => {
     [row.type, names[row.type], row.command_id].some(value => value?.toLowerCase().includes(query.value.toLowerCase())))
 })
 const observedMode = computed(() => firewallMode(props.snapshot))
-const now = ref(Date.now())
-const relativeTime = new Intl.RelativeTimeFormat('ru-RU', { numeric: 'auto' })
-const contactAge = computed(() => {
-  const contact = Date.parse(props.lastContact ?? '')
-  if (!Number.isFinite(contact)) return undefined
-  const seconds = Math.max(0, Math.floor((now.value - contact) / 1000))
-  if (seconds >= 86400) return relativeTime.format(-Math.floor(seconds / 86400), 'day')
-  if (seconds >= 3600) return relativeTime.format(-Math.floor(seconds / 3600), 'hour')
-  if (seconds >= 60) return relativeTime.format(-Math.floor(seconds / 60), 'minute')
-  return relativeTime.format(-seconds, 'second')
-})
-watch(() => props.screen, (screen, _, onCleanup) => {
-  submitted.value = error.value = ''
-  if (screen !== 'commands') return
-  now.value = Date.now()
-  const timer = window.setInterval(() => { now.value = Date.now() }, 1000)
-  onCleanup(() => window.clearInterval(timer))
-}, { immediate: true })
+watch(() => props.screen, () => { submitted.value = error.value = '' })
 defineExpose({ send, ready })
 </script>
 
@@ -125,16 +110,38 @@ defineExpose({ send, ready })
   <FirewallPanel v-if="snapshot && (screen === 'overview' || (screen === 'policy' && modes))"
                  :snapshot="snapshot" :online="online" :boot="boot" :operator="operator" :supported="modes"
                  :guarded="capabilities?.includes('mode_guard') === true" :managed="capabilities?.includes('lifecycle') === true" :ready="modeReady" :switching="switching"
-                 :command="modeCommand" :diagram="screen === 'overview'" @change="changeMode" @navigate="(screen, anchor) => emit('navigate', screen, anchor)" />
+                 :command="modeCommand" @change="changeMode" />
   <p v-else-if="snapshot?.daemon_running === false && screen !== 'commands'" class="notice">
     Служба остановлена. Запустите защиту или мониторинг в разделе «Обзор».
   </p>
   <KeepAlive>
-    <PolicyPanel :advanced="capabilities?.includes('policy_networks') === true" v-if="screen === 'policy'" :modes="modes" :snapshot="snapshot" :boot="boot" :ready="ready" :send="send" />
-    <TrainingPanel v-else-if="screen === 'settings'" :snapshot="snapshot" :ready="ready" :send="send" />
-    <SomMap v-else-if="screen === 'som'" :model="snapshot?.som" :commands="commands" :ready="ready" :send="send" />
+    <PolicyPanel :advanced="capabilities?.includes('policy_networks') === true" v-if="screen === 'policy'" :modes="modes"
+      :snapshot="snapshot" :boot="boot" :ready="ready" :send="send">
+      <template #command>
+        <section class="panel command-summary">
+          <h2>Последняя команда</h2>
+          <template v-if="mostRecent">
+            <div class="panel-title">
+              <b>{{ names[mostRecent.type] ?? mostRecent.type }}</b>
+              <span class="tag" :class="mostRecent.status">{{ states[mostRecent.status] ?? mostRecent.status }}</span>
+            </div>
+            <code>{{ mostRecent.command_id }}</code>
+            <dl class="list">
+              <div><dt>Создана</dt><dd>{{ localTime(mostRecent.created_at) }}</dd></div>
+              <div><dt>Ответ устройства</dt><dd>{{ mostRecent.observed_at ? localTime(mostRecent.observed_at) : 'Нет ответа' }}</dd></div>
+            </dl>
+            <p v-if="commandDetail(mostRecent)">{{ commandDetail(mostRecent) }}</p>
+          </template>
+          <p v-else>Команд пока нет.</p>
+        </section>
+      </template>
+    </PolicyPanel>
+    <TrainingPanel v-else-if="screen === 'settings' || screen === 'training'" :snapshot="snapshot" :ready="ready"
+      :send="send" :recording="screen === 'training'" />
+    <SomMap v-else-if="screen === 'som'" :model="snapshot?.som" :settings="snapshot?.settings" :training="snapshot?.training"
+      :commands="commands" :ready="ready" :send="send" :target="somCell" @record="emit('navigate', 'training')" />
   </KeepAlive>
-  <section v-if="screen === 'commands' || rows.length" class="panel">
+  <section v-if="screen === 'commands' || (screen !== 'policy' && rows.length)" class="panel">
     <h2>{{ screen === 'commands' ? 'Команды устройства' : 'Последняя команда' }}</h2>
     <template v-if="screen === 'commands'">
       <section aria-label="Последний снимок устройства">
@@ -179,3 +186,7 @@ defineExpose({ send, ready })
     </div>
   </section>
 </template>
+
+<style scoped>
+.command-summary dd { font-size: .92rem }
+</style>

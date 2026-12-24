@@ -110,7 +110,7 @@ test('operator creates, edits and removes a rule using the device policy snapsho
   })
   try {
     await page.goto('/')
-    await page.getByRole('button', { name: 'Политика', exact: true }).click()
+    await page.getByRole('button', { name: 'Управление', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Создать правило' })).toBeEnabled({ timeout: 18000 })
     await page.getByLabel('Источник (IPv4 или DNS)', { exact: true }).fill('192.0.2.18')
     await page.getByLabel('Приоритет', { exact: true }).fill('19')
@@ -135,14 +135,15 @@ test('operator saves settings and opens SOM cell details with no local GUI', asy
   })
   try {
     await page.goto('/')
-    await page.getByRole('button', { name: 'Настройки и обучение' }).click()
+    await page.getByRole('button', { name: 'Модели', exact: true }).click()
+    await page.getByRole('button', { name: 'Настройки', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Сохранить настройки' })).toBeEnabled({ timeout: 18000 })
     await page.getByLabel('Порог PST', { exact: true }).fill('38')
     await page.getByRole('button', { name: 'Сохранить настройки' }).click()
     await expect(page.getByRole('row').filter({ hasText: /settings.*Подтверждено/ })).toHaveCount(1, { timeout: 14000 })
     await page.getByRole('button', { name: 'Восстановить наблюдаемые значения' }).click()
     await expect(page.getByLabel('Порог PST', { exact: true })).toHaveValue('38')
-    await page.getByRole('button', { name: 'SOM', exact: true }).click()
+    await page.getByRole('button', { name: 'Карта SOM', exact: true }).click()
     await page.getByRole('button', { name: 'Ячейка 1, 1', exact: true }).click()
     await expect(page.getByText(/Веса /)).toBeVisible({ timeout: 14000 })
   } finally { await closeFixture(fixture) }
@@ -160,7 +161,7 @@ test('lost command response preserves the operation ID across a reload', async (
   })
   for (let attempt = 0; attempt < 2; ++attempt) {
     await page.goto('/')
-    await page.getByRole('button', { name: 'Политика', exact: true }).click()
+    await page.getByRole('button', { name: 'Управление', exact: true }).click()
     await page.getByRole('button', { name: 'Сверить политику и DNS' }).press('Enter')
     if (!attempt) await expect(page.getByRole('alert')).toBeVisible()
   }
@@ -186,7 +187,7 @@ test('after a lost response an already recorded operation is found without anoth
     await route.abort()
   })
   await page.goto('/')
-  await page.getByRole('button', { name: 'Политика', exact: true }).click()
+  await page.getByRole('button', { name: 'Управление', exact: true }).click()
   const send = page.getByRole('button', { name: 'Сверить политику и DNS' })
   await expect(send).toBeEnabled()
   await send.press('Enter')
@@ -216,6 +217,7 @@ test('command journal distinguishes device replies from the latest observed fire
   }
   await page.route('**/api/devices/lab', route => route.fulfill({ json: device }))
   await page.goto('/')
+  await page.getByRole('button', { name: 'Управление', exact: true }).press('Enter')
   await page.getByRole('button', { name: 'Журнал команд', exact: true }).press('Enter')
   const snapshot = page.getByRole('region', { name: 'Последний снимок устройства' })
   await expect(snapshot).toContainText('Только мониторинг')

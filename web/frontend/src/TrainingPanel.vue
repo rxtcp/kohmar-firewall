@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import type { Snapshot, SendCommand } from './device'
-const props = defineProps<{ snapshot?: Snapshot; ready: boolean; send: SendCommand }>()
+const props = defineProps<{ snapshot?: Snapshot; recording: boolean; ready: boolean; send: SendCommand }>()
 const form = ref<Record<string, number | boolean>>({})
 const recordingProtocol = ref(1)
 const flowLabel = ref(0)
@@ -26,8 +26,8 @@ const groups = [
 </script>
 
 <template>
-  <p v-if="!snapshot?.settings" class="panel">Настройки ещё не получены.</p>
-  <form v-else @submit.prevent="send('settings', form)">
+  <p v-if="!recording && !snapshot?.settings" class="panel">Настройки ещё не получены.</p>
+  <form v-if="!recording && snapshot?.settings" @submit.prevent="send('settings', form)">
     <div class="pair">
       <section v-for="group in groups" :key="group.title" class="panel">
         <h2 :class="group.title.toLowerCase()">{{ group.title }}</h2>
@@ -49,7 +49,7 @@ const groups = [
       <button type="button" @click="form = { ...snapshot.settings }">Восстановить наблюдаемые значения</button>
     </div>
   </form>
-  <section class="panel">
+  <section v-if="recording" class="panel">
     <h2>Запись выборок</h2>
     <p>Выберите профиль или метку и начните запись. Когда данных достаточно, сохраните выборку соответствующего детектора.</p>
     <div class="fields">

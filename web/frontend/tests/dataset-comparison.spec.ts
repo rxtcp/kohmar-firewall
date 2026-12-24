@@ -669,6 +669,63 @@ test('matrix distinguishes legacy, unavailable and substituted slices', async ({
   await expect(page.getByText('Источник разрезов недоступен.')).toBeVisible()
 })
 
+test('exports a verified paired interval for the reports selected in the matrix', async ({ page }, testInfo) => {
+  const groups = 12
+  function files(candidate: boolean) {
+    const summary = report('ciciot2023', candidate)
+    const slices = sliceFixture(structuredClone(summary), groups)
+    summary.captures = slices.captures
+    Object.assign(summary.comparison.cohort, { planned: groups, evaluated: groups })
+    for (const detector of ['pst', 'som'] as const) {
+      const metrics = summary.detectors[detector]
+      const { TP, FP, TN, FN } = metrics.confusion
+      metrics.confusion = { TP: TP * groups, FP: FP * groups, TN: TN * groups, FN: FN * groups }
+      for (const count of ['eligible', 'scored', 'unknown', 'inapplicable', 'eligible_without_score', 'benign_alerts'] as const)
+        metrics[count] *= groups
+      metrics.benign_exposure_ns = String(BigInt(metrics.benign_exposure_ns) * BigInt(groups))
+      summary.comparison.units[detector].count = metrics.eligible
+    }
+    slices.cohort = summary.comparison.cohort
+    slices.report_sha256 = createHash('sha256').update(JSON.stringify(summary)).digest('hex')
+    return { 'metrics.json': summary, 'slices.json': slices }
+  }
+  const jobs: string[] = []
+  try {
+    const control = files(false), candidate = files(true)
+    const source = await importReports(page.request, control)
+    jobs.push(source)
+    const compared = await importReports(page.request, candidate)
+    jobs.push(compared)
+    await open(page)
+    await page.getByRole('radio', { name: 'Матрица', exact: true }).check()
+    const row = page.getByRole('row', { name: /Строка 1/ })
+    await chooseMatrixReport(row, 'Контроль', source, 'metrics.json')
+    await chooseMatrixReport(row, 'Кандидат 1', compared, 'metrics.json')
+    await page.getByText('Разрезы по захватам и доверительные интервалы', { exact: true }).press('Enter')
+    await expect(page.getByText(/F1 · \+25 п\. п\..*95 % \[25; 25\]/)).toBeVisible()
+    const saved = page.waitForEvent('download')
+    await page.getByRole('button', { name: 'Скачать расчёт интервалов' }).press('Enter')
+    const download = await saved
+    expect(download.suggestedFilename()).toBe('intervals.json')
+    const path = testInfo.outputPath('intervals.json')
+    await download.saveAs(path)
+    const result = JSON.parse(readFileSync(path, 'utf8'))
+    expect(result).toMatchObject({
+      detector: 'pst', confidence: 0.95,
+      sources: [{ job: source, report_sha256: control['slices.json'].report_sha256 },
+        { job: compared, report_sha256: candidate['slices.json'].report_sha256 }],
+      metrics: expect.arrayContaining([{ key: 'f1', delta: expect.any(Object),
+        interval: expect.objectContaining({ bounds: [25, 25], pairs: 12 }) }]),
+    })
+  } finally {
+    const headers = await csrf(page.request)
+    for (const id of jobs) {
+      const result = await page.request.delete('/api/experiments/' + id, { headers })
+      expect(result.ok()).toBe(true)
+    }
+  }
+})
+
 test('threshold study displays the frozen validation graph and test independently', async ({ page }, testInfo) => {
   const a = report(), b = report('ciciot2023', true)
   const point = (source: ReturnType<typeof report>, threshold: number) => ({
@@ -717,4 +774,8 @@ test('transfer study loads the pair for the selected target and opens its exact 
   await page.screenshot({ path: testInfo.outputPath('transfer.png') })
   await page.getByRole('button', { name: 'Открыть источник' }).last().press('Enter')
   await expect(page.getByLabel('Просмотр отчёта')).toHaveValue('b/candidate/metrics.json')
+  await page.getByRole('button', { name: 'Перенос и пороги', exact: true }).press('Enter')
+  await page.getByRole('combobox', { name: 'Детектор', exact: true }).selectOption('som')
+  await page.getByRole('combobox', { name: 'Импортированное задание', exact: true }).selectOption(job)
+  await expect(page.getByRole('heading', { name: 'Перенос профилей · SOM' })).toBeVisible()
 })

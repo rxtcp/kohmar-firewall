@@ -14,6 +14,16 @@ const packet = ref<Rule>({ ...baseRule(), protocol:1,source_port:49152,destinati
 const decision = computed(()=>preview(props.snapshot,packet.value))
 const desired = computed(()=>(policy.value?.desired ?? []).slice().sort((a,b)=>
     (a.priority ?? a.rule_id!) - (b.priority ?? b.rule_id!) || a.rule_id! - b.rule_id!))
+const kernelRules = computed(() => new Map(policy.value?.confirmed?.map(row => [row.rule_id, row])))
+function kernelStatus(row: Rule) {
+  if (!policy.value?.confirmed) return 'Нет снимка'
+  const applied = kernelRules.value.get(row.rule_id)
+  if (!applied) return 'Нет в снимке'
+  const criteria = ['direction', 'source', 'destination', 'source_port', 'destination_port', 'protocol', 'verdict'] as const
+  const same = criteria.every(key => (row[key] ?? null) === (applied[key] ?? null)) &&
+    (row.priority ?? row.rule_id) === (applied.priority ?? applied.rule_id) && (row.enabled !== false) === (applied.enabled !== false)
+  return same ? 'Совпадает' : 'Различается'
+}
 const check = computed(()=>builder(rule.value,desired.value,props.advanced))
 const dragged = ref<number>()
 const dragVersion = ref('')
@@ -61,78 +71,91 @@ async function saveRule() {
 </script>
 
 <template>
-  <section class="panel">
-    <div class="panel-title">
-      <h2>Правила устройства</h2>
-      <div class="actions">
-        <button :disabled="!ready" @click="send('policy_sync')"><Icon name="refresh" :size="16" /> Сверить политику и DNS</button>
-        <button v-if="!modes && snapshot?.filter" :class="snapshot.filter.enabled ? 'danger' : 'primary'" :disabled="!ready"
-                @click="send('filter', { enabled: !snapshot.filter.enabled })">
-          {{ snapshot.filter.enabled ? 'Остановить фильтрацию' : 'Включить фильтрацию' }}
-        </button>
-      </div>
-    </div>
-    <p v-if="!policy?.version">Желаемая политика ещё не получена.</p>
-    <details v-else>
-      <summary>Версия политики и подтверждение</summary>
-      <p>Версия <code>{{ policy.version }}</code></p>
-      <p v-if="policy.confirmation_age_ms">Возраст подтверждения при последнем контакте {{ policy.confirmation_age_ms }} мс.</p>
-    </details>
-    <p v-if="policy?.issue" class="error">{{ policy.issue }}</p>
-    <details>
-      <summary>Проверить пакет</summary>
-      <p>Локальный прогноз по последнему снимку ядра для целого IPv4-пакета в одном направлении. Трафик не отправляется.</p>
-      <div class="fields">
-        <label>Путь<select v-model.number="packet.direction"><option :value="1">Вход</option><option :value="2">Выход</option></select></label>
-        <label>Тип пакета<select v-model.number="packet.protocol"><option v-for="(p,i) in protocols.slice(1)" :key="p" :value="i+1">{{ p }}</option></select></label>
-        <label>IP отправителя<input v-model.trim="packet.source"></label><label>IP получателя<input v-model.trim="packet.destination"></label>
-        <template v-if="packet.protocol!==3">
-          <label>Порт отправителя<input v-model.number="packet.source_port" type="number" min="0" max="65535"></label>
-          <label>Порт получателя<input v-model.number="packet.destination_port" type="number" min="0" max="65535"></label>
-        </template>
-      </div>
-      <p class="inset" aria-live="polite">{{ decision }}</p>
-    </details>
-    <div v-for="group in [{ title: 'Желаемые правила', rows: desired, edit: true },
-                          { title: 'Подтверждённые правила', rows: policy?.confirmed, edit: false },
-                          { title: 'Неактивные DNS-селекторы', rows: policy?.inactive_dns, edit: false, inactive: true }]"
-         :key="group.title" class="scroll">
+  <div class="policy-workspace">
+    <section class="panel">
       <div class="panel-title">
-        <h3>{{ group.title }} <span class="tag">{{ group.rows?.length ?? 0 }}</span></h3>
-        <button v-if="group.edit" class="link" @click="resetRule(); editor?.querySelector('select')?.focus()"><Icon name="plus" /> Новое правило</button>
+        <h2>Правила устройства</h2>
+        <button class="primary" :disabled="!ready || !policy?.version"
+          @click="resetRule(); editor?.querySelector('select')?.focus()"><Icon name="plus" />Добавить правило</button>
+        <div class="actions">
+          <button :disabled="!ready" @click="send('policy_sync')"><Icon name="refresh" :size="16" /> Сверить политику и DNS</button>
+          <button v-if="!modes && snapshot?.filter" :class="snapshot.filter.enabled ? 'danger' : 'primary'" :disabled="!ready"
+                  @click="send('filter', { enabled: !snapshot.filter.enabled })">
+            {{ snapshot.filter.enabled ? 'Остановить фильтрацию' : 'Включить фильтрацию' }}
+          </button>
+        </div>
       </div>
-      <p v-if="group.edit">При равном приоритете первым идёт правило с меньшим ID.
-        <template v-if="advanced"> Перетащите строку или используйте стрелки. Приоритеты будут перенумерованы. Адреса одного DNS-селектора должны идти подряд в порядке ID.</template></p>
-      <p v-else-if="!group.inactive">Последнее подтверждённое состояние в ядре.</p>
-      <p v-if="!group.rows?.length">Нет записей.</p>
-      <table v-else class="responsive rules">
-        <thead><tr><th>ID</th><th>Приоритет</th><th>Направление</th><th>Источник</th><th>Назначение</th>
-          <th>Протокол</th><th>Вердикт</th><th>Статус</th><th v-if="group.edit || group.inactive">Действия</th></tr></thead>
-        <tbody><tr v-for="(row, index) in group.rows" :key="row.rule_id ?? index"
-          :draggable="!!(group.edit && advanced && ready)" @dragstart="start(index)" @dragend="dragged=undefined"
-          @dragover.prevent @drop.prevent="group.edit && move(dragged,index)">
-          <td data-label="ID">{{ row.rule_id ?? '—' }}</td><td data-label="Приоритет">{{ row.priority }}</td><td data-label="Направление">{{ row.direction === 1 ? 'Вход' : 'Выход' }}</td>
-          <td data-label="Источник">{{ named(row.source_name) || row.source || 'Любой' }} · {{ row.source_port ?? 'Любой' }}</td>
-          <td data-label="Назначение">{{ named(row.destination_name) || row.destination || 'Любой' }} · {{ row.destination_port ?? 'Любой' }}</td>
-          <td data-label="Протокол">{{ ['Любой', 'TCP', 'UDP', 'ICMP'][row.protocol] }}</td><td data-label="Вердикт"><span class="tag" :class="row.verdict ? 'good' : 'rejected'">{{ row.verdict ? 'Разрешить' : 'Блокировать' }}</span></td>
-          <td data-label="Статус"><span v-if="row.enabled===false" class="tag">Отключено</span> {{ row.covered_by ? `Перекрыто правилом ${row.covered_by}`
-            : row.packets_matched != null ? `Совпадений ${row.packets_matched}` : '—' }}</td>
-          <td v-if="group.inactive" class="operations"><button :disabled="!ready"
-              @click="send('policy_remove', { version: policy?.version, inactive: row })">Удалить селектор</button></td>
-          <td v-else-if="group.edit" class="operations">
-            <template v-if="advanced">
-              <button :disabled="!ready || !index" :aria-label="'Поднять правило '+row.rule_id" @click="move(index,index-1)">↑</button>
-              <button :disabled="!ready || index===desired.length-1" :aria-label="'Опустить правило '+row.rule_id" @click="move(index,index+1)">↓</button>
-              <button :disabled="!ready" @click="toggle(row)">{{ row.enabled === false ? 'Включить' : 'Отключить' }} {{ row.rule_id }}</button>
-            </template>
-            <button :disabled="!ready" @click="edit(row)">Изменить {{ row.rule_id }}</button>
-            <button class="danger" :disabled="!ready"
-                    @click="send('policy_remove', { version: policy?.version, rule_id: row.rule_id })">Удалить {{ row.rule_id }}</button>
-          </td>
-        </tr></tbody>
-      </table>
-    </div>
-  </section>
+      <p v-if="!policy?.version">Желаемая политика ещё не получена.</p>
+      <details v-else>
+        <summary>Версия политики и подтверждение</summary>
+        <p>Версия <code>{{ policy.version }}</code></p>
+        <p v-if="policy.confirmation_age_ms">Возраст подтверждения при последнем контакте {{ policy.confirmation_age_ms }} мс.</p>
+      </details>
+      <p v-if="policy?.issue" class="error">{{ policy.issue }}</p>
+      <div v-for="group in [{ title: 'Желаемые правила', rows: desired, edit: true },
+                            { title: 'Подтверждённые правила', rows: policy?.confirmed, edit: false },
+                            { title: 'Неактивные DNS-селекторы', rows: policy?.inactive_dns, edit: false, inactive: true }]"
+           :key="group.title" class="scroll">
+        <div class="panel-title">
+          <h3>{{ group.title }} <span class="tag">{{ group.rows?.length ?? 0 }}</span></h3>
+        </div>
+        <p v-if="group.edit">При равном приоритете первым идёт правило с меньшим ID.
+          <template v-if="advanced"> Перетащите строку или используйте стрелки. Приоритеты будут перенумерованы. Адреса одного DNS-селектора должны идти подряд в порядке ID.</template></p>
+        <p v-else-if="!group.inactive">Последнее подтверждённое состояние в ядре.</p>
+        <p v-if="!group.rows?.length">Нет записей.</p>
+        <table v-else class="responsive rules">
+          <thead><tr><th>ID</th><th>Приоритет</th><th>Направление</th><th>Источник</th><th>Назначение</th>
+            <th>Протокол</th><th>Вердикт</th><th>{{ group.edit ? 'В ядре' : 'Статус' }}</th><th v-if="group.edit || group.inactive">Действия</th></tr></thead>
+          <tbody><tr v-for="(row, index) in group.rows" :key="row.rule_id ?? index"
+            :draggable="!!(group.edit && advanced && ready)" @dragstart="start(index)" @dragend="dragged=undefined"
+            @dragover.prevent @drop.prevent="group.edit && move(dragged,index)">
+            <td data-label="ID">{{ row.rule_id ?? '—' }}</td><td data-label="Приоритет">{{ row.priority }}</td><td data-label="Направление">{{ row.direction === 1 ? 'Вход' : 'Выход' }}</td>
+            <td data-label="Источник">{{ named(row.source_name) || row.source || 'Любой' }} · {{ row.source_port ?? 'Любой' }}</td>
+            <td data-label="Назначение">{{ named(row.destination_name) || row.destination || 'Любой' }} · {{ row.destination_port ?? 'Любой' }}</td>
+            <td data-label="Протокол">{{ ['Любой', 'TCP', 'UDP', 'ICMP'][row.protocol] }}</td><td data-label="Вердикт"><span class="tag" :class="row.verdict ? 'good' : 'rejected'">{{ row.verdict ? 'Разрешить' : 'Блокировать' }}</span></td>
+            <td :data-label="group.edit ? 'В ядре' : 'Статус'">
+              <span v-if="row.enabled === false" class="tag">Отключено</span>
+              <small v-if="group.edit">{{ kernelStatus(row) }}</small>
+              <small>{{ row.covered_by ? `Перекрыто правилом ${row.covered_by}`
+                : row.packets_matched != null ? `Совпадений ${row.packets_matched}` : '' }}</small>
+            </td>
+            <td v-if="group.inactive" class="operations"><button :disabled="!ready"
+                @click="send('policy_remove', { version: policy?.version, inactive: row })">Удалить селектор</button></td>
+            <td v-else-if="group.edit" class="operations">
+              <template v-if="advanced">
+                <button :disabled="!ready || !index" :aria-label="'Поднять правило '+row.rule_id" @click="move(index,index-1)">↑</button>
+                <button :disabled="!ready || index===desired.length-1" :aria-label="'Опустить правило '+row.rule_id" @click="move(index,index+1)">↓</button>
+                <button :disabled="!ready" @click="toggle(row)">{{ row.enabled === false ? 'Включить' : 'Отключить' }} {{ row.rule_id }}</button>
+              </template>
+              <button :disabled="!ready" @click="edit(row)">Изменить {{ row.rule_id }}</button>
+              <button class="danger" :disabled="!ready"
+                      @click="send('policy_remove', { version: policy?.version, rule_id: row.rule_id })">Удалить {{ row.rule_id }}</button>
+            </td>
+          </tr></tbody>
+        </table>
+      </div>
+    </section>
+    <aside class="context-stack">
+      <slot name="command" />
+      <div class="panel packet-preview">
+        <h2>Проверка пакета</h2>
+        <details>
+        <summary>Проверить пакет</summary>
+        <p>Локальный прогноз по последнему снимку ядра для целого IPv4-пакета в одном направлении. Трафик не отправляется.</p>
+        <div class="fields">
+          <label>Путь<select v-model.number="packet.direction"><option :value="1">Вход</option><option :value="2">Выход</option></select></label>
+          <label>Тип пакета<select v-model.number="packet.protocol"><option v-for="(p,i) in protocols.slice(1)" :key="p" :value="i+1">{{ p }}</option></select></label>
+          <label>IP отправителя<input v-model.trim="packet.source"></label><label>IP получателя<input v-model.trim="packet.destination"></label>
+          <template v-if="packet.protocol!==3">
+            <label>Порт отправителя<input v-model.number="packet.source_port" type="number" min="0" max="65535"></label>
+            <label>Порт получателя<input v-model.number="packet.destination_port" type="number" min="0" max="65535"></label>
+          </template>
+        </div>
+        <p class="inset" aria-live="polite">{{ decision }}</p>
+        </details>
+      </div>
+    </aside>
+  </div>
   <form ref="editor" class="panel editor" @submit.prevent="saveRule">
     <h3>{{ rule.rule_id ? `Изменить правило ${rule.rule_id}` : 'Новое правило' }}</h3>
     <p>Пустые поля адресов и портов допускают любое значение. Приоритет можно оставить пустым.
@@ -173,6 +196,10 @@ async function saveRule() {
   </section>
 </template>
 <style scoped>
+.policy-workspace { display: grid; gap: var(--gap); align-items: start; min-width: 0 }
+.policy-workspace .packet-preview details { border-top: 0; padding-top: 0 }
+@media (min-width: 1320px) { .policy-workspace { grid-template-columns: minmax(0, 2.5fr) minmax(16rem, 1fr) } }
+
 @media (min-width: 761px) {
   details .fields { grid-template-columns: repeat(3,minmax(0,1fr)) }
   .rules th, .rules td { padding-inline: 7px }

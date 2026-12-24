@@ -14,6 +14,7 @@ const rows = ref<MatrixRow[]>([{ id: 1, sources: {} }])
 const candidates = ref([1])
 const columns = computed(() => [0, ...candidates.value])
 const chartRow = ref(1)
+const rowMetric = ref<'f1' | 'false_alerts_per_hour'>('f1')
 const depthOpen = ref(false)
 const researchOpen = ref(false)
 const depthRow = ref(1)
@@ -51,19 +52,21 @@ function removeCandidate(column: number) {
   if (reportB.value.endsWith('/' + column)) reportB.value = ''
 }
 
-const f1Points = computed(() => {
+const rowPoints = computed(() => {
   const row = rows.value.find(item => item.id === chartRow.value)
   const control = row?.sources[0]
-  if (!row || !control || control.report.detectors[props.detector].metrics.f1.value == null) return []
-  const points = [chartPoint('f1', 'Контроль', props.detector, control)]
+  const metric = rowMetric.value
+  if (!row || !control || control.report.detectors[props.detector].metrics[metric].value == null) return []
+  const points = [chartPoint(metric, 'Контроль', props.detector, control)]
   for (const column of candidates.value) {
     const source = row.sources[column]
-    if (source && compareDatasets(control.report, source.report, props.detector, 'configuration').f1.delta !== null)
-      points.push(chartPoint('f1', columnName(column), props.detector, source))
+    if (source && compareDatasets(control.report, source.report, props.detector, 'configuration')[metric].delta !== null)
+      points.push(chartPoint(metric, columnName(column), props.detector, source))
   }
   return points
 })
-
+const rowScale = computed(() => rowMetric.value === 'f1' ? { maximum: 1, ticks: f1Ticks } : alertRateScale(rowPoints.value))
+const chartSource = computed(() => rows.value.find(row => row.id === chartRow.value)?.sources[0])
 const reports = computed(() => rows.value.flatMap(row => columns.value.flatMap(column => {
   const source = row.sources[column]
   if (!source) return []
@@ -85,6 +88,7 @@ const rateScale = computed(() => alertRateScale(crossPoints.value))
 
 <template>
   <section class="dataset-report-matrix" :aria-labelledby="id + '-title'">
+    <div class="matrix-workspace" :class="{ wide: columns.length > 2 }">
     <div class="matrix-table panel">
       <div class="panel-title">
         <h3 :id="id + '-title'">Матрица отчётов</h3>
@@ -107,7 +111,7 @@ const rateScale = computed(() => alertRateScale(crossPoints.value))
             </tr>
           </thead>
           <tbody>
-            <tr v-for="row in rows" :key="row.id" :aria-label="rowName(row)">
+            <tr v-for="row in rows" :key="row.id" :aria-label="rowName(row)" :class="{ 'chart-row-selected': chartRow === row.id }">
               <th scope="row">
                 <template v-if="reference(row)">
                   <strong>{{ datasetName(reference(row)!.report.dataset) }}</strong>
@@ -125,6 +129,24 @@ const rateScale = computed(() => alertRateScale(crossPoints.value))
           </tbody>
         </table>
       </div>
+    </div>
+    <section v-if="rows.length" class="panel matrix-plot" :aria-labelledby="id + '-quality'">
+      <h3 :id="id + '-quality'">{{ rowMetric === 'f1' ? 'F1 внутри датасета' : 'Ложные тревоги внутри датасета' }}</h3>
+      <p v-if="chartSource">{{ datasetName(chartSource.report.dataset) }} · {{ chartSource.report.split }}</p>
+      <label>Датасет для графика
+        <select v-model.number="chartRow">
+          <option v-for="row in rows" :key="row.id" :value="row.id">{{ rowName(row) }}</option>
+        </select>
+      </label>
+      <label>Метрика графика
+        <select v-model="rowMetric"><option value="f1">F1</option>
+          <option value="false_alerts_per_hour">Ложные тревоги/ч</option>
+        </select>
+      </label>
+      <DatasetComparisonChart v-if="rowPoints.length" :points="rowPoints" :maximum="rowScale.maximum" :ticks="rowScale.ticks" />
+      <p v-else>Выберите строку с контрольным отчётом и измеренной метрикой.</p>
+      <button v-if="chartSource" class="link" @click="emit('open', chartSource)">Открыть контрольный отчёт</button>
+    </section>
     </div>
     <details v-if="rows.length" class="panel" @toggle="depthOpen = ($event.currentTarget as HTMLDetailsElement).open">
       <summary>Разрезы по захватам и доверительные интервалы</summary>
@@ -148,16 +170,6 @@ const rateScale = computed(() => alertRateScale(crossPoints.value))
       <DatasetResearchResults v-if="researchOpen" :jobs="jobs" :detector="detector" @open="emit('open', $event)" />
     </details>
     <div v-if="rows.length" class="matrix-plots">
-      <section class="panel" :aria-labelledby="id + '-quality'">
-        <h3 :id="id + '-quality'">F1 внутри датасета</h3>
-        <label>Датасет для графика
-          <select v-model.number="chartRow">
-            <option v-for="row in rows" :key="row.id" :value="row.id">{{ rowName(row) }}</option>
-          </select>
-        </label>
-        <DatasetComparisonChart v-if="f1Points.length" :points="f1Points" :maximum="1" :ticks="f1Ticks" />
-        <p v-else>Выберите строку с контрольным отчётом и измеренным F1.</p>
-      </section>
       <section class="panel" role="group" :aria-labelledby="id + '-rates'">
         <h3 :id="id + '-rates'">Ложные тревоги между датасетами</h3>
         <div class="rate-selectors">
@@ -193,6 +205,10 @@ const rateScale = computed(() => alertRateScale(crossPoints.value))
 <style scoped>
 .depth-selectors { display: flex; flex-wrap: wrap; gap: .65rem; margin-top: .65rem }
 .dataset-report-matrix { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: var(--gap) }
+.matrix-workspace { display: grid; gap: var(--gap); min-width: 0; align-items: start }
+@media (min-width: 1250px) { .matrix-workspace:not(.wide) { grid-template-columns: minmax(0, 2fr) minmax(17rem, 1fr) } }
+.chart-row-selected > th { background: var(--accent-soft) }
+.matrix-plot { min-width: 0 }
 .matrix-table { display: grid; gap: .75rem }
 .matrix-table > * { margin: 0 }
 .matrix-table .panel-title { gap: .55rem 1rem }
@@ -206,7 +222,7 @@ tbody th button { display: block; }
 tbody th small { margin-top: .3rem; font-size: .77rem; font-weight: 400 }
 .matrix-plots { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 23rem), 1fr)); gap: var(--gap) }
 .matrix-plots .panel { min-width: 0; align-self: start }
-.matrix-plots p strong { margin-inline-start: .4rem; color: #3933a7 }
+.matrix-plots p strong { margin-inline-start: .4rem; color: var(--accent-strong) }
 .rate-selectors { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .6rem }
 .rate-selectors select { min-width: 0 }
 </style>

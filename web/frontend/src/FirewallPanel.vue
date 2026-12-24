@@ -1,20 +1,23 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { commandDetail, firewallMode, modeErrors, modeNames, type Command, type FirewallMode, type Snapshot } from './device'
 import Icon from './Icon.vue'
-import TrafficFlow from './TrafficFlow.vue'
 
 const props = defineProps<{
   snapshot: Snapshot; online: boolean; boot?: string; operator: boolean; supported: boolean
-  guarded: boolean; managed: boolean; ready: boolean; switching: boolean; command?: Command; diagram: boolean
+  guarded: boolean; managed: boolean; ready: boolean; switching: boolean; command?: Command
 }>()
-const emit = defineEmits<{ navigate: [screen: string, anchor?: string]; change: [mode: FirewallMode, options: Record<string, unknown>] }>()
+const emit = defineEmits<{ change: [mode: FirewallMode, options: Record<string, unknown>] }>()
 const modes = [
   { id: 'protection', icon: 'shield', text: 'Анализ и блокировка по правилам' },
   { id: 'monitoring', icon: 'pulse', text: 'Анализ и тревоги без блокировок' },
   { id: 'stopped', icon: 'power', text: 'Захват и фильтрация выключены' },
 ] as const
 const current = computed(() => firewallMode(props.snapshot))
+const confirmedLabel = computed(() => current.value === 'protection' ? 'Защита активна'
+  : current.value ? modeNames[current.value] : 'Режим не подтверждён')
+const expanded = ref(false)
+const optionsId = useId()
 const reason = ref('')
 const duration = ref(0)
 const trial = ref(true)
@@ -71,24 +74,34 @@ watch([() => props.boot, current, () => props.ready], () => dialog.value?.close(
 
 <template>
   <section class="panel firewall" aria-labelledby="firewall-title">
-    <div class="panel-title">
-      <h2 id="firewall-title">Режим Firewall</h2>
-      <span class="tag" :class="online ? current : ''" aria-live="polite">
-        {{ !online ? 'Нет связи' : current ? modeNames[current] : 'Не подтверждён' }}
-      </span>
-    </div>
-    <div class="modes">
-      <button v-for="mode in modes" :key="mode.id" :class="mode.id" :aria-pressed="current === mode.id"
-              :disabled="disabled(mode.id)" @click="select(mode.id)">
-        <Icon :name="mode.icon" :size="23" />
-        <span>{{ modeNames[mode.id] }}<small>{{ mode.text }}</small></span>
-        <Icon v-if="current === mode.id" name="check" :size="17" />
+    <div class="panel-title mode-summary">
+      <div class="mode-state" :class="current">
+        <Icon name="shield" :size="30" />
+        <div>
+          <h2 class="visually-hidden" id="firewall-title">Режим Firewall</h2>
+          <strong aria-live="polite">{{ confirmedLabel }}</strong>
+          <p>{{ !online ? 'Последний известный снимок' :
+            snapshot.filter?.policy_ready ? 'Политика подтверждена' : 'Режим по снимку устройства' }}</p>
+        </div>
+      </div>
+      <button :aria-expanded="expanded" :aria-controls="optionsId" @click="expanded = !expanded">
+        {{ expanded ? 'Скрыть режимы' : 'Сменить режим' }}
       </button>
     </div>
-    <div v-if="guarded && online && operator" class="fields">
-      <label v-if="current !== 'protection' && current" class="trial"><input v-model="trial" type="checkbox" :disabled="switching">
-        Пробное включение защиты с откатом через 30 с без связи</label>
-      <label>Причина переключения<input v-model="reason" :disabled="switching" maxlength="200" placeholder="Необязательно"></label>
+    <div v-show="expanded" :id="optionsId" class="mode-options">
+      <div class="modes">
+        <button v-for="mode in modes" :key="mode.id" :class="mode.id" :aria-pressed="current === mode.id"
+                :disabled="disabled(mode.id)" @click="select(mode.id)">
+          <Icon :name="mode.icon" :size="23" />
+          <span>{{ modeNames[mode.id] }}<small>{{ mode.text }}</small></span>
+          <Icon v-if="current === mode.id" name="check" :size="17" />
+        </button>
+      </div>
+      <div v-if="guarded && online && operator" class="fields">
+        <label v-if="current !== 'protection' && current" class="trial"><input v-model="trial" type="checkbox" :disabled="switching">
+          Пробное включение защиты с откатом через 30 с без связи</label>
+        <label>Причина переключения<input v-model="reason" :disabled="switching" maxlength="200" placeholder="Необязательно"></label>
+      </div>
     </div>
     <p v-if="guard?.phase && guard.restore_mode" class="notice" aria-live="polite">
       <template v-if="guard.phase === 'restored'">Автоматически восстановлен режим «{{ modeNames[guard.restore_mode] }}».</template>
@@ -127,17 +140,19 @@ watch([() => props.boot, current, () => props.ready], () => dialog.value?.close(
       </div>
     </dialog>
   </section>
-  <TrafficFlow v-if="diagram" :snapshot="snapshot" :online="online"
-               @navigate="(screen, anchor) => emit('navigate', screen, anchor)" />
 </template>
 
 <style scoped>
+.mode-state { display: flex; align-items: center; gap: 13px }
+.mode-state svg { color: var(--tone, var(--muted)) }
+.mode-state strong { font-size: clamp(1.18rem, 2vw, 1.55rem); color: var(--tone, var(--ink)); line-height: 1.2 }
+.mode-options { display: grid; gap: 12px }
 .trial { display: flex; align-items: center; gap: 8px; font-size: .86rem }
 .modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px }
 .protection { --tone: #047455; --tint: #eaf9f3; --line: #69c5a6 }
 .monitoring { --tone: #8d5406; --tint: #fff7df; --line: #e9b64d }
 .stopped { --tone: #b22f38; --tint: #fff0ef; --line: #e69b9b }
-.tag:is(.protection, .monitoring, .stopped), .modes [aria-pressed=true] {
+.modes [aria-pressed=true] {
   background: var(--tint); color: var(--tone); border-color: var(--line); opacity: 1
 }
 .modes button { text-align: left; padding: 14px; justify-content: start; gap: 12px; font-size: 1rem }

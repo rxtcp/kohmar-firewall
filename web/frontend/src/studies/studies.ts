@@ -23,7 +23,7 @@ export type Request = TransportRequest | CodecRequest
 export type CodecCatalog = { example: CodecRequest, paired: { available: boolean, reason: string }, formats: {
   id: string, codec: string, available: boolean, reason: string
 }[] }
-export type Capabilities = { available: boolean, operator: boolean, reason: string, example?: TransportRequest,
+export type Capabilities = { available: boolean, operator: boolean, reason: string, example?: TransportRequest, stands?: string[],
   variants?: { adapter: string, codec: string, protocol: string, profiles: string[], available: boolean, nodes: boolean, reason: string }[],
   scenario_catalog?: { version: number, scenarios: { id: string, name: string, adapters: string[], placements: string[], resource_profiles: string[],
     duration_profiles?: Partial<Record<DurationProfile, { seconds?: number }>>,

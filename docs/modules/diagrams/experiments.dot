@@ -1,0 +1,25 @@
+digraph experiments {
+  graph [bgcolor="#f4f8f6", pad=0.25, ranksep=0.50, nodesep=0.34, dpi=124];
+  node [shape=box, style="rounded,filled", color="#9fbab2", fillcolor="white",
+        fontname="DejaVu Sans", fontsize=13, fontcolor="#153932", margin="0.18,0.12"];
+  edge [color="#4f7970", penwidth=1.5, arrowsize=0.70, fontname="DejaVu Sans",
+        fontsize=11, fontcolor="#355e54"];
+  rankdir=TB;
+  subgraph cluster_eval {
+    label="Исследование трафика"; fontname="DejaVu Sans"; color="#b9d4cb"; style=rounded;
+    pcap [label="PCAP · профиль · разметка"];
+    eval [label="ads_eval и скрипты\nоценка и сводки", fillcolor="#d9eee6"];
+    matrix [label="scores.jsonl · metrics.json · slices.json\nоценки, сравнение и разрезы"];
+    pcap -> eval -> matrix;
+  }
+  subgraph cluster_interaction {
+    label="Исследование обмена"; fontname="DejaVu Sans"; color="#b9d4cb"; style=rounded;
+    plan [label="План · нагрузка · вариант"];
+    agents [label="Агенты Java и C++\nизмеряют обмен", fillcolor="#f3edff"];
+    metrics [label="Журналы и отчёт прогона\nзадержка, скорость, подтверждения"];
+    plan -> agents -> metrics;
+  }
+  ui [label="Эксперименты в браузере\nрезультаты и исходные артефакты"];
+  matrix -> ui;
+  metrics -> ui;
+}

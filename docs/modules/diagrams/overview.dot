@@ -1,0 +1,31 @@
+digraph overview {
+  graph [bgcolor="#f4f8f6", pad=0.25, ranksep=0.50, nodesep=0.34, dpi=124];
+  node [shape=box, style="rounded,filled", color="#9fbab2", fillcolor="white",
+        fontname="DejaVu Sans", fontsize=13, fontcolor="#153932", margin="0.18,0.12"];
+  edge [color="#4f7970", penwidth=1.5, arrowsize=0.70, fontname="DejaVu Sans",
+        fontsize=11, fontcolor="#355e54"];
+  rankdir=TB;
+  subgraph cluster_device {
+    label="Подключённое устройство"; fontname="DejaVu Sans"; color="#b9d4cb"; style=rounded;
+    kernel [label="netfilter\nфильтр IPv4 и захват"];
+    modules [label="Capture · PST · SOM\nоценки и признаки"];
+    service [label="adsd · Runtime\nтревоги, режим и политика"];
+    kernel -> modules;
+    modules -> service;
+  }
+  subgraph cluster_files {
+    label="Файловые и исследовательские задачи"; fontname="DejaVu Sans"; color="#b9d4cb"; style=rounded;
+    pcap [label="PCAP и разметка"];
+    research [label="План обмена Java/C++"];
+    calc [label="ads_eval\nоценки и метрики"];
+    agent [label="Агенты Java/C++\nизмерения и журналы"];
+    pcap -> calc;
+    research -> agent;
+  }
+  server [label="Spring Boot · PostgreSQL\nустройства, задания и история", fillcolor="#d9eee6"];
+  ui [label="Vue\nоператор и исследователь", fillcolor="#d9eee6"];
+  service -> server [label="HTTPS", dir=both];
+  calc -> server [label="артефакты"];
+  agent -> server [label="отчёты"];
+  server -> ui [label="API", dir=both];
+}

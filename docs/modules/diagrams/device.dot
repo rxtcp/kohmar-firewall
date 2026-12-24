@@ -1,0 +1,23 @@
+digraph device {
+  graph [bgcolor="#f4f8f6", pad=0.25, ranksep=0.50, nodesep=0.34, dpi=124];
+  node [shape=box, style="rounded,filled", color="#9fbab2", fillcolor="white",
+        fontname="DejaVu Sans", fontsize=13, fontcolor="#153932", margin="0.18,0.12"];
+  edge [color="#4f7970", penwidth=1.5, arrowsize=0.70, fontname="DejaVu Sans",
+        fontsize=11, fontcolor="#355e54"];
+  rankdir=LR;
+  ipv4 [label="IPv4-пакет"];
+  loader [label="ads_drvctl\nзагрузка модуля", fillcolor="#f3edff"];
+  kernel [label="netfilter\nhook и политика", fillcolor="#d9eee6"];
+  verdict [label="Решение\nпропуск или блокировка"];
+  ring [label="mmap-кольцо\nкопии пакетов"];
+  capture [label="Capture\nTCP и окна IPv4"];
+  policy [label="Policy\nсверка правил"];
+  ipv4 -> kernel;
+  loader -> kernel;
+  kernel -> verdict;
+  kernel -> ring [label="захват"];
+  ring -> capture;
+  policy -> kernel [label="Generic Netlink", dir=both];
+  {rank=same; ipv4; loader; policy}
+  {rank=same; verdict; ring}
+}

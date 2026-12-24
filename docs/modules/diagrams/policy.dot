@@ -1,0 +1,26 @@
+digraph policy {
+  graph [bgcolor="#f4f8f6", pad=0.25, ranksep=0.50, nodesep=0.34, dpi=124];
+  node [shape=box, style="rounded,filled", color="#9fbab2", fillcolor="white",
+        fontname="DejaVu Sans", fontsize=13, fontcolor="#153932", margin="0.18,0.12"];
+  edge [color="#4f7970", penwidth=1.5, arrowsize=0.70, fontname="DejaVu Sans",
+        fontsize=11, fontcolor="#355e54"];
+  rankdir=TB;
+  change [label="Оператор\nсоздание, правка или сверка правила"];
+  dns [label="DNS\nимя → адреса"];
+  logic [label="Policy\nподготавливает упорядоченный снимок", fillcolor="#d9eee6"];
+  saved [label="SQLite на устройстве\nжелаемые правила"];
+  netlink [label="Generic Netlink\nпубликация снимка"];
+  kernel [label="Ядро\nприменяемые правила"];
+  snapshot [label="adsd\nснимок состояния для сервера"];
+  ui [label="Веб-интерфейс\nжелаемое и подтверждённое состояние", fillcolor="#d9eee6"];
+  change -> logic;
+  dns -> logic [label="для имён"];
+  logic -> saved [label="сохранение"];
+  logic -> netlink [label="публикация\nпосле записи"];
+  netlink -> kernel [label="замена и чтение", dir=both];
+  saved -> snapshot [label="сохранено"];
+  netlink -> snapshot [label="подтверждено"];
+  snapshot -> ui;
+  {rank=same; change; dns}
+  {rank=same; saved; netlink}
+}

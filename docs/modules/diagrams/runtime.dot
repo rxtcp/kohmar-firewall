@@ -1,0 +1,25 @@
+digraph runtime {
+  graph [bgcolor="#f4f8f6", pad=0.25, ranksep=0.50, nodesep=0.34, dpi=124];
+  node [shape=box, style="rounded,filled", color="#9fbab2", fillcolor="white",
+        fontname="DejaVu Sans", fontsize=13, fontcolor="#153932", margin="0.18,0.12"];
+  edge [color="#4f7970", penwidth=1.5, arrowsize=0.70, fontname="DejaVu Sans",
+        fontsize=11, fontcolor="#355e54"];
+  rankdir=TB;
+  launcher [label="start.sh lab\nзапуск стенда", fillcolor="#d9eee6"];
+  web [label="lab_session.py\nзапускает и останавливает стенд"];
+  server [label="Веб-сервер\nи PostgreSQL"];
+  session [label="project_lifecycle.py\nсеанс устройства"];
+  ctl [label="ads_drvctl\nмодуль ядра"];
+  service [label="adsd\nслужба устройства", fillcolor="#d9eee6"];
+  runtime [label="Runtime\nCapture · Detection · Policy"];
+  platform [label="Platform\nнастройки и фоновые задачи"];
+  data [label="Runtime/data и ADS/assets\nкаталог и начальные файлы"];
+  launcher -> web;
+  web -> server;
+  web -> session;
+  session -> ctl [label="подготовка"];
+  session -> service [label="запуск"];
+  service -> runtime;
+  runtime -> platform [dir=back];
+  runtime -> data [dir=back];
+}

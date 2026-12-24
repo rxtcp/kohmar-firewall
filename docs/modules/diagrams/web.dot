@@ -1,0 +1,22 @@
+digraph web {
+  graph [bgcolor="#f4f8f6", pad=0.25, ranksep=0.50, nodesep=0.34, dpi=124];
+  node [shape=box, style="rounded,filled", color="#9fbab2", fillcolor="white",
+        fontname="DejaVu Sans", fontsize=13, fontcolor="#153932", margin="0.18,0.12"];
+  edge [color="#4f7970", penwidth=1.5, arrowsize=0.70, fontname="DejaVu Sans",
+        fontsize=11, fontcolor="#355e54"];
+  rankdir=TB;
+  operator [label="Оператор\nотправляет команду и смотрит журнал"];
+  ui [label="Vue\nбраузерный API и события SSE", fillcolor="#d9eee6"];
+  server [label="Spring Boot\nпринимает команду и результат обмена", fillcolor="#d9eee6"];
+  db [label="PostgreSQL\nснимки, события и статусы"];
+  daemon [label="adsd\nвыполняет команду"];
+  state [label="Состояние устройства\nрежим и правила"];
+  operator -> ui [dir=both];
+  ui -> server [label="REST · SSE", dir=both];
+  server -> db [dir=both];
+  daemon -> server [label="HTTPS\nснимок и результат"];
+  server -> daemon [label="команда в ответе обмена"];
+  daemon -> state [dir=both];
+  {rank=same; server; db}
+  {rank=same; daemon; state}
+}

@@ -129,6 +129,9 @@ def validate_event(event, identifiers):
     if kind in {"rule_linked", "rule_applied", "verdict"}:
         check(integer(event.get("rule_id"), -(2**53 - 1)), "event.rule_id")
         fields.add("rule_id")
+    if kind == "rule_applied" and "command_id" in event:
+        check(identifier(event["command_id"]), "event.command_id")
+        fields.add("command_id")
     if kind == "verdict":
         check(one_of(event.get("verdict"), {"accept", "drop"}), "event.verdict")
         fields.add("verdict")
@@ -177,6 +180,8 @@ def rule_chain(events):
     if not applied:
         return dict(chain, reason="rule_unconfirmed")
     chain["applied"] = True
+    if applied[0].get("command_id"):
+        chain["command_id"] = applied[0]["command_id"]
     measured = delay(alert, applied[0]) if delay(alert, links[rule]) is not None and (
         delay(links[rule], applied[0]) is not None) else None
     return dict(chain, apply_delay_ns=measured, reason=None if measured is not None else "clock_unverified")

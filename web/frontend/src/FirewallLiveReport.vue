@@ -133,6 +133,7 @@ async function openEvidence() {
         Тревога {{ message.chain.alert_id }} · Правило {{ message.chain.rule_id ?? '—' }} ·
         {{ message.chain.applied ? 'Применение подтверждено' : 'Применение не подтверждено' }}
       </p>
+      <p v-if="message.chain?.command_id">Команда <code>{{ message.chain.command_id }}</code></p>
       <button :disabled="!source || !message.evidence.length || loading" @click="openEvidence">Открыть наблюдения</button>
       <p v-if="!source">Файл первичных наблюдений отсутствует.</p>
       <p v-if="loading" role="status">Загружаем наблюдения…</p>

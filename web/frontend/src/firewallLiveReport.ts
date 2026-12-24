@@ -2,7 +2,7 @@ type Outcome = 'delivered' | 'blocked' | 'undetermined'
 type Ratio = { value: number | null; reason: string | null }
 type Message = {
   id: string; traffic: 'ordinary' | 'target'; outcome: Outcome; reason: string | null; evidence: number[]
-  chain: { alert_id?: string; rule_id?: number | null; applied?: boolean; apply_delay_ns?: string | null; reason?: string } | null
+  chain: { alert_id?: string; rule_id?: number | null; command_id?: string; applied?: boolean; reason?: string } | null
 }
 export type FirewallRun = {
   kind: 'firewall_live'; format_version: 1; run_id: string; status: 'complete' | 'partial' | 'failed' | 'interrupted'
@@ -52,6 +52,7 @@ function validRun(run: FirewallRun) {
     new Set(run.messages.map(message => message?.id)).size === run.messages.length &&
     run.messages.every(message => message && name(message.id) && ['ordinary', 'target'].includes(message.traffic) &&
       outcomes.includes(message.outcome) && Array.isArray(message.evidence) &&
+      (message.chain?.command_id === undefined || name(message.chain.command_id)) &&
       message.evidence.every(line => integer(line) && line > 0))
 }
 

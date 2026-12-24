@@ -59,7 +59,7 @@ def fixture_observations(manifest, fault="none"):
                 records.append(event("device", "rule_linked", boot, index * 3 + 2, stamp + 3,
                                      rule_id=-1, **relation))
                 records.append(event("device", "rule_applied", boot, index * 3 + 3, stamp + 1_000_002,
-                                     rule_id=-1, **relation))
+                                     rule_id=-1, command_id=f"apply-{index + 1}", **relation))
             records.append(event("kernel", "verdict", boot, kernel_sequence, stamp + 1_000_003,
                                  message_id=message, rule_id=-1 if mode == "automatic" and slot >= 8 else 1,
                                  verdict="drop"))

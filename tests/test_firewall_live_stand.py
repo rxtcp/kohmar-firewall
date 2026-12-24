@@ -43,6 +43,7 @@ class FirewallLiveStandTest(unittest.TestCase):
         decision = next(item for item in report["messages"] if item["id"] == "m09")
         self.assertEqual(decision["outcome"], "blocked")
         self.assertEqual(decision["chain"]["rule_id"], -1)
+        self.assertEqual(decision["chain"]["command_id"], "apply-10")
         self.assertEqual(decision["chain"]["apply_delay_ns"], "1000000")
         self.assertTrue(any(row["kind"] == "received" and row["source"] == "receiver" for row in self.records))
 

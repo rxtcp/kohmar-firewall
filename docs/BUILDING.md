@@ -158,6 +158,8 @@ SOM оценивает признаки окна IPv4-трафика. Поста
 
 ## ADS component boundaries
 
+[Illustrated module guide](modules/README.md) · [Device lifecycle and build entry points](modules/runtime.md)
+
 | CMake target | Sources | Responsibility |
 | --- | --- | --- |
 | `detection_domain` | `Detection/domain/` | Typed detector inputs and results, alert history, correction state, and model versions. |

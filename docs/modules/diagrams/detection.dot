@@ -1,0 +1,24 @@
+digraph detection {
+  graph [bgcolor="#f4f8f6", pad=0.25, ranksep=0.50, nodesep=0.34, dpi=124];
+  node [shape=box, style="rounded,filled", color="#9fbab2", fillcolor="white",
+        fontname="DejaVu Sans", fontsize=13, fontcolor="#153932", margin="0.18,0.12"];
+  edge [color="#4f7970", penwidth=1.5, arrowsize=0.70, fontname="DejaVu Sans",
+        fontsize=11, fontcolor="#355e54"];
+  rankdir=TB;
+  capture [label="Capture\nподготовка признаков", fillcolor="#d9eee6"];
+  pst [label="PST\nсостояния одного TCP-сеанса"];
+  som [label="SOM\nпризнаки окна IPv4"];
+  process [label="Detection\nоценка, порог и история", fillcolor="#d9eee6"];
+  alarm [label="Тревога с контекстом"];
+  web [label="Веб\nкарточка и детали"];
+  reactions [label="Application\nсвязь с автоматическим правилом"];
+  policy [label="Policy\nжизненный цикл правила", fillcolor="#f3edff"];
+  capture -> pst;
+  capture -> som;
+  pst -> process;
+  som -> process;
+  process -> alarm [label="порог достигнут"];
+  alarm -> web;
+  alarm -> reactions [label="реакция разрешена\nи цель известна"];
+  reactions -> policy;
+}

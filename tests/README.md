@@ -322,6 +322,40 @@ Netlink и счётчики отдельно и отправляет UDP тол�
 файл `disconnect`. Доступ к каталогу управления сохраняется независимо от
 состояния транспорта.
 
+### Отчёт стенда без модуля ядра
+
+Для локальной проверки достаточно Python. Фикстура использует отдельный
+процесс-приёмник и приватный канал. События устройства и ядра моделируются.
+Из корня проекта выполните команды, указав новые каталоги для каждого запуска.
+
+```sh
+manifest=tests/fixtures/firewall-live-stand/manifest.json
+stand=build/firewall-live-stand/example
+mkdir -p "$(dirname "$stand")"
+python3 tools/firewall_live_stand.py validate "$manifest"
+python3 tools/firewall_live_stand.py run-fixture "$manifest" "$stand"
+python3 tools/firewall_live_stand.py analyze "$stand/firewall-manifest.json" \
+  "${stand}-recalculated" "$stand/firewall-input.jsonl"
+cmp "$stand/firewall-live.json" "${stand}-recalculated/firewall-live.json"
+ctest --test-dir build/firewall-live-stand --no-tests=error --output-on-failure \
+  -R '^test_firewall_live_stand$'
+```
+
+Фикстура даёт 6 доставленных, 4 подтверждённо заблокированных и 2
+неопределённых сообщения. В сводке `ordinary.blocked` равно 1, `ordinary.known`
+равно 5. Для `--fault timeout`, `--fault exit` и `--fault sender` используйте
+отдельные каталоги.
+Код выхода 1 означает, что опубликован неполный результат, код 2 указывает
+на ошибку входа или вывода. Повтору назначьте новый `run_id` и, при необходимости,
+ссылку `retry_of` на прежнюю попытку.
+
+Для результата гостевой проверки `analyze --guest-receipt` читает
+`observations` из `response-*.json`. Манифест должен соответствовать ID
+сообщений и загрузке гостя. Опция `--additional` принимает JSONL наблюдений
+устройства или ядра. Снимки счётчиков гостевого ответа остаются агрегатными
+доказательствами. Импорт в браузере проверяет `firewall-live-report.spec.ts`.
+[Формат и единицы](../docs/DATASET-EVALUATION.md#отчёт-испытательного-стенда-firewall)
+
 ## Браузер и сервер
 
 ```sh

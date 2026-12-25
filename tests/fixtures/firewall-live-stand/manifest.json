@@ -1,0 +1,95 @@
+{
+  "format_version": 1,
+  "series_id": "synthetic-01",
+  "run_id": "synthetic-automatic",
+  "boot_id": "fixture-boot",
+  "mode": "automatic",
+  "pace_ms": 10,
+  "timeout_ms": 3000,
+  "factors": {
+    "rule_profile": "reference"
+  },
+  "environment": {
+    "kind": "fixture",
+    "revision": "fixture-v1",
+    "kernel": "simulated",
+    "topology": "private-pipe",
+    "profile_sha256": "ddff616ceb40ed3521fe18de2d1cf2aa3a971726047141ea60db6207a8cab662",
+    "policy_sha256": "11aacd82c34362092408af9a077d82c4664fd0f3e4dfe367bb8bb92545d7c115"
+  },
+  "trace": [
+    {
+      "id": "m00",
+      "group": "synthetic-01",
+      "traffic": "ordinary",
+      "expected": "delivered"
+    },
+    {
+      "id": "m01",
+      "group": "synthetic-01",
+      "traffic": "ordinary",
+      "expected": "delivered"
+    },
+    {
+      "id": "m02",
+      "group": "synthetic-01",
+      "traffic": "ordinary",
+      "expected": "delivered"
+    },
+    {
+      "id": "m03",
+      "group": "synthetic-01",
+      "traffic": "ordinary",
+      "expected": "delivered"
+    },
+    {
+      "id": "m04",
+      "group": "synthetic-01",
+      "traffic": "ordinary",
+      "expected": "blocked"
+    },
+    {
+      "id": "m05",
+      "group": "synthetic-01",
+      "traffic": "ordinary",
+      "expected": "undetermined"
+    },
+    {
+      "id": "m06",
+      "group": "synthetic-01",
+      "traffic": "target",
+      "expected": "delivered"
+    },
+    {
+      "id": "m07",
+      "group": "synthetic-01",
+      "traffic": "target",
+      "expected": "delivered"
+    },
+    {
+      "id": "m08",
+      "group": "synthetic-01",
+      "traffic": "target",
+      "expected": "blocked"
+    },
+    {
+      "id": "m09",
+      "group": "synthetic-01",
+      "traffic": "target",
+      "expected": "blocked"
+    },
+    {
+      "id": "m10",
+      "group": "synthetic-01",
+      "traffic": "target",
+      "expected": "blocked"
+    },
+    {
+      "id": "m11",
+      "group": "synthetic-01",
+      "traffic": "target",
+      "expected": "undetermined"
+    }
+  ],
+  "trace_sha256": "333280a4863fd9d9035daf2cf902a4a889c51ed89b91b572a70e960ef65aea49"
+}

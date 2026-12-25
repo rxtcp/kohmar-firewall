@@ -25,7 +25,7 @@ jobs:
             -DBUILD_TESTING=ON -DKOHMAR_BUILD_EVAL=ON
           cmake --build build/web-device --parallel 2
           ctest --test-dir build/web-device -N
-          ctest --test-dir build/web-device -R '^test_(adsd_.*|project_lifecycle|lab_session|device_link|device_commands|device_exchange|ads_eval|eval_parity|dataset_evaluation|architecture(_rejections)?)$' --output-on-failure
+          ctest --test-dir build/web-device -R '^test_(adsd_.*|project_lifecycle|lab_session|device_link|device_commands|device_exchange|ads_eval|eval_parity|dataset_evaluation|firewall_live_stand|architecture(_rejections)?)$' --output-on-failure
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: evaluator-and-device-fixture
